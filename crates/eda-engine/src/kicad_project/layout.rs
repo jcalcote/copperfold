@@ -257,7 +257,50 @@ pub fn convert_project_with_prior(
         BTreeMap::new()
     };
     let board = &mut state.pcb;
+    // Discard ECO defaults here. Every occurrence has its own placement data,
+    // even when the footprint is shared by several compiled channels.
+    board
+        .board
+        .primitives
+        .retain(|p| p.caption_owner().is_none());
     board.board.outline = outline;
+    if let Some(title) = doc.children("title_block").next() {
+        for (tag, key) in [
+            ("title", "TITLE"),
+            ("rev", "REVISION"),
+            ("date", "ISSUE_DATE"),
+            ("company", "COMPANY"),
+        ] {
+            if title.children(tag).next().is_some() {
+                board
+                    .board
+                    .parameters
+                    .board
+                    .insert(key.into(), title.scalar(tag)?.into());
+            }
+        }
+        for comment in title.children("comment") {
+            board.board.parameters.board.insert(
+                format!("COMMENT{}", comment.atom(1)?),
+                comment.atom(2)?.into(),
+            );
+        }
+    }
+    if !loose
+        && let Some(vars) = settings::read(path)?
+            .get("text_variables")
+            .and_then(|m| m.as_object())
+    {
+        for (key, value) in vars {
+            if let Some(text) = value.as_str() {
+                board
+                    .board
+                    .parameters
+                    .project
+                    .insert(key.clone(), text.into());
+            }
+        }
+    }
     if !profiles.is_empty() {
         report.notices.insert(format!("Retained {} internal Edge.Cuts profiles as non-plated cutouts or slots. Review shared edge locks.",profiles.len()));
     }
@@ -304,6 +347,18 @@ pub fn convert_project_with_prior(
         board.board.primitives.push(item);
     }
     let mut objects = BTreeMap::<String, Vec<Id>>::new();
+    for n in doc
+        .children("gr_text")
+        .filter(|n| matches!(n.value("layer"), Ok("F.SilkS" | "B.SilkS")))
+    {
+        let mut p = kicad::silk::read(n, "", true)?;
+        p.points[0] = world(n.one("at")?)?;
+        p.id = Id::new_v4();
+        if let Ok(uuid) = n.value("uuid") {
+            objects.insert(uuid.into(), vec![p.id]);
+        }
+        board.board.primitives.push(p);
+    }
     board.board.legend = artwork(&doc, origin, &mut report.notices, &mut objects)?;
     let mut sheets = BTreeMap::<String, Vec<Id>>::new();
     graphic_polygons(
@@ -510,12 +565,25 @@ pub fn convert_project_with_prior(
         drawings::link(&mut board.board, fp, c, lib, &mut report.layers)?;
         c.fab_references = Some(fab_references(fp, c, &mut report.notices)?);
         c.legend = reference_style(fp, c, &mut report.notices)?;
+        let mut labels = vec![];
+        for n in fp.children("property").chain(fp.children("fp_text")) {
+            if matches!(n.value("layer"), Ok("F.SilkS" | "B.SilkS"))
+                && let Some(t) = kicad::silk::template(n, Some((c.rotation.into(), c.bottom)))?
+            {
+                labels.push(t);
+            }
+        }
+        kicad::silk::sources(fp, &mut labels)?;
+        board
+            .board
+            .primitives
+            .extend(labels.into_iter().map(|p| crate::captions::instance(p, c)));
         if c.legend.as_ref().is_some_and(|style| style.visible)
             && let Some(field) = fp
                 .children("property")
                 .find(|v| v.atom(1).ok() == Some("Reference"))
         {
-            let justify = field.one("effects")?.one("justify").ok();
+            let justify = field.one("effects").and_then(|e| e.one("justify")).ok();
             let mirrored = justify.is_some_and(|n| n.atom(1).ok() == Some("mirror"));
             if mirrored != c.bottom
                 || field.scalar("layer")? != if c.bottom { "B.SilkS" } else { "F.SilkS" }
@@ -894,6 +962,22 @@ pub fn convert_project_with_prior(
             "Ambiguous KiCad net {name}"
         );
     }
+    state.pcb.refresh_captions();
+    let ctx = eda_model::captions::Context::new(&state.pcb);
+    for p in &state.pcb.board.primitives {
+        let Some(c) = &p.caption else { continue };
+        report.notices.insert(kicad::silk::FONT.into());
+        if loose && p.text.contains("${") {
+            report.notices.insert("Standalone PCB · Only board and footprint text values are available. Import the project for project variables.".into());
+        }
+        if let Err(reason) = &c.display {
+            report.notices.insert(ctx.describe(p, reason));
+        } else if !c.hidden && crate::legend::clipped(&state.pcb, p) {
+            report
+                .notices
+                .insert(ctx.describe(p, "Overlay crosses board edge and will be clipped"));
+        }
+    }
     crate::export::protection::review(&state, &mut report.notices);
     for note in report.notices.difference(&schematic_notes) {
         report
@@ -1010,19 +1094,10 @@ pub(super) fn summarize_board(
 
 use eda_model::{BoardComponent, pcb::DesignatorStyle, schematic::LegendLine};
 fn font(n: &Node, label: &str, notes: &mut BTreeSet<String>) -> Result<(i64, i64)> {
-    let f = n.one("effects")?.one("font")?;
-    let size = f.one("size")?;
-    let h = mm(size.atom(1)?.parse()?)?;
-    let width = mm(size.atom(2)?.parse()?)?;
-    ensure!(
-        size.items().len() == 3 && width > 0,
-        "Invalid silk font dimensions"
-    );
+    let (h, width, w) = kicad::silk::dimensions(n, false, &mut vec![])?;
     if width != h {
         notes.insert(format!("{label}: non-square KiCad text size. Retained source height with native glyph proportions. Check width and clearances."));
     }
-    let w = length(f, "thickness")?;
-    ensure!(h > w, "Invalid silk font size");
     Ok((h, w))
 }
 fn hidden(n: &Node) -> bool {
@@ -1112,19 +1187,19 @@ fn reference_style(
             ..Default::default()
         }));
     }
-    let Ok(at) = n.one("at") else { return Ok(None) };
+    let at = n.children("at").next().map(|_| n.one("at")).transpose()?;
     let (height, stroke) = font(n, &c.designator, notes)?;
-    let mut offset = xy(at)?;
+    let mut offset = at.map(xy).transpose()?.unwrap_or_default();
     if c.bottom {
         offset.x = -offset.x;
     }
     // KiCad's stored angle can differ from the angle it actually plots.
     // "unlocked" opts out of Keep Upright, including the legacy inline form.
-    let raw = at.atom(3).unwrap_or("0");
+    let raw = at.and_then(|a| a.atom(3).ok()).unwrap_or("0");
     let stored = angle(if raw == "unlocked" { "0" } else { raw })?;
     let unlocked = matches!(n.value("unlocked"), Ok("yes" | "true" | "1"))
         || raw == "unlocked"
-        || at.atom(4).ok() == Some("unlocked");
+        || at.and_then(|a| a.atom(4).ok()) == Some("unlocked");
     // Resolve in board coordinates before calculating the local baseline and
     // anchor so a half-turn leaves the reference centered at the source point.
     let absolute = if unlocked { stored } else { stored % 180 };
@@ -1318,7 +1393,8 @@ fn artwork(
                 }
                 notes.insert("Unfilled silk rectangles retained as legend lines, without individual rectangle editing.".into());
             }
-            "gr_text" | "gr_text_box" => {
+            "gr_text" => continue,
+            "gr_text_box" => {
                 let boxed = n.atom(0)? == "gr_text_box";
                 let at = n.one(if boxed { "start" } else { "at" })?;
                 let base = xy(at)?;
@@ -1326,7 +1402,10 @@ fn artwork(
                 let (h, w) = font(n, "Board legend", notes)?;
                 let step = (h - w) as f64 / 6.;
                 let rot = angle(at.atom(3).unwrap_or("0"))?;
-                let justify = n.one("effects")?.children("justify").next();
+                let justify = n
+                    .children("effects")
+                    .next()
+                    .and_then(|e| e.children("justify").next());
                 let has = |key: &str| {
                     justify.is_some_and(|j| {
                         j.items()
@@ -1523,6 +1602,20 @@ mod tests {
             let layer = if bottom { "B.SilkS" } else { "F.SilkS" };
             for rotation in [0, 90, 180, 270] {
                 component.rotation = rotation;
+                let centered = |at: &str| {
+                    let fp = Node::parse(&format!(
+                        r#"(footprint test(property Reference R50 {at}(layer {layer})))"#
+                    ))
+                    .unwrap();
+                    reference_style(&fp, &component, &mut BTreeSet::new())
+                        .unwrap()
+                        .unwrap()
+                };
+                assert_eq!(centered(""), centered("(at 0 0 0)"));
+                assert_eq!(centered("").height, mm(1.27).unwrap());
+                assert_eq!(centered("").stroke, mm(0.15875).unwrap());
+                assert_eq!(centered("(effects)").height, mm(1.524).unwrap());
+                assert_eq!(centered("(effects)").stroke, mm(0.1905).unwrap());
                 let style = |angle: &str, extra: &str| {
                     let fp=Node::parse(&format!(r#"(footprint "test" (property "Reference" "R50" (at -2.5 0.1 {angle}) {extra} (layer "{layer}") (effects (font (size 1 1) (thickness 0.15)))))"#)).unwrap();
                     reference_style(&fp, &component, &mut BTreeSet::new())

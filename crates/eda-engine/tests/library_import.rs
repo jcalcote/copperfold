@@ -659,12 +659,25 @@ fn kicad_hidden_footprint_properties_do_not_need_a_graphic_stroke() {
         ]
     );
     assert_eq!(part.footprint.legend.len(), 1);
-    assert!(
-        resolve(&fields.replace("(hide yes)", "(hide no)"))
-            .unwrap_err()
-            .to_string()
-            .contains("unsupported legend property")
-    );
+    let visible = resolve(&fields.replace("(hide yes)", "(hide no)")).unwrap();
+    for (part, hidden) in [(&part, true), (&visible, false)] {
+        let p = part
+            .footprint
+            .details
+            .captions
+            .iter()
+            .find(|p| p.text == "example")
+            .unwrap();
+        let c = p.caption.as_ref().unwrap();
+        assert_eq!(c.field, "Generator");
+        assert_eq!(c.hidden, hidden);
+        assert_eq!(p.lettering(), "example");
+        assert_eq!(
+            (p.height, c.advance, p.width),
+            (mm("1"), mm("1"), mm("0.15"))
+        );
+        assert_eq!(eda_engine::legend::marks(p).is_empty(), hidden);
+    }
     assert!(
         resolve(&fields.replace("(stroke (width 0.12) (type solid))", ""))
             .unwrap_err()

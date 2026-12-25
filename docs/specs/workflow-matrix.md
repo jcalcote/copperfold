@@ -3317,3 +3317,12 @@ DC-373–376 retain table editing, generated schedules, controlled templates and
 | --- | --- |
 | Design result | Reopen without sources, compare both faces, copper and drills to KiCad CLI, including mirrored blind and buried spans, inherited and explicit states, versioned zero margins and TP101. 338 file comparisons. Check provenance through edit history. Schedule and manifest include span and process details, inaccessible faces cannot request a coating. J1 units and H104 zone connections still block complete paired examples. |
 | Interaction | [Pads and vias](https://www.altium.com/documentation/altium-designer/pcb/pads-vias), REF-72. X11 and native Wayland, File → Import Wizard, Back, Next, Finish, overlap chooser, pinned Properties, Shift-selection, Top-only reset, Tab, Undo/Redo and save. Mask Expansion invalid value, Cancel, Esc and Apply. F9 with visible schedule in Output Job. Copperfold uses a schedule for imported process settings. Full mask rules DC-129 and process type authoring DC-448. Other entries and untested interactions in review. |
+
+## M8M board strings
+
+2026-12-25 · IO-001/002/005 · DC-427 T2/T3 · [Contract](013-m08m.md) · [Checks](../verification/013-m08m.md) · [Decision](../adr/0172-board-captions.md)
+
+| Check | Evidence |
+| --- | --- |
+| Design result | Compare paired and standalone imports after source retirement against KiCad 10.0.6. Alpha and literal agree, title changes replot, hidden fields remain absent. Gerbonara confirms opposite film assignment, RV2 and RV5 position with measurable font differences. All 80 mixer pin groups match. Copper lettering remains M8M2. |
+| Interaction | [Text objects](https://www.altium.com/documentation/altium-designer/pcb/text-objects), REF-73. X11 and native Wayland File → Import Wizard, double-click String, F11 owner, hidden Comment, visibility, edit, move, parameters, undo/redo, Ctrl+S, restart, failed F9 on unknown variable, Restore source and successful Output Job. No live Altium comparison. X2 and per-film Mirror unverified. |

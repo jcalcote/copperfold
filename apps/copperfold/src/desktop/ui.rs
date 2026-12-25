@@ -4603,6 +4603,8 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
             Tab::Pcb => {
                 if board {
                     ui.separator();
+                    self.text_parameters(ui, &state);
+                    ui.collapsing("Board strings", |ui| self.text_children(ui, &state, None));
                     ui.strong("Selection Filter");
                     self.type_controls(ui);
                     ui.checkbox(
@@ -4789,6 +4791,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                         if ui.button("Overlay Designator…").clicked() {
                             self.designator_editor = Some(component.into());
                         }
+                        self.text_children(ui, &state, Some(component.id));
                         if !self.dragging
                             && ui
                                 .button("Rotate 90°")

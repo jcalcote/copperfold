@@ -497,7 +497,7 @@ fn two_instances_use_their_saved_annotations_and_board_land_patterns() {
             }
         );
     }
-    assert!(!part.footprint.legend.is_empty());
+    assert_eq!(part.footprint.details.captions[0].text, "*");
     let first = source.resolve(&p1.to_string()).unwrap();
     assert_ne!(part.footprint.id, first.footprint.id);
     // Two placements can share one definition, but conflicting embedded

@@ -1,7 +1,9 @@
 use super::*;
+use crate::desktop::ui::primitive::segment_distance;
 use eda_model::{PadShape, schematic::SymbolStroke};
 
 pub(super) struct Primitive<'a> {
+    string: Option<&'a eda_model::primitive::Primitive>,
     stack: Option<(
         eda_engine::geometry::Shape,
         Option<eda_engine::geometry::Shape>,
@@ -26,6 +28,7 @@ fn primitive<'a>(
     record: String,
 ) -> Primitive<'a> {
     Primitive {
+        string: None,
         stack: None,
         kind,
         layer: layer.into(),
@@ -44,6 +47,7 @@ pub(super) fn count(f: &Footprint) -> (usize, usize) {
         f.pads.len(),
         f.pads.len()
             + f.holes.len()
+            + d.captions.len()
             + f.legend.len()
             + f.process_windows.len()
             + f.keepouts.len()
@@ -203,6 +207,29 @@ pub(super) fn items(s: &ProjectState, id: Id, pcb: bool) -> Vec<Primitive<'_>> {
         }
         item.size = (h.diameter, h.diameter);
         item.radius = h.diameter / 2;
+        result.push(item);
+    }
+    for p in &d.captions {
+        let Some(c) = &p.caption else { continue };
+        let mut item = primitive(
+            "String",
+            eda_model::captions::layer(p.face, false),
+            &p.points,
+            format!(
+                "{} · {}° · Height {:.5} mm · Stroke {:.5} mm\nKiCad · {}",
+                if c.hidden { "Hidden" } else { "Visible" },
+                p.rotation,
+                lib::length(p.height),
+                lib::length(p.width),
+                p.text
+            ),
+        );
+        item.name = if c.field.is_empty() {
+            p.text.clone()
+        } else {
+            c.field.clone()
+        };
+        item.string = Some(p);
         result.push(item);
     }
     for l in &f.legend {
@@ -404,6 +431,16 @@ impl Primitive<'_> {
         };
         let center = v.screen(point);
         let scale = v.camera.scale / NATIVE_PER_MM;
+        if let Some(o) = self.string {
+            let mut hit = false;
+            for mark in eda_engine::legend::marks(o) {
+                let ends = [mark.from, mark.to]
+                    .map(|q| v.screen(Point::new(q.x.round() as i64, q.y.round() as i64)));
+                p.line_segment(ends, Stroke::new((o.width as f32 * scale).max(1.), color));
+                hit |= pointer.is_some_and(|q| segment_distance(ends, q) < 4.);
+            }
+            return hit;
+        }
         if self.kind == "Pin" {
             if selected {
                 p.circle_stroke(center, 8., (3., Color32::from_rgb(233, 86, 0)));
@@ -678,6 +715,18 @@ impl Browser {
         for (i, item) in items.iter().enumerate() {
             if self.zoom_to && !self.details.selected.contains(&i) {
                 continue;
+            }
+            if let Some(o) = item.string {
+                for q in eda_engine::legend::marks(o)
+                    .into_iter()
+                    .flat_map(|m| [m.from, m.to])
+                {
+                    include(
+                        Point::new(q.x.round() as i64, q.y.round() as i64),
+                        o.width / 2,
+                        o.width / 2,
+                    )
+                }
             }
             for p in item.points {
                 include(*p, item.size.0 / 2, item.size.1 / 2);

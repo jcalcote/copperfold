@@ -64,6 +64,8 @@ fn default_value<T: Default + PartialEq>(value: &T) -> bool {
 #[serde(default, deny_unknown_fields)]
 pub struct Primitive {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub caption: Option<Box<crate::captions::Caption>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub width_nm: Option<i64>,
     #[serde(skip_serializing_if = "crate::drawings::Ink::empty")]
     pub ink: crate::drawings::Ink,
@@ -147,12 +149,13 @@ impl Primitive {
             }
     }
     pub fn valid(&self) -> bool {
-        if (self.kind != Kind::Dimension
-            && (self.references != [None; 2]
-                || self.axis != Axis::Aligned
-                || self.units != Units::Auto
-                || self.precision.is_some()
-                || self.text_position.is_some()))
+        if !self.valid_caption()
+            || (self.kind != Kind::Dimension
+                && (self.references != [None; 2]
+                    || self.axis != Axis::Aligned
+                    || self.units != Units::Auto
+                    || self.precision.is_some()
+                    || self.text_position.is_some()))
             || self.precision.is_some_and(|n| n > 6)
             || self.text_position.is_some_and(|p| {
                 p.x.unsigned_abs() > 40_000_000_000 || p.y.unsigned_abs() > 40_000_000_000
@@ -251,12 +254,13 @@ impl Primitive {
                     && self.height > self.width
                     && matches!(self.rotation, 0 | 90 | 180 | 270)
                     && if self.kind == Kind::Text {
-                        !self.text.trim().is_empty()
-                            && self.text.len() <= 256
-                            && self
-                                .text
-                                .chars()
-                                .all(|c| c.is_ascii_alphanumeric() || " +-*/._?".contains(c))
+                        self.caption.is_some()
+                            || !self.text.trim().is_empty()
+                                && self.text.len() <= 256
+                                && self
+                                    .text
+                                    .chars()
+                                    .all(|c| c.is_ascii_alphanumeric() || " +-*/._?".contains(c))
                     } else {
                         self.face == Face::Mechanical && self.measurement().is_some()
                     }
@@ -344,7 +348,8 @@ impl crate::Pcb {
     }
     pub fn valid_primitives(&self) -> bool {
         let mut ids: std::collections::HashSet<_> = self.vias.iter().map(|v| v.id).collect();
-        self.board.drawings.validate().is_ok()
+        self.valid_captions()
+            && self.board.drawings.validate().is_ok()
             && self.board.primitives.iter().all(|p| {
                 if let Face::Drawing(id) = p.face
                     && self.board.drawings.get(id).is_none()

@@ -1670,6 +1670,8 @@ pub struct FixedLegendText {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FootprintDetails {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub captions: Vec<crate::primitive::Primitive>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub view: Option<crate::footprint_view::Profile>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1707,6 +1709,7 @@ impl FootprintDetails {
     pub fn is_empty(&self) -> bool {
         self.view.is_none()
             && !self.mounting_hole
+            && self.captions.is_empty()
             && self.legend_text.is_empty()
             && self.physical.is_none()
             && self.drawings.is_empty()

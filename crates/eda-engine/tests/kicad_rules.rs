@@ -1670,7 +1670,7 @@ fn ambiguous_graphic_layers_cannot_reach_manufacturing() {
 }
 
 #[test]
-fn repeated_overlay_text_is_compared_locally_with_multiplicity() {
+fn repeated_overlay_text_keeps_multiplicity_on_shared_footprints() {
     use eda_engine::{kicad_project::convert_schematic, library::open_source};
     let dir = tempfile::tempdir().unwrap();
     let project = copy(dir.path());
@@ -1707,10 +1707,24 @@ fn repeated_overlay_text_is_compared_locally_with_multiplicity() {
         .iter()
         .find(|f| f.id == reopened.pcb.components[0].footprint_id)
         .unwrap();
-    assert_eq!(f.details.legend_text.len(), 3);
-    assert_eq!(f.details.legend_text[0].text, "M.2 M Key");
-    assert!(f.details.legend_text[1].hidden);
-    assert!(!f.legend.is_empty() && f.legend.iter().all(|l| !l.bottom));
+    assert_eq!(f.details.captions.len(), 3);
+    assert_eq!(f.details.captions[0].text, "M.2 M Key");
+    assert!(f.details.captions[1].hidden_text());
+    assert!(f.legend.is_empty());
+    for c in &s.pcb.components {
+        let labels: Vec<_> = s
+            .pcb
+            .board
+            .primitives
+            .iter()
+            .filter(|p| p.caption_owner() == Some(c.id))
+            .collect();
+        assert_eq!(labels.len(), 3);
+        assert_eq!(labels.iter().filter(|p| p.hidden_text()).count(), 1);
+        for p in labels {
+            assert_eq!(eda_engine::legend::marks(p).is_empty(), p.hidden_text());
+        }
+    }
 
     // A rotated second placement can encode the same local text in another order.
     write(180, &a, &b.replace("3 0)", "3 90)"));
@@ -1727,14 +1741,22 @@ fn repeated_overlay_text_is_compared_locally_with_multiplicity() {
     ] {
         write(90, &a, &changed);
         let (s, _) = convert_project(&project).unwrap();
-        assert_ne!(
+        let count = s
+            .pcb
+            .board
+            .primitives
+            .iter()
+            .filter(|p| p.caption_owner().is_some())
+            .count();
+        assert_eq!(count, 3 + changed.matches("fp_text").count());
+        assert_eq!(
             s.pcb.components[0].footprint_id,
             s.pcb.components[1].footprint_id
         );
     }
     write(90, "", &a);
     let (s, _) = convert_project(&project).unwrap();
-    assert_ne!(
+    assert_eq!(
         s.pcb.components[0].footprint_id,
         s.pcb.components[1].footprint_id
     );
@@ -1744,7 +1766,7 @@ fn repeated_overlay_text_is_compared_locally_with_multiplicity() {
     for entry in entries {
         let part = source.resolve(&entry.key).unwrap();
         assert_eq!(
-            part.footprint.details.legend_text.len(),
+            part.footprint.details.captions.len(),
             if entry.name.starts_with("D2") { 3 } else { 0 }
         );
     }
@@ -3148,4 +3170,307 @@ fn entered_sizes_round_once_before_projecting_track_and_via_commands() {
         (tick(700400), Some(700400))
     );
     assert_eq!((via.drill, via.drill_nm), (tick(300400), Some(300400)));
+}
+
+#[test]
+fn editable_captions_keep_physical_owners_and_guard_the_affected_film() {
+    use eda_engine::{Command, Engine, commands::Coordinate, export, legend};
+    use eda_model::{ProjectRevision, units::Unit};
+    let dir = tempfile::tempdir().unwrap();
+    let pro = copy(dir.path());
+    let board = pro.with_extension("kicad_pcb");
+    let source=fs::read_to_string(&board).unwrap()
+        .replace("(net 1 VCC) (footprint",r#"(title_block(title Alpha)(rev B02)(comment 1 Board))
+        (gr_text "${TITLE}-${REVISION}-${COMMENT1}"(at 55 55)(layer F.SilkS)(effects(font(size 1 1))))
+        (net 1 VCC) (footprint"#)
+        .replace("(pad A",r#"(property "Value" "Mid"(at 2 0 90)(layer F.SilkS)(hide yes)(effects(font(size 1 1))))
+        (fp_text user "${VALUE} ${REFERENCE} ${LAYER}"(at 2 3 90)(layer B.SilkS)(effects(font(size 1 1)(thickness 0.15))(justify mirror)))
+        (pad A"#);
+    fs::write(&board, &source).unwrap();
+    let mut settings: serde_json::Value = serde_json::from_slice(&fs::read(&pro).unwrap()).unwrap();
+    settings["text_variables"] = serde_json::json!({"TITLE":"${NAME}","NAME":"Project"});
+    fs::write(&pro, serde_json::to_vec(&settings).unwrap()).unwrap();
+    let (s, _) = convert_project(&pro).unwrap();
+    let free = s
+        .pcb
+        .board
+        .primitives
+        .iter()
+        .find(|p| p.caption.is_some() && p.caption_owner().is_none())
+        .unwrap()
+        .clone();
+    assert_eq!(free.lettering(), "Project-B02-Board");
+    let file = dir.path().join("converted/Test.cfproj");
+    save_all(&file, &s).unwrap();
+    fs::remove_file(board).unwrap();
+    fs::remove_file(pro).unwrap();
+    let mut engine = Engine::new(load_project(&file).unwrap());
+    let owner = s.pcb.components[0].clone();
+    let first = s
+        .pcb
+        .board
+        .primitives
+        .iter()
+        .find(|p| p.caption_owner() == Some(owner.id) && !p.hidden_text())
+        .unwrap();
+    assert_eq!(
+        first.lettering(),
+        format!("Mid {} B.Silkscreen", owner.designator)
+    );
+    let mut field = s
+        .pcb
+        .board
+        .primitives
+        .iter()
+        .find(|p| p.caption_owner() == Some(owner.id) && p.hidden_text())
+        .unwrap()
+        .clone();
+    assert!(legend::marks(&field).is_empty());
+    field.text = "5µA".into();
+    engine
+        .execute(
+            engine.revision(),
+            Command::EditPrimitive {
+                object_id: Some(field.id),
+                item: Some(field),
+            },
+        )
+        .unwrap();
+    engine
+        .execute(
+            engine.revision(),
+            Command::MovePcbComponent {
+                component_id: owner.id,
+                position: Coordinate {
+                    x: "12".into(),
+                    y: "12".into(),
+                    unit: Unit::Millimeter,
+                },
+                rotation: 0,
+                bottom: true,
+            },
+        )
+        .unwrap();
+    let state = engine.snapshot();
+    let moved = state
+        .pcb
+        .board
+        .primitives
+        .iter()
+        .find(|p| p.id == first.id)
+        .unwrap();
+    assert_eq!(
+        moved.lettering(),
+        format!("5µA {} F.Silkscreen", owner.designator)
+    );
+    assert!(!moved.mirror_x);
+    assert_eq!(moved.rotation, 0);
+    assert_eq!(moved.points[0].x, native_um(12000) - native_um(2000));
+    assert!(state.pcb.board.primitives.contains(&free));
+    assert!(
+        state
+            .pcb
+            .board
+            .primitives
+            .iter()
+            .any(|p| p.lettering().starts_with("Mid "))
+    );
+    let previous = state.pcb.board.parameters.clone();
+    let mut parameters = previous.clone();
+    parameters.project.insert("NAME".into(), "${TITLE}".into());
+    engine
+        .execute(
+            engine.revision(),
+            Command::TextParameters {
+                previous,
+                parameters,
+            },
+        )
+        .unwrap();
+    let state = engine.snapshot();
+    let failure = export::used_layers(state, &["top_silkscreen".into()])
+        .unwrap_err()
+        .to_string();
+    for expected in ["Top Overlay", "Cyclic", "TITLE"] {
+        assert!(failure.contains(expected), "{failure}");
+    }
+    export::used_layers(state, &["bottom_silkscreen".into()]).unwrap();
+    let out = dir.path().join("CAM");
+    assert!(export::generate(state, ProjectRevision::new_session(), &out).is_err());
+    assert!(!out.join("top_silkscreen.gbr").exists());
+    let mut repair = free.clone();
+    repair.text = "Fixed".into();
+    engine
+        .execute(
+            engine.revision(),
+            Command::EditPrimitive {
+                object_id: Some(free.id),
+                item: Some(repair),
+            },
+        )
+        .unwrap();
+    export::used_layers(engine.snapshot(), &["top_silkscreen".into()]).unwrap();
+    engine
+        .execute(
+            engine.revision(),
+            Command::Undo {
+                transaction_id: engine.undo_tip().unwrap(),
+            },
+        )
+        .unwrap();
+    assert!(export::used_layers(engine.snapshot(), &["top_silkscreen".into()]).is_err());
+    let mut invalid = engine.snapshot().pcb.clone();
+    let p = invalid
+        .board
+        .primitives
+        .iter_mut()
+        .find(|p| p.id == free.id)
+        .unwrap();
+    p.caption.as_mut().unwrap().display = Ok("Forged".into());
+    assert!(eda_format::model_codec::encode_pcb(&invalid).is_err());
+}
+
+#[test]
+fn caption_resolution_is_bounded_and_native_tokens_are_explicit() {
+    use eda_engine::{export, legend};
+    use eda_model::{
+        captions::{Caption, Context},
+        primitive::Primitive,
+    };
+    let (mut state, _) = convert_project(&source()).unwrap();
+    let owner = state.pcb.components[0].clone();
+    let mut p = Primitive {
+        id: eda_model::Id::new_v4(),
+        kind: Kind::Text,
+        face: Face::BottomOverlay,
+        rotation: 90,
+        points: vec![owner.position],
+        width: 59055,
+        height: 393701,
+        mirror_x: true,
+        text: ".Layer_Name".into(),
+        caption: Some(Default::default()),
+        ..Default::default()
+    };
+    let resolved = |p: &Primitive| Context::new(&state.pcb).resolve(p);
+    assert_eq!(resolved(&p).unwrap(), "Bottom Overlay");
+    p.caption.as_mut().unwrap().kicad = true;
+    assert_eq!(resolved(&p).unwrap(), ".Layer_Name");
+    p.caption = Some(Box::new(Caption {
+        owner: Some(owner.id),
+        ..Default::default()
+    }));
+    p.text = ".Designator".into();
+    assert_eq!(resolved(&p).unwrap(), owner.designator);
+    let mut field = p.clone();
+    field.id = eda_model::Id::new_v4();
+    field.text = "Mid".into();
+    field.caption.as_mut().unwrap().field = "Value".into();
+    state.pcb.board.primitives.push(field);
+    p.text = ".Comment".into();
+    assert_eq!(Context::new(&state.pcb).resolve(&p).unwrap(), "Mid");
+    p.caption.as_mut().unwrap().kicad = true;
+    let project = &mut state.pcb.board.parameters.project;
+    project.insert("N0".into(), "x".into());
+    for i in 0..20 {
+        project.insert(format!("N{}", i + 1), format!("${{N{i}}}").repeat(2));
+    }
+    for (text, reason) in [
+        ("${N20}", "limit"),
+        ("${HOME}", "Unknown"),
+        ("${D1:Value}", "Unsupported"),
+        ("~{abc}", "markup"),
+        ("☃", "character"),
+    ] {
+        p.text = text.into();
+        let error = Context::new(&state.pcb).resolve(&p).unwrap_err();
+        assert!(error.contains(reason), "{error}");
+    }
+    p.caption.as_mut().unwrap().hidden = true;
+    state.pcb.board.primitives.push(p);
+    state.pcb.refresh_captions();
+    let p = state.pcb.board.primitives.last().unwrap();
+    assert_eq!(p.lettering(), "[?]");
+    assert!(legend::marks(p).is_empty());
+    export::used_layers(&state, &["bottom_silkscreen".into()]).unwrap();
+}
+
+#[test]
+fn owner_tokens_cannot_be_shadowed_by_project_variables() {
+    let dir = tempfile::tempdir().unwrap();
+    let pro = copy(dir.path());
+    let board = pro.with_extension("kicad_pcb");
+    let tokens = [
+        "Foo",
+        "Reference",
+        "REFERENCE",
+        "Value",
+        "VALUE",
+        "FOOTPRINT_NAME",
+        "FOOTPRINT_LIBRARY",
+        "NET_NAME(A)",
+        "SHORT_NET_NAME(A)",
+        "NET_CLASS(A)",
+        "PIN_NAME(A)",
+    ];
+    let text = tokens
+        .map(|token| {
+            format!(
+                r#"(fp_text user "${{{token}}}"(at 1 2)(layer F.SilkS)(effects(font(size 1 1))))"#
+            )
+        })
+        .join(" ");
+    fs::write(
+        &board,
+        fs::read_to_string(&board).unwrap().replace(
+            "(pad A",
+            &format!(r#"(property Foo "" (layer F.Fab)(hide yes)) {text} (pad A"#),
+        ),
+    )
+    .unwrap();
+    let mut settings: serde_json::Value = serde_json::from_slice(&fs::read(&pro).unwrap()).unwrap();
+    settings["text_variables"] = tokens
+        .into_iter()
+        .map(|t| (t, serde_json::json!("shadow")))
+        .collect();
+    fs::write(&pro, serde_json::to_vec(&settings).unwrap()).unwrap();
+    let (mut s, _) = convert_project(&pro).unwrap();
+    for owner in &s.pcb.components {
+        for token in tokens {
+            let label = s
+                .pcb
+                .board
+                .primitives
+                .iter()
+                .find(|p| p.caption_owner() == Some(owner.id) && p.text == format!("${{{token}}}"))
+                .unwrap();
+            let display = &label.caption.as_ref().unwrap().display;
+            match token {
+                "Foo" => assert_eq!(display.as_deref(), Ok("")),
+                "Reference" | "REFERENCE" => {
+                    assert_eq!(display.as_ref().unwrap(), &owner.designator)
+                }
+                "Value" | "VALUE" => assert_ne!(display.as_deref(), Ok("shadow")),
+                _ => assert!(display.as_ref().unwrap_err().contains(token)),
+            }
+        }
+    }
+    for field in s
+        .pcb
+        .board
+        .primitives
+        .iter_mut()
+        .filter(|p| p.caption.as_ref().is_some_and(|c| c.field == "Foo"))
+    {
+        field.text = "Filled".into();
+    }
+    s.pcb.refresh_captions();
+    assert!(
+        s.pcb
+            .board
+            .primitives
+            .iter()
+            .filter(|p| p.text == "${Foo}")
+            .all(|p| p.lettering() == "Filled")
+    );
 }

@@ -383,6 +383,10 @@ pub enum Command {
         id: Id,
         position: Point,
     },
+    TextParameters {
+        previous: eda_model::captions::Parameters,
+        parameters: eda_model::captions::Parameters,
+    },
     DrawingVisibility {
         layers: Vec<(Id, bool)>,
     },
@@ -2199,6 +2203,9 @@ impl Engine {
                 || next.footprints != self.state.footprints
             {
                 crate::drawings::reconcile(&mut next);
+            }
+            if inverse.is_none() {
+                crate::captions::reconcile(&self.state.pcb, &mut next.pcb, &mut objects);
             }
             let p = &mut next.pcb;
             if !preserve_generated && !p.board.routing.generated.is_empty() {
@@ -4021,6 +4028,16 @@ fn apply_reporting(
             vec![state.pcb.id],
             vec![],
         )),
+        Command::TextParameters {
+            previous,
+            parameters,
+        } => {
+            if previous != state.pcb.board.parameters || !parameters.valid() {
+                return Err(EngineError::InvalidGeometry);
+            }
+            state.pcb.board.parameters = parameters;
+            Ok((vec![state.pcb.board.id], vec![state.pcb.id], vec![]))
+        }
         Command::DrawingVisibility { layers } => {
             let d = &mut state.pcb.board.drawings;
             let mut ids = vec![];

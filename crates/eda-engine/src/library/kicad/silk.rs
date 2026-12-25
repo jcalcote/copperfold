@@ -1,14 +1,16 @@
-//! Fixed footprint overlay strings. Keep the local source alongside the plot geometry.
+//! Overlay strings have a footprint-local template and an editable PCB instance.
 use super::{
     Node,
     geometry::{coord, mm, quarter},
-    id,
 };
 use anyhow::{Result, bail, ensure};
 use eda_model::{
-    Point,
-    schematic::{FixedLegendText, LegendLine, TextAnchor},
+    captions::Caption,
+    primitive::{Face, Kind, Primitive},
+    schematic::TextAnchor,
 };
+
+pub(crate) const FONT: &str = "Overlay strings use Copperfold stroke glyphs. Compare letter shapes, spacing and board-edge clipping before fabrication.";
 
 fn flag(node: &Node, tag: &str, inline: bool) -> Result<bool> {
     if node.children(tag).next().is_none() {
@@ -42,149 +44,204 @@ fn alignment(effects: &Node) -> Result<(TextAnchor, TextAnchor, bool)> {
     Ok((x, y, mirror))
 }
 
-pub(super) fn import(
-    node: &Node,
-    owner: &str,
-    placement: Option<(f64, bool)>,
-    legend: &mut Vec<LegendLine>,
-) -> Result<FixedLegendText> {
-    let text = node.atom(2)?;
-    ensure!(
-        !text.is_empty()
-            && text.len() <= 256
-            && text
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || " _-*.+/".contains(c)),
-        "unsupported legend text or substitution {text}"
-    );
-    let mut hide = false;
-    for item in node.items().iter().skip(3) {
-        match item {
-            Node::Atom(a) if a == "hide" && !hide => hide = true,
-            Node::List(_)
-                if matches!(
-                    item.atom(0)?,
-                    "layer" | "at" | "effects" | "uuid" | "tstamp" | "locked" | "hide" | "unlocked"
-                ) => {}
-            _ => bail!("unsupported or repeated legend text field"),
-        }
-    }
-    let hidden = flag(node, "hide", hide)?;
-    let effects = node.one("effects")?;
-    for f in effects.items().iter().skip(1) {
-        ensure!(
-            matches!(f.atom(0)?, "font" | "justify"),
-            "unsupported text effect"
-        );
-    }
-    let (horizontal, vertical, mirror) = alignment(effects)?;
-    let font = effects.one("font")?;
-    for f in font.items().iter().skip(1) {
-        ensure!(
-            matches!(f.atom(0)?, "size" | "thickness"),
-            "unsupported legend text font"
-        );
-    }
-    let size = font.one("size")?;
-    ensure!(size.items().len() == 3, "invalid font size");
-    let (height, width) = (mm(size.atom(1)?)?, mm(size.atom(2)?)?);
-    let thickness = mm(font.scalar("thickness")?)?;
-    ensure!(
-        thickness > 0 && width > thickness && height > thickness,
-        "invalid legend text dimensions"
-    );
-
-    let at = node.one("at")?;
-    let mut position = coord(at)?;
-    let inline = at.items().len() > 3 && at.atom(at.items().len() - 1)? == "unlocked";
-    let angle = match at.items().len() - usize::from(inline) {
-        3 => 0,
-        4 => quarter(at.atom(3)?)? as u16 * 90,
-        _ => bail!("invalid footprint text placement"),
+pub(crate) fn template(n: &Node, placement: Option<(f64, bool)>) -> Result<Option<Primitive>> {
+    let field = match (n.atom(0)?, n.atom(1)?) {
+        ("property", "Reference") | ("fp_text", "reference") => return Ok(None),
+        ("fp_text", "value") => "Value",
+        ("fp_text", "user") => "",
+        ("property", key) => key,
+        _ => bail!("Unknown footprint text type"),
     };
-    let display = if flag(node, "unlocked", inline)? {
-        angle
-    } else {
-        angle % 180
-    };
-    // Inverting the placement gives M R(-parent) R(display).
-    // Commute the parent reflection through the rotation by negating the angle.
+    let mut o = read(n, field, false)?;
     let (parent, back) = placement.unwrap_or_default();
     let parent = quarter(&parent.to_string())? as u16 * 90;
-    let relative = (360 + display - parent) % 360;
+    o.rotation = (360 + o.rotation - parent) % 360;
     if back {
-        position.x = -position.x;
+        o.points[0].x = -o.points[0].x;
+        crate::captions::reflect(&mut o);
     }
-    let label = FixedLegendText {
-        text: text.into(),
-        position,
-        rotation: if back {
-            (360 - relative) % 360
-        } else {
-            relative
-        },
-        bottom: (node.scalar("layer")? == "B.SilkS") ^ back,
-        mirrored: mirror ^ back,
-        hidden,
-        horizontal,
-        vertical,
-        width,
-        height,
-        thickness,
-    };
-    strokes(&label, owner, legend)?;
-    Ok(label)
+    Ok(Some(o))
 }
 
-fn strokes(label: &FixedLegendText, owner: &str, legend: &mut Vec<LegendLine>) -> Result<()> {
-    use TextAnchor::*;
-    let advance = (label.width - label.thickness) as f64 / 4.75;
-    let span = label.text.len() as f64 * 6. - 1.25;
-    let left = match label.horizontal {
-        Start => 0.,
-        Center => span / 2.,
-        End => span,
+/// Import the effective stroke for the single-line font. KiCad uses bold
+/// to select the automatic pen only. Named fields start with the board
+/// default pen unless the source explicitly selects automatic thickness.
+fn pen(font: &Node, height: i64, advance: i64, custom: bool) -> Result<i64> {
+    let bold = flag(font, "bold", false)?;
+    let requested = if font.children("thickness").next().is_some() {
+        mm(font.scalar("thickness")?)?
+    } else if custom {
+        59055
+    } else {
+        0
     };
-    let top = match label.vertical {
-        Start => 0.,
-        Center => 3.,
-        End => 6.,
+    ensure!(
+        requested >= 0 && height > 0 && advance > 0,
+        "Invalid text dimensions"
+    );
+    let width = if requested > 0 {
+        requested
+    } else {
+        let ratio = if bold { 5 } else { 8 };
+        (advance + ratio / 2) / ratio
     };
-    let local = |x: f64, y: f64| {
-        let delta = crate::geometry::rotate(
-            Point::new(
-                ((x - left) * advance).round() as i64,
-                ((top - y) * (label.height - label.thickness) as f64 / 6.).round() as i64,
-            ),
-            label.rotation,
-            label.mirrored,
-        );
-        Point::new(label.position.x + delta.x, label.position.y + delta.y)
+    let width = width.min((height.min(advance) + 2) / 4);
+    ensure!(
+        width > 0 && width < height && width < advance,
+        "Invalid text dimensions"
+    );
+    Ok(width)
+}
+
+fn optional<'a>(n: &'a Node, tag: &str) -> Result<Option<&'a Node>> {
+    n.children(tag).next().map(|_| n.one(tag)).transpose()
+}
+
+/// The KiCad parser applies a different default character size once
+/// an effects block starts, even if that block contains no font.
+pub(crate) fn dimensions<'a>(
+    n: &'a Node,
+    custom: bool,
+    issues: &mut Vec<&'a str>,
+) -> Result<(i64, i64, i64)> {
+    let Some(effects) = optional(n, "effects")? else {
+        return Ok(if custom {
+            (mm("1")?, mm("1")?, mm("0.15")?)
+        } else {
+            (mm("1.27")?, mm("1.27")?, mm("0.15875")?)
+        });
     };
-    let limit = i64::from(i32::MAX) - (label.thickness + 1) / 2;
-    for p in [local(0., 0.), local(span, 6.)] {
-        ensure!(
-            p.x.abs() <= limit && p.y.abs() <= limit,
-            "legend text exceeds library bounds"
-        );
+    for f in effects.items().iter().skip(1) {
+        if !matches!(f.atom(0)?, "font" | "justify") {
+            issues.push(f.atom(0)?)
+        }
     }
-    if label.hidden {
+    let default = mm("1.524")?;
+    let Some(font) = optional(effects, "font")? else {
+        return Ok((
+            default,
+            default,
+            if custom { mm("0.15")? } else { default / 8 },
+        ));
+    };
+    for f in font.items().iter().skip(1) {
+        if !matches!(f.atom(0)?, "size" | "thickness" | "bold") {
+            issues.push(f.atom(0)?)
+        }
+    }
+    let (height, advance) = if let Some(size) = optional(font, "size")? {
+        ensure!(size.items().len() == 3, "Invalid font size");
+        (mm(size.atom(1)?)?, mm(size.atom(2)?)?)
+    } else {
+        (default, default)
+    };
+    Ok((height, advance, pen(font, height, advance, custom)?))
+}
+
+pub(crate) fn read(n: &Node, field: &str, free: bool) -> Result<Primitive> {
+    let i = if free { 1 } else { 2 };
+    let text = n.atom(i)?;
+    let mut hidden = false;
+    let mut locked = false;
+    let mut issues = vec![];
+    for item in n.items().iter().skip(i + 1) {
+        match item {
+            Node::Atom(a) if a == "hide" && !hidden => hidden = true,
+            Node::Atom(a) if a == "locked" && !locked => locked = true,
+            Node::List(_) => match item.atom(0)? {
+                "at" | "uuid" | "tstamp" | "layer" | "effects" | "locked" | "hide" | "unlocked"
+                | "id" => (),
+                other => issues.push(other),
+            },
+            _ => bail!("Invalid overlay text attribute"),
+        }
+    }
+    let (height, advance, width) = dimensions(n, !matches!(field, "" | "Value"), &mut issues)?;
+    let (horizontal, vertical, mirror) = optional(n, "effects")?
+        .map(alignment)
+        .transpose()?
+        .unwrap_or((TextAnchor::Center, TextAnchor::Center, false));
+    let (position, rotation, inline) = if let Some(at) = optional(n, "at")? {
+        let inline = at.items().len() > 3 && at.atom(at.items().len() - 1)? == "unlocked";
+        let rotation = match at.items().len() - usize::from(inline) {
+            3 => 0,
+            4 => quarter(at.atom(3)?)? as u16 * 90,
+            _ => bail!("Invalid overlay text angle"),
+        };
+        (coord(at)?, rotation, inline)
+    } else {
+        ensure!(n.atom(0)? == "property", "Missing overlay text position");
+        (Default::default(), 0, false)
+    };
+    let layer = n.one("layer")?;
+    if layer.items().len() > 2 {
+        issues.push(layer.atom(2)?)
+    }
+    let face = match layer.atom(1)? {
+        "B.SilkS" => Face::BottomOverlay,
+        "F.SilkS" => Face::TopOverlay,
+        _ => bail!("Expected an overlay layer"),
+    };
+    let p = Primitive {
+        kind: Kind::Text,
+        points: vec![position],
+        width,
+        height,
+        rotation,
+        face,
+        mirror_x: mirror,
+        locked: flag(n, "locked", locked)?,
+        text: text.into(),
+        caption: Some(Box::new(Caption {
+            field: field.into(),
+            original: Some(text.into()),
+            kicad: true,
+            hidden: flag(n, "hide", hidden)?,
+            upright: !free && !flag(n, "unlocked", inline)?,
+            horizontal,
+            vertical,
+            advance,
+            unsupported: (!issues.is_empty())
+                .then(|| format!("Unsupported KiCad attributes ({})", issues.join(", "))),
+            ..Default::default()
+        })),
+        ..Default::default()
+    };
+    ensure!(p.valid(), "Invalid overlay geometry");
+    Ok(p)
+}
+
+/// Non-overlay properties can drive overlay substitutions. Keep their values
+/// with the owner as hidden parameters without copying any Fab ink.
+pub(crate) fn sources(fp: &Node, labels: &mut Vec<Primitive>) -> Result<()> {
+    if labels.is_empty() {
         return Ok(());
     }
-    for (i, ch) in label.text.chars().enumerate().filter(|(_, c)| *c != ' ') {
-        for (y, bits) in crate::legend::fixed_glyph(ch).into_iter().enumerate() {
-            for x in 0..5 {
-                if bits & (1 << (4 - x)) != 0 {
-                    let start = (6 * i + x) as f64;
-                    legend.push(LegendLine {
-                        bottom: label.bottom,
-                        id: id(owner, "legend", &legend.len().to_string()),
-                        width: label.thickness,
-                        vertices: vec![local(start, y as f64), local(start + 0.75, y as f64)],
-                    });
-                }
-            }
+    for n in fp.children("property") {
+        let key = n.atom(1)?;
+        if matches!(key, "Reference" | "ki_fp_filters")
+            || matches!(n.value("layer"), Ok("F.SilkS" | "B.SilkS"))
+        {
+            continue;
         }
+        let text = n.atom(2)?;
+        // Empty fields shadow same-name project variables too.
+        labels.push(Primitive {
+            kind: Kind::Text,
+            face: Face::TopOverlay,
+            points: vec![Default::default()],
+            width: 39370,
+            height: 393701,
+            text: text.into(),
+            caption: Some(Box::new(Caption {
+                field: key.into(),
+                original: Some(text.into()),
+                hidden: true,
+                kicad: true,
+                ..Default::default()
+            })),
+            ..Default::default()
+        })
     }
     Ok(())
 }
@@ -192,118 +249,70 @@ fn strokes(label: &FixedLegendText, owner: &str, legend: &mut Vec<LegendLine>) -
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn label(pose: &str, flags: &str, justify: &str) -> String {
-        format!(
-            "(fp_text user F (at 1 -2 {pose}) {flags} (layer B.SilkS) (effects(font(size 1 2)(thickness 0.1)){justify}))"
-        )
-    }
-
     #[test]
-    fn absolute_asymmetric_strokes_survive_parent_normalization() {
-        for (pose, flags, display) in [
-            ("", "", 0),
-            ("0", "", 0),
-            ("180", "", 0),
-            ("180", "(unlocked no)", 0),
-            ("180", "(unlocked yes)", 180),
-            ("180 unlocked", "", 180),
-            ("unlocked", "", 0),
-            ("90", "", 90),
-            ("-90", "", 90),
-            ("270", "", 90),
-            ("-90 unlocked", "", 270),
-            ("270", "(unlocked yes)", 270),
+    fn omitted_effects_use_the_source_object_defaults() {
+        for (head, field, free) in [
+            ("gr_text", "", true),
+            ("fp_text user", "", false),
+            ("property Value", "Value", false),
         ] {
-            for parent in [0, 90, 180, 270] {
-                for back in [true, false] {
-                    for mirror in [true, false] {
-                        let j = if mirror {
-                            "(justify left bottom mirror)"
-                        } else {
-                            "(justify left bottom)"
-                        };
-                        let node = Node::parse(&label(pose, flags, j)).unwrap();
-                        let mut lines = vec![];
-                        let t =
-                            import(&node, "part", Some((parent.into(), back)), &mut lines).unwrap();
-                        assert_eq!(t.bottom, !back);
-                        assert_eq!(t.mirrored, mirror ^ back);
-                        let world = |p: Point| {
-                            crate::geometry::rotate(
-                                Point::new(p.x - t.position.x, p.y - t.position.y),
-                                parent,
-                                back,
-                            )
-                        };
-                        let first = &lines[0].vertices;
-                        let a = world(first[0]);
-                        let b = world(first[1]);
-                        let rise = mm("1").unwrap() - mm("0.1").unwrap();
-                        assert_eq!(
-                            a,
-                            crate::geometry::rotate(Point::new(0, rise), display, false)
-                        );
-                        assert_eq!(
-                            b,
-                            crate::geometry::rotate(
-                                Point::new(
-                                    (0.75 * (mm("2").unwrap() - mm("0.1").unwrap()) as f64 / 4.75)
-                                        .round() as i64,
-                                    rise
-                                ),
-                                display,
-                                mirror
-                            )
-                        );
-                    }
-                }
-            }
+            let node = Node::parse(&format!("({head} Test(at 0 4)(layer F.SilkS))")).unwrap();
+            let p = read(&node, field, free).unwrap();
+            assert_eq!(
+                (p.height, p.width),
+                (mm("1.27").unwrap(), mm("0.15875").unwrap())
+            );
         }
     }
 
     #[test]
-    fn nine_anchors_and_hidden_labels() {
-        for (x, sx) in [("left", 1), ("", 0), ("right", -1)] {
-            for (y, sy) in [("top", -1), ("", 0), ("bottom", 1)] {
-                let j = if sx == 0 && sy == 0 {
-                    String::new()
-                } else {
-                    format!("(justify {x} {y})")
-                };
-                for (flag, hidden) in [("(hide yes)", true), ("hide", true), ("(hide no)", false)] {
-                    let mut lines = vec![];
-                    let t = import(
-                        &Node::parse(&label("", flag, &j)).unwrap(),
-                        "part",
-                        None,
-                        &mut lines,
-                    )
-                    .unwrap();
-                    assert_eq!((t.hidden, lines.is_empty()), (hidden, hidden));
-                    if !hidden {
-                        let points: Vec<_> = lines.iter().flat_map(|l| &l.vertices).collect();
-                        let bounds = |axis: fn(&Point) -> i64| {
-                            let mut v = points.iter().map(|p| axis(p)).collect::<Vec<_>>();
-                            v.sort();
-                            (v[0] + v[v.len() - 1] - 2 * axis(&t.position)) as f64
-                        };
-                        assert!(
-                            (bounds(|p| p.x) - (sx * (t.width - t.thickness)) as f64).abs() <= 1.
-                        );
-                        assert!(
-                            (bounds(|p| p.y) - (sy * (t.height - t.thickness)) as f64).abs() <= 1.
-                        );
-                    }
-                }
-            }
+    fn empty_effects_and_missing_property_placement() {
+        for (field, effects, stroke) in [
+            ("Value", "(effects)", "0.1905"),
+            ("Note", "(effects)", "0.15"),
+            ("Note", "(effects(font))", "0.15"),
+            ("Note", "(effects(font(thickness 0.2)))", "0.2"),
+        ] {
+            let node =
+                Node::parse(&format!("(property {field} Test(layer F.SilkS){effects})")).unwrap();
+            let p = read(&node, field, false).unwrap();
+            assert_eq!(p.points[0], Default::default());
+            assert_eq!(
+                (p.height, p.width),
+                (mm("1.524").unwrap(), mm(stroke).unwrap())
+            );
+        }
+    }
+
+    #[test]
+    fn mixer_bold_and_automatic_pens() {
+        for (size, style, expected) in [
+            ("2 2", "(thickness 0.3)(bold yes)", "0.3"),
+            ("2 2", "(thickness 0.15)(bold yes)", "0.15"),
+            ("2 2", "(thickness 0)(bold yes)", "0.4"),
+            ("2 2", "(bold yes)", "0.4"),
+            ("2 2", "(bold no)", "0.25"),
+            ("2 1", "", "0.125"),
+            ("1 4", "(thickness 0.85)", "0.25"),
+        ] {
+            let n = Node::parse(&format!(
+                "(gr_text Test(at 0 0)(layer F.SilkS)(effects(font(size {size}){style})))"
+            ))
+            .unwrap();
+            let p = read(&n, "", true).unwrap();
+            assert!((p.width - mm(expected).unwrap()).abs() <= 1);
+            assert!(p.caption.unwrap().unsupported.is_none());
         }
     }
 
     #[test]
     fn rejects_ambiguous_or_unsafe_overlay() {
-        let input = label("0", "(hide no)", "(justify left)");
+        let input = "(fp_text user F (at 1 -2 0)(hide no)(layer B.SilkS)(effects(font(size 1 2)(thickness 0.1))(justify left)))";
         for (from, to) in [
+            ("(effects", "(effects)(effects"),
+            ("(font", "(font)(font"),
+            ("(size", "(size 1 1)(size"),
+            ("(at", "(at 0 0)(at"),
             ("left", "left right"),
             ("left", "top bottom"),
             ("left", "top top"),
@@ -312,27 +321,23 @@ mod tests {
             ("hide no", "hide yes)(hide no"),
             ("hide no", "hide maybe"),
             ("hide no", "hide yes no"),
-            ("hide no", "knockout yes"),
-            ("B.SilkS", "B.SilkS knockout"),
             ("B.SilkS", "B.SilkS)(layer B.SilkS"),
             ("-2 0", "-2 45"),
             ("-2 0", "-2 NaN"),
             ("-2 0", "-2 90 0"),
             ("-2 0", "-2 (angle 0)"),
             ("-2 0", "-2 unlocked)(unlocked yes"),
-            ("1 -2", "5454 -2"),
+            ("1 -2", "5455 -2"),
             ("1 -2", "1e99 0"),
             ("size 1 2", "size 0 2"),
             ("size 1 2", "size 1 2 3"),
-            ("size 1 2", "size 1 2)(bold yes"),
-            ("0.1", "0"),
-            ("0.1", "1"),
+            ("0.1", "-0.1"),
+            ("0.1", "0.1)(bold maybe"),
+            ("0.1", "0.1)(bold yes)(bold no"),
             ("0.1", "0.1 0.2"),
-            ("user F", "user ${REFERENCE}"),
-            ("user F", "user Ω"),
         ] {
             let node = Node::parse(&input.replace(from, to)).unwrap();
-            assert!(import(&node, "part", None, &mut vec![]).is_err(), "{to}");
+            assert!(template(&node, None).is_err(), "{to}")
         }
     }
 }

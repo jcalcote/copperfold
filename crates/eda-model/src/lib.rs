@@ -1,4 +1,5 @@
 pub mod bom;
+pub mod captions;
 pub mod dimensions;
 pub mod directives;
 pub mod ids;

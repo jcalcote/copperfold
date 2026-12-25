@@ -254,7 +254,7 @@ fn known_fields(kind: u8, stream: &str, tag: u16) -> Option<&'static [u16]> {
         (1, "Main", 5) => Some(&[1, 2, 3, 4, 5, 6, 7, 8]),
         (1, "Main", 6) => Some(&[1, 2, 3]),
         (2, "Board/Data", 40) => Some(&[
-            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22,
+            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23,
         ]),
         (2, "Board/Data", 49) => Some(&[1, 2, 3, 4, 5]),
         (2, "Board/Data", 48) => Some(&[1, 2, 3, 4, 5]),
@@ -1486,6 +1486,14 @@ pub fn decode_symbols(doc: &NativeDocument) -> Result<SymbolLibrary, FormatError
 
 fn validate_library(lib: &FootprintLibrary) -> Result<(), FormatError> {
     lib.validate_views().map_err(FormatError::Invalid)?;
+    if lib
+        .footprints
+        .iter()
+        .flat_map(|f| &f.details.captions)
+        .any(|p| !p.valid() || p.caption.as_ref().is_none_or(|c| c.owner.is_some()))
+    {
+        return Err(FormatError::Invalid("Invalid footprint text".into()));
+    }
     if let Some(f) = lib.footprints.iter().find(|f| !f.valid_process_geometry()) {
         return Err(FormatError::Invalid(format!(
             "Check slots, copper references and process geometry in {}",
@@ -1891,7 +1899,8 @@ fn validate_synced(p: &Pcb) -> Result<(), FormatError> {
     Ok(())
 }
 fn extended_primitive(p: &eda_model::primitive::Primitive) -> bool {
-    (p.aperture() && p.rotation != 0)
+    p.caption.is_some()
+        || (p.aperture() && p.rotation != 0)
         || !p.corner_radii.is_empty()
         || p.text_width != 0
         || p.references != [None; 2]
@@ -1915,6 +1924,9 @@ pub fn encode_pcb(model: &Pcb) -> Result<NativeDocument, FormatError> {
             .routing
             .validate(model)
             .map_err(|e| FormatError::Invalid(e.into()))?;
+        if !model.board.parameters.empty() {
+            fields.push(process_field(23, &model.board.parameters)?);
+        }
         if !model.board.drawings.empty() {
             fields.push(field(
                 21,
@@ -2380,6 +2392,7 @@ pub fn decode_pcb(doc: &NativeDocument) -> Result<Pcb, FormatError> {
         ));
     }
     let board = Board {
+        parameters: process_value(board_rows[0], 23)?.unwrap_or_default(),
         drawings: read_appearance(board_rows[0], 21)?,
         stack_details: optional(board_rows[0], 17, 5)?
             .map(serde_json::from_slice)

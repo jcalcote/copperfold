@@ -290,6 +290,21 @@ impl DesktopApp {
     }
 }
 fn text_size(o: &Primitive) -> (i64, i64) {
+    if let Some(c) = &o.caption {
+        use eda_model::schematic::TextAnchor::*;
+        let (w, h) = eda_engine::legend::lettering::size(o);
+        let x = match c.horizontal {
+            Start => w,
+            Center => w / 2.,
+            End => -w,
+        };
+        let y = match c.vertical {
+            Start => -h,
+            Center => h / 2. + 0.045 * o.height as f64,
+            End => h,
+        };
+        return (x.round() as i64, y.round() as i64);
+    }
     let w = if o.text_width > 0 {
         o.text_width - o.width
     } else {
@@ -308,7 +323,7 @@ pub(super) fn size_handles(o: &Primitive) -> Vec<Point> {
     for (x, y) in [(w, 0), (0, h), (w, h)] {
         let d = eda_engine::geometry::rotate(
             Point::new(x, if o.mirror_y { -y } else { y }),
-            o.rotation,
+            eda_engine::legend::lettering::rotation(o),
             o.mirror_x,
         );
         out.push(Point::new(a.x + d.x, a.y + d.y))
@@ -319,7 +334,7 @@ pub(super) fn resize(o: &mut Primitive, i: usize, at: Point) {
     let a = o.points[0];
     let d = eda_engine::geometry::rotate(
         Point::new(at.x - a.x, at.y - a.y),
-        (360 - o.rotation) % 360,
+        (360 - eda_engine::legend::lettering::rotation(o)) % 360,
         false,
     );
     if o.aperture() {
@@ -328,6 +343,18 @@ pub(super) fn resize(o: &mut Primitive, i: usize, at: Point) {
         }
         if i != 1 {
             o.height = 2 * d.y.abs()
+        }
+    } else if o.caption.is_some() {
+        let (x, y) = text_size(o);
+        let (w, _) = eda_engine::legend::lettering::size(o);
+        let sx = if i == 2 {
+            1.
+        } else {
+            d.x.abs() as f64 / x.abs().max(1) as f64
+        };
+        o.text_width = o.width + (w * sx).round() as i64;
+        if i != 1 {
+            o.height = (o.height as f64 * d.y.abs() as f64 / y.abs().max(1) as f64).round() as i64;
         }
     } else {
         let (w, _) = text_size(o);
@@ -402,4 +429,39 @@ fn opening_shortcuts_from_inner_layers_use_top_process_face() {
                 .any(|&(_, k, f)| item.kind == k && item.face == f)
         );
     }
+}
+
+#[test]
+fn caption_handles_scale_each_axis_in_the_plotted_frame() {
+    use eda_model::{captions::Caption, schematic::TextAnchor::*};
+    let mut p = Primitive {
+        kind: Kind::Text,
+        face: Face::BottomOverlay,
+        text: "Test".into(),
+        points: vec![Point::new(0, 0)],
+        rotation: 270,
+        mirror_x: true,
+        width: 100,
+        height: 1000,
+        caption: Some(Box::new(Caption {
+            horizontal: Center,
+            vertical: Center,
+            upright: true,
+            display: Ok("Test".into()),
+            ..Default::default()
+        })),
+        ..Default::default()
+    };
+    let handles = size_handles(&p);
+    assert!(handles[1].y < 0 && handles[2].x < 0);
+    resize(&mut p, 1, Point::new(0, -600));
+    assert_eq!(p.height, 1000);
+    assert_eq!(size_handles(&p)[1].y, -600);
+    let w = p.text_width;
+    resize(&mut p, 2, Point::new(-1090, 0));
+    assert_eq!(p.text_width, w);
+    assert_eq!(p.height, 2000);
+    let z = Point::new(-545, -850);
+    resize(&mut p, 3, z);
+    assert_eq!(size_handles(&p)[3], z);
 }

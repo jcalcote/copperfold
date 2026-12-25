@@ -938,6 +938,39 @@ fn plot_for(
     art: &crate::artwork::Artwork,
     gerber_grid: bool,
 ) -> Result<Vec<Item>, ExportError> {
+    use eda_model::primitive::Face;
+    let face = match layer {
+        "mechanical_1" => Some(Face::Mechanical),
+        "top_silkscreen" => Some(Face::TopOverlay),
+        "bottom_silkscreen" => Some(Face::BottomOverlay),
+        _ => None,
+    };
+    if let Some(face) = face
+        && state
+            .pcb
+            .board
+            .primitives
+            .iter()
+            .any(|p| p.face == face && p.caption.is_some())
+    {
+        let ctx = eda_model::captions::Context::new(&state.pcb);
+        for p in state
+            .pcb
+            .board
+            .primitives
+            .iter()
+            .filter(|p| p.face == face && !p.hidden_text())
+        {
+            if let Some(c) = &p.caption {
+                let result = ctx
+                    .resolve(p)
+                    .map_err(|reason| ExportError::Documentation(ctx.describe(p, &reason)))?;
+                if c.display.as_ref().ok() != Some(&result) {
+                    return Err(ExportError::Documentation(ctx.describe(p, "Stale text")));
+                }
+            }
+        }
+    }
     let mut items = if layer == "mechanical_1" {
         crate::legend::drawing(state, eda_model::primitive::Face::Mechanical)
             .into_iter()

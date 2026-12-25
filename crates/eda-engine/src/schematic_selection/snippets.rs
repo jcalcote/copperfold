@@ -69,6 +69,9 @@ fn footprint_geometry(f: &Footprint) -> bool {
         && f.legend
             .iter()
             .all(|l| bounded(l.width) && l.vertices.iter().copied().all(point))
+        && d.captions
+            .iter()
+            .all(|p| p.valid() && p.caption.as_ref().is_some_and(|c| c.owner.is_none()))
         && d.legend_text
             .iter()
             .all(|l| point(l.position) && [l.width, l.height, l.thickness].into_iter().all(bounded))

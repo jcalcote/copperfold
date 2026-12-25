@@ -1355,6 +1355,7 @@ fn local_geometry(mut fp: eda_model::Footprint) -> Result<eda_model::Footprint> 
     }
     // Fixed text is checked separately as a multiset. Its generated strokes
     // can also appear in a different order.
+    fp.details.captions.clear();
     fp.details.legend_text.clear();
     for line in &mut fp.legend {
         line.id = Id::nil();

@@ -886,6 +886,18 @@ impl Editor {
                     ));
                 }
             };
+            for caption in &part.footprint.details.captions {
+                let bottom = caption.face == eda_model::primitive::Face::BottomOverlay;
+                for mark in eda_engine::legend::marks(caption) {
+                    let ends = [mark.from, mark.to]
+                        .map(|q| Point::new(q.x.round() as i64, q.y.round() as i64));
+                    stroke_path(
+                        &ends,
+                        length(caption.width) as f32 * scale,
+                        layers::paint(view.standard[2 + usize::from(bottom)]),
+                    );
+                }
+            }
             for stroke in &part.footprint.legend {
                 stroke_path(
                     &stroke.vertices,

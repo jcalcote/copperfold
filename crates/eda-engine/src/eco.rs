@@ -1255,6 +1255,20 @@ pub(crate) fn execute_verified(
         match &row.operation {
             EcoOperation::AddComponent { component, pads } => {
                 state.pcb.components.push(component.clone());
+                if let Some(fp) = state
+                    .footprints
+                    .footprints
+                    .iter()
+                    .find(|fp| fp.id == component.footprint_id)
+                {
+                    state.pcb.board.primitives.extend(
+                        fp.details
+                            .captions
+                            .iter()
+                            .cloned()
+                            .map(|p| crate::captions::instance(p, component)),
+                    );
+                }
                 seed_lengths(state, component.footprint_id, pads);
                 state.pcb.pads.extend(pads.iter().cloned());
             }
@@ -1318,6 +1332,11 @@ pub(crate) fn execute_verified(
                 }
             }
             EcoOperation::RemoveComponent { pcb_component_id } => {
+                state
+                    .pcb
+                    .board
+                    .primitives
+                    .retain(|p| p.caption_owner() != Some(*pcb_component_id));
                 let removed: HashSet<_> = state
                     .pcb
                     .pads
@@ -1418,6 +1437,7 @@ pub(crate) fn execute_verified(
             !ids.is_empty()
         });
         crate::drawings::reconcile(state);
+        state.pcb.refresh_captions();
     }
     EcoExecution { executed, pending }
 }

@@ -57,6 +57,23 @@ pub(crate) fn edit(
                     && p.net_id.is_none()
             })
             .and_then(|old| old.joined_from);
+        if let Some(old) = s.pcb.board.primitives.iter().find(|q| q.id == id) {
+            if old.caption_owner() != p.caption_owner()
+                || old.caption.as_deref().is_some_and(|a| {
+                    p.caption.as_deref().is_none_or(|b| {
+                        a.field != b.field
+                            || a.original != b.original
+                            || (a.unsupported != b.unsupported
+                                && !(b.unsupported.is_none() && !b.kicad))
+                    })
+                })
+            {
+                return Err(EngineError::InvalidGeometry);
+            }
+        } else if let Some(c) = &mut p.caption {
+            // Copies remain independent even when made from a named parameter.
+            c.field.clear();
+        }
         if !p.valid()
             || matches!(p.face,eda_model::primitive::Face::Inner(n) if !s.pcb.board.signal(eda_model::Layer::Inner(n)))
             || p.net_id

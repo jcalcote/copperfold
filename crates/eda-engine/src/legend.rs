@@ -1,3 +1,4 @@
+pub mod lettering;
 use crate::geometry::P;
 use eda_model::{Id, ProjectState};
 
@@ -248,6 +249,9 @@ pub fn drawing(s: &ProjectState, face: Face) -> Vec<LegendStroke> {
 }
 /// One stroke list for the interactive preview, the physical overlay and the plots.
 pub fn marks(o: &Primitive) -> Vec<LegendStroke> {
+    if o.caption.is_some() {
+        return lettering::marks(o);
+    }
     if matches!(o.face, Face::Drawing(_)) {
         return crate::drawings::marks(o);
     }
@@ -346,4 +350,19 @@ pub fn marks(o: &Primitive) -> Vec<LegendStroke> {
         }
     }
     out
+}
+
+pub fn clipped(pcb: &eda_model::Pcb, p: &Primitive) -> bool {
+    use crate::geometry::{Shape, board_distance};
+    let outline = pcb
+        .board
+        .outline
+        .iter()
+        .copied()
+        .map(Into::into)
+        .collect::<Vec<_>>();
+    !outline.is_empty()
+        && marks(p)
+            .into_iter()
+            .any(|s| !board_distance(Shape::Capsule(s.from, s.to, s.width / 2.), &outline).0)
 }

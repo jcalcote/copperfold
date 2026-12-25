@@ -8,7 +8,7 @@ pub(crate) mod fields;
 mod geometry;
 pub(crate) mod power;
 pub(crate) mod selection;
-mod silk;
+pub(crate) mod silk;
 use super::{LibraryEntry, LibraryPart, LibrarySource, sexpr::Node};
 use crate::simulation::spice;
 use anyhow::{Context, Result, bail, ensure};
@@ -866,9 +866,8 @@ fn localized_footprint(
             items.push(field);
             continue;
         }
-        if tag == "fp_text"
-            && field.atom(1)? == "user"
-            && matches!(field.scalar("layer")?, "F.SilkS" | "B.SilkS")
+        if matches!(tag, "fp_text" | "property")
+            && matches!(field.value("layer"), Ok("F.SilkS" | "B.SilkS"))
         {
             items.push(field.clone());
             continue;

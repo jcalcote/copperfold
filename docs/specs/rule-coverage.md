@@ -318,7 +318,7 @@ Linux CI compares the reference row sets, registry, quoted ERC and DRC identifie
 | `Polygon` | `same_net kicad_thermals voids thermal_angle relief surface pattern id name zone layer outline priority shelved clearance gap width spokes pads vias neck remove_dead min_area` |
 | `Schematic` | `id revision sheets components wires junctions labels bindings` |
 | `Footprint` | `details paste_artwork mask_artwork keepouts holes process_windows legend id name pads` |
-| `FootprintDetails` | `view step_before_override legend_text mounting_hole drawings assembly courtyard pad_arrays physical step slots copper top_legend` |
+| `FootprintDetails` | `view step_before_override captions mounting_hole drawings assembly courtyard pad_arrays physical step slots copper top_legend` |
 | `FootprintPad` | `package_um clearance paste_expansion zone_connect thermal_angle footprint_only corner_radius process mask_expansion id number position width height drill layer_mask shape` |
 | `PadShape` | `Rectangle RoundedRectangle Obround Circle` |
 | `Aperture` | `Land Closed Window` |
@@ -344,7 +344,7 @@ Linux CI compares the reference row sets, registry, quoted ERC and DRC identifie
 
 - Polygon `same_net` controls same-net overlap and distinguishes legacy island filtering. Recheck connectivity and clearance after changing the policy. [V13](../verification/retro-v13-planes.md) covers object contact, competing ranks, area and pad reachability. See [tests](../../crates/eda-engine/tests/polygons.rs) `same_net_overlap_samples_on_lower_priority_pour` and `clearing_an_unreachable_middle_rank_restores_a_higher_connection`.
 - Polygon `kicad_thermals` enables imported solid-pour treatment for orthogonal rectangular surface pads without an explicit relief override. Native and diagonal cases remain separate. See [polygons](../../crates/eda-engine/tests/polygons.rs) `imported_thermal_rechecks_neck_and_disconnected_neighbors`.
-- Footprint `legend_text` records local overlay text, including hidden entries. A linked `mounting_hole` can survive reopen without becoming a placed assembly part. See [KiCad checks](../../crates/eda-engine/tests/kicad_rules.rs) `repeated_overlay_text_is_compared_locally_with_multiplicity` and `mounting_pair_is_linked_after_reopen_but_never_assembled`.
+- Footprint `FootprintDetails.captions` records local overlay text, including hidden entries. A linked `mounting_hole` can survive reopen without becoming a placed assembly part. See [KiCad checks](../../crates/eda-engine/tests/kicad_rules.rs) `repeated_overlay_text_keeps_multiplicity_on_shared_footprints` and `mounting_pair_is_linked_after_reopen_but_never_assembled`.
 - Footprint pad `package_um` is optional pin package length. See [library import](../../crates/eda-engine/tests/library_import.rs) `library_bores_follow_source_version_and_survive_reopen` and [ECO](../../crates/eda-engine/src/eco.rs) for positive values. Import alone establishes no timing margin.
 
 

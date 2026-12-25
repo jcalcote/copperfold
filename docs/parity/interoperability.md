@@ -72,6 +72,8 @@
 
 [M8L via and pad protection](../verification/013-m08l.md) · [Acceptance](../specs/workflow-matrix.md#m8l-via-and-pad-protection) · 2026-12-25. IO-001/002/005. Board and object settings, independent mask and drill comparisons and process schedule. Pending stock blockers DC-435 and DC-449.
 
+[M8M board strings](../verification/013-m08m.md) · [Acceptance](../specs/workflow-matrix.md#m8m-board-strings) · 2026-12-25. IO-001/002/005. Owner captions and board expressions, offline edits and both overlay films. Stroke font substitution. DC-427 stays open for copper in M8M2.
+
 ## Tasks
 
 | ID and user task | Altium source and date | Required for 1.0 | Status | Counterpart | Design evidence | Interaction evidence | Gap, next release or deferral reason |

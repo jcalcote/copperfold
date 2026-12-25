@@ -3,6 +3,7 @@ use eda_model::primitive::{Face, Kind, Primitive};
 use fixed::dimension;
 mod artwork;
 mod border;
+mod captions;
 mod placement;
 use placement::ArcMode;
 
@@ -32,6 +33,11 @@ pub(super) struct Editor {
     border: Option<Vec<Point>>,
     corner: usize,
 
+    parameters: Option<(
+        eda_model::captions::Parameters,
+        eda_model::captions::Parameters,
+    )>,
+    new_parameter: (String, String),
     draft: Option<Primitive>,
     original: Option<Primitive>,
     drag: Option<(Point, bool, Option<usize>)>,
@@ -43,6 +49,7 @@ impl Editor {
             && (o.stroke() || o.kind == Kind::Text)
         {
             o.face = Face::Drawing(id);
+            o.caption = None;
             o.net_id = None;
             o.mask_expansion = None;
         }
@@ -123,8 +130,13 @@ fn fields(ui: &mut egui::Ui, s: &ProjectState, o: &mut Primitive, mut auto: Opti
             }
         });
     }
-    ui.strong(label(o.kind));
-    if (o.stroke() || o.kind == Kind::Text) && !s.pcb.board.drawings.layers.is_empty() {
+    if o.kind != Kind::Text {
+        ui.strong(label(o.kind));
+    }
+    if o.caption.is_none()
+        && (o.stroke() || o.kind == Kind::Text)
+        && !s.pcb.board.drawings.layers.is_empty()
+    {
         let layers = || {
             s.pcb.board.drawings.layers.iter().flat_map(|m| {
                 m.sides()
@@ -216,19 +228,7 @@ fn fields(ui: &mut egui::Ui, s: &ProjectState, o: &mut Primitive, mut auto: Opti
     }
     if o.annotation() || o.aperture() {
         if o.kind == Kind::Text {
-            ui.text_edit_singleline(&mut o.text);
-            if o.text.chars().any(|c| c.is_ascii_lowercase()) {
-                ui.colored_label(
-                    Color32::YELLOW,
-                    "Lowercase is preserved and plotted in uppercase",
-                );
-            }
-            if o.text
-                .chars()
-                .any(|c| !c.is_ascii_alphanumeric() && !" +-*/._?".contains(c))
-            {
-                ui.colored_label(Color32::RED, "Unsupported character");
-            }
+            captions::fields(ui, s, o);
             let mut custom = o.text_width != 0;
             if ui.checkbox(&mut custom, "Custom text width").changed() {
                 o.text_width = if custom { o.height.max(o.width + 1) } else { 0 }
@@ -254,7 +254,6 @@ fn fields(ui: &mut egui::Ui, s: &ProjectState, o: &mut Primitive, mut auto: Opti
             if ui.button(format!("Rotate · {}°", o.rotation)).clicked() {
                 o.rotation = (o.rotation + 90) % 360;
             }
-            ui.small("A–Z, numbers, space and + - * / . _ ?");
         } else if o.aperture() {
             ui.horizontal(|ui| {
                 ui.selectable_value(&mut o.face, Face::Top, "Top");
@@ -445,6 +444,14 @@ fn fields(ui: &mut egui::Ui, s: &ProjectState, o: &mut Primitive, mut auto: Opti
 // and a rotation knob held off the first edge in screen coordinates.
 const ROTATE_FILL: usize = 8;
 fn rotation_knob(o: &Primitive, v: &View) -> Option<(Pos2, Pos2)> {
+    if o.caption.is_some()
+        && !o.hidden_text()
+        && let Some(&a) = o.points.first()
+    {
+        let corner = v.screen(handles(o)[1]);
+        let dir = (corner - v.screen(a)).normalized();
+        return Some((corner, corner + dir * 23.));
+    }
     if o.kind != Kind::KeepoutFill {
         return None;
     }
@@ -498,6 +505,16 @@ fn handles(o: &Primitive) -> Vec<Point> {
 impl Editor {
     fn transform(&self, o: &mut Primitive, anchor: Point, at: Point, handle: Option<usize>) {
         if let Some(i) = handle {
+            if i == ROTATE_FILL && o.caption.is_some() {
+                let center = o.points[0];
+                let angle = |q: Point| ((q.y - center.y) as f64).atan2((q.x - center.x) as f64);
+                if center != at && center != anchor {
+                    let turns =
+                        ((angle(at) - angle(anchor)) / std::f64::consts::FRAC_PI_2).round() as i32;
+                    o.rotation = (i32::from(o.rotation) + 90 * turns).rem_euclid(360) as u16;
+                }
+                return;
+            }
             if i > 0 && (o.kind == Kind::Text || o.aperture()) {
                 artwork::resize(o, i, at);
                 return;
@@ -574,7 +591,18 @@ impl Editor {
 fn preview(p: &egui::Painter, v: &View, o: &Primitive) {
     let Some(&a) = o.points.first() else { return };
     if o.annotation() {
+        if o.hidden_text() {
+            return;
+        }
         paint_annotation(p, v, o, Color32::YELLOW);
+        if let Some((side, knob)) = rotation_knob(o, v) {
+            let stroke = Stroke::new(1., Color32::YELLOW);
+            p.line_segment([side, knob], stroke);
+            p.circle_stroke(knob, 4., stroke);
+            for d in [egui::vec2(6., 0.), egui::vec2(0., 6.)] {
+                p.line_segment([v.screen(a) - d, v.screen(a) + d], stroke);
+            }
+        }
         for (i, q) in handles(o).iter().enumerate() {
             p.circle_filled(v.screen(*q), 3., Color32::YELLOW);
             if o.kind == Kind::Dimension {
@@ -697,6 +725,11 @@ fn screen_pt(v: &View, q: eda_engine::geometry::P) -> Pos2 {
     v.screen(Point::new(q.x.round() as i64, q.y.round() as i64))
 }
 fn paint_annotation(p: &egui::Painter, v: &View, o: &Primitive, color: Color32) {
+    let color = if o.caption.as_ref().is_some_and(|c| c.display.is_err()) {
+        Color32::LIGHT_RED
+    } else {
+        color
+    };
     for l in eda_engine::legend::marks(o) {
         draw_track_segment(
             p,
@@ -907,7 +940,10 @@ impl DesktopApp {
             self.annotation_visible[artwork::annotation(&item)] = true;
             item.mirror_x = item.face == Face::BottomOverlay;
             if k == Kind::Text {
-                item.text = "String".into()
+                item.text = "String".into();
+                if !matches!(item.face, Face::Drawing(_)) {
+                    item.caption = Some(Default::default());
+                }
             }
         }
         if item.cut() {
@@ -953,6 +989,11 @@ impl DesktopApp {
         {
             self.primitive = Editor::default();
             return false;
+        }
+        if let Some(id) = captions::parent(ui, s, o) {
+            self.primitive = Default::default();
+            self.selection.replace(Some(id));
+            return true;
         }
         if self.primitive.placing && o.kind == Kind::Pad {
             if o.face == Face::Multi && !o.rectangular {
@@ -1073,6 +1114,7 @@ impl DesktopApp {
                 }
             }
             let id = o.id;
+            let parameters = o.caption.is_some();
             let item = o.clone();
             if ui.button("Apply").clicked() {
                 self.commit_primitive(Some(id), Some(item));
@@ -1082,6 +1124,9 @@ impl DesktopApp {
             }
             if ui.button("Cancel").clicked() {
                 self.primitive = Editor::default();
+            }
+            if parameters && self.primitive.draft.is_some() {
+                self.text_parameters(ui, s);
             }
         }
         true
@@ -1440,6 +1485,7 @@ impl DesktopApp {
                         }
                     );
                 }
+                captions::resolve(s, &mut item);
                 if item.kind == Kind::Text || item.aperture() {
                     self.status = format!(
                         "{} · {:?} · {}° · L flip · ± layers · Tab properties",
@@ -1527,7 +1573,9 @@ impl DesktopApp {
                 }
                 let side = usize::from(o.face == Face::Bottom);
                 match o.kind {
-                    Kind::Text | Kind::Dimension => self.annotation_visible[artwork::annotation(o)],
+                    Kind::Text | Kind::Dimension => {
+                        !o.hidden_text() && self.annotation_visible[artwork::annotation(o)]
+                    }
                     Kind::Mask => self.mask_visible[side],
                     Kind::Paste => self.paste_visible[side],
                     _ => {
@@ -1605,6 +1653,8 @@ impl DesktopApp {
                                         .map_or("Missing layer", |l| l.name.as_str())
                                 } else if o.keepout() {
                                     "Keepout"
+                                } else if o.caption.is_some() {
+                                    o.lettering()
                                 } else {
                                     fixed::label(s, o.net_id)
                                 }
@@ -1696,9 +1746,7 @@ impl DesktopApp {
                     self.primitive.drag = Some((
                         v.native(
                             pos,
-                            if o.kind == Kind::KeepoutFill
-                                && handle.is_some_and(|h| h.1 == ROTATE_FILL)
-                            {
+                            if handle.is_some_and(|h| h.1 == ROTATE_FILL) {
                                 0.
                             } else {
                                 self.grid
@@ -1734,7 +1782,7 @@ impl DesktopApp {
                 .map(|pos| {
                     v.native(
                         pos,
-                        if o.kind == Kind::KeepoutFill && handle == Some(ROTATE_FILL) {
+                        if handle == Some(ROTATE_FILL) {
                             0.
                         } else {
                             self.grid
@@ -1764,6 +1812,7 @@ impl DesktopApp {
                     }
                 }
                 self.primitive.transform(&mut o, anchor, at, handle);
+                captions::resolve(s, &mut o);
                 if o.kind == Kind::KeepoutFill && o.path().len() == 4 {
                     let d = fixed::transform::Dimensions::read(&o.path());
                     self.status = format!(

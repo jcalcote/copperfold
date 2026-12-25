@@ -525,6 +525,14 @@ pub(super) fn preview_models(
                     )
                     .chain(fp.details.courtyard.iter().copied())
                     .chain(fp.details.assembly.iter().copied())
+                    .chain(
+                        fp.details
+                            .captions
+                            .iter()
+                            .flat_map(eda_engine::legend::marks)
+                            .flat_map(|l| [l.from, l.to])
+                            .map(|q| Point::new(q.x.round() as i64, q.y.round() as i64)),
+                    )
                     .chain(fp.legend.iter().flat_map(|g| g.vertices.iter().copied()))
                     .collect()
             };
@@ -644,6 +652,19 @@ pub(super) fn preview_models(
                             Stroke::new((d.width as f32 * scale).max(1.), color),
                         ));
                     }
+                }
+                for mark in fp
+                    .details
+                    .captions
+                    .iter()
+                    .flat_map(eda_engine::legend::marks)
+                {
+                    let ends = [mark.from, mark.to]
+                        .map(|q| screen(Point::new(q.x.round() as i64, q.y.round() as i64)));
+                    painter.line_segment(
+                        ends,
+                        Stroke::new((mark.width as f32 * scale).max(1.), Color32::LIGHT_GRAY),
+                    );
                 }
                 for line in &fp.legend {
                     painter.add(egui::Shape::line(

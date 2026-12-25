@@ -788,6 +788,7 @@ impl Command {
             | Self::SetViaDimensions { .. }
             | Self::DragFreePad { .. }
             | Self::DrawStroke { .. }
+            | Self::TextParameters { .. }
             | Self::DrawingVisibility { .. }
             | Self::DrawingLayer { .. }
             | Self::PlaceViaWithTenting { .. }

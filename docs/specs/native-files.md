@@ -518,3 +518,15 @@ The [reader](../../crates/eda-model/src/schematic/graphic/raster.rs) limits an e
 | Library Pad 31 | 21 | One-sided plated land mask. True selects local back, false selects local front. Absent leaves ordinary aperture behavior intact. |
 
 Via fields 7 and 8 still express the effective tenting. Inherited faces must agree with board fields 4 and 5. With no field 17 both tenting flags are explicit, preserving old projects, and fabrication processes inherit. Editing a via, copying a routed channel and replaying history carry the choices with the via identity. Regenerate the schedule from current board state.
+
+## PCB strings · 2026-12-25
+
+[M8M](013-m08m.md) uses required wire-5 JSON fields when present.
+
+| Record | Field | Contents |
+| --- | --- | --- |
+| Board/Data 40 | 23 | Nonempty PCB text parameters with separate project and board maps. Absence gives empty maps. |
+| Board/Data 40 | 18 | Extended primitives. A text primitive can have a caption with physical component UUID, optional field identity, original expression, active dialect, visibility, upright flag, justification, nominal character width, unsupported attributes and a checked result or review reason. The primitive text is the current expression. |
+| Footprints/Data 30 | 7 | Footprint details can include local caption templates without an owner. Placing a component creates separate child UUIDs. Legacy fixed text and its legend strokes stay readable. |
+
+The PCB reader checks owner links, unique named fields on each component, valid geometry and the stored expansion against the current snapshot. Unknown caption members and captions in legacy field 9 fail. Expansion limits are 24 nested references, 1024 expression visits and 4096 UTF-8 bytes per result. A source too large for expansion remains available for review within the one MiB source text limit. No source file, environment or service lookup is needed.

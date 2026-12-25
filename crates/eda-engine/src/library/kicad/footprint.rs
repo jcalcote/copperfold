@@ -687,6 +687,14 @@ pub(super) fn footprint(
                 }
                 details.drawings.push(d)
             }
+            "property" | "fp_text" if matches!(node.value("layer"), Ok("F.SilkS" | "B.SilkS")) => {
+                if let Some(label) = super::silk::template(node, placement).with_context(|| {
+                    format!("Invalid {tag} {:?} on overlay", node.atom(2).unwrap_or("?"))
+                })? {
+                    details.captions.push(label);
+                    notice(notices, super::silk::FONT);
+                }
+            }
             "property" if node.children("hide").any(|h| h.atom(1).ok() == Some("yes")) => (),
             "embedded_fonts" | "duplicate_pad_numbers_are_jumpers" if node.atom(1)? == "no" => (),
             "pad"
@@ -910,28 +918,6 @@ pub(super) fn footprint(
                     matches!(layer, "F.SilkS" | "B.SilkS"),
                     "unsupported fabrication graphic {tag} on {layer}"
                 );
-                if tag == "fp_text" && node.atom(1)? == "reference"
-                    || tag == "property" && node.atom(1)? == "Reference"
-                {
-                    continue;
-                }
-                if tag == "fp_text" && node.atom(1)? == "user" {
-                    details.legend_text.push(
-                        super::silk::import(node, owner, placement, &mut legend).with_context(
-                            || {
-                                format!(
-                                    "Invalid fp_text user {:?} on {layer}",
-                                    node.atom(2).unwrap_or("?")
-                                )
-                            },
-                        )?,
-                    );
-                    notice(
-                        notices,
-                        "Fixed silkscreen text uses the native stroke font. It rotates with the footprint and cannot be edited independently.",
-                    );
-                    continue;
-                }
                 let mut filled_polygon = false;
                 let vertices = match tag {
                     "fp_line" => vec![coord(node.one("start")?)?, coord(node.one("end")?)?],
@@ -1080,6 +1066,35 @@ pub(super) fn footprint(
             notices,
             "Extended footprint geometry retained. Review routing checks and fabrication outputs.",
         );
+    }
+    super::silk::sources(fp, &mut details.captions)?;
+    if !details.captions.is_empty() {
+        // There is no placement designator or board parameters in a library.
+        // Use local fields only and identify deferred substitutions explicitly.
+        let mut preview = eda_model::Pcb::default();
+        preview.board.primitives = std::mem::take(&mut details.captions);
+        for p in &mut preview.board.primitives {
+            p.caption.as_mut().unwrap().owner = Some(eda_model::Id::nil());
+        }
+        preview.refresh_captions();
+        for p in &mut preview.board.primitives {
+            let c = p.caption.as_mut().unwrap();
+            c.owner = None;
+            if placement.is_none()
+                && let Err(reason) = &c.display
+            {
+                notice(
+                    notices,
+                    &format!(
+                        "{} · {} · {:?} · {reason}. Check after placement or edit the string.",
+                        owner,
+                        eda_model::captions::layer(p.face, false),
+                        p.text
+                    ),
+                );
+            }
+        }
+        details.captions = preview.board.primitives;
     }
     Ok(Footprint {
         details,
