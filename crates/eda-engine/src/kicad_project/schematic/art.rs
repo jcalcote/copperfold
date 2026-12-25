@@ -66,7 +66,7 @@ fn rgba(node: &Node) -> Result<Option<([u8; 3], u8)>> {
     ensure!((0.0..=1.).contains(&a), "Invalid drawing opacity");
     Ok((rgb != [0; 3] || a != 0.).then_some((rgb, (a * 255.).round() as u8)))
 }
-fn figure(n: &Node, d: Defaults, old: bool) -> Result<SheetGraphic> {
+pub(super) fn figure(n: &Node, d: Defaults, old: bool) -> Result<SheetGraphic> {
     let tag = n.atom(0)?;
     let mut g = SheetGraphic {
         color: [0, 0, 194],

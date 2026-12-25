@@ -47,6 +47,22 @@ pub fn validation_view(state: &ProjectState) -> Option<ProjectState> {
 pub fn validate_circuit(state: &ProjectState) -> Vec<Finding> {
     let mut notes = Vec::new();
     for p in &state.schematic.sheets {
+        if !p.directives.is_empty() {
+            let scope = crate::directives::analyze(state);
+            for d in &p.directives {
+                if let Some(message) = scope.scopes.get(&d.id).and_then(|v| v.warning.clone()) {
+                    let mut note = finding(
+                        "ERC_DIRECTIVE",
+                        state.schematic.file_id(p),
+                        vec![d.id],
+                        message,
+                    );
+                    note.severity = Severity::Warning;
+                    note.position = Some(d.origin());
+                    notes.push(note);
+                }
+            }
+        }
         for mask in &p.masks {
             let mut note = finding(
                 "ERC_COMPILE_MASK",

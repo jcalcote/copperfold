@@ -865,6 +865,9 @@ pub enum Command {
         width_um: u32,
         color: Option<[u8; 3]>,
     },
+    SetDirective {
+        directive: eda_model::directives::Directive,
+    },
     SetCompileMasks {
         masks: Vec<eda_model::schematic::CompileMask>,
     },
@@ -1982,12 +1985,10 @@ impl Engine {
             | Command::OrientSchematicSelection { object_ids, .. }
             | Command::RepositionSchematicSelection { object_ids, .. } => {
                 object_ids.iter().all(|id| {
-                    self.state
-                        .schematic
-                        .sheets
-                        .iter()
-                        .flat_map(|p| &p.masks)
-                        .any(|m| m.id == *id)
+                    self.state.schematic.sheets.iter().any(|p| {
+                        p.masks.iter().any(|m| m.id == *id)
+                            || p.directives.iter().any(|d| d.id == *id)
+                    })
                 })
             }
             _ => false,
@@ -2026,6 +2027,9 @@ impl Engine {
                     &mut teardrop_report,
                 )?
             };
+        if documents.contains(&next.schematic.id) {
+            crate::directives::sync_labels(&mut next.schematic);
+        }
         if documents.contains(&next.schematic.id)
             && self
                 .state
@@ -4606,7 +4610,28 @@ fn apply_reporting(
         }
         Command::SetRoutingPolicy { mut policy } => {
             let prior = &state.pcb.board.routing;
-            if prior.generated_classes != policy.generated_classes
+            if prior.kicad_default != policy.kicad_default
+                || prior.kicad_default.is_some()
+                    && (prior.classes.iter().find(|c| c.name == "Default")
+                        != policy.classes.iter().find(|c| c.name == "Default")
+                        || prior.kicad_default.as_ref().is_some_and(|scope| {
+                            scope
+                                .supplied
+                                .keys()
+                                .any(|k| !policy.classes.iter().any(|c| &c.name == k))
+                        }))
+            {
+                return Err(EngineError::Signal("KiCad Default follows inherited settings. Keep the imported class names and edit the supplying memberships.".into()));
+            }
+            policy.update_default();
+            if prior.user_classes != policy.user_classes
+                || prior.component_classes != policy.component_classes
+                || prior.user_classes.iter().any(|(name, owner)| {
+                    !policy.classes.iter().any(|c| {
+                        &c.name == name && owner.members.iter().all(|id| c.nets.contains(id))
+                    })
+                })
+                || prior.generated_classes != policy.generated_classes
                 || prior.generated_classes.keys().any(|name| {
                     prior.classes.iter().find(|c| c.name == *name)
                         != policy.classes.iter().find(|c| c.name == *name)
@@ -5456,6 +5481,8 @@ fn apply_reporting(
                 }
             }
             part_options.no_connect.clear();
+            part_options.class_name.clear();
+            part_options.source_classes.clear();
             part_options.fields.clear();
             part_options.field_values.clear();
             part_options.exclude_from_sim = false;
@@ -5584,6 +5611,11 @@ fn apply_reporting(
                 || field.rotation != previous.rotation
                 || field.automatic != previous.automatic;
             if ordinary && !reset && field.value != *old_value {
+                if field.key == "Component Class"
+                    && let Some(raw) = o.source_classes.last_mut()
+                {
+                    raw.clone_from(&field.value)
+                }
                 o.field_values.insert(field.id, field.value.clone());
             }
             if moved || reset {
@@ -5761,6 +5793,10 @@ fn apply_reporting(
             c.part_options
                 .no_connect
                 .retain(|n| options.no_connect.contains(n));
+            if c.part_options.locked && options.class_name != c.part_options.class_name {
+                return Err(EngineError::Signal("Unlock this part first".into()));
+            }
+            c.part_options.class_name = options.class_name;
             c.part_options.pin_assignments = options.pin_assignments;
             c.part_options.schematic_only = options.schematic_only;
             c.part_options.exclude_from_sim = options.exclude_from_sim;
@@ -6368,6 +6404,13 @@ fn apply_reporting(
                         "Unlock the compile mask first".into(),
                     ));
                 }
+                if p.directives
+                    .iter()
+                    .any(|d| d.locked && selected.contains(&d.id))
+                {
+                    return Err(EngineError::Signal("Unlock this directive first".into()));
+                }
+                p.directives.retain(|d| !selected.contains(&d.id));
                 p.masks.retain(|m| !selected.contains(&m.id));
                 p.buses.retain(|b| !selected.contains(&b.id));
             }
@@ -6443,6 +6486,11 @@ fn apply_reporting(
             );
             Ok((ids, docs, eco))
         }
+        Command::SetDirective { directive } => Ok((
+            crate::directives::edit(state, directive)?,
+            vec![state.schematic.id],
+            vec![],
+        )),
         Command::SetCompileMasks { masks } => {
             let sheet_id = masks.first().ok_or(EngineError::UnknownId)?.sheet_id;
             let page = state

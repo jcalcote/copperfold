@@ -71,6 +71,7 @@ pub(crate) fn add_child_document(
     child.symbols.clear();
     child.ports.clear();
     child.buses.clear();
+    child.directives.clear();
     child.masks.clear();
     child.notes.clear();
     child.graphics.clear();
@@ -708,6 +709,11 @@ pub(crate) fn refactor(
         sheet_path(&s.schematic, source, target)?;
     } else {
         let mut block = Block::capture(s, objects)?;
+        if !block.directives.is_empty() {
+            return Err(invalid(
+                "Copy and paste directives on the destination sheet",
+            ));
+        }
         if !block.masks.is_empty() {
             return Err(invalid(
                 "Copy and paste the compile mask on its destination sheet",

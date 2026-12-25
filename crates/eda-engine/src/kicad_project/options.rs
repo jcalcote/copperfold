@@ -124,6 +124,14 @@ impl SchematicReview {
             format!("Use KiCad colors · {} · RGB {} on {wires} wires, {labels} labels, {} buses and {} entries",on(options.use_colors), if options.use_colors {"retained"} else {"reset to native defaults"}, buses(false), buses(true)),
             "External themes, symbol artwork colors and unsupported per-object styling are omitted. A power name color applies to the entire glyph.".into()
         ];
+        let directives = schematic
+            .sheets
+            .iter()
+            .map(|p| p.directives.len())
+            .sum::<usize>();
+        if directives != 0 {
+            lines.push(format!("{directives} directives and rule areas · colors {}. Check generated classes and exclusions in Properties.",if options.use_colors{"retained"}else{"reset"}));
+        }
         if total > 0 {
             lines.push(format!("{total} editable drawings · RGB {} on {borders} borders and {fills} fills including hatches. Opacity retained.",if options.use_colors{"retained"}else{"reset to native defaults"}));
         }
@@ -197,6 +205,21 @@ pub fn configure_schematic(
         }
     }
     if !options.use_colors {
+        for d in schematic.sheets.iter_mut().flat_map(|p| &mut p.directives) {
+            d.color = [208, 31, 39];
+            match &mut d.kind {
+                eda_model::directives::Kind::Blanket(b) => {
+                    if let Some(fill) = &mut b.style.fill {
+                        fill.color = [255; 3]
+                    }
+                }
+                eda_model::directives::Kind::Set(p) => {
+                    for f in &mut p.fields {
+                        f.font.color = None
+                    }
+                }
+            }
+        }
         for g in schematic.sheets.iter_mut().flat_map(|s| &mut s.graphics) {
             g.color = [34, 58, 107];
             if let Some(fill) = &mut g.style.fill {

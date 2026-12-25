@@ -15,6 +15,7 @@ fn empty_project() -> (ProjectState, Id, Id) {
             graphics: vec![],
             notes: vec![],
             buses: vec![],
+            directives: vec![],
             masks: vec![],
             pairs: vec![],
             net_colors: Default::default(),

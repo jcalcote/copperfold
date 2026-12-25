@@ -132,6 +132,8 @@ impl Parser {
             | "ispad"
             | "isvia"
             | "istrack"
+            | "isblanket"
+            | "isparameterset"
             | "iscompilemask"
             | "iswire"
             | "isjunction"
@@ -263,6 +265,8 @@ impl Expr {
                 "testpointbottom" => r.test[1] || r.test[3],
                 "issmtpin" => r.kind == "Pad" && r.hole == Some(0),
                 "isthrupin" => r.kind == "Pad" && r.hole.is_some_and(|h| h > 0),
+                "isblanket" => matches!(r.kind, "Blanket" | "KiCad rule area"),
+                "isparameterset" => matches!(r.kind, "Parameter Set" | "Label parameters"),
                 "iscompilemask" => r.kind == "Compile Mask",
                 "isnetlabel" => r.kind == "Net Label",
                 _ => k
@@ -360,6 +364,15 @@ pub fn matching(s: &ProjectState, doc: Id, expression: &str) -> Result<Vec<Id>, 
                     owner: Some(&c.designator),
                     footprint: c.footprint_id.and_then(|id| footprints.get(&id).copied()),
                     comment: Some(&c.value),
+                    ..Default::default()
+                },
+            );
+        }
+        for d in sheet.sheets.iter().flat_map(|p| &p.directives) {
+            add(
+                d.id,
+                Row {
+                    kind: d.name(),
                     ..Default::default()
                 },
             );

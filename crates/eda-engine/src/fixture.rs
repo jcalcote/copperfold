@@ -509,6 +509,7 @@ fn build_power_io(starter_library: bool) -> ProjectState {
             graphics: vec![],
             notes: vec![],
             buses: vec![],
+            directives: vec![],
             masks: vec![],
             pairs: vec![],
             net_colors: Default::default(),

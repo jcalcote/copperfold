@@ -241,6 +241,11 @@ pub fn convert_project_with_prior(
     let mut nets = if loose {
         standalone::board(path, &doc, &mut state, &mut report)?
     } else {
+        let original = state.manifest.clone();
+        let mut options = original.bus_options();
+        options.user_nets = false;
+        options.user_components = false;
+        state.manifest.set_bus_options(&options);
         let proposal = eco::propose(&state, rev);
         proposal.pending_count()?;
         let ids = proposal.rows.iter().map(|r| r.id).collect::<Vec<_>>();
@@ -248,6 +253,7 @@ pub fn convert_project_with_prior(
             eco::execute(&mut state, &proposal, &ids).pending.is_empty(),
             "Unresolved schematic ECO"
         );
+        state.manifest = original;
         BTreeMap::new()
     };
     let board = &mut state.pcb;
@@ -874,10 +880,30 @@ pub fn convert_project_with_prior(
     report.notices.retain(|s| !s.starts_with("Schematic only."));
     report.notices.insert("Review custom rules, net classes, keepouts and regenerated thermal reliefs. Output uses Copperfold fabrication defaults.".into());
     eda_format::project_io::validate_project(&state)?;
-    ensure!(
-        loose || eco::propose(&state, rev).pending_count()? == 0,
-        "Imported board still requires synchronization"
-    );
+    if !loose {
+        let pending = eco::propose(&state, rev);
+        pending.pending_count()?;
+        for row in pending.rows {
+            if let eco::EcoOperation::DirectiveClass {
+                name,
+                members,
+                packages,
+            } = row.operation
+            {
+                report.notices.insert(format!(
+                    "Pending {} class {name} · {}. Review in Update PCB before relying on rules.",
+                    if packages.is_some() {
+                        "component"
+                    } else {
+                        "net"
+                    },
+                    members.join(", ")
+                ));
+            } else {
+                bail!("Imported board still requires synchronization")
+            }
+        }
+    }
     layers::describe(&state, &mut report);
     let findings = crate::checks::drc(&state);
     ensure!(

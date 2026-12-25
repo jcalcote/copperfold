@@ -49,6 +49,7 @@ pub(super) fn retain_present(ids: &mut Vec<Id>, state: &ProjectState, tab: Tab) 
             include!(state.schematic.junctions);
             for p in &state.schematic.sheets {
                 include!(p.buses);
+                include!(p.directives);
                 include!(p.masks);
                 include!(p.ports);
                 include!(p.symbols);
@@ -202,6 +203,7 @@ impl Selection {
 #[derive(Clone, Copy, PartialEq)]
 pub(super) struct SchematicFilter {
     pub interfaces: bool,
+    pub directives: bool,
     pub masks: bool,
     pub notes: bool,
     pub graphics: bool,
@@ -215,6 +217,7 @@ impl Default for SchematicFilter {
     fn default() -> Self {
         Self {
             interfaces: true,
+            directives: true,
             masks: true,
             notes: true,
             graphics: true,
@@ -414,6 +417,18 @@ impl DesktopApp {
             let f = self.sch_filter;
             if f.text.active() {
                 return geom;
+            }
+            if f.directives {
+                let lettering = eda_engine::directives::display_overrides(state);
+                for d in state.schematic.sheets.iter().flat_map(|p| &p.directives) {
+                    for (a, b) in directives::segments(d, view) {
+                        geom.add(d.id, Shape::Capsule(p(a), p(b), 2.));
+                    }
+                    for (_, rect) in directives::text_boxes(lettering.get(&d.id).unwrap_or(d), view)
+                    {
+                        geom.add(d.id, rect_shape(rect));
+                    }
+                }
             }
             if f.masks {
                 for m in state.schematic.sheets.iter().flat_map(|p| &p.masks) {
@@ -1296,6 +1311,7 @@ impl DesktopApp {
                 ("Junctions", &mut s.junctions),
                 ("Net Labels", &mut s.labels),
                 ("Ports and Sheet Symbols", &mut s.interfaces),
+                ("Directives", &mut s.directives),
                 ("Compile Masks", &mut s.masks),
                 ("Texts", &mut s.notes),
                 ("Drawing objects", &mut s.graphics),

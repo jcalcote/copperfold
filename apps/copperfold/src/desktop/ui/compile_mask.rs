@@ -202,6 +202,18 @@ pub(super) fn paint(p: &egui::Painter, v: &View, s: &ProjectState, selection: &S
 }
 impl DesktopApp {
     pub(super) fn directive_menu(&mut self, ui: &mut egui::Ui) {
+        for (tool, label) in [
+            (Tool::ParameterSet, "Parameter Set"),
+            (Tool::Blanket, "Blanket"),
+        ] {
+            if ui
+                .add_enabled(self.drawing_target().is_some(), egui::Button::new(label))
+                .clicked()
+            {
+                self.start_directive(tool);
+                ui.close();
+            }
+        }
         if ui
             .add_enabled(
                 self.drawing_target().is_some(),

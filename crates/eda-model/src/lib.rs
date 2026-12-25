@@ -1,5 +1,6 @@
 pub mod bom;
 pub mod dimensions;
+pub mod directives;
 pub mod ids;
 pub mod outputs;
 pub mod parameters;

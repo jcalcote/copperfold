@@ -21,6 +21,14 @@ impl Draft {
     }
 
     pub fn generation(&mut self, ui: &mut egui::Ui) {
+        ui.group(|ui| {
+            ui.strong("User-Defined Classes");
+            ui.checkbox(&mut self.options.user_nets, "Generate Net Classes");
+            ui.checkbox(
+                &mut self.options.user_components,
+                "Generate Component Classes",
+            );
+        });
         ui.group(|ui|{
             ui.strong("Automatically Generated Classes");
             ui.horizontal_wrapped(|ui|{

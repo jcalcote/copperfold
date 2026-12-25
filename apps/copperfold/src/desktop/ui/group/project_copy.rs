@@ -310,6 +310,7 @@ impl DesktopApp {
         });
         ensure!(
             !component_changed
+                && !self.directive.pending()
                 && !self.selection.pending_edit()
                 && !self
                     .position_draft

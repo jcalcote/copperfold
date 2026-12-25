@@ -242,7 +242,7 @@ pub(super) fn complete(tool: &str, p: &mut Map<String, Value>) -> bool {
             let assignment = json!({"type":"object","properties":{"active":{"type":["string","null"]},"display":display,
                 "show_number":{"type":["boolean","null"]},"show_name":{"type":["boolean","null"]},"unresolved":{"type":["string","null"]}}});
             p["options"] = json!({"type":"object","properties":{
-                "pin_assignments":{"type":"object","additionalProperties":assignment},
+                "class_name":text,"pin_assignments":{"type":"object","additionalProperties":assignment},
                 "locked":flag,"lock_part":flag,"lock_designator":flag,"lock_value":flag,"matching_id":text,
                 "hide_designator":flag,"hide_value":flag,"hide_comment":flag,"exclude_from_bom":flag,"dnp":flag,"exclude_from_sim":flag,"schematic_only":flag,
                 "comment":{"type":["string","null"]},"library_revision":{"type":["object","null"],"required":["family_id","number","digest"],"properties":{"family_id":id,"number":uint,"digest":text}},
@@ -263,7 +263,7 @@ pub(super) fn complete(tool: &str, p: &mut Map<String, Value>) -> bool {
                     "width_um":{"type":"integer","minimum":10,"maximum":5000},
                     "border":rgb,"fill":rgb,"collapsed":flag,"locked":flag}
             }});
-            p["block"] = json!({"type":"object","description":"Block returned by schematic_copy_selection","required":["components","wires","junctions","labels","bindings"],"properties":{"project_id":id,"dependencies":obj,"components":objects,"wires":objects,"masks":masks,"buses":objects,"junctions":objects,"labels":objects,"bindings":objects}})
+            p["block"] = json!({"type":"object","description":"Block returned by schematic_copy_selection","required":["components","wires","junctions","labels","bindings"],"properties":{"project_id":id,"dependencies":obj,"components":objects,"wires":objects,"directives":objects,"masks":masks,"buses":objects,"junctions":objects,"labels":objects,"bindings":objects}})
         }
         "eda.library_update_units" => {
             let mut position = point.clone();

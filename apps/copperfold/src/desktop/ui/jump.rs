@@ -261,7 +261,8 @@ impl DesktopApp {
             || self.placement_paused
             || self.polygon_active()
             || self.graphics.busy();
-        let dirty = self.selection.pending_edit()
+        let dirty = self.directive.pending()
+            || self.selection.pending_edit()
             || self.label_draft.as_ref().is_some_and(|d| d.pending_edit())
             || self.component_draft.as_ref().is_some_and(|d| {
                 state

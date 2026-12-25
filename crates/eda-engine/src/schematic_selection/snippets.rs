@@ -242,6 +242,10 @@ impl Block {
                     || l.power.is_some_and(|p| !p.caption_offset.is_none_or(point))
             })
             || self
+                .directives
+                .iter()
+                .any(|d| !d.valid() || !placed(d.origin()))
+            || self
                 .masks
                 .iter()
                 .any(|m| !m.valid() || !placed(m.start) || !placed(m.end))

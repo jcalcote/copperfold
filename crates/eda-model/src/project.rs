@@ -520,6 +520,14 @@ pub struct BusAlias {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BusOptions {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub user_nets: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub user_components: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ignore_nets: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ignore_components: bool,
     pub aliases: Vec<BusAlias>,
     pub buses: bool,
     pub sections: bool,

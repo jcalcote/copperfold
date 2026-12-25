@@ -601,3 +601,83 @@ fn filled_arc_hit_and_window_include_sector_center() {
     assert_eq!(hit(v.screen(center) + Vec2::splat(20.)), [Key::Figure(0)]);
     assert!(hit(v.screen(center) - Vec2::splat(20.)).is_empty());
 }
+#[test]
+fn directive_pause_rotate_repeat_and_blanket_finish() {
+    let (_dir, mut app, ctx) = setup();
+    let a = Pos2::new(350., 300.);
+    let b = Pos2::new(565., 495.);
+    app.start_directive(Tool::ParameterSet);
+    frame(&ctx, &mut app, vec![Event::PointerMoved(a), key(K::Tab)]);
+    assert!(app.placement_paused);
+    app.resume_interaction();
+    frame(&ctx, &mut app, vec![key(K::Space)]);
+    assert!(app.page().unwrap().directives.is_empty());
+    frame(&ctx, &mut app, vec![key(K::Enter)]);
+    assert_eq!(app.page().unwrap().directives.len(), 1, "{}", app.status);
+    let eda_model::directives::Kind::Set(p) = &app.page().unwrap().directives[0].kind else {
+        panic!()
+    };
+    assert_eq!(p.rotation, 270);
+    frame(&ctx, &mut app, vec![Event::PointerMoved(b), key(K::Enter)]);
+    assert_eq!(app.page().unwrap().directives.len(), 2, "{}", app.status);
+    frame(&ctx, &mut app, vec![key(K::Escape)]);
+    assert!(app.tool == Tool::Select);
+    app.start_directive(Tool::Blanket);
+    frame(&ctx, &mut app, vec![Event::PointerMoved(a), key(K::Enter)]);
+    frame(&ctx, &mut app, vec![Event::PointerMoved(b), key(K::Enter)]);
+    assert_eq!(app.page().unwrap().directives.len(), 2);
+    frame(&ctx, &mut app, vec![key(K::Enter)]);
+    assert_eq!(app.page().unwrap().directives.len(), 3, "{}", app.status);
+    frame(&ctx, &mut app, vec![key(K::Escape)]);
+    app.change_history(false);
+    assert_eq!(app.page().unwrap().directives.len(), 2);
+}
+
+#[test]
+fn directive_polygon_escape_closes_then_exits_cleanly() {
+    let (_dir, mut app, ctx) = setup();
+    app.start_directive(Tool::Blanket);
+    let click = |app: &mut DesktopApp, x, y| {
+        let at = Pos2::new(x, y);
+        frame(
+            &ctx,
+            app,
+            vec![Event::PointerMoved(at), button(at, true), button(at, false)],
+        );
+    };
+    click(&mut app, 415., 360.);
+    click(&mut app, 600., 400.);
+    click(&mut app, 510., 460.);
+    frame(&ctx, &mut app, vec![key(K::Backspace)]);
+    click(&mut app, 580., 485.);
+    click(&mut app, 465., 485.);
+    frame(&ctx, &mut app, vec![key(K::Escape)]);
+    assert!(app.tool == Tool::Blanket);
+    assert_eq!(app.page().unwrap().directives.len(), 1, "{}", app.status);
+    frame(&ctx, &mut app, vec![key(K::Escape)]);
+    assert!(app.tool == Tool::Select);
+    app.change_history(false);
+    frame(&ctx, &mut app, vec![]);
+    assert!(!app.status.contains("restart directive"));
+}
+
+#[test]
+fn directive_placement_uses_release_before_coalesced_hover() {
+    let (_dir, mut app, ctx) = setup();
+    app.start_directive(Tool::Blanket);
+    let a = Pos2::new(350., 300.);
+    let b = Pos2::new(565., 495.);
+    frame(
+        &ctx,
+        &mut app,
+        vec![
+            Event::PointerMoved(a),
+            button(a, true),
+            button(a, false),
+            Event::PointerMoved(b),
+        ],
+    );
+    frame(&ctx, &mut app, vec![button(b, true), button(b, false)]);
+    frame(&ctx, &mut app, vec![key(K::Enter)]);
+    assert_eq!(app.page().unwrap().directives.len(), 1, "{}", app.status);
+}

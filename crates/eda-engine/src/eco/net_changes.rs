@@ -441,6 +441,11 @@ fn protected(state: &ProjectState, id: Id) -> bool {
         })
         || board.routing.classes.iter().any(|c| {
             c.nets.contains(&id)
+                && !board
+                    .routing
+                    .user_classes
+                    .get(&c.name)
+                    .is_some_and(|o| o.added.contains(&id))
                 && (!board.routing.generated_classes.contains_key(&c.name)
                     || super::classes::referenced(state, &c.name))
         })

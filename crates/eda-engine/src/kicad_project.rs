@@ -185,6 +185,41 @@ struct Reader<'a> {
     report: Inspection,
 }
 
+/// KiCad keeps the first Component Class active. Give later occurrences
+/// ordinary, distinct field names before reading either metadata or artwork.
+/// Other duplicate instance fields still follow the normal validation path.
+fn rename_duplicate_component_classes(doc: &mut Node) {
+    let Node::List(nodes) = doc else { return };
+    for node in nodes
+        .iter_mut()
+        .filter(|n| n.atom(0).ok() == Some("symbol"))
+    {
+        let mut used: BTreeSet<_> = node
+            .children("property")
+            .filter_map(|p| p.atom(1).ok().map(str::to_owned))
+            .collect();
+        let Node::List(items) = node else { continue };
+        let mut suffix = 0;
+        for entry in items
+            .iter_mut()
+            .filter(|n| {
+                n.atom(0).ok() == Some("property") && n.atom(1).ok() == Some("Component Class")
+            })
+            .skip(1)
+        {
+            let Node::List(row) = entry else { continue };
+            loop {
+                suffix += 1;
+                let name = format!("Component Class_{suffix}");
+                if used.insert(name.clone()) {
+                    row[1] = Node::Atom(name);
+                    break;
+                }
+            }
+        }
+    }
+}
+
 impl Reader<'_> {
     fn sheet(&mut self, file: &Path, name: &str, parent_path: Option<&str>) -> Result<()> {
         let file = file
@@ -205,7 +240,9 @@ impl Reader<'_> {
         let sheet = match self.documents.get(&file) {
             Some(node) => Rc::clone(node),
             None => {
-                let node = Rc::new(document(&file, "kicad_sch")?);
+                let mut node = document(&file, "kicad_sch")?;
+                rename_duplicate_component_classes(&mut node);
+                let node = Rc::new(node);
                 let id = node
                     .scalar("uuid")
                     .and_then(|raw| Ok(raw.parse::<Id>()?))

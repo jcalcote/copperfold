@@ -12,6 +12,7 @@ pub(super) mod geometry;
 use geometry::*;
 mod actions;
 mod gesture;
+pub(super) use gesture::release_position;
 mod panel;
 mod placement;
 mod properties;
@@ -122,6 +123,13 @@ impl Editor {
     }
 }
 pub(super) fn paint(painter: &egui::Painter, v: &View, s: &Sheet) {
+    for d in &s.directives {
+        if let eda_model::directives::Kind::Blanket(b) = &d.kind
+            && !b.collapsed
+        {
+            render::paint(painter, v, &b.graphic(d.color));
+        }
+    }
     for g in &s.graphics {
         render::paint(painter, v, g);
     }
@@ -426,6 +434,7 @@ impl DesktopApp {
             || f.wires && (!sch.wires.is_empty() || !s.buses.is_empty())
             || f.labels && !sch.labels.is_empty()
             || f.junctions && !sch.junctions.is_empty()
+            || f.directives && !s.directives.is_empty()
             || f.masks && !s.masks.is_empty()
             || f.interfaces && (!s.ports.is_empty() || !s.symbols.is_empty())
         {

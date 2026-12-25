@@ -3,7 +3,7 @@
 use super::*;
 use eda_model::{
     Pcb,
-    routing::{Build, NetClass, Policy, Profile, Rule},
+    routing::{Build, DefaultScope, NetClass, Policy, Profile, Rule},
 };
 use serde_json::Value;
 
@@ -113,46 +113,24 @@ fn assign(
     Ok(())
 }
 
-/// In KiCad 10 Default is a constituent when the other assigned classes
-/// together leave a setting inherited. Freeze it like all source classes.
-fn default_class(settings: &Value, names: &BTreeMap<String, Id>, p: &Policy) -> NetClass {
-    let fields = [
-        "clearance",
-        "track_width",
-        "via_diameter",
-        "via_drill",
-        "microvia_diameter",
-        "microvia_drill",
-        "diff_pair_gap",
-        "diff_pair_width",
-        "bus_width",
-        "wire_width",
-    ];
-    let mut inherited = names
-        .values()
-        .map(|&id| (id, 0u16))
-        .collect::<BTreeMap<_, _>>();
-    for class in &p.classes {
-        if let Some(source) = settings["classes"]
-            .as_array()
-            .and_then(|cs| cs.iter().find(|c| c["name"] == class.name))
+fn default_scope(settings: &Value, pcb: &Pcb) -> DefaultScope {
+    let mut supplied = BTreeMap::new();
+    for c in settings["classes"].as_array().into_iter().flatten() {
+        if let Some(name) = c["name"].as_str()
+            && name != "Default"
         {
-            let supplied = fields.iter().enumerate().fold(0u16, |mask, (i, &key)| {
-                mask | (u16::from(source[key].is_number()) << i)
-            });
-            for net in &class.nets {
-                if let Some(bits) = inherited.get_mut(net) {
-                    *bits |= supplied;
-                }
-            }
+            let mask = DefaultScope::PARAMETERS
+                .iter()
+                .enumerate()
+                .fold(0u16, |mask, (i, &key)| {
+                    mask | (u16::from(c[key].is_number()) << i)
+                });
+            supplied.insert(name.into(), mask);
         }
     }
-    NetClass {
-        name: "Default".into(),
-        nets: inherited
-            .into_iter()
-            .filter_map(|(net, bits)| (bits.count_ones() as usize != fields.len()).then_some(net))
-            .collect(),
+    DefaultScope {
+        supplied,
+        nets: pcb.nets.iter().map(|n| n.id).collect(),
     }
 }
 
@@ -625,7 +603,12 @@ pub(super) fn read(
             .iter()
             .any(|c| c.name.eq_ignore_ascii_case("Default"))
     {
-        p.classes.push(default_class(settings, names, &p));
+        p.kicad_default = Some(default_scope(settings, pcb));
+        p.classes.push(NetClass {
+            name: "Default".into(),
+            nets: vec![],
+        });
+        p.update_default();
     }
     let defaults_pair = std::mem::take(&mut pcb.board.signals.rules);
     {
@@ -702,6 +685,7 @@ pub(super) fn read(
         .any(|r| r.class.as_deref() == Some("Default"))
     {
         p.classes.retain(|c| c.name != "Default");
+        p.kicad_default = None;
     }
     p.rules.extend(defaults);
     let width = value(minima, "min_track_width")?;

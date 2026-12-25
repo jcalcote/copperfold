@@ -131,7 +131,20 @@ pub struct Profile {
 }
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
+pub struct ClassContribution {
+    pub created: bool,
+    pub members: Vec<Id>,
+    pub added: Vec<Id>,
+}
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct Policy {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kicad_default: Option<DefaultScope>,
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub user_classes: std::collections::BTreeMap<String, ClassContribution>,
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub component_classes: std::collections::BTreeMap<String, Vec<Id>>,
     /// Applies to routed vias only, independently of a general fabrication profile.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub via_ring_um: Option<Microns>,
@@ -149,7 +162,57 @@ pub struct Policy {
     pub profiles: Vec<Profile>,
     pub active: Option<String>,
 }
+/// Only the source board identities can be in scope for an imported
+/// Default predicate. The membership within that scope follows the class
+/// settings actually supplied by the current combination of classes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DefaultScope {
+    pub nets: std::collections::BTreeSet<Id>,
+    pub supplied: std::collections::BTreeMap<String, u16>,
+}
+impl DefaultScope {
+    pub const PARAMETERS: [&str; 10] = [
+        "clearance",
+        "track_width",
+        "via_diameter",
+        "via_drill",
+        "microvia_diameter",
+        "microvia_drill",
+        "diff_pair_gap",
+        "diff_pair_width",
+        "bus_width",
+        "wire_width",
+    ];
+    fn inherited(&self, classes: &[NetClass]) -> Vec<Id> {
+        let mut coverage = std::collections::BTreeMap::<Id, u16>::new();
+        for class in classes {
+            if let Some(mask) = self.supplied.get(&class.name) {
+                for id in &class.nets {
+                    *coverage.entry(*id).or_default() |= *mask;
+                }
+            }
+        }
+        self.nets
+            .iter()
+            .filter(|id| {
+                coverage.get(*id).copied().unwrap_or_default().count_ones()
+                    < Self::PARAMETERS.len() as u32
+            })
+            .copied()
+            .collect()
+    }
+}
+
 impl Policy {
+    pub fn update_default(&mut self) {
+        if let Some(scope) = &self.kicad_default {
+            let nets = scope.inherited(&self.classes);
+            if let Some(c) = self.classes.iter_mut().find(|c| c.name == "Default") {
+                c.nets = nets;
+            }
+        }
+    }
     pub fn empty(&self) -> bool {
         self == &Self::default()
     }
@@ -175,6 +238,39 @@ impl Policy {
             if c.nets.iter().any(|&n| !on_board(n) || !members.insert(n)) {
                 return Err("Class contains a duplicate or missing net");
             }
+        }
+        if let Some(scope) = &self.kicad_default
+            && (scope.nets.iter().any(|id| !on_board(*id))
+                || scope.supplied.iter().any(|(name, mask)| {
+                    name == "Default"
+                        || *mask >= (1 << DefaultScope::PARAMETERS.len())
+                        || !self.classes.iter().any(|c| c.name == *name)
+                })
+                || self
+                    .classes
+                    .iter()
+                    .find(|c| c.name == "Default")
+                    .is_none_or(|c| c.nets != scope.inherited(&self.classes)))
+        {
+            return Err("Invalid inherited KiCad Default membership");
+        }
+        for (name, owner) in &self.user_classes {
+            if self.generated_classes.contains_key(name)
+                || !self
+                    .classes
+                    .iter()
+                    .any(|c| &c.name == name && owner.members.iter().all(|i| c.nets.contains(i)))
+                || !owner.added.iter().all(|i| owner.members.contains(i))
+            {
+                return Err("Invalid schematic class membership");
+            }
+        }
+        if self
+            .component_classes
+            .iter()
+            .any(|(name, ids)| !valid(name) || ids.iter().any(Id::is_nil))
+        {
+            return Err("Invalid component class");
         }
         if self.generated_classes.iter().any(|(name, origin)| {
             origin.trim().is_empty() || !self.classes.iter().any(|c| c.name == *name)

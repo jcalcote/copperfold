@@ -428,6 +428,7 @@ fn label_style(
 }
 
 mod art;
+mod directives;
 fn drawing(
     defaults: art::Defaults,
     state: &mut ProjectState,
@@ -435,11 +436,7 @@ fn drawing(
     doc: &Node,
     notices: &mut BTreeSet<String>,
 ) -> Result<()> {
-    ensure!(
-        doc.children("netclass_flag").next().is_none(),
-        "Unsupported schematic object netclass_flag"
-    );
-    for tag in ["text_box", "table", "image", "rule_area"] {
+    for tag in ["text_box", "table", "image"] {
         if doc.children(tag).next().is_some() {
             notices.insert(format!("Omitted schematic {tag} objects"));
         }
@@ -450,6 +447,7 @@ fn drawing(
         .iter_mut()
         .find(|p| p.id == id)
         .context("missing native sheet")?;
+    directives::read(page, doc, defaults, notices)?;
     page.auto_net_names = true;
     page.port_label_links = true;
     page.graphics = art::read(doc, defaults, notices)?;
@@ -505,6 +503,7 @@ fn drawing(
                 ));
             }
         }
+        directives::set(page, node, Some(port.id), notices)?;
         page.ports.push(port);
     }
     for w in doc.children("wire") {
@@ -601,10 +600,12 @@ fn drawing(
     }
     for label in net_labels(doc) {
         let global = label.atom(0)? == "global_label";
+        let owner = Id::new_v4();
+        directives::set(page, label, Some(owner), notices)?;
         s.labels.push(NetLabel {
             style: label_style(label, global, notices)?,
             color: text_color(label, notices)?,
-            id: Id::new_v4(),
+            id: owner,
             sheet_id: id,
             position: at(label)?,
             name: names::signal(label.atom(1)?, notices)?,
@@ -956,6 +957,7 @@ impl Source {
         sheet: &SheetInstance,
         id: Id,
         notices: &mut BTreeSet<String>,
+        source_ids: &mut BTreeMap<Id, Id>,
     ) -> Result<BTreeMap<Id, Id>> {
         let doc = &self.sheets[&sheet.file];
         let label_start = state.schematic.labels.len();
@@ -1097,6 +1099,12 @@ impl Source {
                 part.reference,
                 part.unit
             );
+            source_ids.insert(uuid, c.id);
+            opts.source_classes = node
+                .children("property")
+                .filter(|p| p.atom(1).ok() == Some("Component Class"))
+                .map(|p| p.atom(2).map(str::to_owned))
+                .collect::<Result<_>>()?;
             opts.dnp = dnp;
             opts.exclude_from_bom = exclude;
             opts.exclude_from_sim = part.exclude_from_sim;
@@ -1620,11 +1628,19 @@ pub fn convert_schematic_with_prior(
         art::Defaults::project(&project)
             .with_context(|| format!("Reading {}", project.display()))?
     };
+    let mut source_ids = BTreeMap::<Id, BTreeMap<Id, Id>>::new();
     let mut populate =
         |state: &mut ProjectState, sheet: &SheetInstance, id, notices: &mut BTreeSet<String>| {
             let mut local = BTreeSet::new();
             let parts = source
-                .populate(defaults, state, sheet, id, &mut local)
+                .populate(
+                    defaults,
+                    state,
+                    sheet,
+                    id,
+                    &mut local,
+                    source_ids.entry(id).or_default(),
+                )
                 .with_context(|| format!("Reading {}", sheet.file.display()))?;
             for note in local {
                 notice_sources
@@ -1818,6 +1834,52 @@ pub fn convert_schematic_with_prior(
                 .insert(file.clone());
             notices.insert(note);
         }
+    }
+    directives::settings(&mut state, &mut notices);
+    if state
+        .schematic
+        .sheets
+        .iter()
+        .any(|p| !p.directives.is_empty())
+        || state
+            .schematic
+            .components
+            .iter()
+            .any(|c| !c.part_options.source_classes.is_empty())
+    {
+        use crate::directives::variables::{Context, SourceSheet};
+        let mut context = Context::default();
+        if !loose {
+            context.project = state.manifest.name.clone();
+            let settings = settings::read(&project)?;
+            if let Some(values) = settings.get("text_variables").and_then(|v| v.as_object()) {
+                context.variables = values
+                    .iter()
+                    .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string())))
+                    .collect();
+            }
+        }
+        for (sheet, id, scope) in visits.values() {
+            let physical = |id| scope.map_or(id, |instance| crate::channels::scoped(instance, id));
+            context.sheets.insert(
+                physical(*id),
+                SourceSheet {
+                    file: sheet
+                        .file
+                        .file_name()
+                        .context("Missing source sheet name")?
+                        .to_string_lossy()
+                        .into_owned(),
+                    path: sheet.name.clone(),
+                    parts: source_ids[id]
+                        .iter()
+                        .map(|(src, id)| (*src, physical(*id)))
+                        .collect(),
+                },
+            );
+        }
+        context.store(&mut state)?;
+        notices.extend(crate::directives::analyze(&state).warnings);
     }
     for finding in hierarchy::interface_findings(&state) {
         notices.insert(finding.explanation);

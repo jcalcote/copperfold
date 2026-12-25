@@ -126,6 +126,7 @@ impl DesktopApp {
         if !exact {
             self.draw_sheet_interfaces(painter, state, view);
         }
+        directives::paint(painter, view, state, selection);
         compile_mask::paint(painter, view, state, selection);
         rects
     }

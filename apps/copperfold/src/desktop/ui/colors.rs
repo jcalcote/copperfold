@@ -380,7 +380,9 @@ impl DesktopApp {
         self.reset_editor_interaction();
         self.selection.replace(None);
         self.tool = Tool::NetColor(c);
-        self.status = "Click a wire, pin or net identifier · right-click or Esc to finish".into();
+        self.status =
+            "Click a Blanket edge, wire, pin or net identifier · right-click or Esc to finish"
+                .into();
     }
     pub(super) fn color_channel(&self) -> Option<Id> {
         eda_engine::channels::drawing_scope(
@@ -490,6 +492,31 @@ impl DesktopApp {
                 .any(|edge| segment_snap(v, pos, 0., edge).is_some())
             {
                 drawings.insert(physical(b.id));
+            }
+        }
+        for d in s.schematic.sheets.iter().flat_map(|p| &p.directives) {
+            if let eda_model::directives::Kind::Blanket(b) = &d.kind
+                && !b.collapsed
+                && eda_model::directives::edges(&b.vertices)
+                    .any(|(a, b)| segment_snap(v, pos, 0., &[a, b]).is_some())
+            {
+                let membership = eda_engine::directives::analyze(&full);
+                if let Some(scope) = membership.scopes.get(&physical(d.id)) {
+                    let edits: Vec<_> = s
+                        .schematic
+                        .wires
+                        .iter()
+                        .map(|w| physical(w.id))
+                        .filter(|i| scope.wires.contains(i))
+                        .map(|wire_id| Edit::Net { wire_id, color })
+                        .collect();
+                    if !edits.is_empty() {
+                        self.execute(Command::SetSchematicAppearance { edits });
+                    } else {
+                        self.status = "No wires in this Blanket".into();
+                    }
+                }
+                return;
             }
         }
         let mut groups = eda_engine::bus::groups(&full)

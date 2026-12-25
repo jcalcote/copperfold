@@ -69,6 +69,11 @@ pub enum EcoOperation {
     RemoveNet {
         net_id: Id,
     },
+    DirectiveClass {
+        name: String,
+        members: Vec<String>,
+        packages: Option<Vec<Id>>,
+    },
     GeneratedClasses {
         updates: Vec<GeneratedClass>,
         remove: Vec<String>,
@@ -1040,6 +1045,7 @@ fn propose_with_id(state: &ProjectState, revision: ProjectRevision, id: Id) -> E
     proposal.rows = rows;
     crate::signals::propose(state, &mut proposal, next_id());
     classes::propose(state, &mut proposal, next_id(), &compiled);
+    classes::user_defined(state, &mut proposal, next_id);
     proposal
 }
 
@@ -1344,6 +1350,11 @@ pub(crate) fn execute_verified(
                     }
                 }
             }
+            EcoOperation::DirectiveClass {
+                name,
+                members,
+                packages,
+            } => classes::update(state, name, members, packages),
             EcoOperation::GeneratedClasses { updates, remove } => {
                 classes::apply(&mut state.pcb, updates, remove)
             }
@@ -1375,12 +1386,35 @@ pub(crate) fn execute_verified(
         // A partial ECO can remove board nets before regenerating classes.
         let policy = &mut state.pcb.board.routing;
         for class in &mut policy.classes {
-            if policy.generated_classes.contains_key(&class.name) {
+            if let Some(owner) = policy.user_classes.get_mut(&class.name) {
+                let exists = |id: &Id| state.pcb.nets.iter().any(|n| n.id == *id);
+                owner.members.retain(exists);
+                owner.added.retain(exists);
+            }
+            if policy.generated_classes.contains_key(&class.name)
+                || policy.user_classes.contains_key(&class.name)
+            {
                 class
                     .nets
                     .retain(|id| state.pcb.nets.iter().any(|n| n.id == *id));
             }
         }
+        if let Some(scope) = &mut policy.kicad_default {
+            scope
+                .nets
+                .retain(|id| state.pcb.nets.iter().any(|n| n.id == *id));
+            policy.update_default();
+        }
+        policy.component_classes.retain(|_, ids| {
+            ids.retain(|id| {
+                state
+                    .pcb
+                    .components
+                    .iter()
+                    .any(|c| c.source_component_id == *id)
+            });
+            !ids.is_empty()
+        });
         crate::drawings::reconcile(state);
     }
     EcoExecution { executed, pending }

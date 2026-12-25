@@ -1284,7 +1284,7 @@ impl Startup {
                     .map(|f| f.path().to_owned())
                     .collect::<Vec<_>>()
             }));
-            if allowed && free::shortcut(ui) {
+            if allowed && !ui.ctx().text_edit_focused() && free::shortcut(ui) {
                 paths = free::pick();
                 if paths.is_empty() {
                     return;

@@ -20,6 +20,7 @@ pub fn schematic_page(s: &ProjectState, print: &Print, index: usize) -> Result<P
 }
 fn render(s: &ProjectState, print: &Print, only: Option<usize>) -> Result<Vec<Page>> {
     let sch = &s.schematic;
+    let lettering = crate::directives::display_overrides(s);
     let mut sheets = sch
         .sheets
         .iter()
@@ -68,7 +69,15 @@ fn render(s: &ProjectState, print: &Print, only: Option<usize>) -> Result<Vec<Pa
             sheets.len(),
             sheet.page.document_number.is_empty(),
         );
-        for g in &sheet.graphics {
+        let areas: Vec<_> = sheet
+            .directives
+            .iter()
+            .filter_map(|d| match &d.kind {
+                eda_model::directives::Kind::Blanket(b) if !b.collapsed => Some(b.graphic(d.color)),
+                _ => None,
+            })
+            .collect();
+        for g in sheet.graphics.iter().chain(&areas) {
             use crate::sheet_art;
             // Keep the original analytic ellipse in plain sheet templates.
             if g.kind == DrawingKind::Ellipse && g.legacy() {
@@ -383,6 +392,33 @@ fn render(s: &ProjectState, print: &Print, only: Option<usize>) -> Result<Vec<Pa
                     parent.id,
                     [origin[0] + u * z, origin[1] + v * z, dx * z, dy * z],
                 ));
+            }
+        }
+        for d in &sheet.directives {
+            let d = lettering.get(&d.id).unwrap_or(d);
+            use eda_model::directives::{Kind, Marker};
+            if let Kind::Set(set) = &d.kind {
+                let color = rgb(d.color);
+                let mut points = crate::directives::marker(set);
+                if let Some(&first) = points.first() {
+                    points.push(first);
+                    if matches!(set.style, Marker::Large | Marker::Small | Marker::Diamond) {
+                        p.line(xy(set.position), xy(first), &color, 0.15)
+                    }
+                    p.path(
+                        &points.into_iter().map(xy).collect::<Vec<_>>(),
+                        &color,
+                        0.15,
+                        if set.style == Marker::Dot {
+                            &color
+                        } else {
+                            "none"
+                        },
+                    );
+                }
+                for (_, label) in crate::directives::labels(set, d.color) {
+                    p.lettering(xy(set.position), &label)
+                }
             }
         }
         p.end();

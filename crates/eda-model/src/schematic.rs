@@ -51,6 +51,8 @@ pub struct Sheet {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub buses: Vec<Bus>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub directives: Vec<crate::directives::Directive>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub masks: Vec<CompileMask>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pairs: Vec<crate::signals::Directive>,
@@ -585,6 +587,10 @@ impl SymbolMode {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PartOptions {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub class_name: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub source_classes: Vec<String>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub pin_assignments: std::collections::BTreeMap<String, PinAssignment>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

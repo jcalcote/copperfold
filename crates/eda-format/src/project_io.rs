@@ -653,6 +653,12 @@ pub fn validate_project(state: &ProjectState) -> Result<(), FormatError> {
         if item.graphics.iter().any(|g| !g.valid()) || item.notes.iter().any(|n| !n.valid()) {
             return Err(FormatError::Invalid("Invalid sheet drawing".into()));
         }
+        for d in &item.directives {
+            unique(d.id)?;
+            if !d.valid() || d.sheet_id != item.id {
+                return Err(FormatError::Invalid("Directive geometry or owner".into()));
+            }
+        }
         for mask in &item.masks {
             unique(mask.id)?;
             if !mask.valid() || mask.sheet_id != item.id {

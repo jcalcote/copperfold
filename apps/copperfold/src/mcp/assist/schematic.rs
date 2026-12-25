@@ -230,7 +230,7 @@ pub(super) fn inspect(s: &ProjectState, args: &Value) -> Result<Value> {
             );
             sheets.push(json!({"sheet_id":page.id,"document_id":sc.file_id(page),"name":page.name,
                 "snap_grid_native":page.snap_grid_native,"width":page.width,"height":page.height,
-                "ports":page.ports,"symbols":page.symbols,"buses":page.buses,"masks":page.masks,
+                "ports":page.ports,"symbols":page.symbols,"buses":page.buses,"masks":page.masks,"directives":page.directives,
                 "occurrences":tabs.iter().map(|(id,name)|json!({"id":id,"name":name})).collect::<Vec<_>>()}));
         }
         let mut list = tabs.into_iter().map(|(id, _)| Some(id)).collect::<Vec<_>>();
@@ -381,7 +381,7 @@ pub(super) fn inspect(s: &ProjectState, args: &Value) -> Result<Value> {
         args.get("endpoints").is_none()&&net.drawing_ids.iter().any(|id|drawings.contains_key(id)))
         .map(|(n,net)|json!({"net":n,"names":net.names,"pins":d.rows(d.members(n)),"drawing_ids":net.drawing_ids,"wired":net.wired})).collect::<Vec<_>>();
     Ok(
-        json!({"units":"native","native_per_mil":10000,"sheets":sheets,"components":components,"pins":d.rows(keys),"nets":nets,
+        json!({"units":"native","native_per_mil":10000,"class_generation":s.manifest.bus_options(),"membership":eda_engine::directives::analyze(s),"sheets":sheets,"components":components,"pins":d.rows(keys),"nets":nets,
         "drawings":drawings,"wires":sc.wires.iter().filter(|w|selected(w.sheet_id)).collect::<Vec<_>>(),
         "junctions":sc.junctions.iter().filter(|j|selected(j.sheet_id)).collect::<Vec<_>>(),
         "branch_points":connectivity::schematic_junctions(s).into_iter().filter(|(id,_)|selected(*id)).collect::<Vec<_>>(),

@@ -65,6 +65,11 @@ pub fn objects(state: &ProjectState, document_id: Id) -> Option<Vec<ObjectView>>
         for item in &doc.sheets {
             result.push(view(item.id, document_id, "sheet", item));
             result.extend(
+                item.directives
+                    .iter()
+                    .map(|d| view(d.id, document_id, "directive", d)),
+            );
+            result.extend(
                 item.masks
                     .iter()
                     .map(|m| view(m.id, document_id, "compile_mask", m)),

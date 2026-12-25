@@ -898,7 +898,10 @@ impl DesktopApp {
                     ui.checkbox(&mut draft.net_colors.generate, "Generate net color changes");
                     ui.label("Net colors transfer only when comparison and ECO generation are both enabled.");
                 } else if self.diagnostics.page == 3 {
-                    ui.checkbox(&mut draft.net_colors.compare, "Compare net colors");
+                    for (label,ignore) in [("Extra Net Classes",&mut draft.buses.options.ignore_nets),("Extra Component Classes",&mut draft.buses.options.ignore_components)]{
+ ui.horizontal(|ui|{ui.label(label);egui::ComboBox::from_id_salt(label).selected_text(if *ignore{"Ignore Differences"}else{"Find Differences"}).show_ui(ui,|ui|{
+ ui.selectable_value(ignore,false,"Find Differences");ui.selectable_value(ignore,true,"Ignore Differences");});});}
+ ui.checkbox(&mut draft.net_colors.compare, "Compare net colors");
                     ui.separator();
                     if let Err(e) = self.comparator.ui(ui, &self.client.record.manifest_path) {
                         draft.error = format!("Cannot save comparator · {e:#}");

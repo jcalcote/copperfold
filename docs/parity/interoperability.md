@@ -62,6 +62,8 @@
 
 [M8k sheet drawings](../verification/013-m08k.md) · [Acceptance](../specs/workflow-matrix.md#m8k-sheet-drawings) · 2026-12-25. IO-001/002/005. Editable paths, curves, hatch and fill retention. Original Minima sheet agrees on all 221 pin groups and the isolated logo mask. Text, images and paired board checks remain.
 
+[M8k2 schematic directives](../verification/013-m08k2.md) · [Acceptance](../specs/workflow-matrix.md#m8k2-schematic-directives) · 2026-12-25. IO-001/002/005. Retain graphical assignments and area exclusions, review board class changes and verify resolved clearances. Guard unresolved expressions.
+
 ## Tasks
 
 | ID and user task | Altium source and date | Required for 1.0 | Status | Counterpart | Design evidence | Interaction evidence | Gap, next release or deferral reason |

@@ -348,7 +348,10 @@ impl DesktopApp {
         self.sync_navigation();
     }
     pub(super) fn can_activate(&mut self) -> bool {
-        !self.stack_ui.deciding() && self.finish_label_name() && self.flush_drawing()
+        !self.finish_directive_first()
+            && !self.stack_ui.deciding()
+            && self.finish_label_name()
+            && self.flush_drawing()
     }
     pub(super) fn activate(&mut self, v: EditorView) -> bool {
         self.free.workspace.focused = false;

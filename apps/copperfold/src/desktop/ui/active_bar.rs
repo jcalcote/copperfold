@@ -269,6 +269,9 @@ pub(super) fn power_icon(ui: &mut egui::Ui, name: &str) -> egui::Response {
 
 impl DesktopApp {
     pub(super) fn bar_tool(&mut self, tool: Tool) {
+        if self.finish_directive_first() {
+            return;
+        }
         let prior = (tool == Tool::Probe).then(|| self.selection.ids.clone());
         self.reset_editor_interaction();
         if let Some(ids) = prior {
@@ -430,14 +433,43 @@ impl DesktopApp {
                     }
                 });
             if sheet && self.drawing_target().is_some() {
-                egui::Popup::menu(&icon(
+                let label = match self.last_directive {
+                    Some(Tool::ParameterSet) => "Parameter Set",
+                    Some(Tool::Blanket) => "Blanket",
+                    _ => "Directives",
+                };
+                let response = icon(
                     ui,
                     Icon::Directives,
-                    "Directives",
-                    self.tool == Tool::CompileMask,
+                    &format!("{label} · right-click for Directives"),
+                    matches!(
+                        self.tool,
+                        Tool::CompileMask | Tool::ParameterSet | Tool::Blanket
+                    ),
                     true,
-                ))
-                .show(|ui| self.directive_menu(ui));
+                );
+                if let Some(last) = self.last_directive {
+                    let id = response.id.with("directive menu");
+                    if response.secondary_clicked()
+                        || response.is_pointer_button_down_on()
+                            && ui.input(|i| {
+                                i.pointer
+                                    .press_start_time()
+                                    .is_some_and(|t| i.time - t > 0.6)
+                            })
+                    {
+                        egui::Popup::open_id(ui.ctx(), id);
+                    }
+                    if response.clicked() && !egui::Popup::is_id_open(ui.ctx(), id) {
+                        self.start_directive(last)
+                    }
+                    egui::Popup::from_response(&response)
+                        .id(id)
+                        .open_memory(None)
+                        .show(|ui| self.directive_menu(ui));
+                } else {
+                    egui::Popup::menu(&response).show(|ui| self.directive_menu(ui));
+                }
                 if icon(
                     ui,
                     Icon::String,

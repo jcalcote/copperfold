@@ -214,6 +214,33 @@ fn schematic_rows(s: &ProjectState) -> Vec<Row> {
             .references([Some(c.symbol_id), None, c.footprint_id]),
         );
     }
+    for d in s.schematic.sheets.iter().flat_map(|p| &p.directives) {
+        rows.push(
+            Row::new(
+                d.id,
+                d.name(),
+                match &d.kind {
+                    eda_model::directives::Kind::Set(p) => p.caption.clone(),
+                    eda_model::directives::Kind::Blanket(b) => {
+                        if b.collapsed {
+                            "Disabled".into()
+                        } else {
+                            "Active".into()
+                        }
+                    }
+                },
+                d.origin(),
+                0,
+                ["Sheet", "Source", "Locked"],
+                [
+                    sheet(d.sheet_id),
+                    d.source.clone().unwrap_or_default(),
+                    d.locked.to_string(),
+                ],
+            )
+            .references([Some(d.sheet_id), None, None]),
+        );
+    }
     for m in s.schematic.sheets.iter().flat_map(|p| &p.masks) {
         rows.push(
             Row::new(
@@ -399,6 +426,10 @@ impl Row {
             (Tab::Pcb, "Pad") => pcb.pads,
             (Tab::Pcb, "Via") => pcb.vias,
             (Tab::Pcb, "Track") => pcb.tracks,
+            (
+                Tab::Schematic | Tab::Child(_),
+                "Parameter Set" | "KiCad rule area" | "Label parameters" | "Blanket",
+            ) => sch.directives,
             (Tab::Schematic | Tab::Child(_), "Compile Mask") => sch.masks,
             (Tab::Schematic | Tab::Child(_), "Component") => sch.components,
             (Tab::Schematic | Tab::Child(_), "Wire" | "Bus" | "Bus Entry") => sch.wires,

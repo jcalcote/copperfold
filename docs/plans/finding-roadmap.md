@@ -149,7 +149,6 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-240 | Verify custom routed paths | Rules | Advanced | Undecided | Large | M07 · Interactive routing depth | - |
 | DC-297 | Check adjacent-layer coupling | Rules | Advanced | Post-1.0 | Large | M07 · Interactive routing depth | - |
 | DC-298 | Limit vias by class | Rules | Advanced | Desirable | Medium | M07 · Interactive routing depth | - |
-| DC-054 | Transfer directives and classes | Schematic | Fundamental | Required | Large | M08 · Constraint transfer | - |
 | DC-176 | Transfer supply directives | Schematic | Advanced | Desirable | Medium | M08 · Constraint transfer | - |
 | DC-068 | Scope constraints by layer and set | Rules | Fundamental | Required | Large | M08 · Constraint transfer | - |
 | DC-222 | Transfer rule libraries | Rules | Advanced | Desirable | Large | M08 · Constraint transfer | - |
@@ -299,7 +298,7 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-442 | Preserve power symbol graphics | Schematic | Fundamental | Required | Medium | M21 · Migration | - |
 | DC-443 | Respect position file exclusion | Manufacturing | Fundamental | Required | Medium | M21 · Migration | - |
 | DC-445 | Preserve schematic tables | Schematic | Fundamental | Required | Large | M21 · Migration | - |
-| DC-444 | Preserve directive labels and rule areas | Rules | Fundamental | Required | Large | M21 · Migration | - |
+| DC-446 | Use transformed supply contacts and actual flag roles | Schematic | Fundamental | Required | Medium | M21 · Migration | - |
 | DC-410 | Verify secondary project first Save As ownership | Desktop | Verification | Required | Medium | M22 · Workspace and input | - |
 | DC-378 | Diagnose virtual Wayland replacement startup | Desktop | Verification | Undecided | Medium | M22 · Workspace and input | - |
 | DC-380 | Review Route menu access keys | Desktop | Usability | Desirable | Medium | M22 · Workspace and input | - |

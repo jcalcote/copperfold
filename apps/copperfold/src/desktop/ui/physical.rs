@@ -266,6 +266,20 @@ impl Editor {
                 ui.selectable_value(&mut self.class, i, format!("{} ({})", c.name, c.nets.len()));
             }
         });
+        if !p.component_classes.is_empty() {
+            ui.collapsing("Component Classes · edit on schematic", |ui| {
+                for (name, ids) in &p.component_classes {
+                    let members = s
+                        .pcb
+                        .components
+                        .iter()
+                        .filter(|c| ids.contains(&c.source_component_id))
+                        .map(|c| c.designator.as_str())
+                        .collect::<Vec<_>>();
+                    ui.label(format!("{name} · {}", members.join(", ")));
+                }
+            });
+        }
         self.class = self.class.min(p.classes.len().saturating_sub(1));
         let Some(c) = p.classes.get_mut(self.class) else {
             return;
@@ -278,14 +292,20 @@ impl Editor {
             }
             return;
         }
+        let owner = p.user_classes.get(&c.name);
+        if owner.is_some() {
+            ui.label(
+                "Generated members are locked. Edit the schematic and run Update PCB Document.",
+            );
+        }
         let old = c.name.clone();
         let mut remove = false;
         ui.horizontal(|ui| {
             ui.label("Name");
-            ui.text_edit_singleline(&mut c.name);
+            ui.add_enabled(owner.is_none(), egui::TextEdit::singleline(&mut c.name));
             remove = ui
                 .add_enabled(
-                    !p.rules.iter().any(|r| r.class.as_ref() == Some(&old)),
+                    owner.is_none() && !p.rules.iter().any(|r| r.class.as_ref() == Some(&old)),
                     egui::Button::new("Remove Class"),
                 )
                 .on_disabled_hover_text("Remove class references from rules first")
@@ -311,7 +331,13 @@ impl Editor {
         for n in &s.pcb.nets {
             if n.name.to_lowercase().contains(&query) {
                 let mut yes = c.nets.contains(&n.id);
-                if ui.checkbox(&mut yes, &n.name).changed() {
+                if ui
+                    .add_enabled(
+                        !owner.is_some_and(|o| o.members.contains(&n.id)),
+                        egui::Checkbox::new(&mut yes, &n.name),
+                    )
+                    .changed()
+                {
                     if yes {
                         c.nets.push(n.id)
                     } else {

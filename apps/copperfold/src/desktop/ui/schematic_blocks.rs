@@ -1155,6 +1155,7 @@ fn sheet_ids(s: &eda_model::Schematic) -> HashSet<Id> {
         .iter()
         .map(|x| x.id)
         .chain(s.sheets.iter().flat_map(|p| &p.buses).map(|b| b.id))
+        .chain(s.sheets.iter().flat_map(|p| &p.directives).map(|d| d.id))
         .chain(s.sheets.iter().flat_map(|p| &p.masks).map(|m| m.id))
         .chain(s.wires.iter().map(|x| x.id))
         .chain(s.labels.iter().map(|x| x.id))

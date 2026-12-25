@@ -3272,3 +3272,12 @@ DC-373–376 retain table editing, generated schedules, controlled templates and
 | --- | --- |
 | Design result | Unaltered Minima schematic, seven native polygons, 221 matching KiCad XML groups and identical logo mask at 600 dpi. Control paths, rounded corners, stroke suppression, historical dashes, fills, offline edits and embedded data checked separately. Annotation, image and PCB fidelity require their own checks. |
 | Interaction | [Drawing objects](https://www.altium.com/documentation/altium-designer/schematic/drawing-objects), REF-67. X11 and native Wayland. File → Import Wizard, Use KiCad colors off and back on, Place → Drawing Tools, shared corner and cubic handle edits, segment Insert and vertex Delete, Properties fill, undo, redo and save. Indexed grid in Properties with Apply. DC-316 tracks line ends and DC-321 tracks remaining drawing tools. |
+
+## M8K2 schematic directives
+
+[Contract](013-m08k2.md) · [Evidence](../verification/013-m08k2.md) · [ADR 0167](../adr/0167-schematic-class-ownership.md) · IO-001/002/005 · 2026-12-25
+
+| Check | Evidence |
+| --- | --- |
+| Design result | Reopen after source removal. Checked 131 XML, class and exclusion controls, including the same anonymous group by terminal identity and controls with SPICE output. Recomputed Default clearance under class withdrawal and reviewed synchronization. Native Blanket containment differs explicitly from KiCad region overlap. Very tight visible field bounds still depend on approximate text metrics. |
+| Interaction | [Directives](https://www.altium.com/documentation/altium-designer/schematic/directives) and [Classes](https://www.altium.com/documentation/altium-designer/sch-pcb/classes), REF-68. X11 and native Wayland Wizard, Parameter Set, Add Class, Blanket, overlay, Backspace, Escape, occurrence and scope checks, edits, Project Options and Update PCB → validate → execute → refresh → save and reopen. Denser field rows, text buttons and shared Properties. No claim for all source variables, all input timings or additional rule editors. |

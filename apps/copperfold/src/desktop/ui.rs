@@ -17,6 +17,7 @@ mod component_editor;
 mod copper_lock;
 mod cross_select;
 mod diagnostics;
+mod directives;
 mod drawing_layers;
 mod eco_dialog;
 mod eco_links;
@@ -313,6 +314,8 @@ impl Tab {
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tool {
+    Blanket,
+    ParameterSet,
     CompileMask,
     Select,
     Component,
@@ -673,6 +676,8 @@ pub struct DesktopApp {
     preview_mirrored: bool,
     drag_keep_connections: bool,
     alternate_bend: bool,
+    directive: directives::Editor,
+    last_directive: Option<Tool>,
     compile_mask: compile_mask::Editor,
     block_editor: schematic_blocks::BlockEditor,
     next_drag_mode: Option<bool>,
@@ -1015,6 +1020,8 @@ impl DesktopApp {
             drag_keep_connections: true,
             alternate_bend: false,
             block_editor: Default::default(),
+            directive: Default::default(),
+            last_directive: None,
             compile_mask: Default::default(),
             next_drag_mode: None,
             placement_paused: false,
@@ -1679,6 +1686,7 @@ impl DesktopApp {
         self.fit_view = None;
         self.cancel_foreign();
         self.drawing = Default::default();
+        self.directive.reset_interaction();
         self.compile_mask = Default::default();
         self.bus = None;
         self.harness = None;
@@ -1738,6 +1746,9 @@ impl DesktopApp {
         self.execute_with_report(command, None)
     }
     fn execute_with_report(&mut self, command: Command, report: Option<&mut Vec<String>>) -> bool {
+        if !matches!(command, Command::SetDirective { .. }) && self.finish_directive_first() {
+            return false;
+        }
         if !self.edit_targets_allowed(&command) {
             self.status = "Edit canceled · target excluded by selection filter".into();
             return false;
@@ -3718,7 +3729,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
             self.caption_properties(ui);
             return;
         }
-        if self.tab.is_schematic() && self.mask_properties(ui) {
+        if self.tab.is_schematic() && (self.directive_properties(ui) || self.mask_properties(ui)) {
             return;
         }
         if self.tab.is_schematic()
@@ -4009,6 +4020,16 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                                     && self.sch_filter.components
                                     && self.allows(component.id),
                                 |ui| {
+                                    ui.horizontal(|ui| {
+                                        ui.label("ClassName");
+                                        ui.add(
+                                            egui::TextEdit::singleline(&mut options.class_name)
+                                                .desired_width(134.),
+                                        );
+                                    });
+                                    for name in &options.source_classes {
+                                        ui.label(format!("KiCad Component Class · {name}"));
+                                    }
                                     multipart::participation(
                                         ui,
                                         &mut options,
@@ -4173,17 +4194,30 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                     let physical = scope.map_or(component.id, |id| {
                         eda_engine::channels::scoped(id, component.id)
                     });
-                    self.simulation
-                        .component_models(ui, physical, component, available, |unit| {
-                            full.components.iter().any(|c| {
-                                c.physical_id() == component.physical_id()
-                                    && c.part_options.exclude_from_sim
-                                    && state.symbols.symbols.iter().any(|s| {
-                                        s.id == c.symbol_id
-                                            && s.unit.is_some_and(|u| u.number == unit)
-                                    })
-                            })
-                        });
+                    if eda_engine::directives::analyze(&state)
+                        .exclusions
+                        .get(&component.physical_id())
+                        .is_some_and(|x| x.simulation)
+                    {
+                        ui.strong("Excluded from simulation by rule area");
+                    } else {
+                        self.simulation.component_models(
+                            ui,
+                            physical,
+                            component,
+                            available,
+                            |unit| {
+                                full.components.iter().any(|c| {
+                                    c.physical_id() == component.physical_id()
+                                        && c.part_options.exclude_from_sim
+                                        && state.symbols.symbols.iter().any(|s| {
+                                            s.id == c.symbol_id
+                                                && s.unit.is_some_and(|u| u.number == unit)
+                                        })
+                                })
+                            },
+                        );
+                    }
                     self.auto_text_button(
                         ui,
                         component.id,
@@ -5473,6 +5507,12 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
             && (self.selection.ids.len() > 1
                 || state
                     .schematic
+                    .sheets
+                    .iter()
+                    .flat_map(|p| &p.directives)
+                    .any(|d| Some(d.id) == self.selection.single())
+                || state
+                    .schematic
                     .components
                     .iter()
                     .any(|c| Some(c.id) == self.selection.single()))
@@ -5624,7 +5664,8 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                 }
             }
             if self.documents.hierarchy.compiled.is_none()
-                && self.mask_canvas(ui, &response, &view, &state, virtual_cursor)
+                && (self.directive_canvas(ui, &response, &view, &state, virtual_cursor)
+                    || self.mask_canvas(ui, &response, &view, &state, virtual_cursor))
             {
                 return;
             }
@@ -8326,6 +8367,11 @@ impl DesktopApp {
             return;
         }
         if ui.input(|input| input.key_pressed(egui::Key::Escape)) {
+            // The directive canvas closes an unfinished polygon on the first
+            // Escape and clears the entire placement on the next.
+            if matches!(self.tool, Tool::ParameterSet | Tool::Blanket) {
+                return;
+            }
             if self.physical_ui.picking.take().is_some() {
                 self.status = "Rule inspection canceled".into();
                 return;
@@ -9470,6 +9516,22 @@ enum FitTarget {
 
 fn schematic_object_bounds(state: &ProjectState) -> Option<(Point, Point)> {
     let mut points = Vec::new();
+    for d in state.schematic.sheets.iter().flat_map(|p| &p.directives) {
+        points.push(d.origin());
+        match &d.kind {
+            eda_model::directives::Kind::Blanket(b) => points.extend(&b.vertices),
+            eda_model::directives::Kind::Set(p) => {
+                points.extend(eda_engine::directives::marker(p));
+                for (_, label) in eda_engine::directives::labels(p, d.color) {
+                    points.extend(
+                        label
+                            .native_bounds()
+                            .map(|x| Point::new(x.x + p.position.x, x.y + p.position.y)),
+                    )
+                }
+            }
+        }
+    }
     for m in state.schematic.sheets.iter().flat_map(|p| &p.masks) {
         points.push(m.start);
         if !m.collapsed {
@@ -9598,6 +9660,15 @@ fn object_position(state: &ProjectState, tab: Tab, id: Id) -> Option<Point> {
             .iter()
             .find(|item| item.id == id)
             .map(|item| item.position)
+            .or_else(|| {
+                state
+                    .schematic
+                    .sheets
+                    .iter()
+                    .flat_map(|p| &p.directives)
+                    .find(|v| v.id == id)
+                    .map(|d| d.origin())
+            })
             .or_else(|| {
                 state
                     .schematic

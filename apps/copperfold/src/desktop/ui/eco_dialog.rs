@@ -4,6 +4,7 @@ use eda_engine::eco::{EcoRow, RowCheck};
 
 #[derive(Default)]
 pub(super) struct Review {
+    class_notice: Option<String>,
     color_notice: Option<&'static str>,
     objects: HashMap<Id, (&'static str, String)>,
     selected: HashSet<Id>,
@@ -33,6 +34,7 @@ fn color_notice(options: eda_engine::appearance::NetColorOptions) -> Option<&'st
 impl Review {
     pub(super) fn new(proposal: &EcoProposal, state: Option<&ProjectState>) -> Self {
         Self {
+            class_notice:state.and_then(|s|{let o=s.manifest.bus_options();(o.ignore_nets||o.ignore_components).then(||format!("Ignoring extra {} classes. Membership and associated rules may be out of date. Enable Find Differences in Project Options → Comparator.",match(o.ignore_nets,o.ignore_components){(true,true)=>"net and component",(true,_)=>"net",_=>"component"}))}),
             color_notice: state.and_then(|s| {
                 color_notice(eda_engine::appearance::NetColorOptions::read(&s.manifest))
             }),
@@ -203,6 +205,25 @@ pub(super) fn describe(
                 .map_or_else(|| net_id.to_string(), |n| n.name.clone()),
         ),
         EcoOperation::UpsertConstraint { constraint } => ("Update rule", rule(constraint)),
+        EcoOperation::DirectiveClass {
+            name,
+            members,
+            packages,
+        } => (
+            if packages.is_some() {
+                "Component class"
+            } else {
+                "Net class"
+            },
+            format!(
+                "{name} · schematic · {}",
+                if members.is_empty() {
+                    "Remove membership".into()
+                } else {
+                    members.join(", ")
+                }
+            ),
+        ),
         EcoOperation::GeneratedClasses { updates, remove } => (
             "Update net classes",
             updates
@@ -388,6 +409,9 @@ impl DesktopApp {
             "Engineering Change Order · {doc} · revision {}\n\n",
             proposal.project_revision.sequence
         );
+        if let Some(message) = &self.eco_view.class_notice {
+            writeln!(output, "{message}").unwrap();
+        }
         if let Some(message) = self.eco_view.color_notice {
             writeln!(output, "{message}").unwrap();
         }
@@ -476,6 +500,9 @@ impl DesktopApp {
                 self.enabled.len(),
                 proposal.rows.len()
             ));
+        }
+        if let Some(message) = &self.eco_view.class_notice {
+            ui.colored_label(ui.visuals().warn_fg_color, message);
         }
         if let Some(message) = self.eco_view.color_notice {
             ui.colored_label(ui.visuals().warn_fg_color, message);

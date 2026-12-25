@@ -246,3 +246,214 @@ pub(super) fn apply(pcb: &mut eda_model::Pcb, updates: &[GeneratedClass], remove
         }
     }
 }
+
+/// Keep contributions separate from the union consumed by routing and DRC.
+/// Existing PCB members, including project assignments, survive withdrawal.
+pub(super) fn user_defined(
+    s: &ProjectState,
+    proposal: &mut EcoProposal,
+    mut next: impl FnMut() -> Id,
+) {
+    let o = s.manifest.bus_options();
+    let p = &s.pcb.board.routing;
+    if !o.user_nets
+        && !o.user_components
+        && p.user_classes.is_empty()
+        && p.component_classes.is_empty()
+    {
+        return;
+    }
+    let scope = crate::directives::analyze(s);
+    if !o.ignore_nets {
+        let eligible: BTreeSet<_> = board_nets(s)
+            .into_iter()
+            .filter(|n| n.names.len() == 1)
+            .flat_map(|n| n.names)
+            .collect();
+        let mut names: BTreeSet<_> = p.user_classes.keys().cloned().collect();
+        if o.user_nets {
+            names.extend(scope.nets.keys().cloned())
+        }
+        let mut counts = HashMap::new();
+        for name in &names {
+            *counts.entry(name.to_lowercase()).or_insert(0) += 1;
+        }
+        for name in names {
+            let members: Vec<_> = scope
+                .nets
+                .get(&name)
+                .into_iter()
+                .flatten()
+                .filter(|n| o.user_nets && eligible.contains(*n))
+                .cloned()
+                .collect();
+            let old = p.user_classes.get(&name);
+            let prior: BTreeSet<_> = s
+                .pcb
+                .nets
+                .iter()
+                .filter(|n| old.is_some_and(|x| x.members.contains(&n.id)))
+                .map(|n| n.name.clone())
+                .collect();
+            let deps: Vec<_> = proposal
+                .rows
+                .iter()
+                .filter(|r| {
+                    matches!(
+                        r.operation,
+                        EcoOperation::ReviewNets { .. }
+                            | EcoOperation::UpsertNet { .. }
+                            | EcoOperation::RemoveNet { .. }
+                    )
+                })
+                .map(|r| r.id)
+                .collect();
+            if prior.iter().eq(&members) && (deps.is_empty() || members.is_empty()) {
+                continue;
+            }
+            let collision = |other: &str| other.eq_ignore_ascii_case(&name);
+            let board_conflict = p.classes.iter().any(|c| {
+                collision(&c.name) && (c.name != name || p.generated_classes.contains_key(&name))
+            });
+            let automatic_conflict = proposal.rows.iter().any(|r| {
+                matches!(&r.operation,EcoOperation::GeneratedClasses{updates,..}
+                    if updates.iter().any(|u|collision(&u.name)))
+            });
+            let scoped = s
+                .manifest
+                .constraints
+                .iter()
+                .chain(&s.pcb.applied_constraints)
+                .filter(|c| c.scope_kind == "class")
+                .filter_map(crate::requirements::group)
+                .any(|g| collision(&g.name));
+            let conflict = !members.is_empty()
+                && (invalid(&name)
+                    || name == "Default" && p.kicad_default.is_some()
+                    || counts[&name.to_lowercase()] > 1
+                    || board_conflict
+                    || automatic_conflict
+                    || scoped);
+            let reason = if conflict && crate::directives::variables::unresolved(&name) {
+                Some(format!(
+                    "Resolve the variable in net class {name} on the schematic before updating."
+                ))
+            } else {
+                conflict.then(||format!(
+                "Conflicting net class {name}. Rename the directive or conflicting automatic, constraint or PCB class before updating."
+            ))
+            };
+            proposal.rows.push(EcoRow {
+                id: next(),
+                enabled: true,
+                valid: reason.is_none(),
+                reason,
+                dependencies: deps,
+                operation: EcoOperation::DirectiveClass {
+                    name,
+                    members,
+                    packages: None,
+                },
+            });
+        }
+    }
+    if !o.ignore_components {
+        let mut names: BTreeSet<_> = p.component_classes.keys().cloned().collect();
+        if o.user_components {
+            names.extend(scope.components.keys().cloned())
+        }
+        for name in names {
+            let packages: Vec<_> = scope
+                .components
+                .get(&name)
+                .into_iter()
+                .flatten()
+                .filter(|_| o.user_components)
+                .copied()
+                .collect();
+            if packages == p.component_classes.get(&name).cloned().unwrap_or_default() {
+                continue;
+            }
+            let members = s
+                .schematic
+                .components
+                .iter()
+                .filter(|c| packages.contains(&c.physical_id()))
+                .map(|c| c.designator.clone())
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect();
+            let reason =
+                invalid(&name).then(|| format!("Check component class {name:?} on the schematic"));
+            let dependencies=proposal.rows.iter().filter(|r|matches!(&r.operation,EcoOperation::AddComponent{component,..} if packages.contains(&component.source_component_id))).map(|r|r.id).collect();
+            proposal.rows.push(EcoRow {
+                id: next(),
+                enabled: true,
+                valid: reason.is_none(),
+                reason,
+                dependencies,
+                operation: EcoOperation::DirectiveClass {
+                    name,
+                    members,
+                    packages: Some(packages),
+                },
+            });
+        }
+    }
+}
+fn invalid(name: &str) -> bool {
+    crate::directives::variables::unresolved(name)
+        || name.trim() != name
+        || name.is_empty()
+        || name.len() > 128
+        || name.chars().any(char::is_control)
+}
+pub(super) fn update(
+    s: &mut ProjectState,
+    name: &str,
+    members: &[String],
+    packages: &Option<Vec<Id>>,
+) {
+    let referenced = referenced(s, name);
+    let p = &mut s.pcb.board.routing;
+    if let Some(ids) = packages {
+        if ids.is_empty() {
+            p.component_classes.remove(name);
+        } else {
+            p.component_classes.insert(name.into(), ids.clone());
+        }
+        return;
+    }
+    let old = p.user_classes.remove(name);
+    let created = old
+        .as_ref()
+        .map_or_else(|| !p.classes.iter().any(|c| c.name == name), |a| a.created);
+    if !p.classes.iter().any(|c| c.name == name) {
+        p.classes.push(NetClass {
+            name: name.into(),
+            nets: vec![],
+        })
+    }
+    let c = p.classes.iter_mut().find(|c| c.name == name).unwrap();
+    if let Some(a) = old {
+        c.nets.retain(|id| !a.added.contains(id))
+    }
+    let mut owned = eda_model::routing::ClassContribution {
+        created,
+        ..Default::default()
+    };
+    for n in &s.pcb.nets {
+        if members.contains(&n.name) {
+            owned.members.push(n.id);
+            if !c.nets.contains(&n.id) {
+                c.nets.push(n.id);
+                owned.added.push(n.id);
+            }
+        }
+    }
+    if !owned.members.is_empty() {
+        p.user_classes.insert(name.into(), owned);
+    } else if created && c.nets.is_empty() && !referenced {
+        p.classes.retain(|c| c.name != name)
+    }
+}

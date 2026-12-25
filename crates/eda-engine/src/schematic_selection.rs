@@ -19,6 +19,8 @@ pub struct Block {
     dependencies: Option<Box<snippets::Dependencies>>,
     pub components: Vec<Component>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub directives: Vec<eda_model::directives::Directive>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub masks: Vec<eda_model::schematic::CompileMask>,
     #[serde(default)]
     pub buses: Vec<eda_model::schematic::Bus>,
@@ -159,6 +161,9 @@ impl Block {
                 }
             }
         }
+        for page in &sch.sheets {
+            crate::directives::carry(page, &mut selected);
+        }
         let interfaces: Vec<_> = sch
             .sheets
             .iter()
@@ -179,6 +184,13 @@ impl Block {
                 .components
                 .iter()
                 .filter(|x| selected.contains(&x.id))
+                .cloned()
+                .collect(),
+            directives: sch
+                .sheets
+                .iter()
+                .flat_map(|p| &p.directives)
+                .filter(|d| selected.contains(&d.id))
                 .cloned()
                 .collect(),
             masks: sch
@@ -222,6 +234,7 @@ impl Block {
         };
         if selected.len()
             != b.components.len()
+                + b.directives.len()
                 + b.masks.len()
                 + b.buses.len()
                 + b.wires.len()
@@ -236,6 +249,7 @@ impl Block {
             .components
             .iter()
             .map(|x| x.sheet_id)
+            .chain(b.directives.iter().map(|d| d.sheet_id))
             .chain(b.masks.iter().map(|m| m.sheet_id))
             .chain(b.buses.iter().map(|b| b.sheet_id))
             .chain(b.wires.iter().map(|x| x.sheet_id))
@@ -267,6 +281,7 @@ impl Block {
         self.components
             .iter()
             .map(|c| c.position)
+            .chain(self.directives.iter().map(|d| d.origin()))
             .chain(self.masks.iter().map(|m| m.start))
             .chain(self.buses.iter().flat_map(|w| w.vertices.iter().copied()))
             .chain(self.wires.iter().flat_map(|w| w.vertices.iter().copied()))
@@ -276,6 +291,19 @@ impl Block {
     }
     /// Reflect the whole captured drawing before rotation and translation.
     pub fn mirror(&mut self, anchor: Point) -> Result<(), EngineError> {
+        for d in &mut self.directives {
+            match &mut d.kind {
+                eda_model::directives::Kind::Set(p) => {
+                    reflect(&mut p.position, anchor)?;
+                    crate::directives::orient(p, 0, true)
+                }
+                eda_model::directives::Kind::Blanket(b) => {
+                    for p in &mut b.vertices {
+                        reflect(p, anchor)?
+                    }
+                }
+            }
+        }
         for m in &mut self.masks {
             reflect(&mut m.start, anchor)?;
             reflect(&mut m.end, anchor)?;
@@ -307,6 +335,22 @@ impl Block {
         Ok(())
     }
     pub fn transform(&mut self, t: Transform, state: &ProjectState) -> Result<(), EngineError> {
+        for d in &mut self.directives {
+            match &mut d.kind {
+                eda_model::directives::Kind::Set(p) => {
+                    p.position = t.point(p.position)?;
+                    crate::directives::orient(p, t.rotation, false)
+                }
+                eda_model::directives::Kind::Blanket(b) => {
+                    for p in &mut b.vertices {
+                        *p = t.point(*p)?
+                    }
+                }
+            }
+            if !d.valid() {
+                return Err(EngineError::InvalidGeometry);
+            }
+        }
         for m in &mut self.masks {
             m.corners(t.point(m.start)?, t.point(m.end)?);
             if !m.valid() {
@@ -443,6 +487,11 @@ impl Block {
             .wires
             .iter_mut()
             .map(|x| (&mut x.id, &mut x.sheet_id))
+            .chain(
+                self.directives
+                    .iter_mut()
+                    .map(|d| (&mut d.id, &mut d.sheet_id)),
+            )
             .chain(self.masks.iter_mut().map(|m| (&mut m.id, &mut m.sheet_id)))
             .chain(self.buses.iter_mut().map(|x| (&mut x.id, &mut x.sheet_id)))
             .chain(self.labels.iter_mut().map(|x| (&mut x.id, &mut x.sheet_id)))
@@ -452,11 +501,25 @@ impl Block {
                     .map(|x| (&mut x.id, &mut x.sheet_id)),
             )
         {
-            *id = Id::new_v4();
+            let new = Id::new_v4();
+            parts.insert(*id, new);
+            *id = new;
             *sheet_id = sheet;
             ids.push(*id);
         }
         let old = s.schematic.clone();
+        for d in &mut self.directives {
+            if let eda_model::directives::Kind::Set(p) = &mut d.kind {
+                p.target = p.target.and_then(|id| parts.get(&id).copied());
+            }
+        }
+        s.schematic
+            .sheets
+            .iter_mut()
+            .find(|p| p.id == sheet)
+            .ok_or(EngineError::UnknownId)?
+            .directives
+            .extend(self.directives);
         s.schematic.components.extend(self.components);
         s.schematic
             .sheets
@@ -476,6 +539,10 @@ impl Block {
         s.schematic.labels.extend(self.labels);
         s.schematic.junctions.extend(self.junctions);
         s.schematic.bindings.extend(self.bindings);
+        if let Err(err) = crate::directives::reattach(s, sheet, &ids) {
+            s.schematic = old;
+            return Err(err);
+        }
         if eda_format::project_io::validate_project(s).is_err() {
             s.schematic = old;
             return Err(EngineError::InvalidGeometry);
@@ -800,6 +867,9 @@ pub(crate) fn plan(
         ids
     };
     let (mut block, sheet, _) = Block::capture_on_sheet(s, ids, true)?;
+    if block.directives.iter().any(|d| d.locked) {
+        return Err(EngineError::Signal("Unlock this directive first".into()));
+    }
     if block.masks.iter().any(|m| m.locked) {
         return Err(EngineError::LibraryImport(
             "Unlock the compile mask first".into(),
@@ -838,19 +908,41 @@ pub(crate) fn plan(
         block.mirror(t.transform.anchor)?;
     }
     block.transform(t.transform, s)?;
-    if block.masks.len() == ids.len() {
+    changed.extend(
+        block
+            .directives
+            .iter()
+            .filter(|d| !ids.contains(&d.id))
+            .map(|d| d.id),
+    );
+    if ids.iter().all(|id| {
+        block.masks.iter().any(|m| m.id == *id) || block.directives.iter().any(|d| d.id == *id)
+    }) {
+        let old = s.schematic.clone();
         let page = s
             .schematic
             .sheets
             .iter_mut()
             .find(|p| p.id == sheet)
             .ok_or(EngineError::UnknownId)?;
+        for d in block.directives {
+            let id = d.id;
+            *page
+                .directives
+                .iter_mut()
+                .find(|v| v.id == id)
+                .ok_or(EngineError::UnknownId)? = d;
+        }
         for mask in block.masks {
             *page
                 .masks
                 .iter_mut()
                 .find(|m| m.id == mask.id)
                 .ok_or(EngineError::UnknownId)? = mask;
+        }
+        if let Err(err) = crate::directives::reattach(s, sheet, &changed) {
+            s.schematic = old;
+            return Err(err);
         }
         return Ok(changed);
     }
@@ -882,6 +974,14 @@ pub(crate) fn plan(
         .iter_mut()
         .find(|p| p.id == sheet)
         .ok_or(EngineError::UnknownId)?;
+    for d in block.directives {
+        let id = d.id;
+        *page
+            .directives
+            .iter_mut()
+            .find(|v| v.id == id)
+            .ok_or(EngineError::UnknownId)? = d;
+    }
     for m in block.masks {
         *page
             .masks
@@ -935,6 +1035,10 @@ pub(crate) fn plan(
     let before = keep.then(|| islands(s, &retired));
     let taps = keep.then(|| crate::bus::analyze(s));
     let old = std::mem::replace(&mut s.schematic, target);
+    if let Err(err) = crate::directives::reattach(s, sheet, &changed) {
+        s.schematic = old;
+        return Err(err);
+    }
     if let Some(before) = before {
         let after = islands(s, &bridges);
         if before != after || taps.is_some_and(|old| !old.same_connections(&crate::bus::analyze(s)))

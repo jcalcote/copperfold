@@ -88,7 +88,33 @@ pub fn raw<'a>(
         _ => o.field_values.get(&f.id).unwrap_or(&f.value),
     }
 }
-fn resolve(sym: &Symbol, o: &PartOptions, reference: &str, value: &str, s: &str) -> String {
+pub(crate) fn resolve(
+    sym: &Symbol,
+    o: &PartOptions,
+    reference: &str,
+    value: &str,
+    s: &str,
+) -> String {
+    let lookup = |key: &str| {
+        Some(
+            if key.eq_ignore_ascii_case("REFERENCE") {
+                reference
+            } else if key.eq_ignore_ascii_case("VALUE") {
+                value
+            } else {
+                raw(
+                    fields(sym, o).find(|f| f.name.eq_ignore_ascii_case(key))?,
+                    o,
+                    reference,
+                    value,
+                )
+            }
+            .to_owned(),
+        )
+    };
+    expand_text(s, lookup)
+}
+pub(crate) fn expand_text(s: &str, lookup: impl Fn(&str) -> Option<String>) -> String {
     fn expand(
         mut s: &str,
         lookup: &impl Fn(&str) -> Option<String>,
@@ -127,23 +153,6 @@ fn resolve(sym: &Symbol, o: &PartOptions, reference: &str, value: &str, s: &str)
     if !s.contains("${") {
         return s.into();
     }
-    let lookup = |key: &str| {
-        Some(
-            if key.eq_ignore_ascii_case("REFERENCE") {
-                reference
-            } else if key.eq_ignore_ascii_case("VALUE") {
-                value
-            } else {
-                raw(
-                    fields(sym, o).find(|f| f.name.eq_ignore_ascii_case(key))?,
-                    o,
-                    reference,
-                    value,
-                )
-            }
-            .to_owned(),
-        )
-    };
     let mut out = String::new();
     if expand(s, &lookup, &mut vec![], &mut 256, &mut out).is_none() {
         return s.into();

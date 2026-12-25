@@ -252,6 +252,11 @@ fn check_channel_names(before: &Schematic, s: &Schematic) -> Result<(), crate::E
 }
 
 pub(crate) fn expanded(state: &ProjectState) -> Cow<'_, ProjectState> {
+    let mut view = physical(state);
+    crate::directives::project(&mut view);
+    view
+}
+fn physical(state: &ProjectState) -> Cow<'_, ProjectState> {
     let source = &state.schematic;
     if !source
         .sheets
@@ -292,6 +297,13 @@ pub(crate) fn expanded(state: &ProjectState) -> Cow<'_, ProjectState> {
                 pair.name = physical_name(&pair.name, name);
                 pair.positive = id(pair.positive);
                 pair.negative = id(pair.negative);
+            }
+            for d in &mut sheet.directives {
+                d.sheet_id = sheet_id;
+                d.id = id(d.id);
+                if let eda_model::directives::Kind::Set(p) = &mut d.kind {
+                    p.target = p.target.map(id);
+                }
             }
             for mask in &mut sheet.masks {
                 mask.sheet_id = sheet_id;

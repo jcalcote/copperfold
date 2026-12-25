@@ -71,8 +71,10 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
     let mut properties = Map::new();
     for name in required {
         let kind = match *name {
-            "spec" | "options" | "transform" | "block" | "page" | "origin" | "offset" | "setup"
-            | "fit" | "expected_revision" | "position" | "proposal" => "object",
+            "directive" | "spec" | "options" | "transform" | "block" | "page" | "origin"
+            | "offset" | "setup" | "fit" | "expected_revision" | "position" | "proposal" => {
+                "object"
+            }
             "edits" | "polygons" | "units" | "object_ids" | "via_ids" | "track_ids"
             | "component_ids" | "vertices" | "enabled_row_ids" | "gerber_layers" | "legs" => {
                 "array"
@@ -986,7 +988,8 @@ fn definitions() -> Vec<Tool> {
         ("eda.schematic_synchronize_channel_entries","Apply the source port name and direction to all sibling entries matching the target entry’s current name. Requires a match in every instance.",vec!["expected_revision","source","target"]),
         ("eda.schematic_synchronize_sheet_terminals","Use one terminal name and I/O type for its counterpart.",vec!["expected_revision","source","target"]),
         ("eda.library_update_units","Update a complete native unit family, preserving used pin identities and footprint mapping.",vec!["expected_revision","family_id","units"]),
-        ("eda.schematic_set_part_options","Update package schematic_only, exclude_from_bom, dnp, unit exclude_from_sim, locks, caption options, PartId or pin_assignments. Supply the full pin number map with active, display, show_name and show_number from schematic_inspect. Omitted options are preserved.",vec!["expected_revision","component_id","options"]),
+        ("eda.schematic_set_directive","Edit a directive from schematic_inspect. Supply the full directive with native coordinates, matching id and sheet_id. A nil id inserts a native Parameter Set or Blanket.",vec!["expected_revision","directive"]),
+        ("eda.schematic_set_part_options","Update class_name, package schematic_only, exclude_from_bom, dnp, unit exclude_from_sim, locks, caption options, PartId or pin_assignments. Supply the full pin number map with active, display, show_name and show_number from schematic_inspect. Omitted options are preserved.",vec!["expected_revision","component_id","options"]),
         ("eda.schematic_pack_components","Pack compatible unannotated units into existing allocated packages.",vec!["expected_revision","strict_matching"]),
         ("eda.pcb_stage_gate_swap","Exchange pad nets and their attached copper on two interchangeable gates. Save or review the pending back-annotation.",vec!["expected_revision","first","second"]),
         ("eda.pcb_resolve_gate_swap","Apply a pending board gate swap to the schematic, or discard its back-annotation request.",vec!["expected_revision","board_component_id","back_annotate"]),
@@ -1774,7 +1777,7 @@ let boards=match args.get("boards"){None=>state.active_bom.as_ref().map_or(1,|d|
                     "eda.schematic_synchronize_channel_entries"=>"synchronize_channel_entries",
                     "eda.schematic_synchronize_sheet_terminals"=>"synchronize_sheet_terminals",
                     "eda.library_update_units"=>"update_library_units",
-                    "eda.schematic_set_part_options"=>"set_part_options",
+                    "eda.schematic_set_directive"=>"set_directive","eda.schematic_set_part_options"=>"set_part_options",
                     "eda.schematic_pack_components"=>"pack_components",
                     "eda.pcb_stage_gate_swap"=>"stage_board_gate_swap",
                     "eda.pcb_resolve_gate_swap"=>"resolve_board_gate_swap",

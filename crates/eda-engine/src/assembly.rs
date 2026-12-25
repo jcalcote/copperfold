@@ -101,6 +101,8 @@ pub struct PlacementTable {
 }
 
 pub fn placement_table(state: &ProjectState) -> PlacementTable {
+    let effective = crate::channels::expanded(state);
+    let state = effective.as_ref();
     let enabled = |key| state.output_job.assembly_enabled(key);
     let mils = enabled(AssemblyOutput::PlacementMils);
     let unit = if mils { "mil" } else { "mm" };
@@ -328,20 +330,28 @@ fn grouped<'a>(
         .iter()
         .map(|f| (f.id, f.name.as_str()))
         .collect();
+    let effective = crate::channels::expanded(state);
+    let flags_by_id: HashMap<_, _> = effective
+        .schematic
+        .components
+        .iter()
+        .map(|c| (c.physical_id(), &c.part_options))
+        .collect();
     let excluded = assembly_exclusions(state);
     let mut groups = std::collections::BTreeMap::new();
     let mut seen = std::collections::HashSet::new();
     for (part, id, designator) in
         crate::channels::occurrences(&state.schematic).filter(|(_, id, _)| seen.insert(*id))
     {
-        let (fitted, comment) = fitted_value(variant, id, &part.value, part.part_options.dnp);
+        let flags = flags_by_id.get(&id).copied().unwrap_or(&part.part_options);
+        let (fitted, comment) = fitted_value(variant, id, &part.value, flags.dnp);
         if report.is_some_and(|r| !r.designators.is_empty() && !r.designators.contains(&designator))
             || state
                 .symbols
                 .symbols
                 .iter()
                 .any(|s| s.id == part.symbol_id && s.simulation_only())
-            || part.part_options.exclude_from_bom
+            || flags.exclude_from_bom
             || part.footprint_id.is_some_and(|id| excluded.contains(&id))
             || (!fitted && !include_not_fitted)
         {

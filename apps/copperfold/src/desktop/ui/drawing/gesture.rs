@@ -26,7 +26,7 @@ pub(super) fn transform_key(ui: &egui::Ui) -> Option<(u16, [bool; 2])> {
 }
 // A later hover can be delivered with the click in one frame. Both
 // hover_pos and interact_pointer_pos then point at the next target.
-fn release_position(
+pub(in super::super) fn release_position(
     ui: &egui::Ui,
     r: &egui::Response,
     button: egui::PointerButton,
