@@ -206,7 +206,21 @@ pub(super) fn read(
 ) -> Result<Vec<SheetGraphic>> {
     let old =
         optional(doc, "version")?.is_some() && doc.scalar("version")?.parse::<u32>()? <= 20211123;
+    let legacy =
+        optional(doc, "version")?.is_some() && doc.scalar("version")?.parse::<u32>()? <= 20230121;
     let mut items = vec![];
+    let mut budget = eda_model::schematic::ImageBudget::default();
+    for (idx, n) in doc.children("image").enumerate() {
+        items.push(picture(n, legacy).with_context(|| {
+            format!(
+                "Schematic image #{} {}",
+                idx + 1,
+                n.value("uuid").unwrap_or("")
+            )
+        })?);
+        budget.include(items.last().unwrap())?;
+    }
+    items.reverse();
     for n in doc.items() {
         let Ok(tag @ ("polyline" | "bezier" | "arc" | "rectangle" | "circle")) = n.atom(0) else {
             continue;
@@ -246,4 +260,101 @@ pub(super) fn power(n: &Node, d: Defaults) -> Result<eda_model::schematic::Power
         fill_override: mode == Some("color"),
         background: mode == Some("background"),
     })
+}
+
+fn picture(n: &Node, legacy: bool) -> Result<SheetGraphic> {
+    use eda_model::schematic::{GraphicStyle, MAX_IMAGE_DATA, SheetImage};
+    fields(n, &["at", "scale", "uuid", "data"])?;
+    let at = n.one("at")?;
+    ensure!(at.items().len() == 3, "Expected image center");
+    let c = xy(at)?;
+    let raw = if optional(n, "scale")?.is_some() {
+        n.scalar("scale")?
+    } else {
+        "1"
+    };
+    let scale = raw.parse::<f64>()?;
+    ensure!(scale.is_finite() && scale >= 0., "Invalid image scale");
+    let data = n.one("data")?;
+    let mut encoded = String::new();
+    for i in 1..data.items().len() {
+        let part = data.atom(i)?;
+        ensure!(
+            encoded.len() + part.len() <= MAX_IMAGE_DATA,
+            "Image too large"
+        );
+        encoded.push_str(part);
+    }
+    let (mut pic, ppi) = SheetImage::from_base64(&encoded)?;
+    let dpi = if legacy { 300 } else { ppi };
+    if optional(n, "uuid")?.is_some() {
+        pic.id = n.scalar("uuid")?.parse()?;
+    }
+    pic.imported = Some((c, raw.into(), dpi));
+    let unit = 10_000_000. / f64::from(dpi) * if scale == 0. { 1. } else { scale };
+    let [w, h] = pic.pixels.map(|v| (f64::from(v) * unit).round() as i64);
+    ensure!(
+        w > 0
+            && h > 0
+            && w < 1 << 40
+            && h < 1 << 40
+            && c.x.unsigned_abs() < 1 << 40
+            && c.y.unsigned_abs() < 1 << 40,
+        "Invalid image extents"
+    );
+    let start = Point::new(c.x - w / 2, c.y - h / 2);
+    let g = SheetGraphic {
+        kind: Image,
+        start,
+        end: Point::new(start.x + w, start.y + h),
+        width_um: 200,
+        color: [34, 58, 107],
+        style: GraphicStyle {
+            border: false,
+            ..Default::default()
+        },
+        image: Some(Box::new(pic)),
+        ..Default::default()
+    };
+    ensure!(g.valid(), "Invalid image metadata or frame");
+    Ok(g)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use base64::{Engine, engine::general_purpose::STANDARD};
+
+    #[test]
+    fn images_retain_source_order_and_reject_incomplete_records() -> Result<()> {
+        let data = STANDARD.encode(b"P6\n2 1\n255\n\xff\0\0\0\xff\0");
+        let (a, b) = data.split_at(9);
+        let first = format!(r#"(image(at 10 20)(scale 0)(data "{a}" {b}))"#);
+        let second = format!("(image(at 12 20)(scale 2)(data {data}))");
+        let parse = |body: &str| {
+            read(
+                &Node::parse(&format!("(kicad_sch(version 20250114){body})"))?,
+                Defaults::default(),
+                &mut BTreeSet::new(),
+            )
+        };
+        let figures = parse(&format!("{first}{second}"))?;
+        let top = figures[1].image.as_ref().unwrap();
+        let bottom = figures[0].image.as_ref().unwrap();
+        assert_ne!(top.id, bottom.id);
+        assert_eq!(top.data, bottom.data);
+        assert_eq!(top.imported.as_ref().unwrap().1, "0");
+        assert_eq!(figures[1].end.x - figures[1].start.x, 66667);
+        assert_eq!(figures[0].end.x - figures[0].start.x, 133333);
+        for bad in [
+            "(image(at 1 2))",
+            "(image(at 1 2)(data broken))",
+            &second.replace("scale 2", "scale 1e30"),
+            &second.replace("scale 2", "scale -3"),
+            &second.replace("at 12 20", "at 12 20)(at 5 5"),
+        ] {
+            assert!(parse(bad).unwrap_err().to_string().contains("image #1"));
+        }
+        Ok(())
+    }
 }

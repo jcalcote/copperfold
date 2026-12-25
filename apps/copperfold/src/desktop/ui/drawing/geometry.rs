@@ -28,6 +28,7 @@ fn reverse(a: &mut TextAnchor) {
 }
 pub(super) fn kind_name(kind: DrawingKind) -> &'static str {
     match kind {
+        Image => "Image",
         Line => "Line",
         Rectangle => "Rectangle",
         RoundRectangle => "Round Rectangle",
@@ -80,7 +81,11 @@ impl Item {
                 Key::Text(s.notes.len() - 1)
             }
             (None, Self::Figure(g)) => {
-                s.graphics.push(g.clone());
+                let mut g = g.clone();
+                if let Some(i) = &mut g.image {
+                    i.id = Id::new_v4();
+                }
+                s.graphics.push(g);
                 Key::Figure(s.graphics.len() - 1)
             }
             _ => unreachable!("drawing type is immutable"),
@@ -141,6 +146,16 @@ impl Item {
             Self::Figure(g) => {
                 map(&mut g.start)?;
                 map(&mut g.end)?;
+                if let Some(i) = &mut g.image {
+                    i.turn = (i.turn + turn) % 360;
+                    for (axis, enabled) in flip.into_iter().enumerate() {
+                        if enabled {
+                            i.turn = ((if axis == 0 { 540 } else { 360 }) - i.turn) % 360;
+                            i.reflected = !i.reflected;
+                        }
+                    }
+                    picture::normalize(g);
+                }
                 for p in &mut g.controls {
                     map(p)?;
                 }
@@ -238,6 +253,9 @@ fn overlaps(g: &SheetGraphic, v: &View, r: Rect, cross: bool) -> bool {
             return true;
         }
         points.push(center);
+    }
+    if g.kind == Image {
+        return true;
     }
     if g.style.fill.is_none() || points.len() < 3 {
         return false;
@@ -384,6 +402,9 @@ pub(super) fn resize(g: &mut SheetGraphic, h: Handle, origin: Point, q: Point, c
             }
             if mask & 8 != 0 {
                 g.end.y = q.y;
+            }
+            if g.kind == Image {
+                picture::normalize(g);
             }
             g.corner_radius = g.corner_radius.map(|r| r.min(g.max_corner()));
         }

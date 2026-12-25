@@ -372,3 +372,11 @@ Pass the complete directive and `expected_revision` to `eda.schematic_set_direct
 ### Sheet lettering and tables · 2026-12-25
 
 Use `eda.document_get` to read the sheet, then `eda.schematic_set_drawing` with its sheet ID, expected revision and both complete ordered lists. Preserve [the native sheet text structure](native-files.md#sheet-text-frames-and-tables--2026-12-25). Revise a string or frame through `notes[i].value`. Revise a cell through `notes[i].sheet.table.cells[j].text.value` in row-major order. Follow [0, 0] covered slots to their spanning owner before editing. Indices are revision-local. Keep raw expressions, source IDs, geometry, styles and unrelated objects intact. Unlock a locked drawing in a separate replacement. A stale revision or invalid grid rejects the replacement.
+
+### Embedded schematic images · 2026-12-25
+
+[Image model](native-files.md#embedded-sheet-images--2026-12-25) · [Workflow](013-m08k5.md)
+
+Use `eda.document_get` for ordered graphics or `eda.object_get` for an image UUID. Reads omit `image.data`. To move or edit the frame, retain the returned `image.id`, `sha256` and pixel dimensions. Supply the full lists to `eda.schematic_set_drawing` at the current revision. The engine resolves omitted bytes only against the matching image and digest on that sheet. Set `image.linked` for aspect fit, `turn` to 0, 90, 180 or 270, and `reflected` for horizontal mirroring before rotation. Set `style.border` explicitly. Preserve layer order.
+
+For a new image use a fresh UUID and append to the list. For replacement keep its UUID and index. In either case provide `image.data` as standard base64, lowercase SHA-256 in `image.sha256`, `image.filename` as a basename, and `image.pixels` as [width, height]. Omit `imported` on a new file. Invalid or stale replacements leave the sheet unchanged.

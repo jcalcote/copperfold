@@ -607,8 +607,17 @@ pub fn validate_project(state: &ProjectState) -> Result<(), FormatError> {
         .iter()
         .map(|s| s.name.to_lowercase())
         .collect();
+    let mut images = eda_model::schematic::ImageBudget::default();
     for item in &state.schematic.sheets {
         unique(item.id)?;
+        for g in &item.graphics {
+            images
+                .include(g)
+                .map_err(|e| FormatError::Invalid(e.to_string()))?;
+            if let Some(i) = &g.image {
+                unique(i.id)?;
+            }
+        }
         if let Some((id, _)) = item.file {
             unique(id)?;
         }

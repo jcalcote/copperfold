@@ -512,6 +512,7 @@ impl SheetDefaults {
                 .iter()
                 .all(|n| n.valid_note() && printable(&n.value))
             && self.graphics.iter().all(|g| g.valid())
+            && validate_images(&self.graphics).is_ok()
     }
 
     pub fn install(self, sheet: &mut Sheet) -> Result<(), &'static str> {
@@ -523,6 +524,9 @@ impl SheetDefaults {
         sheet.page = self.style;
         sheet.notes = self.notes;
         sheet.graphics = self.graphics;
+        for i in sheet.graphics.iter_mut().filter_map(|g| g.image.as_mut()) {
+            i.id = Id::new_v4();
+        }
         Ok(())
     }
 }
@@ -2100,7 +2104,9 @@ impl NetLabel {
                         self.global == (!a.local && !a.driver)
                             && (p.style == PowerStyle::Custom
                                 || (p.style == PowerStyle::Flag) == a.driver)
-                            && a.figures.iter().all(|f| f.shape.valid())
+                            && a.figures
+                                .iter()
+                                .all(|f| f.shape.image.is_none() && f.shape.valid())
                             && a.symbol.display.pin_text.values().all(PinText::valid)
                             && a.symbol.pins.len() == 1
                             && a.symbol.display.pin_text.contains_key(&a.symbol.pins[0].id)

@@ -9,6 +9,7 @@ pub(super) struct Panel {
     pub(super) cell: usize,
     row: usize,
     invalid: bool,
+    file_error: String,
 }
 impl Panel {
     pub(super) fn valid(&self) -> bool {
@@ -26,6 +27,7 @@ impl Panel {
             ui.checkbox(&mut g.style.locked, "Locked");
         }
         ui.add_enabled_ui(!g.style.locked, |ui| {
+            if g.kind==Image {picture::fields(ui,g,placing,&query,&mut self.file_error);return;}
             if !placing && !matches!(g.kind, Line|Polygon|Bezier) &&
                 show("location center angle radius radii dimensions width height start end x y"){
                 egui::CollapsingHeader::new("Location").default_open(true).show(ui,|ui|{
@@ -250,6 +252,9 @@ pub(super) fn appearance(ui: &mut egui::Ui, g: &mut SheetGraphic) {
         }
         ui.color_edit_button_srgb(&mut g.color);
     });
+    if g.kind == Image {
+        return;
+    }
     if g.style.border {
         ui.horizontal_wrapped(|ui| {
             ui.label("Line Style");

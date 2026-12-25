@@ -457,11 +457,6 @@ fn drawing(
     doc: &Node,
     notices: &mut BTreeSet<String>,
 ) -> Result<()> {
-    for tag in ["image"] {
-        if doc.children(tag).next().is_some() {
-            notices.insert(format!("Omitted schematic {tag} objects"));
-        }
-    }
     let s = &mut state.schematic;
     let page = s
         .sheets

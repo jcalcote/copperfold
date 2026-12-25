@@ -3299,3 +3299,12 @@ DC-373–376 retain table editing, generated schedules, controlled templates and
 | --- | --- |
 | Design result | Compare individual frame and cell contents, XML groups, visual plots and saved project after source retirement. Validated alternate sizes, signed rotations, merged spans, cross-cell update, undo, repeat-channel variables, eight previously missing Minima strings and unchanged ECO. Bundled font metrics change line breaks. See DC-447 for a separate physical PDF option. |
 | Interaction | [Text Objects](https://www.altium.com/documentation/altium-designer/schematic/text-objects), REF-70. X11 and native Wayland Wizard, cell owner, delayed click, F2, double-click, F11, inline confirmation and discard, drag, resize and transform. Place → Text Frame with Tab, newline, preview and Enter, and Place → Text String. Tables are a local extension. Notes, broader type controls and expression authoring remain DC-318–320. |
+
+## M8K5 schematic images
+
+2026-12-25 · IO-001/002/005 · [Contract](013-m08k5.md) · [Checks](../verification/013-m08k5.md) · [ADR 0170](../adr/0170-schematic-images.md)
+
+| Check | Evidence |
+| --- | --- |
+| Design result | Compare KiCad CLI XML, picture positions and overlapping pixel samples after source retirement. 26 standalone controls, offline linked sheets with edited R2, two embedded images and verified print dimensions. Paper and edge blending differ. Copperfold embeds files and uses explicit replacement. |
+| Interaction | [Graphic (Image)](https://www.altium.com/documentation/altium-designer/schematic/drawing-objects), REF-71. X11 and native Wayland Wizard, Place → Drawing Tools → Graphic (Image), Tab configuration, both corners, Enter, Cancel, repeat and Esc. Double-click, F11, replacement after bad file, frame handles, aspect, transform, lock, duplicate, delete, undo/redo and reopen. Linux fallback chooser tested. Native portal and other platforms unverified. DC-321 covers further primitives. |

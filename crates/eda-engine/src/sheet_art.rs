@@ -28,7 +28,7 @@ pub fn path(g: &SheetGraphic) -> BezPath {
                 p.close_path();
             }
         }
-        Rectangle | RoundRectangle if !g.collapsed => {
+        Image | Rectangle | RoundRectangle if !g.collapsed => {
             return kurbo::RoundedRect::from_points(
                 a,
                 b,
@@ -36,7 +36,7 @@ pub fn path(g: &SheetGraphic) -> BezPath {
             )
             .to_path(ACCURACY);
         }
-        Rectangle | RoundRectangle => p.line_to(b),
+        Image | Rectangle | RoundRectangle => p.line_to(b),
         Ellipse => {
             return kurbo::Ellipse::from_rect(kurbo::Rect::from_points(a, b)).to_path(ACCURACY);
         }

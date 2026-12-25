@@ -226,7 +226,7 @@ fn known_fields(kind: u8, stream: &str, tag: u16) -> Option<&'static [u16]> {
     match (kind, stream, tag) {
         (1, "Main", 1) => Some(&[
             1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24,
-            25, 26, 27, 28, 29, 30, 31, 32,
+            25, 26, 27, 28, 29, 30, 31, 32, 33,
         ]),
         (1, "Main", 7) => Some(&[1, 2, 3, 4, 5, 6, 7, 8]),
         (1, "Main", 8 | 9) => Some(&[1, 2, 3, 4, 5, 6, 7]),
@@ -402,6 +402,8 @@ fn read_appearance<T: serde::de::DeserializeOwned + Default>(
 }
 
 pub fn encode_schematic(model: &Schematic) -> Result<NativeDocument, FormatError> {
+    eda_model::schematic::validate_images(model.sheets.iter().flat_map(|s| &s.graphics))
+        .map_err(|e| FormatError::Invalid(format!("{e:#}")))?;
     let mut doc = NativeDocument::new(1, model.id)?;
     doc.revision = model.revision;
     let main = stream_mut(&mut doc, "Main");
@@ -426,7 +428,11 @@ pub fn encode_schematic(model: &Schematic) -> Result<NativeDocument, FormatError
                 appearance(&mut fields, 25, &sheet.graphics)?;
             } else {
                 fields.push(text(
-                    29,
+                    if sheet.graphics.iter().any(|g| g.image.is_some()) {
+                        33
+                    } else {
+                        29
+                    },
                     &serde_json::to_string(&sheet.graphics)
                         .map_err(|e| FormatError::Invalid(e.to_string()))?,
                 ));
@@ -690,7 +696,7 @@ pub fn decode_sheet_template(doc: &NativeDocument) -> Result<Sheet, FormatError>
         for field in &row.fields {
             let expected = match field.id {
                 24 | 31 => serde_json::to_value(&sheet.notes),
-                25 | 29 => serde_json::to_value(&sheet.graphics),
+                25 | 29 | 33 => serde_json::to_value(&sheet.graphics),
                 _ => continue,
             };
             if serde_json::from_slice::<serde_json::Value>(&field.bytes).ok() != expected.ok() {
@@ -760,19 +766,24 @@ pub fn decode_schematic(doc: &NativeDocument) -> Result<Schematic, FormatError> 
                 }
                 model.sheets.push(Sheet {
                     graphics: {
-                        let extended = row.fields.iter().find(|f| f.id == 29);
+                        let extended = row.fields.iter().find(|f| matches!(f.id, 29 | 33));
                         if extended.is_some_and(|f| {
-                            !f.required || row.fields.iter().any(|other| other.id == 25)
+                            !f.required
+                                || row.fields.iter().any(|other| {
+                                    matches!(other.id, 25 | 29 | 33) && other.id != f.id
+                                })
                         }) {
                             return Err(FormatError::Invalid(
                                 "Extended sheet artwork must be required and unique".into(),
                             ));
                         }
                         let drawings: Vec<eda_model::schematic::SheetGraphic> =
-                            read_appearance(row, if extended.is_some() { 29 } else { 25 })?;
-                        if drawings
-                            .iter()
-                            .any(|g| !g.valid() || extended.is_none() && !g.legacy())
+                            read_appearance(row, extended.map_or(25, |f| f.id))?;
+                        if drawings.iter().any(|g| g.image.is_some())
+                            != extended.is_some_and(|f| f.id == 33)
+                            || drawings
+                                .iter()
+                                .any(|g| !g.valid() || extended.is_none() && !g.legacy())
                         {
                             return Err(FormatError::Invalid("Invalid sheet artwork".into()));
                         }
@@ -991,6 +1002,8 @@ pub fn decode_schematic(doc: &NativeDocument) -> Result<Schematic, FormatError> 
             io,
         });
     }
+    eda_model::schematic::validate_images(model.sheets.iter().flat_map(|s| &s.graphics))
+        .map_err(|e| FormatError::Invalid(format!("{e:#}")))?;
     Ok(model)
 }
 

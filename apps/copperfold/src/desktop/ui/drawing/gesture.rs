@@ -331,6 +331,15 @@ impl DesktopApp {
                     !i.focused || !i.pointer.primary_down() && !i.pointer.primary_released()
                 });
         if cancel {
+            if let Mode::Place { previous, .. } = &mut g.mode
+                && matches!(&g.items[0],Item::Figure(f) if f.kind==Image)
+                && previous.pop().is_some()
+            {
+                g.origin = None;
+                e.paused = false;
+                self.status = "Image · choose first corner · Esc exits".into();
+                return true;
+            }
             if !e.paused
                 && let Mode::Place {
                     redraw, previous, ..
@@ -439,7 +448,8 @@ impl DesktopApp {
             }
         }
         let corner = if let Mode::Place { previous, .. } = &g.mode
-            && matches!(&g.items[0],Item::Text(t) if t.frame().is_some())
+            && (matches!(&g.items[0],Item::Text(t) if t.frame().is_some())
+                || matches!(&g.items[0],Item::Figure(f) if f.kind==Image))
         {
             previous.first().copied()
         } else {
@@ -512,6 +522,38 @@ impl DesktopApp {
                     }
                 }
                 Item::Text(t) => t.position = q,
+                Item::Figure(f) if f.kind == Image => {
+                    if !click {
+                        return true;
+                    }
+                    let Some(a) = corner else {
+                        previous.push(q);
+                        g.origin = Some(q);
+                        self.status =
+                            "Image · choose opposite corner to browse · Esc restarts".into();
+                        return true;
+                    };
+                    f.start = a;
+                    f.end = q;
+                    picture::normalize(f);
+                    if f.start.x == f.end.x || f.start.y == f.end.y {
+                        self.status = "Image · choose a nonzero width and height".into();
+                        return true;
+                    }
+                    match picture::browse(f.image.as_mut().unwrap()) {
+                        Ok(true) => {}
+                        Ok(false) => {
+                            previous.clear();
+                            g.origin = None;
+                            self.status = "Image canceled · choose first corner · Esc exits".into();
+                            return true;
+                        }
+                        Err(err) => {
+                            self.status = format!("Image · {err:#} · click to retry");
+                            return true;
+                        }
+                    }
+                }
                 Item::Figure(f) => {
                     if !placement::place(f, previous, *bend, q, click, &mut self.status) {
                         g.origin = previous.last().copied();

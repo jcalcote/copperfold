@@ -11,7 +11,7 @@ impl ComputerMut<&SheetGraphic, Option<Triangles>> for Tesselator {
             .map(Into::into)
     }
 }
-fn screen(v: &View, [x, y]: [f64; 2]) -> Pos2 {
+pub(super) fn screen(v: &View, [x, y]: [f64; 2]) -> Pos2 {
     v.rect.center()
         + (Vec2::new(x as f32, y as f32) - v.camera.center)
             * Vec2::new(1., v.camera.vertical)
@@ -44,6 +44,9 @@ pub(super) fn paint(p: &egui::Painter, v: &View, g: &SheetGraphic) {
         .intersects(region_bounds(&points, g, v).expand(width))
     {
         return;
+    }
+    if let Some(i) = &g.image {
+        picture::paint(p, v, g, i);
     }
     if let Some(fill) = g.style.fill {
         if fill.style == FillStyle::Solid {

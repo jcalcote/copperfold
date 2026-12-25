@@ -282,7 +282,6 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-119 | Configure import reporting | Project | Usability | Desirable | Medium | M21 · Migration | - |
 | DC-175 | Translate custom power symbols | Schematic | Specialized | Post-1.0 | Large | M21 · Migration | - |
 | DC-412 | Explain mismatched source connectivity before writing | Project | Fundamental | Required | Medium | M21 · Migration | - |
-| DC-425 | Retain schematic artwork | Schematic | Fundamental | Required | Large | M21 · Migration | - |
 | DC-426 | Preserve via fabrication choices | PCB | Fundamental | Required | Large | M21 · Migration | - |
 | DC-427 | Keep board text and variables | PCB | Fundamental | Required | Large | M21 · Migration | - |
 | DC-428 | Resolve footprint library identity | Library | Fundamental | Required | Large | M21 · Migration | - |
@@ -368,7 +367,6 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-327 | Capture preview images | Drawings | Usability | Desirable | Medium | M28 · Print workflow | - |
 | DC-328 | Configure default print sets | Drawings | Usability | Desirable | Medium | M28 · Print workflow | - |
 | DC-329 | Print physical channel names | Drawings | Fundamental | Desirable | Large | M28 · Print workflow | - |
-| DC-331 | Check bitmap transparency | Drawings | Verification | Undecided | Medium | M28 · Print workflow | - |
 | DC-447 | Publish expanded schematic channels | Drawings | Usability | Desirable | Large | M28 · Print workflow | - |
 | DC-332 | Select PCB print regions | Drawings | Usability | Desirable | Medium | M28 · Print workflow | - |
 | DC-333 | Print multiple PCB composites | Drawings | Usability | Desirable | Large | M28 · Print workflow | - |

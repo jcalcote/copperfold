@@ -829,3 +829,64 @@ fn narrow_table_properties_keep_actions_below_justification() -> anyhow::Result<
     }
     Ok(())
 }
+
+#[test]
+fn image_frame_selection_transform_copy_and_cancel() -> anyhow::Result<()> {
+    let (_dir, mut app, ctx) = setup();
+    let mut sheet = app.page().unwrap().clone();
+    let v = View {
+        pcb_origin: None,
+        rect: Rect::from_min_max(Pos2::ZERO, Pos2::new(1000., 800.)),
+        camera: app.schematic_camera.unwrap(),
+    };
+    let mut g = figure(Image);
+    g.start = v.native(Pos2::new(400., 300.), 0.);
+    g.end = v.native(Pos2::new(600., 500.), 0.);
+    g.style.border = false;
+    let (pic, _) = eda_model::schematic::SheetImage::read(
+        "sample.ppm".into(),
+        b"P6\n2 1\n255\n\xff\0\0\0\xff\0",
+    )?;
+    g.image = Some(Box::new(pic));
+    sheet.graphics = vec![g.clone()];
+    let p = ctx.debug_painter();
+    assert_eq!(
+        matching(
+            &sheet,
+            SchematicFilter::default(),
+            &p,
+            &v,
+            Rect::from_center_size(Pos2::new(500., 325.), Vec2::splat(2.)),
+            true
+        ),
+        vec![Key::Figure(0)]
+    );
+    let old = g.end;
+    assert!(resize(
+        &mut g,
+        Handle::Bounds(3),
+        Point::default(),
+        Point::new(100, 200),
+        false
+    ));
+    assert_eq!(g.end, old);
+    let mut item = Item::Figure(g.clone());
+    item.transform(old, old, 90, [true, false]).unwrap();
+    item.put(&mut sheet, None);
+    let second = sheet.graphics[1].image.as_ref().unwrap();
+    assert_eq!(second.turn, 90);
+    assert!(second.reflected);
+    assert_ne!(second.id, g.image.as_ref().unwrap().id);
+    assert_eq!(second.data, g.image.as_ref().unwrap().data);
+    let at = Pos2::new(400., 350.);
+    app.start_drawing(item, false);
+    frame(&ctx, &mut app, vec![Event::PointerMoved(at), key(K::Tab)]);
+    assert!(app.drawing.paused);
+    frame(&ctx, &mut app, vec![key(K::Enter)]);
+    frame(&ctx, &mut app, vec![key(K::Enter)]);
+    frame(&ctx, &mut app, vec![key(K::Escape)]);
+    assert!(app.drawing.busy());
+    frame(&ctx, &mut app, vec![key(K::Escape)]);
+    assert!(!app.drawing.busy());
+    Ok(())
+}

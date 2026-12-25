@@ -25,6 +25,13 @@ fn view<T: Serialize>(id: Id, document_id: Id, kind: &'static str, value: &T) ->
     }
 }
 
+fn redact_images(doc: &mut eda_model::Schematic) {
+    for g in doc.sheets.iter_mut().flat_map(|s| &mut s.graphics) {
+        if let Some(i) = &mut g.image {
+            i.data = None;
+        }
+    }
+}
 pub fn document_get(state: &ProjectState, id: Id) -> Option<Value> {
     if id == state.manifest.id {
         return serde_json::to_value(&state.manifest).ok();
@@ -32,7 +39,8 @@ pub fn document_get(state: &ProjectState, id: Id) -> Option<Value> {
     if !state.manifest.documents.iter().any(|d| d.id == id) {
         return None;
     }
-    if let Some(doc) = state.schematic.document(id) {
+    if let Some(mut doc) = state.schematic.document(id) {
+        redact_images(&mut doc);
         return serde_json::to_value(&doc).ok();
     }
     if id == state.pcb.id {
@@ -61,9 +69,15 @@ pub fn objects(state: &ProjectState, document_id: Id) -> Option<Vec<ObjectView>>
     if !state.manifest.documents.iter().any(|d| d.id == document_id) {
         return None;
     }
-    if let Some(doc) = state.schematic.document(document_id) {
+    if let Some(mut doc) = state.schematic.document(document_id) {
+        redact_images(&mut doc);
         for item in &doc.sheets {
             result.push(view(item.id, document_id, "sheet", item));
+            for g in &item.graphics {
+                if let Some(i) = &g.image {
+                    result.push(view(i.id, document_id, "image", g));
+                }
+            }
             result.extend(
                 item.directives
                     .iter()

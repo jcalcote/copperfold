@@ -1,5 +1,7 @@
 //! Decorative sheet geometry. These coordinates never enter the net graph.
+mod raster;
 use super::{Point, Rgb};
+pub use raster::*;
 use serde::{Deserialize, Serialize};
 use std::f64::consts::TAU;
 #[derive(
@@ -16,6 +18,7 @@ pub enum DrawingKind {
     Polygon,
     Arc,
     Bezier,
+    Image,
 }
 #[derive(
     Default, Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema,
@@ -84,6 +87,8 @@ impl GraphicStyle {
 #[serde(deny_unknown_fields)]
 pub struct SheetGraphic {
     pub kind: DrawingKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<Box<SheetImage>>,
     pub start: Point,
     pub end: Point,
     pub width_um: u32,
@@ -151,6 +156,7 @@ impl SheetGraphic {
     pub fn valid(&self) -> bool {
         use DrawingKind::*;
         if self.controls.len() > Self::MAX_POINTS - 2
+            || (self.kind == Image) != self.image.is_some()
             || self.style.extra_nm >= 1000
             || !(100..=100_000_000)
                 .contains(&(u64::from(self.width_um) * 1000 + u64::from(self.style.extra_nm)))
@@ -173,7 +179,7 @@ impl SheetGraphic {
         let span = |a: Point, b: Point| ((a.x - b.x) as f64).hypot((a.y - b.y) as f64);
         let length = match self.kind {
             Circle => span(a, b) * TAU,
-            Rectangle | RoundRectangle | Ellipse => span(a, b) * 3.,
+            Image | Rectangle | RoundRectangle | Ellipse => span(a, b) * 3.,
             Arc if self.controls.len() == 1 => {
                 let Some(s) = Sweep::through(a, self.controls[0], b) else {
                     return false;
@@ -230,6 +236,15 @@ impl SheetGraphic {
             }
         }
         let collapsed = match self.kind {
+            Image => {
+                return !self.collapsed
+                    && self.controls.is_empty()
+                    && a.x < b.x
+                    && a.y < b.y
+                    && self.style.fill.is_none()
+                    && self.style.pen == PenStyle::Solid
+                    && self.image.as_ref().is_some_and(|i| i.valid());
+            }
             Polygon => return !self.collapsed && self.three_corners(),
             Line => self.points().all(|p| p == a),
             Bezier if self.controls.len() == 2 => self.points().all(|p| p == a),

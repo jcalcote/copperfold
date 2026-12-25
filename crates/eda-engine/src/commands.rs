@@ -6315,8 +6315,34 @@ fn apply_reporting(
         Command::SetSheetDrawing {
             sheet_id,
             notes,
-            graphics,
+            mut graphics,
         } => {
+            let old = state
+                .schematic
+                .sheets
+                .iter()
+                .find(|p| p.id == sheet_id)
+                .ok_or(EngineError::UnknownId)?;
+            for i in graphics.iter_mut().filter_map(|g| g.image.as_mut()) {
+                if i.data.is_none() {
+                    i.data = old
+                        .graphics
+                        .iter()
+                        .filter_map(|g| g.image.as_ref())
+                        .find(|g| g.id == i.id && g.sha256 == i.sha256)
+                        .and_then(|g| g.data.clone());
+                }
+            }
+            eda_model::schematic::validate_images(
+                state
+                    .schematic
+                    .sheets
+                    .iter()
+                    .filter(|s| s.id != sheet_id)
+                    .flat_map(|s| &s.graphics)
+                    .chain(&graphics),
+            )
+            .map_err(|e| EngineError::InvalidParameters(format!("{e:#}")))?;
             if notes.iter().any(|v| !v.valid_note()) || graphics.iter().any(|g| !g.valid()) {
                 return Err(EngineError::InvalidGeometry);
             }
@@ -6355,6 +6381,10 @@ fn apply_reporting(
             }
             sheet.notes = notes;
             sheet.graphics = graphics;
+            if sheet.graphics.iter().any(|g| g.image.is_some()) {
+                eda_format::project_io::validate_project(state)
+                    .map_err(|e| EngineError::InvalidParameters(e.to_string()))?;
+            }
             Ok((vec![sheet_id], vec![state.schematic.id], vec![]))
         }
         Command::SetSchematicPage {

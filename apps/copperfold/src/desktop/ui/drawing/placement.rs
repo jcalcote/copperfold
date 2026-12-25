@@ -139,6 +139,14 @@ pub(super) fn preview(
         ));
     };
     match f.kind {
+        Image => {
+            p.rect_stroke(
+                Rect::from_two_pos(v.screen(a), v.screen(q)),
+                0.,
+                line,
+                egui::StrokeKind::Middle,
+            );
+        }
         Line | Polygon => {
             let (_, style, forward) = gesture::BENDS[bend];
             let next = if f.kind == Line {

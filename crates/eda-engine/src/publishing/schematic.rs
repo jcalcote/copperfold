@@ -20,6 +20,7 @@ pub fn schematic_page(s: &ProjectState, print: &Print, index: usize) -> Result<P
 }
 fn render(s: &ProjectState, print: &Print, only: Option<usize>) -> Result<Vec<Page>> {
     let sch = &s.schematic;
+    eda_model::schematic::validate_images(sch.sheets.iter().flat_map(|s| &s.graphics))?;
     let lettering = crate::directives::display_overrides(s);
     let mut sheets = sch
         .sheets
@@ -77,7 +78,27 @@ fn render(s: &ProjectState, print: &Print, only: Option<usize>) -> Result<Vec<Pa
                 _ => None,
             })
             .collect();
-        for g in sheet.graphics.iter().chain(&areas) {
+        for g in &sheet.graphics {
+            if let Some(i) = &g.image {
+                let ([x, y], [w, h]) = i.placement(g);
+                let _ = write!(
+                    p.svg,
+                    r#"<g transform="translate({x} {y}) rotate({}) scale({} 1)"><image x="{}" y="{}" width="{w}" height="{h}" preserveAspectRatio="none" xlink:href="data:image/png;base64,{}"/></g>"#,
+                    i.turn,
+                    if i.reflected { -1 } else { 1 },
+                    -w / 2.,
+                    -h / 2.,
+                    i.png()?
+                );
+                Page::figure(&mut p, g);
+            }
+        }
+        for g in sheet
+            .graphics
+            .iter()
+            .filter(|g| g.image.is_none())
+            .chain(&areas)
+        {
             Page::figure(&mut p, g);
         }
         for t in &sheet.notes {

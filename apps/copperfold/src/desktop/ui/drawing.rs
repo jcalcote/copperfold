@@ -1,4 +1,4 @@
-//! Sheet decoration has neither electrical identity nor persistent item IDs.
+//! Sheet decoration has no electrical identity. Images carry instance IDs.
 //! Only use indexes against the exact projected sheet and revision we picked.
 use super::*;
 use eda_model::{
@@ -14,6 +14,7 @@ mod actions;
 mod gesture;
 pub(super) use gesture::release_position;
 mod panel;
+mod picture;
 mod placement;
 mod properties;
 pub(super) mod render;
@@ -123,6 +124,9 @@ impl Editor {
     }
 }
 pub(super) fn paint(painter: &egui::Painter, v: &View, s: &Sheet) {
+    for g in s.graphics.iter().filter(|g| g.image.is_some()) {
+        render::paint(painter, v, g);
+    }
     for d in &s.directives {
         if let eda_model::directives::Kind::Blanket(b) = &d.kind
             && !b.collapsed
@@ -130,7 +134,7 @@ pub(super) fn paint(painter: &egui::Painter, v: &View, s: &Sheet) {
             render::paint(painter, v, &b.graphic(d.color));
         }
     }
-    for g in &s.graphics {
+    for g in s.graphics.iter().filter(|g| g.image.is_none()) {
         render::paint(painter, v, g);
     }
 }
@@ -293,6 +297,7 @@ impl DesktopApp {
             Arc,
             Circle,
             Bezier,
+            Image,
         ] {
             let icon = egui::Atom::paint(Vec2::new(17., 16.), move |ui, args| {
                 let c = args.rect.center();
@@ -337,6 +342,17 @@ impl DesktopApp {
                     Line => {
                         p.line_segment([c + Vec2::new(-6., 5.), c + Vec2::new(6., -5.)], stroke);
                     }
+                    Image => {
+                        p.rect_stroke(
+                            Rect::from_center_size(c, Vec2::new(15., 12.)),
+                            1.,
+                            stroke,
+                            egui::StrokeKind::Middle,
+                        );
+                        p.circle_filled(c + Vec2::new(3., -2.), 1.4, Color32::GOLD);
+                        p.line_segment([c + Vec2::new(-6., 4.), c + Vec2::new(-2., -2.)], stroke);
+                        p.line_segment([c + Vec2::new(-2., -2.), c + Vec2::new(4., 4.)], stroke);
+                    }
                     Rectangle | RoundRectangle => {
                         p.rect_stroke(
                             Rect::from_center_size(c, Vec2::new(12., 11.)),
@@ -347,16 +363,33 @@ impl DesktopApp {
                     }
                 }
             });
-            if ui.button((icon, kind_name(kind))).clicked() {
+            if ui
+                .button((
+                    icon,
+                    if kind == Image {
+                        "Graphic (Image)"
+                    } else {
+                        kind_name(kind)
+                    },
+                ))
+                .clicked()
+            {
                 self.start_drawing(
                     Item::Figure(SheetGraphic {
                         kind,
+                        image: (kind == Image).then(|| {
+                            Box::new(eda_model::schematic::SheetImage {
+                                linked: true,
+                                ..Default::default()
+                            })
+                        }),
                         start: Point::default(),
                         end: Point::default(),
                         width_um: 250,
                         color: [34, 58, 107],
                         corner_radius: (kind == RoundRectangle).then_some(393701),
                         style: eda_model::schematic::GraphicStyle {
+                            border: kind != Image,
                             fill: (kind == Polygon).then_some(GraphicFill {
                                 style: FillStyle::Solid,
                                 color: [255, 244, 181],
@@ -368,6 +401,11 @@ impl DesktopApp {
                     }),
                     false,
                 );
+                if kind == Image {
+                    self.status =
+                        "Image · click or Enter at first corner · Tab Properties · Esc exits"
+                            .into();
+                }
                 ui.close();
             }
         }
