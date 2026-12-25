@@ -401,6 +401,20 @@ impl Manifest {
         }
         Ok(())
     }
+    /// Name comparison is independent of how wire vertices make contact.
+    pub fn exact_names(&self) -> bool {
+        self.extensions
+            .get("extension.schematic_connectivity")
+            .and_then(|e| e.get("mode"))
+            .is_some_and(|v| v == "2")
+    }
+    pub fn signal_key(&self, name: &str) -> String {
+        if self.exact_names() {
+            name.to_owned()
+        } else {
+            name.to_lowercase()
+        }
+    }
     pub fn automatic_root(&self) -> Option<Id> {
         serde_json::from_str(self.extensions.get("extension.automatic")?.get("primary")?).ok()
     }

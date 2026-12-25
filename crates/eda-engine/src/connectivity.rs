@@ -88,7 +88,7 @@ pub fn schematic_junctions(state: &ProjectState) -> Vec<(Id, Point)> {
             .ports
             .iter()
             .chain(sheet.symbols.iter().flat_map(|s| &s.entries))
-            .filter(|t| !crate::bus::indexed(&t.name))
+            .filter(|t| !crate::bus::terminal(state.manifest.exact_names(), &sheet.buses, t))
         {
             let count = pins.entry((sheet.id, terminal.position)).or_insert(0);
             *count = count.saturating_add(1);
@@ -211,8 +211,8 @@ pub(crate) fn contacts(w: &eda_model::Wire, local: bool) -> impl Iterator<Item =
         })
 }
 
-pub(crate) fn scalar_label(label: &eda_model::NetLabel) -> bool {
-    !label.is_power_flag() && !crate::bus::indexed(&label.name)
+pub(crate) fn scalar_label(state: &ProjectState, label: &eda_model::NetLabel) -> bool {
+    !label.is_power_flag() && !crate::bus::label(state, label)
 }
 
 pub fn ambiguous_crossing(state: &ProjectState, sheet: Id, point: Point) -> bool {
@@ -252,7 +252,10 @@ pub fn ambiguous_crossing(state: &ProjectState, sheet: Id, point: Point) -> bool
             s.ports
                 .iter()
                 .chain(s.symbols.iter().flat_map(|s| &s.entries))
-                .any(|t| !crate::bus::indexed(&t.name) && t.position == point)
+                .any(|t| {
+                    !crate::bus::terminal(state.manifest.exact_names(), &s.buses, t)
+                        && t.position == point
+                })
         })
 }
 
@@ -394,8 +397,9 @@ pub(crate) fn compile_islands(state: &ProjectState, join_labels: bool) -> Vec<Co
     let mut globals = std::collections::HashSet::new();
     // ERC flags must never create a junction, even on a wire crossing.
     let exact = power_names(state);
+    let migrated = state.manifest.exact_names();
     for label in &state.schematic.labels {
-        if !scalar_label(label) {
+        if !scalar_label(state, label) {
             continue;
         }
         if label.global {
@@ -417,7 +421,7 @@ pub(crate) fn compile_islands(state: &ProjectState, join_labels: bool) -> Vec<Co
     let mut terminals = Vec::new();
     for sheet in &state.schematic.sheets {
         for port in &sheet.ports {
-            if crate::bus::indexed(&port.name) {
+            if crate::bus::terminal(state.manifest.exact_names(), &sheet.buses, port) {
                 continue;
             }
             let node = add(sheet.id, port.position);
@@ -436,7 +440,7 @@ pub(crate) fn compile_islands(state: &ProjectState, join_labels: bool) -> Vec<Co
         for symbol in &sheet.symbols {
             let child = state.schematic.sheets.iter().find(|s| s.id == symbol.child);
             for entry in &symbol.entries {
-                if crate::bus::indexed(&entry.name) {
+                if crate::bus::terminal(state.manifest.exact_names(), &sheet.buses, entry) {
                     continue;
                 }
                 let node = add(sheet.id, entry.position);
@@ -448,7 +452,7 @@ pub(crate) fn compile_islands(state: &ProjectState, join_labels: bool) -> Vec<Co
                     && let Some((child, port)) = child.and_then(|c| {
                         c.ports
                             .iter()
-                            .find(|p| p.named(&entry.name))
+                            .find(|p| p.matches_name(&entry.name, migrated))
                             .map(|p| (c, p))
                     })
                 {
@@ -462,7 +466,7 @@ pub(crate) fn compile_islands(state: &ProjectState, join_labels: bool) -> Vec<Co
     let mut hidden_names = Vec::new();
     for (c, p, net, pos) in power_nodes {
         let node = nodes.len() + hidden_names.len();
-        hidden_names.push((node, net));
+        hidden_names.push((node, net, c.sheet_id));
         if let Some(id) = c.package_id
             && let Some(previous) = common.insert((id, &p.number), node)
         {
@@ -509,20 +513,24 @@ pub(crate) fn compile_islands(state: &ProjectState, join_labels: bool) -> Vec<Co
         // Keep the existing folded comparison for ordinary labels, but never
         // let a local alias or implicit pin bridge differently cased rails.
         let key = |name: &str| {
-            if scoped {
+            if scoped || migrated {
                 name.to_owned()
             } else {
                 name_key(name, &exact)
             }
         };
         let mut supplies = HashMap::new();
-        for &(node, name) in &hidden_names {
+        let mut name_anchor = HashMap::<(Id, String), usize>::new();
+        for &(node, name, sheet) in &hidden_names {
+            if migrated {
+                name_anchor.insert((sheet, key(name)), node);
+            }
             if let Some(previous) = supplies.insert(key(name), node) {
                 groups.join(node, previous);
             }
         }
         for (node, _, name, id) in &labels {
-            if scoped && !globals.contains(id) {
+            if (scoped || migrated) && !globals.contains(id) {
                 continue;
             }
             if let Some(&supply) = supplies.get(&key(name)) {
@@ -539,7 +547,6 @@ pub(crate) fn compile_islands(state: &ProjectState, join_labels: bool) -> Vec<Co
         for (entry, port) in terminal_pairs {
             groups.join(entry, port);
         }
-        let mut name_anchor = HashMap::<(Id, String), usize>::new();
         for (node, sheet, name, id) in &labels {
             if globals.contains(id)
                 && let Some(previous) = supplies.insert(key(name), *node)
@@ -569,7 +576,7 @@ pub(crate) fn compile_islands(state: &ProjectState, join_labels: bool) -> Vec<Co
         }
     }
     let mut by_root = HashMap::<usize, CompiledNet>::new();
-    for (node, name) in hidden_names {
+    for (node, name, _) in hidden_names {
         let names = &mut by_root.entry(groups.root(node)).or_default().names;
         if !names.contains(name) {
             names.push(name.clone());
@@ -604,7 +611,13 @@ pub(crate) fn compile_islands(state: &ProjectState, join_labels: bool) -> Vec<Co
         if (repeated.contains_key(&sheet) || global_roots.contains(&root)) && !globals.contains(&id)
         {
             let aliases = local.entry(root).or_default().entry(sheet).or_default();
-            if !aliases.iter().any(|n| n.eq_ignore_ascii_case(&name)) {
+            if !aliases.iter().any(|n| {
+                if migrated {
+                    n == &name
+                } else {
+                    n.eq_ignore_ascii_case(&name)
+                }
+            }) {
                 aliases.push(name);
             }
         } else if !net.names.contains(&name) {
@@ -715,17 +728,18 @@ pub(crate) fn compile_islands(state: &ProjectState, join_labels: bool) -> Vec<Co
             .sort_by_cached_key(|name| (name.to_lowercase(), name.clone()));
         net.names.dedup_by(|a, b| {
             a == b
-                || ((local_only || !exact.contains(&a.to_lowercase()))
+                || (!migrated
+                    && (local_only || !exact.contains(&a.to_lowercase()))
                     && a.to_lowercase() == b.to_lowercase())
         });
         net.pins
             .sort_by_key(|pin| (pin.component_id, pin.symbol_pin_id));
     }
-    if flat && !scoped {
+    if (flat && !scoped) || (migrated && join_labels) {
         let mut counts = HashMap::new();
         for n in &nets {
             for name in &n.names {
-                *counts.entry(name.to_lowercase()).or_insert(0) += 1;
+                *counts.entry(state.manifest.signal_key(name)).or_insert(0) += 1;
             }
         }
         // Use the label identity, never panel order, geometry or sheet title.
@@ -736,6 +750,19 @@ pub(crate) fn compile_islands(state: &ProjectState, join_labels: bool) -> Vec<Co
             .iter()
             .filter(|l| !l.global)
             .map(|l| l.id)
+            .chain(
+                state
+                    .schematic
+                    .sheets
+                    .iter()
+                    .filter(|_| migrated)
+                    .flat_map(|s| {
+                        s.ports
+                            .iter()
+                            .chain(s.symbols.iter().flat_map(|v| &v.entries))
+                            .map(|t| t.id)
+                    }),
+            )
             .collect();
         let mut used: std::collections::HashSet<_> = counts.keys().cloned().collect();
         nets.sort_by_key(|n| {
@@ -745,11 +772,17 @@ pub(crate) fn compile_islands(state: &ProjectState, join_labels: bool) -> Vec<Co
                 .copied()
         });
         for n in &mut nets {
+            if migrated
+                && (n.pins.iter().any(|p| p.hidden)
+                    || n.drawing_ids.iter().any(|id| globals.contains(id)))
+            {
+                continue;
+            }
             if let Some(id) = n.drawing_ids.iter().find(|id| labels.contains(*id)) {
                 for name in &mut n.names {
-                    if counts[&name.to_lowercase()] > 1 {
+                    if counts[&state.manifest.signal_key(name)] > 1 {
                         let mut candidate = format!("{name}_{:08x}", id.as_fields().0);
-                        while !used.insert(candidate.to_lowercase()) {
+                        while !used.insert(state.manifest.signal_key(&candidate)) {
                             candidate.push('_');
                         }
                         *name = candidate;

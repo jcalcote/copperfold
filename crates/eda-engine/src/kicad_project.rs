@@ -76,9 +76,10 @@ pub struct Pad {
     pub net: Option<String>,
 }
 
+pub(crate) mod names;
 fn document(path: &Path, kind: &str) -> Result<Node> {
     let data = fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
-    let node = Node::parse(&data).with_context(|| format!("parsing {}", path.display()))?;
+    let mut node = Node::parse(&data).with_context(|| format!("parsing {}", path.display()))?;
     ensure!(
         node.atom(0)? == kind,
         "expected {kind} in {}",
@@ -86,6 +87,7 @@ fn document(path: &Path, kind: &str) -> Result<Node> {
     );
     if kind == "kicad_pcb" {
         validate_net_syntax(&node)?;
+        names::board(&mut node).with_context(|| format!("Reading {}", path.display()))?;
     }
     Ok(node)
 }

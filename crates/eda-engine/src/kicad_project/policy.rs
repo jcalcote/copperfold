@@ -49,10 +49,12 @@ fn assign(
             ));
             return Ok(());
         }
+        let pattern = names::decode(pattern);
+        let pattern = pattern.as_str();
         let mut found = false;
         for (key, id) in names {
             let matched = if wild {
-                crate::filter::like(key, pattern)
+                crate::filter::like_exact(key, pattern)
             } else {
                 key == pattern
             };
@@ -205,8 +207,8 @@ fn timing(n: &Node, pcb: &mut Pcb, names: &BTreeMap<String, Id>) -> Result<()> {
         .split_once("==")
         .context("need exact net")?;
     ensure!(attr.trim() == "A.NetName", "need exact net");
-    let name = quoted(value)?;
-    let net = *names.get(name).context("unknown timing net")?;
+    let name = names::decode(quoted(value)?);
+    let net = *names.get(&name).context("unknown timing net")?;
     let pads: Vec<_> = pcb.pads.iter().filter(|p| p.net_id == Some(net)).collect();
     let [a, b] = pads.as_slice() else {
         bail!("need two assigned pads")
@@ -328,7 +330,7 @@ fn exact_net_pair(n: &Node, names: &BTreeMap<String, Id>) -> Result<Option<[Id; 
         ensure!(!name.contains(['*', '?']), "wildcard net");
         ids[side] = Some(
             *names
-                .get(name)
+                .get(&names::decode(name))
                 .with_context(|| format!("unmatched net {name}"))?,
         );
     }
@@ -397,7 +399,9 @@ fn custom(
             if let Some((attr, rhs)) = term.split_once("!=")
                 && attr.trim() == "A.NetName"
             {
-                let excluded = *names.get(quoted(rhs)?).context("unmatched excluded net")?;
+                let excluded = *names
+                    .get(&names::decode(quoted(rhs)?))
+                    .context("unmatched excluded net")?;
                 ensure!(!row.exclude_nets.contains(&excluded), "duplicate exclusion");
                 row.exclude_nets.push(excluded);
                 continue;
@@ -414,7 +418,7 @@ fn custom(
                 match attr.trim() {
                     "A.NetName" => {
                         ensure!(row.net.is_none(), "repeated net");
-                        row.net = Some(*names.get(v).context("unmatched net")?);
+                        row.net = Some(*names.get(&names::decode(v)).context("unmatched net")?);
                         continue;
                     }
                     "A.Type" if v == "Via" => {
@@ -827,7 +831,8 @@ fn differential_rule(n: &Node, pcb: &mut Pcb, names: &BTreeMap<String, Id>) -> R
         .strip_prefix("A.inDiffPair(")
         .and_then(|s| s.strip_suffix(')'))
         .context("need literal A.inDiffPair scope")?;
-    let name = quoted(scope)?;
+    let decoded = names::decode(quoted(scope)?);
+    let name = decoded.as_str();
     ensure!(
         !name.is_empty()
             && !name.contains(['*', '?'])

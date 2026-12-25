@@ -3641,8 +3641,16 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
             if self.power_port.is_none() {
                 net_labels::rotation_controls(ui, &mut self.label_style);
             }
-            ui.label("Net Name");
-            let mut edit = egui::TextEdit::singleline(&mut self.label).show(ui);
+            net_labels::name_heading(
+                ui,
+                self.state
+                    .as_ref()
+                    .is_some_and(|s| s.manifest.exact_names()),
+                self.power_port.is_some(),
+            );
+            let mut edit = egui::TextEdit::singleline(&mut self.label)
+                .desired_width(ui.available_width())
+                .show(ui);
             if std::mem::take(&mut self.focus_label_name) {
                 edit.response.request_focus();
                 let end = egui::text::CCursor::new(self.label.chars().count());
@@ -7191,7 +7199,10 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                     }
                     (Tab::Schematic | Tab::Child(_), Tool::Label) => {
                         if !self.placement_paused
-                            && !self.label.trim().is_empty()
+                            && eda_model::schematic::valid_signal(
+                                &self.label,
+                                state.manifest.exact_names(),
+                            )
                             && let Some(sheet) = state.schematic.sheets.first()
                         {
                             if let Some(port) = self.power_port {
@@ -7712,8 +7723,18 @@ impl DesktopApp {
 
     fn can_resume(&self) -> bool {
         (self.tool != Tool::Label
-            || (!self.label.trim().is_empty()
-                && (self.power_port.is_none() || net_labels::valid_name(&self.label))))
+            || (eda_model::schematic::valid_signal(
+                &self.label,
+                self.state
+                    .as_ref()
+                    .is_some_and(|s| s.manifest.exact_names()),
+            ) && (self.power_port.is_none()
+                || net_labels::valid_name(
+                    &self.label,
+                    self.state
+                        .as_ref()
+                        .is_some_and(|s| s.manifest.exact_names()),
+                ))))
             && (self.tool != Tool::Component
                 || (!self.designator.trim().is_empty()
                     && !self.designator.contains(char::is_control)))
@@ -9788,6 +9809,8 @@ fn pin_number_layout(shoulder: Pos2, hotspot: Pos2, size: Vec2, margin: f32) -> 
 /// Measure at a fixed em so pixel rounding never affects sheet layout.
 /// Rasterize near the display size to preserve fine strokes at page fit.
 struct SheetText {
+    bars: Vec<[f32; 2]>,
+    color: Color32,
     size: Vec2,
     shape: egui::epaint::TextShape,
 }
@@ -9809,11 +9832,35 @@ fn sheet_text(painter: &egui::Painter, text: &str, height: f32, color: Color32) 
     if (factor - 1.).abs() * width.max(raster) > 0.5 {
         shape.transform(egui::emath::TSTransform::from_scaling(factor));
     }
-    SheetText { size, shape }
+    SheetText {
+        size,
+        shape,
+        bars: vec![],
+        color,
+    }
 }
 
 impl SheetText {
+    fn signal(p: &egui::Painter, name: &str, height: f32, color: Color32, exact: bool) -> Self {
+        if !exact {
+            return sheet_text(p, name, height, color);
+        }
+        let caption = eda_engine::publishing::LabelCaption::signal(name);
+        let mut text = sheet_text(p, &caption.text, height, color);
+        text.bars = caption
+            .bars
+            .into_iter()
+            .map(|b| b.map(|x| x as f32 * height))
+            .collect();
+        text
+    }
     fn paint(mut self, painter: &egui::Painter, origin: Pos2, angle: f32) {
+        for bar in self.bars {
+            painter.line_segment(
+                bar.map(|x| origin + egui::emath::Rot2::from_angle(angle) * Vec2::X * x),
+                Stroke::new((self.size.y * 0.065).max(1.), self.color),
+            );
+        }
         let delta = (self.size - self.shape.galley.size()) * 0.5;
         self.shape.pos = origin + egui::emath::Rot2::from_angle(angle) * delta;
         painter.add(self.shape.with_angle(angle));
@@ -10554,6 +10601,7 @@ fn draw_schematic(
                 port,
                 &label.name,
                 label_color,
+                state.manifest.exact_names(),
             );
             if port.hide_name {
                 placed_labels.push(rect);
@@ -10573,7 +10621,9 @@ fn draw_schematic(
             hit_rects.push((label.id, rect));
             continue;
         }
-        let harness = eda_engine::bus::Harness::fields(&label.name).map(|h| h.caption());
+        let harness = eda_engine::bus::Harness::fields(&label.name)
+            .filter(|_| eda_engine::bus::label(state, label))
+            .map(|h| h.caption());
         let label_color = if harness.is_some() {
             let c = if selected.contains(label.id) {
                 Color32::from_rgb(203, 92, 0)
@@ -10589,7 +10639,8 @@ fn draw_schematic(
         } else {
             label_color
         };
-        let name = harness.as_deref().unwrap_or(label.caption());
+        let caption = eda_engine::publishing::LabelCaption::new(state, label);
+        let name = &caption.text;
         let placement = layout.place(state, label, name);
         let text = sheet_text(
             painter,
@@ -10606,7 +10657,7 @@ fn draw_schematic(
         } else {
             net_labels::paint(
                 painter,
-                text,
+                (text, &caption.bars),
                 anchor,
                 label.style,
                 placement,

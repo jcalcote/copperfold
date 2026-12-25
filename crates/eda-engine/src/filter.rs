@@ -219,8 +219,11 @@ struct Row<'a> {
     test: [bool; 4],
 }
 pub fn like(value: &str, pattern: &str) -> bool {
-    let value: Vec<_> = value.to_lowercase().chars().collect();
-    let pattern: Vec<_> = pattern.to_lowercase().chars().collect();
+    like_exact(&value.to_lowercase(), &pattern.to_lowercase())
+}
+pub(crate) fn like_exact(value: &str, pattern: &str) -> bool {
+    let value: Vec<_> = value.chars().collect();
+    let pattern: Vec<_> = pattern.chars().collect();
     let (mut a, mut b, mut star, mut retry) = (0, 0, None, 0);
     while a < value.len() {
         if b < pattern.len() && (pattern[b] == '?' || pattern[b] != '*' && pattern[b] == value[a]) {
@@ -241,11 +244,11 @@ pub fn like(value: &str, pattern: &str) -> bool {
     pattern[b..].iter().all(|c| *c == '*')
 }
 impl Expr {
-    fn matches(&self, r: &Row<'_>) -> bool {
+    fn matches(&self, r: &Row<'_>, exact: bool) -> bool {
         match self {
-            Self::And(a, b) => a.matches(r) && b.matches(r),
-            Self::Or(a, b) => a.matches(r) || b.matches(r),
-            Self::Not(a) => !a.matches(r),
+            Self::And(a, b) => a.matches(r, exact) && b.matches(r, exact),
+            Self::Or(a, b) => a.matches(r, exact) || b.matches(r, exact),
+            Self::Not(a) => !a.matches(r, exact),
             Self::Flag(k) => match k.as_str() {
                 "all" => true,
                 "inanynet" => r.net.is_some(),
@@ -301,6 +304,16 @@ impl Expr {
                         _ => None,
                     },
                 };
+                if exact
+                    && (matches!(k.as_str(), "innet" | "net")
+                        || (k == "name" && matches!(r.kind, "Net Label" | "Power Port")))
+                {
+                    return v.is_some_and(|v| match op.as_str() {
+                        "like" => like_exact(v, s),
+                        "<>" => v != s,
+                        _ => v == s,
+                    });
+                }
                 v.is_some_and(|v| match op.as_str() {
                     "like" => like(v, s),
                     "<>" => !v.eq_ignore_ascii_case(s),
@@ -321,7 +334,7 @@ pub fn matching(s: &ProjectState, doc: Id, expression: &str) -> Result<Vec<Id>, 
     }
     let mut ids = Vec::new();
     let mut add = |id, r: Row<'_>| {
-        if expr.matches(&r) {
+        if expr.matches(&r, s.manifest.exact_names()) {
             ids.push(id);
         }
     };

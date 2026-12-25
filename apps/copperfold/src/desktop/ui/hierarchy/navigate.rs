@@ -180,6 +180,7 @@ impl DesktopApp {
                 sym,
                 pos,
                 self.preferences.wiring.entry_direction,
+                state.manifest.exact_names(),
             ) {
                 ui.menu_button("Sheet Entry Actions", |ui| {
                     if ui.button("Jump to Port").clicked() {
@@ -271,12 +272,13 @@ pub(super) fn entry_hit<'a>(
     sym: &'a SheetSymbol,
     pos: Pos2,
     direction: bool,
+    exact: bool,
 ) -> Option<&'a SheetTerminal> {
     sym.entries
         .iter()
         .find(|t| view.screen(t.position).distance(pos) <= 5.)
         .or_else(|| {
-            entry_labels(p, view, sym, direction, |_| Color32::BLACK)
+            entry_labels(p, view, sym, direction, exact, |_| Color32::BLACK)
                 .into_iter()
                 .find_map(|(t, _, bounds)| bounds.contains(pos).then_some(t))
         })

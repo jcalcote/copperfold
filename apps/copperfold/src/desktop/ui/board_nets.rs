@@ -84,7 +84,11 @@ impl DesktopApp {
         {
             self.highlight_net = None;
         }
-        let query = self.board_net_search.trim().to_lowercase();
+        let query = state.manifest.signal_key(if state.manifest.exact_names() {
+            &self.board_net_search
+        } else {
+            self.board_net_search.trim()
+        });
         for net in &state.pcb.nets {
             if !class.is_empty()
                 && !state
@@ -97,7 +101,7 @@ impl DesktopApp {
             {
                 continue;
             }
-            if !net.name.to_lowercase().contains(&query) {
+            if !state.manifest.signal_key(&net.name).contains(&query) {
                 continue;
             }
             let row = ui.selectable_label(self.highlight_net == Some(net.id), &net.name);
@@ -286,7 +290,15 @@ impl DesktopApp {
             if ctx.memory(|m| m.focused().is_none()) {
                 edit.request_focus();
             }
-            let q = query.trim().to_lowercase();
+            let sensitive = !components && state.manifest.exact_names();
+            let key = |name: &str| {
+                if sensitive {
+                    name.to_owned()
+                } else {
+                    name.to_lowercase()
+                }
+            };
+            let q = key(if sensitive { query } else { query.trim() });
             let mut choices: Vec<(Id, &str)> = if components {
                 state
                     .pcb
@@ -302,18 +314,12 @@ impl DesktopApp {
                     .map(|n| (n.id, n.name.as_str()))
                     .collect()
             };
-            choices.retain(|(_, name)| q == "?" || name.to_lowercase().contains(&q));
+            choices.retain(|(_, name)| q == "?" || key(name).contains(&q));
             choices.sort_by_key(|(_, name)| *name);
-            let exact = choices
-                .iter()
-                .filter(|(_, name)| name.to_lowercase() == q)
-                .count();
+            let exact = choices.iter().filter(|(_, name)| key(name) == q).count();
             if ui.input(|i| i.key_pressed(egui::Key::Enter)) && !q.is_empty() && q != "?" {
                 if exact == 1 {
-                    pick = choices
-                        .iter()
-                        .find(|(_, name)| name.to_lowercase() == q)
-                        .map(|v| v.0);
+                    pick = choices.iter().find(|(_, name)| key(name) == q).map(|v| v.0);
                 } else if let [(id, _)] = choices.as_slice() {
                     pick = Some(*id);
                 }

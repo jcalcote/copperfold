@@ -122,8 +122,7 @@ mod tests {
             .unwrap();
         assert!(area.width() <= 430. && area.height() <= 340., "{area:?}");
     }
-    #[test]
-    fn repeated_rejected_space_keeps_recognition_focused() -> Result<()> {
+    fn supply_wizard(legacy: bool) -> Result<(egui::Context, ImportWizard)> {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("Case.kicad_sch");
         let text = include_str!("../../../../../../fixtures/kicad_rules/Channel.kicad_sch")
@@ -131,10 +130,21 @@ mod tests {
             .unwrap()
             .0;
         fs::write(&path,format!(r##"{}))"##,text.replace(r#"(label "LOCAL_ALIAS" (at 53 50 0))"#,r##"(symbol (lib_id "power:VCC")(at 20 20 0)(uuid bfc4be7d-357b-4569-a404-1f0cf068b158)(property Reference "#PWR20")(property Value "vcc"))"##)))?;
+        let mut preview = Preview::analyze(&path, false)?;
+        assert!(preview.state.manifest.exact_names());
+        if legacy {
+            // Before M8H, removing power recognition could fold vcc into VCC.
+            // Recreate that analysis to exercise real topology rejection.
+            preview
+                .state
+                .manifest
+                .extensions
+                .remove("extension.schematic_connectivity");
+        }
         let mut w = ImportWizard {
             open: true,
             page: Page::Output,
-            preview: Some(Arc::new(Preview::analyze(&path, false)?)),
+            preview: Some(Arc::new(preview)),
             ..Default::default()
         };
         w.next();
@@ -143,6 +153,44 @@ mod tests {
         for _ in 0..3 {
             frame(&ctx, &mut w, Some(Key::Tab));
         }
+        Ok((ctx, w))
+    }
+
+    #[test]
+    fn exact_case_supplies_toggle_without_merging() -> Result<()> {
+        let (ctx, mut w) = supply_wizard(false)?;
+        for recognized in [false, true] {
+            frame(&ctx, &mut w, Some(Key::Space));
+            assert!(w.error.is_empty(), "{}", w.error);
+            let preview = w.preview.as_ref().unwrap();
+            assert_eq!(
+                preview
+                    .report
+                    .schematic
+                    .as_ref()
+                    .unwrap()
+                    .options
+                    .recognize_power,
+                recognized
+            );
+            let supply = preview
+                .state
+                .schematic
+                .labels
+                .iter()
+                .find(|l| l.name == "vcc")
+                .unwrap();
+            assert_eq!(supply.power.is_some(), recognized);
+            let nets = eda_engine::connectivity::compile(&preview.state);
+            assert!(nets.iter().any(|n| n.names == ["vcc"] && n.pins.is_empty()));
+            assert!(nets.iter().any(|n| n.names == ["VCC"] && n.pins.len() == 1));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn repeated_rejected_space_keeps_recognition_focused() -> Result<()> {
+        let (ctx, mut w) = supply_wizard(true)?;
         let focus = ctx.memory(|m| m.focused()).unwrap();
         for _ in 0..3 {
             frame(&ctx, &mut w, Some(Key::Space));

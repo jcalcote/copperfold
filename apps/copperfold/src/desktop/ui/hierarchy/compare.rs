@@ -11,11 +11,14 @@ pub(super) struct Comparison {
     pub(super) draft: Option<(Id, String, PortDirection)>,
     pub(super) loose: HashSet<(Id, Id)>,
     pub(super) filter: bool,
+    pub(super) exact: bool,
 }
 
 impl Comparison {
     fn linked(&self, entry: &SheetTerminal, port: &SheetTerminal) -> bool {
-        port.named(&entry.name) && port.io == entry.io && !self.loose.contains(&(entry.id, port.id))
+        port.matches_name(&entry.name, self.exact)
+            && port.io == entry.io
+            && !self.loose.contains(&(entry.id, port.id))
     }
 
     pub(super) fn targets<'a>(
@@ -88,9 +91,10 @@ impl Comparison {
             .filter(|t| self.selected[source].contains(&t.id))
             .skip(paired)
             .filter(|t| {
-                !targets
-                    .iter()
-                    .any(|p| p.named(&t.name) && !self.selected[1 - source].contains(&p.id))
+                !targets.iter().any(|p| {
+                    p.matches_name(&t.name, self.exact)
+                        && !self.selected[1 - source].contains(&p.id)
+                })
             })
             .cloned()
             .collect();
@@ -174,6 +178,10 @@ impl DesktopApp {
             self.status = "Project changed · select rows again".into();
         }
         review.revision = self.revision;
+        review.exact = self
+            .state
+            .as_ref()
+            .is_some_and(|s| s.manifest.exact_names());
         if review.focused && review.targets(full).is_empty() {
             self.status = "Selected sheet symbol is no longer available".into();
             return;
@@ -283,7 +291,7 @@ impl DesktopApp {
                             .collect();
                         let missing: Vec<_> = selected
                             .iter()
-                            .filter(|t| !peer.iter().any(|o| o.named(&t.name)))
+                            .filter(|t| !peer.iter().any(|o| o.matches_name(&t.name, review.exact)))
                             .map(|t| (**t).clone())
                             .rev()
                             .collect();
@@ -364,7 +372,12 @@ impl DesktopApp {
                             && let [(entry, port)] = selected.as_slice()
                             && review.selected.iter().all(|side| side.len() == 1)
                         {
-                            match eda_engine::hierarchy::matching_entries(full, *port, *entry) {
+                            match eda_engine::hierarchy::matching_entries(
+                                full,
+                                *port,
+                                *entry,
+                                review.exact,
+                            ) {
                                 Ok(ids) if ids.len() > 1 => {
                                     if ui
                                         .button(format!("Apply Port to All {} Entries", ids.len()))
@@ -444,6 +457,10 @@ impl DesktopApp {
             if self.execute_result(cmd) {
                 review.relink(relink);
                 review.revision = self.revision;
+                review.exact = self
+                    .state
+                    .as_ref()
+                    .is_some_and(|s| s.manifest.exact_names());
             } else {
                 create = None;
             }
@@ -553,7 +570,8 @@ mod tests {
         assert!(review.linked(entries[1], port));
         assert_eq!(review.targets(&full).len(), 1);
         review.unlink(entries[2].id, port.id);
-        let ids = eda_engine::hierarchy::matching_entries(&full, port.id, entries[0].id).unwrap();
+        let ids =
+            eda_engine::hierarchy::matching_entries(&full, port.id, entries[0].id, false).unwrap();
         review.relink(ids.into_iter().map(|id| (id, port.id)).collect());
         assert!(review.targets(&full).is_empty());
     }

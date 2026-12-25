@@ -178,7 +178,7 @@ pub(crate) fn apply(
         let p = label.position;
         if label.sheet_id == sheet
             && label.power.is_none()
-            && !crate::bus::indexed(&label.name)
+            && !crate::bus::label(state, label)
             && ((p == a && index > 0) || (p == b && index + 2 < rail.vertices.len()))
             && touches(&path, p)
             && !candidate

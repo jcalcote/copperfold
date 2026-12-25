@@ -12,13 +12,52 @@ pub struct Range {
     pub last: u32,
 }
 pub use eda_model::schematic::Harness;
-pub(crate) fn check_declaration(name: &str) -> Result<(), crate::EngineError> {
-    if name.starts_with('@') && indexed(name) && Harness::read(name).is_none() {
+pub(crate) fn check_declaration(name: &str, exact: bool) -> Result<(), crate::EngineError> {
+    if !exact && name.starts_with('@') && indexed(name) && Harness::read(name).is_none() {
         return Err(crate::EngineError::Hierarchy(
             "Invalid harness link, type or entry list".into(),
         ));
     }
     Ok(())
+}
+/// A KiCad name can look exactly like a range while naming an ordinary
+/// wire or pin. Only trunk contact makes it a declaration. Native projects
+/// still diagnose detached range labels and malformed declarations.
+pub fn declaration(state: &ProjectState, sheet: Id, point: Point, name: &str) -> bool {
+    declaration_on(
+        &state.schematic.sheets,
+        state.manifest.exact_names(),
+        sheet,
+        point,
+        name,
+    )
+}
+pub(crate) fn declaration_on(
+    sheets: &[eda_model::Sheet],
+    exact: bool,
+    sheet: Id,
+    point: Point,
+    name: &str,
+) -> bool {
+    indexed(name)
+        && (!exact
+            || sheets
+                .iter()
+                .find(|page| page.id == sheet)
+                .is_some_and(|page| on_trunk(&page.buses, point)))
+}
+fn on_trunk(buses: &[Bus], point: Point) -> bool {
+    buses.iter().any(|b| !b.entry && hit(b, point))
+}
+pub(crate) fn terminal(
+    exact: bool,
+    buses: &[Bus],
+    t: &eda_model::schematic::SheetTerminal,
+) -> bool {
+    indexed(&t.name) && (!exact || on_trunk(buses, t.position))
+}
+pub fn label(state: &ProjectState, l: &eda_model::NetLabel) -> bool {
+    declaration(state, l.sheet_id, l.position, &l.name)
 }
 pub fn indexed(name: &str) -> bool {
     if name.starts_with('@') && name.contains('{') && name.contains(':') {
@@ -64,6 +103,12 @@ pub fn parse(name: &str) -> Option<Range> {
 }
 impl Range {
     pub fn contains(&self, name: &str) -> bool {
+        self.contains_member(name, false)
+    }
+    fn contains_member(&self, name: &str, exact: bool) -> bool {
+        if exact && self.harness.is_none() && !name.starts_with(&self.base) {
+            return false;
+        }
         if let Some(h) = &self.harness {
             return h.members.iter().any(|m| m.eq_ignore_ascii_case(name));
         }
@@ -188,10 +233,11 @@ pub(crate) fn analyze(state: &ProjectState) -> Analysis {
     let labels: HashMap<_, _> = sch
         .labels
         .iter()
-        .filter(|l| !l.is_power_flag() && !indexed(&l.name))
+        .filter(|l| !l.is_power_flag() && !label(state, l))
         .map(|l| (l.id, l.name.as_str()))
         .collect();
     let exact = crate::connectivity::power_names(state);
+    let migrated = state.manifest.exact_names();
     let mut island = HashMap::new();
     for (index, net) in physical.iter().enumerate() {
         let mut attached = net
@@ -200,6 +246,9 @@ pub(crate) fn analyze(state: &ProjectState) -> Analysis {
             .filter_map(|id| labels.get(id).map(|name| (*id, *name)));
         let unique = attached.next().filter(|(_, name)| {
             attached.all(|(_, other)| {
+                if migrated {
+                    return *name == other;
+                }
                 crate::connectivity::name_key(name, &exact)
                     == crate::connectivity::name_key(other, &exact)
             })
@@ -253,6 +302,9 @@ pub(crate) fn analyze(state: &ProjectState) -> Analysis {
                 .map(|t| (page.id, t.id, t.position, &t.name))
         }))
     {
+        if migrated && !declaration(state, sheet, point, name) {
+            continue;
+        }
         let Some(h) = Harness::fields(name) else {
             continue;
         };
@@ -276,7 +328,7 @@ pub(crate) fn analyze(state: &ProjectState) -> Analysis {
             ));
         }
     }
-    for l in sch.labels.iter().filter(|l| indexed(&l.name)) {
+    for l in sch.labels.iter().filter(|l| label(state, l)) {
         let Some(i) = root_at(l.sheet_id, l.position) else {
             out.errors.push((
                 l.sheet_id,
@@ -313,7 +365,7 @@ pub(crate) fn analyze(state: &ProjectState) -> Analysis {
             }
         }
         if let Some(other) = ranges.get(&i) {
-            if !range.same(other) {
+            if !range.same(other) || (migrated && range.base != other.base) {
                 invalid.insert(i);
                 out.errors.push((
                     l.sheet_id,
@@ -336,7 +388,7 @@ pub(crate) fn analyze(state: &ProjectState) -> Analysis {
         }
         if l.global
             && Harness::fields(&l.name).is_none()
-            && let Some(j) = globals.insert(l.name.to_lowercase(), i)
+            && let Some(j) = globals.insert(state.manifest.signal_key(&l.name), i)
         {
             graph.join(i, j)
         }
@@ -360,12 +412,14 @@ pub(crate) fn analyze(state: &ProjectState) -> Analysis {
             .ports
             .iter()
             .chain(page.symbols.iter().flat_map(|v| &v.entries))
-            .filter(|t| indexed(&t.name))
+            .filter(|t| terminal(migrated, &page.buses, t))
         {
             if let Some(i) = root_at(page.id, t.position)
                 && !invalid.contains(&i)
                 && let Some(r) = ranges.get(&i)
-                && parse(&t.name).is_some_and(|v| v.same(r) && v.first == r.first)
+                && parse(&t.name).is_some_and(|v| {
+                    v.same(r) && (!migrated || v.base == r.base) && v.first == r.first
+                })
             {
                 ports.insert(t.id, i);
                 out.taps.insert((lines[i].id, t.id));
@@ -391,7 +445,10 @@ pub(crate) fn analyze(state: &ProjectState) -> Analysis {
         if let Some(child) = sch.sheets.iter().find(|s| s.id == sym.child) {
             for t in &sym.entries {
                 if let Some(&i) = ports.get(&t.id)
-                    && let Some(port) = child.ports.iter().find(|p| p.named(&t.name))
+                    && let Some(port) = child
+                        .ports
+                        .iter()
+                        .find(|p| p.matches_name(&t.name, migrated))
                     && let Some(&j) = ports.get(&port.id)
                 {
                     graph.join(i, j);
@@ -412,7 +469,7 @@ pub(crate) fn analyze(state: &ProjectState) -> Analysis {
     }
     for l in &sch.labels {
         if let Some(i) = root_at(l.sheet_id, l.position) {
-            if indexed(&l.name) {
+            if label(state, l) {
                 out.groups
                     .entry(graph.root(i))
                     .or_default()
@@ -503,7 +560,7 @@ pub(crate) fn analyze(state: &ProjectState) -> Analysis {
                 ));
                 continue;
             };
-            if !r.contains(name) {
+            if !r.contains_member(name, migrated) {
                 out.errors.push((
                     page.id,
                     obj,
@@ -532,7 +589,14 @@ pub(crate) fn analyze(state: &ProjectState) -> Analysis {
                 .members
                 .insert(label);
             if let Some(prev) = links.insert(
-                (graph.root(i), crate::connectivity::name_key(name, &exact)),
+                (
+                    graph.root(i),
+                    if migrated {
+                        name.to_string()
+                    } else {
+                        crate::connectivity::name_key(name, &exact)
+                    },
+                ),
                 label,
             ) {
                 out.joins.push((prev, label));
@@ -572,7 +636,7 @@ pub(crate) fn drag_group(state: &ProjectState, ids: &[Id]) -> Vec<Id> {
         }
         for l in &state.schematic.labels {
             if l.sheet_id == page.id
-                && indexed(&l.name)
+                && label(state, l)
                 && !group.contains(&l.id)
                 && on_line(&group, l.position)
             {
@@ -587,6 +651,7 @@ pub(crate) fn drag_group(state: &ProjectState, ids: &[Id]) -> Vec<Id> {
 /// drags refit that branch in place, retaining its ID, width and color.
 pub(crate) fn extend_interfaces(
     old: &eda_model::Schematic,
+    exact: bool,
     new: &mut eda_model::Schematic,
     sheet: Id,
     optimize: bool,
@@ -608,7 +673,7 @@ pub(crate) fn extend_interfaces(
         .ports
         .iter()
         .chain(page.symbols.iter().flat_map(|s| &s.entries))
-        .filter(|t| indexed(&t.name))
+        .filter(|t| terminal(exact, &page.buses, t))
     {
         let Some(point) = target
             .ports
@@ -650,7 +715,11 @@ pub(crate) fn extend_interfaces(
             let fixed: HashSet<_> = new
                 .labels
                 .iter()
-                .filter(|l| l.sheet_id == sheet && indexed(&l.name))
+                .filter(|l| {
+                    l.sheet_id == sheet
+                        && indexed(&l.name)
+                        && (!exact || on_trunk(&target.buses, l.position))
+                })
                 .map(|l| l.position)
                 .chain(
                     new.wires
@@ -669,7 +738,7 @@ pub(crate) fn extend_interfaces(
                         .ports
                         .iter()
                         .chain(target.symbols.iter().flat_map(|s| &s.entries))
-                        .filter(|other| other.id != t.id && indexed(&other.name))
+                        .filter(|other| other.id != t.id && terminal(exact, &page.buses, other))
                         .map(|other| other.position),
                 )
                 .collect();

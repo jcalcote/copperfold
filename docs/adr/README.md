@@ -162,3 +162,4 @@ Each dated ADR records a decision, its reason, consequences, and the specificati
 | [0157](0157-study-measurements.md) | Preserve per-analysis outcomes, waveform units and actual sampling coordinates. |
 | [0158](0158-simulation-data.md) | Preserve measured responses independently of presentation. |
 | [0159](0159-agent-simulation.md) | Keep agent model estimates and review distinct. |
+| [0160](0160-exact-signal-names.md) | Retain exact electrical identifiers on fresh KiCad design imports. |

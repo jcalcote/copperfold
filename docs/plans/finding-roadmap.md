@@ -203,6 +203,7 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-260 | Trim generated artwork | Library | Advanced | Desirable | Large | M13 · Library production | - |
 | DC-261 | Administer standalone footprint libraries | Library | Advanced | Desirable | Large | M13 · Library production | - |
 | DC-262 | Check existing library components | Library | Fundamental | Desirable | Large | M13 · Library production | - |
+| DC-436 | Match label replacement and selection feedback | Schematic | Usability | Desirable | Small | M14 · Schematic wiring | - |
 | DC-052 | Tune automatic wire search | Schematic | Usability | Desirable | Medium | M14 · Schematic wiring | - |
 | DC-053 | Convert junctions in bulk | Schematic | Usability | Desirable | Medium | M14 · Schematic wiring | - |
 | DC-057 | Draw oblique crossover bridges | Schematic | Usability | Desirable | Small | M14 · Schematic wiring | - |
@@ -285,7 +286,6 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-119 | Configure import reporting | Project | Usability | Desirable | Medium | M21 · Migration | - |
 | DC-175 | Translate custom power symbols | Schematic | Specialized | Post-1.0 | Large | M21 · Migration | - |
 | DC-412 | Explain mismatched source connectivity before writing | Project | Fundamental | Required | Medium | M21 · Migration | - |
-| DC-423 | Preserve exact scalar names | Schematic | Fundamental | Required | Large | M21 · Migration | - |
 | DC-424 | Import placed symbol bodies | Library | Fundamental | Required | Large | M21 · Migration | - |
 | DC-425 | Retain schematic artwork | Schematic | Fundamental | Required | Large | M21 · Migration | - |
 | DC-426 | Preserve via fabrication choices | PCB | Fundamental | Required | Large | M21 · Migration | - |
@@ -297,6 +297,7 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-432 | Preserve zone semantics | PCB | Fundamental | Required | Large | M21 · Migration | - |
 | DC-433 | Keep referenced local documents offline | Library | Fundamental | Required | Large | M21 · Migration | - |
 | DC-434 | Complete large migrated board output requests | Project | Fundamental | Required | Medium | M21 · Migration | - |
+| DC-435 | Preserve KiCad package unit membership | Library | Fundamental | Required | Medium | M21 · Migration | - |
 | DC-410 | Verify secondary project first Save As ownership | Desktop | Verification | Required | Medium | M22 · Workspace and input | - |
 | DC-378 | Diagnose virtual Wayland replacement startup | Desktop | Verification | Undecided | Medium | M22 · Workspace and input | - |
 | DC-380 | Review Route menu access keys | Desktop | Usability | Desirable | Medium | M22 · Workspace and input | - |

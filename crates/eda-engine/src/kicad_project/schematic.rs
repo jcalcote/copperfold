@@ -48,6 +48,7 @@ fn power_stock<'a>(
     part: &'a PlacedSymbol,
     doc: &Node,
     placed: &Node,
+    notices: &mut BTreeSet<String>,
 ) -> Result<Option<(&'a str, bool)>> {
     let stock = part.lib_id.strip_prefix("power:");
     if !part.reference.starts_with('#') || !part.footprint.is_empty() {
@@ -81,15 +82,20 @@ fn power_stock<'a>(
         "Ambiguous embedded symbol {}",
         part.embedded_symbol
     );
-    if stock.is_none() && def.children("power").next().is_none() {
+    let legacy = def.children("power").next().is_none();
+    if legacy && !part.reference.starts_with("#PWR") {
         return Ok(None);
     }
-    let power = def.one("power")?;
-    let local = match power.items().len() {
-        1 => false,
-        2 if power.atom(1)? == "global" => false,
-        2 if power.atom(1)? == "local" => true,
-        _ => bail!("Invalid power scope for {}", part.lib_id),
+    let local = if legacy {
+        false
+    } else {
+        let power = def.one("power")?;
+        match power.items().len() {
+            1 => false,
+            2 if power.atom(1)? == "global" => false,
+            2 if power.atom(1)? == "local" => true,
+            _ => bail!("Invalid power scope for {}", part.lib_id),
+        }
     };
     // An embedded definition overrides the library prefix. Never promote
     // a supply input to an ERC driver based on a name alone.
@@ -125,6 +131,31 @@ fn power_stock<'a>(
         );
     }
     let name = part.lib_id.rsplit(':').next().unwrap_or_default();
+    if legacy {
+        // Some migrated libraries predate the explicit power marker. An
+        // invisible power input on a real component is NOT a power port.
+        let number = part.reference.strip_prefix("#PWR").unwrap_or_default();
+        let value = names::schematic_name(&part.value);
+        ensure!(
+            !number.is_empty()
+                && number.bytes().all(|b| b.is_ascii_digit())
+                && property(placed, "Reference")? == part.reference
+                && property(placed, "Footprint")?.is_empty()
+                && property(def, "Reference")? == "#PWR"
+                && property(def, "Footprint")?.is_empty()
+                && names::schematic_name(property(def, "Value")?) == value
+                && names::schematic_name(name) == value
+                && pin.atom(1)? == "power_in"
+                && pin.scalar("hide")? == "yes"
+                && pin.scalar("length")?.parse::<f64>()? == 0.
+                && names::schematic_name(pin.value("name")?) == value
+                && placed_pin.is_some()
+                && !placed.one("pin")?.scalar("uuid")?.parse::<Id>()?.is_nil(),
+            "Ambiguous legacy power symbol {}. Check its hidden pin, name, footprint and library definition before importing.",
+            part.reference
+        );
+        notices.insert(format!("Legacy hidden supply {} converted to a global power port from its single hidden origin pin. Review the supply and glyph.",part.reference));
+    }
     let expected = if name.eq_ignore_ascii_case("PWR_FLAG") {
         ensure!(!local, "Invalid local power flag");
         "power_out"
@@ -184,16 +215,12 @@ fn direction(name: &str) -> Result<PortDirection> {
         _ => bail!("Unsupported port direction {name}"),
     })
 }
-fn terminal(node: &Node, kind: &str) -> Result<SheetTerminal> {
-    ensure!(
-        !node.atom(1)?.contains('{'),
-        "Unsupported grouped KiCad bus"
-    );
+fn terminal(node: &Node, kind: &str, notices: &mut BTreeSet<String>) -> Result<SheetTerminal> {
     Ok(SheetTerminal {
         length: None,
         facing: Default::default(),
         id: Id::new_v4(),
-        name: node.atom(1)?.into(),
+        name: names::signal(node.atom(1)?, notices)?,
         position: at(node)?,
         io: direction(kind)?,
     })
@@ -367,20 +394,10 @@ fn label_style(
             }
         }
     }
-    let name = label.atom(1)?;
-    let overline = name
-        .strip_prefix("~{")
-        .and_then(|n| n.strip_suffix('}'))
-        .is_some_and(|n| !n.is_empty() && !n.contains(['{', '}']));
-    ensure!(
-        overline || !name.contains('{'),
-        "Unsupported grouped KiCad bus"
-    );
     Ok(eda_model::schematic::LabelStyle {
         rotation: if angle % 180. == 0. { 0 } else { 270 },
         preference: Some(anchor),
         height_um: Some(height),
-        overline,
         ..Default::default()
     })
 }
@@ -473,7 +490,7 @@ fn drawing(
     }
     for node in doc.children("hierarchical_label") {
         use eda_model::schematic::PortFacing;
-        let mut port = terminal(node, node.value("shape")?)?;
+        let mut port = terminal(node, node.value("shape")?, notices)?;
         // KiCad describes the text extending from the anchor, CCW.
         // Native facing describes the opposite vector (the tip), clockwise.
         let at = node.one("at")?;
@@ -590,7 +607,7 @@ fn drawing(
             id: Id::new_v4(),
             sheet_id: id,
             position: at(label)?,
-            name: label.atom(1)?.into(),
+            name: names::signal(label.atom(1)?, notices)?,
             power: None,
             global,
         });
@@ -936,7 +953,7 @@ impl Source {
             let position = at(node)?;
             let (angle, mirror) = symbol_transform(node)
                 .with_context(|| format!("Invalid symbol transform on {}", part.reference))?;
-            if let Some((stock, local)) = power_stock(part, doc, node)? {
+            if let Some((stock, local)) = power_stock(part, doc, node, notices)? {
                 ensure!(
                     part.unit == 1
                         && (node.children("unit").next().is_none() || node.scalar("unit")? == "1"),
@@ -966,10 +983,7 @@ impl Source {
                 };
                 ensure!(
                     style == PowerStyle::Flag
-                        || (!crate::bus::indexed(&part.value)
-                            && !part.value.trim().is_empty()
-                            && part.value.trim() == part.value
-                            && !part.value.contains(char::is_control)),
+                        || !crate::bus::declaration(state, id, position, &part.value),
                     "Expected a scalar power name for {}",
                     part.lib_id
                 );
@@ -991,7 +1005,7 @@ impl Source {
                     name: if flag {
                         style.default_name().into()
                     } else {
-                        part.value.clone()
+                        names::signal(&part.value, notices)?
                     },
                     global: !flag && !local,
                     power: (!local).then_some(PowerPort {
@@ -1428,10 +1442,6 @@ pub fn convert_schematic_with_prior(
             .and_then(|s| s.to_str())
             .context("invalid name")?,
     );
-    state
-        .manifest
-        .extensions
-        .remove("extension.schematic_connectivity");
     state.schematic.sheets[0]
         .name
         .clone_from(&state.manifest.name);
@@ -1454,6 +1464,7 @@ pub fn convert_schematic_with_prior(
         .find(|d| d.id == state.schematic.id)
         .context("Missing root document")?
         .path = document_name(root)?;
+    names::enable(&mut state, &mut notices);
     for (note, files) in &report.annotation_notices {
         notices.insert(note.clone());
         notice_sources.insert(note.clone(), files.clone());
@@ -1566,7 +1577,14 @@ pub fn convert_schematic_with_prior(
             symbol.size = Some(xy(node.one("size")?)?);
             symbol.entries = node
                 .children("pin")
-                .map(|pin| terminal(pin, pin.atom(2)?))
+                .map(|pin| {
+                    terminal(pin, pin.atom(2)?, &mut notices).with_context(|| {
+                        format!(
+                            "Sheet entry for {}. Check the pin name and rescan",
+                            sheet.file.display()
+                        )
+                    })
+                })
                 .collect::<Result<_>>()?;
             links.insert((parent, uuid), symbol.id);
             symbol.id
@@ -1616,80 +1634,6 @@ pub fn convert_schematic_with_prior(
         visits.insert(sheet.instance_path.as_str(), (sheet, *child, scope));
     }
 
-    // Native interface lookup is case insensitive. Reject a case-only
-    // substitution before it can join two distinct KiCad identifiers.
-    for page in &state.schematic.sheets {
-        for link in &page.symbols {
-            let child = state
-                .schematic
-                .sheets
-                .iter()
-                .find(|s| s.id == link.child)
-                .context("Missing child document")?;
-            for entry in &link.entries {
-                ensure!(
-                    !child
-                        .ports
-                        .iter()
-                        .any(|port| port.name != entry.name && port.named(&entry.name)),
-                    "Sheet entry {} differs from a port on {} only by case",
-                    entry.name,
-                    child.name
-                );
-            }
-        }
-    }
-    let exact = connectivity::power_names(&state);
-    let mut names = BTreeMap::new();
-    // Imported drawings use the legacy name compiler, which joins every
-    // local label matching a hidden supply anywhere in the project. KiCad
-    // requires an exact same-sheet supply or global identifier for that join.
-    let mut global_sites: BTreeSet<_> = state
-        .schematic
-        .labels
-        .iter()
-        .filter(|l| l.global)
-        .map(|l| (l.sheet_id, &l.name))
-        .collect();
-    let mut hidden = BTreeMap::new();
-    let symbols: BTreeMap<_, _> = state.symbols.symbols.iter().map(|s| (s.id, s)).collect();
-    for component in &state.schematic.components {
-        let Some(symbol) = symbols.get(&component.symbol_id) else {
-            continue;
-        };
-        for name in symbol.pins.iter().filter_map(|p| p.hidden_net.as_ref()) {
-            let key = connectivity::name_key(name, &exact);
-            if let Some(previous) = hidden.insert(key, name) {
-                ensure!(
-                    previous == name,
-                    "Hidden supplies {previous} and {name} would merge by case"
-                );
-            }
-            global_sites.insert((component.sheet_id, name));
-        }
-    }
-    for label in state.schematic.labels.iter().filter(|l| !l.is_power_flag()) {
-        let key = connectivity::name_key(&label.name, &exact);
-        if let Some(supply) = hidden.get(&key) {
-            ensure!(
-                global_sites.contains(&(label.sheet_id, &label.name)) && *supply == &label.name,
-                "Label {} would merge with hidden supply {supply} across scope or case. Rename one identifier and rescan.",
-                label.name
-            );
-        }
-        for scope in [Some(label.sheet_id), None]
-            .into_iter()
-            .take(if label.global { 2 } else { 1 })
-        {
-            if let Some(previous) = names.insert((scope, key.clone()), &label.name) {
-                ensure!(
-                    previous == &label.name,
-                    "Labels {previous} and {} would merge by case",
-                    label.name
-                );
-            }
-        }
-    }
     for finding in hierarchy::interface_findings(&state) {
         notices.insert(finding.explanation);
     }
@@ -1737,6 +1681,8 @@ pub fn convert_schematic_with_prior(
             .map(|p| (refs[&p.component_id].clone(), p.number.clone()))
             .collect();
         pins.sort();
+        // Common package pins appear on multiple units but occupy a single land.
+        pins.dedup();
         if !pins.is_empty() {
             nets.push(pins);
         }
@@ -1874,7 +1820,7 @@ mod paper_tests {
         ] {
             let node = Node::parse(obj).unwrap();
             assert!(
-                terminal(&node, "input")
+                terminal(&node, "input", &mut BTreeSet::new())
                     .unwrap_err()
                     .to_string()
                     .contains("grouped KiCad bus")

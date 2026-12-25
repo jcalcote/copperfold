@@ -161,7 +161,10 @@ impl DesktopApp {
         if (self.tool == Tool::Label && eda_engine::bus::indexed(&self.label))
             || self.bus.is_some_and(|b| b.entry)
         {
-            return buses::snap(s, v, p, self.grid);
+            let snapped = buses::snap(s, v, p, self.grid);
+            if snapped.is_some() || self.tool != Tool::Label || !s.manifest.exact_names() {
+                return snapped;
+            }
         }
         let radius = f32::from(self.preferences.wiring.radius.clamp(1, 64));
         schematic_hotspot_radius(s, v, p, self.snap_step(), None, radius).or_else(|| {

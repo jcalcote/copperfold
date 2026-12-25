@@ -114,6 +114,15 @@ fn render(s: &ProjectState, print: &Print, only: Option<usize>) -> Result<Vec<Pa
         for c in sch.components.iter().filter(|c| c.sheet_id == sheet.id) {
             p.component(s, c, &leads)?;
         }
+        // Keep manually justified labels above the sheet fill. Automatic
+        // placement additionally avoids these rectangles in LabelLayout.
+        let exact = s.manifest.exact_names();
+        if exact {
+            for sym in &sheet.symbols {
+                let [w, h] = xy(sym.dimensions());
+                p.rect(xy(sym.position), [w, h], "#385837", "#dbebbc");
+            }
+        }
         let mut layout = LabelLayout::default();
         for l in sch.labels.iter().filter(|l| l.sheet_id == sheet.id) {
             let [x, y] = xy(l.position);
@@ -179,14 +188,14 @@ fn render(s: &ProjectState, print: &Print, only: Option<usize>) -> Result<Vec<Pa
                 if let Some(d) = power.caption_offset {
                     let r = (360 - power.rotation % 360) % 360;
                     let [a, b] = xy(crate::geometry::rotate(d, r, power.mirrored));
-                    p.manual_caption(
+                    p.signal_caption(
                         [x + a, y + b],
                         crate::commands::caption_rotation(
                             power.caption_rotation,
                             r,
                             power.mirrored,
                         ),
-                        &l.name,
+                        (&l.name, s.manifest.exact_names()),
                         1.8,
                         &color,
                     );
@@ -195,12 +204,10 @@ fn render(s: &ProjectState, print: &Print, only: Option<usize>) -> Result<Vec<Pa
             }
             let color = l.color.map(rgb).unwrap_or_else(|| RED.into());
             if l.power.is_some() {
-                p.text(at, &l.name, 2.2, &color);
+                p.signal_text(at, (&l.name, s.manifest.exact_names()), 2.2, &color);
                 continue;
             }
-            let text = crate::bus::Harness::fields(&l.name)
-                .map(|h| h.caption())
-                .unwrap_or_else(|| l.caption().to_owned());
+            let LabelCaption { text, bars } = LabelCaption::new(s, l);
             let LabelPlacement {
                 origin: [left, top],
                 width,
@@ -218,6 +225,15 @@ fn render(s: &ProjectState, print: &Print, only: Option<usize>) -> Result<Vec<Pa
             // An explicit stroke survives both SVG shaping and PDF conversion.
             if l.style.overline {
                 p.line([left, top], [left + width, top], &color, height * 0.065);
+            } else {
+                for [a, b] in bars {
+                    p.line(
+                        [left + a * height, top],
+                        [left + b * height, top],
+                        &color,
+                        height * 0.065,
+                    );
+                }
             }
             p.text([start, top + height * 0.8], &text, height, &color);
             p.end();
@@ -225,7 +241,9 @@ fn render(s: &ProjectState, print: &Print, only: Option<usize>) -> Result<Vec<Pa
         for sym in &sheet.symbols {
             let [x, y] = xy(sym.position);
             let [w, h] = xy(sym.dimensions());
-            p.rect([x, y], [w, h], "#385837", "#dbebbc");
+            if !exact {
+                p.rect([x, y], [w, h], "#385837", "#dbebbc");
+            }
             let child = sch.sheets.iter().find(|t| t.id == sym.child);
             let name = sym
                 .channel
@@ -246,7 +264,12 @@ fn render(s: &ProjectState, print: &Print, only: Option<usize>) -> Result<Vec<Pa
             ));
             for e in &sym.entries {
                 let [a, b] = xy(e.position);
-                p.text([a + 0.6, b + 0.6], &e.caption(), 1.9, INK);
+                p.signal_text(
+                    [a + 0.6, b + 0.6],
+                    (&e.caption(), s.manifest.exact_names()),
+                    1.9,
+                    INK,
+                );
             }
         }
         for port in &sheet.ports {
@@ -279,17 +302,21 @@ fn render(s: &ProjectState, print: &Print, only: Option<usize>) -> Result<Vec<Pa
                 0.18,
                 "#faf1ad",
             );
-            p.manual_caption(
+            p.signal_caption(
                 [(shoulder + w) * 0.5, 0.],
                 if matches!(a, 90 | 180) { 180 } else { 0 },
-                &port.caption(),
+                (&port.caption(), s.manifest.exact_names()),
                 2. * font,
                 INK,
             );
             p.end();
             if let Some(parent) = sch.sheets.iter().find(|pg| {
                 pg.symbols.iter().any(|sym| {
-                    sym.child == sheet.id && sym.entries.iter().any(|e| e.named(&port.name))
+                    sym.child == sheet.id
+                        && sym
+                            .entries
+                            .iter()
+                            .any(|e| e.matches_name(&port.name, s.manifest.exact_names()))
                 })
             }) {
                 let h = h.max(2.);
@@ -486,6 +513,41 @@ impl Page {
             self.end();
             self.end();
         }
+    }
+    fn signal_text(&mut self, [x, y]: XY, (name, exact): (&str, bool), height: f64, color: &str) {
+        if !exact {
+            return self.text([x, y], name, height, color);
+        }
+        let c = LabelCaption::signal(name);
+        for [a, b] in c.bars {
+            self.line(
+                [x + a * height, y - height * 0.8],
+                [x + b * height, y - height * 0.8],
+                color,
+                height * 0.065,
+            );
+        }
+        self.text([x, y], &c.text, height, color);
+    }
+    fn signal_caption(
+        &mut self,
+        [x, y]: XY,
+        rotation: u16,
+        (name, exact): (&str, bool),
+        height: f64,
+        color: &str,
+    ) {
+        if !exact {
+            return self.manual_caption([x, y], rotation, name, height, color);
+        }
+        let c = LabelCaption::signal(name);
+        let left = -c.text.chars().map(advance).sum::<f64>() * height / 2.;
+        let _ = write!(
+            self.svg,
+            r#"<g transform="translate({x} {y}) rotate({rotation})">"#
+        );
+        self.signal_text([left, height * 0.35], (name, true), height, color);
+        self.end();
     }
     fn manual_caption(&mut self, [x, y]: XY, rotation: u16, text: &str, height: f64, color: &str) {
         let _ = write!(

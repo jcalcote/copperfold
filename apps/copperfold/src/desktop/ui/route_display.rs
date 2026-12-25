@@ -233,7 +233,9 @@ impl DesktopApp {
                     "{} · Space rotates · X/Y mirror · Alt locks axis · Tab edits · click or Enter to place",
                     self.label
                 ),
-                Tool::Label if eda_engine::bus::indexed(&self.label) => {
+                Tool::Label
+                    if !s.manifest.exact_names() && eda_engine::bus::indexed(&self.label) =>
+                {
                     format!("{} · click a bus to attach", self.label)
                 }
                 Tool::Label => "Net Label · click a wire to attach".into(),

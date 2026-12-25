@@ -445,7 +445,7 @@ fn ambiguous_power_and_case_folding_cannot_change_nets() -> anyhow::Result<()> {
                 ..Default::default()
             }
         )
-        .is_err()
+        .is_ok()
     );
     assert!(configure_schematic(&state, &report, SchematicOptions::default()).is_ok());
     let crossing = "(wire(pts(xy 19 20)(xy 21 20)))(wire(pts(xy 20 19)(xy 20 21)))";
@@ -453,8 +453,8 @@ fn ambiguous_power_and_case_folding_cannot_change_nets() -> anyhow::Result<()> {
     let def = r#"(symbol "power:VCC" (power local)(symbol "VCC_1_1"(pin power_in line (at 0 0 90)(number "1"))))"#;
     let local = text.replace("(lib_symbols", &format!("(lib_symbols {def}"));
     assert!(loose(&local.replace("vcc", "VCC")).is_ok());
+    assert_eq!(connectivity::compile(&loose(&local)?.0).len(), 3);
     for bad in [
-        local.clone(),
         local.replace("power local", "power invalid"),
         local.replace("power_in", "power_out"),
         local.replace("(at 0 0 90)", "(at 1 0 90)"),
@@ -560,12 +560,6 @@ fn implicit_power_scope_on_repeated_and_separate_children() -> anyhow::Result<()
     };
     for name in ["RETURN", "return", "VCC", "vcc", "OTHER"] {
         fs::write(&child, implicit(name))?;
-        if name == "return" {
-            assert!(
-                format!("{:#}", convert_project(&root).err().unwrap()).contains("hidden supply")
-            );
-            continue;
-        }
         let (source, report) = convert_project(&root)?;
         for recognize_power in [true, false] {
             let configured = configure_schematic(
@@ -577,10 +571,7 @@ fn implicit_power_scope_on_repeated_and_separate_children() -> anyhow::Result<()
                     ..Default::default()
                 },
             );
-            if name == "vcc" && !recognize_power {
-                assert!(configured.is_err());
-                continue;
-            }
+
             let saved = reopen(&configured?.0);
             let nets = connectivity::compile(&saved);
             let hidden = nets
@@ -610,7 +601,21 @@ fn implicit_power_scope_on_repeated_and_separate_children() -> anyhow::Result<()
         &Id::new_v4().to_string(),
     );
     fs::write(&second, &other)?;
-    assert!(format!("{:#}", convert_project(&root).err().unwrap()).contains("hidden supply"));
+    let (mixed_scope, _) = convert_project(&root)?;
+    let mixed_scope = reopen(&mixed_scope);
+    let nets = connectivity::compile(&mixed_scope);
+    assert_eq!(
+        nets.iter()
+            .find(|n| n.pins.iter().any(|p| p.hidden))
+            .unwrap()
+            .pins
+            .len(),
+        2
+    );
+    assert!(
+        nets.iter()
+            .any(|n| n.pins.len() == 1 && n.pins[0].number == "A")
+    );
     fs::write(&second, other.replace("RETURN", "ISOLATED"))?;
     let (state, _) = convert_project(&root)?;
     let nets = connectivity::compile(&state);
@@ -673,7 +678,10 @@ fn alias_orientation_matches_kicad_upright_text_and_handedness() -> anyhow::Resu
             assert!(aliases[0].global && !aliases[1].global);
             assert_eq!(aliases[1].name, "~{DATA12}");
             assert_eq!(aliases[1].caption(), "DATA12");
-            assert!(aliases[1].style.overline);
+            assert!(!aliases[1].style.overline);
+            let caption = eda_engine::publishing::LabelCaption::new(&restored, &aliases[1]);
+            assert_eq!(caption.text, "DATA12");
+            assert_eq!(caption.bars.len(), 1);
             for l in aliases {
                 assert_eq!(l.style.rotation, rotation);
                 assert_eq!(l.style.preferred(), expected);
@@ -751,5 +759,54 @@ fn explicit_last_alias_wins_even_when_matching_source_and_auto_restores() -> any
     style.justify(None);
     e.execute(e.revision(), set(style))?;
     assert_eq!(first(&reopen(e.snapshot())), baseline);
+    Ok(())
+}
+
+#[test]
+fn legacy_supply_requires_consistent_hidden_pin_and_no_physical_assignment() -> anyhow::Result<()> {
+    let def = r##"(symbol "Custom:VPP" (property Reference "#PWR")(property Value VPP)(property Footprint "")
+    (symbol "VPP_0_0"(pin power_in line(at 0 0 90)(length 0)(hide yes)(name VPP)(number 1))))"##;
+    let supply = format!(
+        r##"(symbol(lib_id "Custom:VPP")(at 47 50 0)(unit 1)(uuid {})(property Reference "#PWR122")(property Value VPP)(property Footprint "")(pin 1(uuid {})))"##,
+        Id::new_v4(),
+        Id::new_v4()
+    );
+    let source = lamp()
+        .replace("(lib_symbols", &format!("(lib_symbols {def}"))
+        .replace("(no_connect (at 47 50))", &supply);
+    let (s, report) = loose(&source)?;
+    assert!(
+        report
+            .notices
+            .iter()
+            .any(|n| n.contains("Legacy hidden supply"))
+    );
+    let s = reopen(&s);
+    assert_eq!(s.schematic.components.len(), 1);
+    let port = s.schematic.labels.iter().find(|l| l.name == "VPP").unwrap();
+    assert!(port.global && port.power.is_some() && !port.is_power_flag());
+    let nets = connectivity::compile(&s);
+    let pin = &nets.iter().find(|n| n.names == ["VPP"]).unwrap().pins;
+    assert_eq!(pin.len(), 1);
+    assert_eq!(pin[0].number, "A");
+    for (from, to) in [
+        ("hide yes", "hide no"),
+        ("name VPP", "name vpp"),
+        ("length 0", "length 1"),
+        ("pin 1(uuid", "pin 2(uuid"),
+        ("power_in", "power_out"),
+        ("at 0 0 90", "at 1 0 90"),
+        ("Reference \"#PWR\"", "Reference \"U\""),
+        ("Footprint \"\"", "Footprint \"Lib:Pad\""),
+    ] {
+        let changed = source.replace(from, to);
+        assert!(loose(&changed).is_err(), "{changed}");
+    }
+    let physical = source
+        .replace("#PWR122", "U12")
+        .replace("Footprint \"\"", "Footprint \"Lib:Pad\"");
+    let (s, _) = loose(&physical)?;
+    assert_eq!(s.schematic.components.len(), 2);
+    assert!(!s.schematic.labels.iter().any(|l| l.name == "VPP"));
     Ok(())
 }

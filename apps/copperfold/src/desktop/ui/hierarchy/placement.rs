@@ -267,7 +267,7 @@ impl DesktopApp {
         let io = sync.map_or(p.io, |op| op.io);
         let bind = |point| {
             if sync.is_none()
-                && !eda_engine::bus::indexed(&name)
+                && !eda_engine::bus::declaration(state, sheet.id, point, &name)
                 && let Some((_, h)) = eda_engine::bus::harness_at(&state.schematic, sheet.id, point)
             {
                 return h.declaration();
@@ -289,9 +289,9 @@ impl DesktopApp {
             }
             let name = bind(point);
             let valid = target.filter(|sym| {
-                !sym.entries
-                    .iter()
-                    .any(|e| e.position == point || e.named(&name))
+                !sym.entries.iter().any(|e| {
+                    e.position == point || e.matches_name(&name, state.manifest.exact_names())
+                })
             });
             let ink = if valid.is_some() {
                 Color32::BLUE

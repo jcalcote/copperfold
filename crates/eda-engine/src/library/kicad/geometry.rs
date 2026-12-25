@@ -383,7 +383,11 @@ pub(super) fn symbol(sym: &Node, owner: &str, number: u16, style: u16) -> Result
                         inversion,
                         hidden,
                         id: id(owner, "pin", num),
-                        name: item.value("name")?.into(),
+                        name: if electrical_type == ElectricalType::PowerInput {
+                            crate::kicad_project::names::schematic_name(item.value("name")?)
+                        } else {
+                            item.value("name")?.into()
+                        },
                         number: num.into(),
                         position,
                         electrical_type,

@@ -226,7 +226,11 @@ impl Edit {
                         .iter()
                         .find(|p| p.id == sym.child)
                         .unwrap();
-                    if page.ports.iter().any(|p| p.named(&t.name)) {
+                    if page
+                        .ports
+                        .iter()
+                        .any(|p| p.matches_name(&t.name, s.manifest.exact_names()))
+                    {
                         continue;
                     }
                     let point = loop {

@@ -944,7 +944,6 @@ fn split_package_and_mechanical_hardware_roundtrip() {
         second.replace(&format!("(uuid {b})"), "(uuid bad)"),
         second.replace(&format!("(uuid {b})"), ""),
         second.replace(&format!("(uuid {b})"), &format!("(uuid {a})")),
-        second.replace("(label BUS", "(label bus(at 5 5 0))(label BUS"),
         second.replace("dnp yes", "dnp no"),
         second.replace("in_bom yes", "in_bom no"),
         second.replace("Lib:Gate", "Lib:Other"),
@@ -955,12 +954,30 @@ fn split_package_and_mechanical_hardware_roundtrip() {
         fs::write(at("Second.kicad_sch"), bad).unwrap();
         assert!(kicad_project::convert_schematic(&project).is_err());
     }
+    fs::write(
+        at("Second.kicad_sch"),
+        second.replace("(label BUS", "(label bus(at 5 5 0))(label BUS"),
+    )
+    .unwrap();
+    let (isolated, _) = kicad_project::convert_schematic(&project).unwrap();
+    assert!(
+        eda_engine::connectivity::compile(&isolated)
+            .iter()
+            .any(|n| n.pins.is_empty() && n.names == ["bus"])
+    );
     fs::write(at("Second.kicad_sch"), second).unwrap();
+    fs::write(at("Split.kicad_sch"), main.replace("pin BUS", "pin bus")).unwrap();
+    let (mismatch, _) = kicad_project::convert_schematic(&project).unwrap();
+    assert!(!eda_engine::hierarchy::interface_findings(&mismatch).is_empty());
+    assert!(
+        !eda_engine::connectivity::compile(&mismatch)
+            .iter()
+            .any(|n| n.pins.len() > 1)
+    );
     for bad in [
         main.replace("Finish Zinc", "Sim.Device R"),
         main.replace("Finish Zinc", "Spice_Model R"),
         main.replace("Z, (one)", "First"),
-        main.replace("pin BUS", "pin bus"),
         main.replace("First.kicad_sch", "../First.kicad_sch"),
         main.replace(&a.to_string(), &b.to_string()),
     ] {

@@ -787,13 +787,20 @@ fn propose_with_id(state: &ProjectState, revision: ProjectRevision, id: Id) -> E
             ));
         }
     }
-    if crate::connectivity::local_labels(state)
+    if state.manifest.exact_names()
+        || crate::connectivity::local_labels(state)
         || state.schematic.sheets.iter().any(|s| s.file.is_some())
     {
         let mut seen = HashSet::new();
         let mut ambiguous = HashSet::new();
         let exact = crate::connectivity::power_names(state);
-        let key = |name: &str| crate::connectivity::name_key(name, &exact);
+        let key = |name: &str| {
+            if state.manifest.exact_names() {
+                name.to_owned()
+            } else {
+                crate::connectivity::name_key(name, &exact)
+            }
+        };
         for net in &desired {
             let name = key(&net.net.name);
             if !seen.insert(name.clone()) {

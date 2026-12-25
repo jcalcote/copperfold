@@ -213,24 +213,29 @@ pub fn wire_entries(state: &ProjectState, wire: &Wire) -> Result<Vec<WireEntry>,
         .find(|n| n.drawing_ids.contains(&wire.id))
         .ok_or(EngineError::UnknownId)?;
     let name = match net.names.as_slice() {
-        [name] if !name.trim().is_empty() && !crate::bus::indexed(name) => name.clone(),
+        [name]
+            if state.manifest.exact_names()
+                || (!name.trim().is_empty() && !crate::bus::indexed(name)) =>
+        {
+            name.clone()
+        }
         [] => {
             let mut taken: HashSet<_> = nets
                 .iter()
                 .flat_map(|n| &n.names)
-                .map(|n| n.to_lowercase())
+                .map(|n| state.manifest.signal_key(n))
                 .collect();
             for s in &state.schematic.sheets {
                 taken.extend(
                     s.ports
                         .iter()
                         .chain(s.symbols.iter().flat_map(|sym| &sym.entries))
-                        .map(|t| t.name.to_lowercase()),
+                        .map(|t| state.manifest.signal_key(&t.name)),
                 );
             }
             (1u64..)
                 .map(|i| format!("Net{i}"))
-                .find(|name| !taken.contains(&name.to_lowercase()))
+                .find(|name| !taken.contains(&state.manifest.signal_key(name)))
                 .unwrap()
         }
         _ => {
@@ -243,7 +248,11 @@ pub fn wire_entries(state: &ProjectState, wire: &Wire) -> Result<Vec<WireEntry>,
         .into_iter()
         .map(|(id, point)| {
             let sym = sheet.symbols.iter().find(|s| s.id == id).unwrap();
-            if sym.entries.iter().any(|t| t.named(&name)) {
+            if sym
+                .entries
+                .iter()
+                .any(|t| t.matches_name(&name, state.manifest.exact_names()))
+            {
                 return Err(invalid("Wire to the existing sheet entry with that name"));
             }
             let io = state
@@ -251,7 +260,11 @@ pub fn wire_entries(state: &ProjectState, wire: &Wire) -> Result<Vec<WireEntry>,
                 .sheets
                 .iter()
                 .find(|p| p.id == sym.child)
-                .and_then(|p| p.ports.iter().find(|t| t.named(&name)))
+                .and_then(|p| {
+                    p.ports
+                        .iter()
+                        .find(|t| t.matches_name(&name, state.manifest.exact_names()))
+                })
                 .map_or(PortDirection::Unspecified, |t| t.io);
             Ok((id, point, name.clone(), io))
         })
@@ -330,7 +343,7 @@ pub fn port_facing(
             Down
         }
     };
-    if crate::bus::indexed(&t.name)
+    if crate::bus::declaration(state, sheet, t.position, &t.name)
         && let Some(page) = state.schematic.sheets.iter().find(|p| p.id == sheet)
         && let Some(pair) = page
             .buses
@@ -398,15 +411,19 @@ pub(crate) fn edit_terminal(
     name: &str,
     io: PortDirection,
 ) -> Result<(), EngineError> {
-    let name = name.trim();
-    if name.is_empty() || name.chars().any(char::is_control) {
+    let exact = s.manifest.exact_names();
+    let name = if exact { name } else { name.trim() };
+    if !eda_model::schematic::valid_signal(name, exact) {
         return Err(invalid("Enter a terminal name"));
     }
-    crate::bus::check_declaration(name)?;
+    crate::bus::check_declaration(name, exact)?;
     let group = terminal_groups(s)
         .find(|g| g.iter().any(|t| t.id == id))
         .ok_or(EngineError::UnknownId)?;
-    if group.iter().any(|t| t.id != id && t.named(name)) {
+    if group
+        .iter()
+        .any(|t| t.id != id && t.matches_name(name, exact))
+    {
         return Err(invalid(
             "This interface already has a terminal with that name",
         ));
@@ -422,6 +439,7 @@ pub fn matching_entries(
     s: &eda_model::Schematic,
     source: Id,
     target: Id,
+    exact: bool,
 ) -> Result<Vec<Id>, EngineError> {
     let (child, port) = s
         .sheets
@@ -436,12 +454,12 @@ pub fn matching_entries(
     s.instances(child.id)
         .map(|p| {
             let channel = p.channel.as_ref().unwrap_or(&child.name);
-            let old = p.entries.iter().find(|t| t.named(&entry.name)).ok_or_else(|| {
+            let old = p.entries.iter().find(|t| t.matches_name(&entry.name,exact)).ok_or_else(|| {
                 EngineError::Hierarchy(format!(
                     "{channel} has no {} entry. Check for a prior repair and synchronize remaining symbols individually.", entry.name
                 ))
             })?;
-            if p.entries.iter().any(|t| t.id != old.id && t.named(&port.name)) {
+            if p.entries.iter().any(|t| t.id != old.id && t.matches_name(&port.name,exact)) {
                 return Err(EngineError::Hierarchy(format!(
                     "{channel} already has a {} entry. Resolve the conflict individually before applying to all.", port.name
                 )));
@@ -492,7 +510,11 @@ pub fn interface_findings(s: &ProjectState) -> Vec<Finding> {
                 (child, &child.ports, &sym.entries),
             ] {
                 for t in items {
-                    let named = || others.iter().filter(|o| o.named(&t.name));
+                    let named = || {
+                        others
+                            .iter()
+                            .filter(|o| o.matches_name(&t.name, s.manifest.exact_names()))
+                    };
                     if !named().any(|o| o.io == t.io) {
                         let child_name = sym.channel.as_ref().unwrap_or(&child.name);
                         let (local, peer) = if sheet.id == parent.id {
@@ -666,7 +688,10 @@ pub(crate) fn refactor(
             .cloned()
     {
         if s.schematic.repeated(sym.child)
-            || sym.entries.iter().any(|e| crate::bus::indexed(&e.name))
+            || sym
+                .entries
+                .iter()
+                .any(|e| crate::bus::declaration(s, source, e.position, &e.name))
         {
             return Err(invalid("Cannot transfer repeated or bus sheet symbols"));
         }
@@ -688,7 +713,7 @@ pub(crate) fn refactor(
                 "Copy and paste the compile mask on its destination sheet",
             ));
         }
-        if !block.buses.is_empty() || block.labels.iter().any(|l| crate::bus::indexed(&l.name)) {
+        if !block.buses.is_empty() || block.labels.iter().any(|l| crate::bus::label(s, l)) {
             return Err(invalid(
                 "Place a matching bus on the destination sheet before transferring scalar objects",
             ));
@@ -775,12 +800,14 @@ pub(crate) fn refactor(
                     vertices: vec![at, add(at, Point::new(ENTRY_PITCH, 0))?],
                 });
             }
-            if !s
-                .schematic
-                .labels
-                .iter()
-                .any(|l| island.drawing_ids.contains(&l.id) && l.name.eq_ignore_ascii_case(name))
-            {
+            if !s.schematic.labels.iter().any(|l| {
+                island.drawing_ids.contains(&l.id)
+                    && (if s.manifest.exact_names() {
+                        &l.name == name
+                    } else {
+                        l.name.eq_ignore_ascii_case(name)
+                    })
+            }) {
                 s.schematic.labels.push(NetLabel {
                     style: Default::default(),
                     color: Default::default(),
@@ -807,7 +834,11 @@ pub(crate) fn refactor(
                 .iter_mut()
                 .find(|s| s.child == child)
                 .unwrap();
-            if sym.entries.iter().any(|t| t.named(name)) {
+            if sym
+                .entries
+                .iter()
+                .any(|t| t.matches_name(name, s.manifest.exact_names()))
+            {
                 continue;
             }
             let mut y = ENTRY_PITCH;
@@ -864,7 +895,11 @@ pub(crate) fn refactor(
                 .iter_mut()
                 .find(|s| s.id == child)
                 .unwrap();
-            if !page.ports.iter().any(|p| p.named(name)) {
+            if !page
+                .ports
+                .iter()
+                .any(|p| p.matches_name(name, s.manifest.exact_names()))
+            {
                 page.ports.push(SheetTerminal {
                     length: None,
                     facing: Default::default(),

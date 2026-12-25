@@ -1103,6 +1103,7 @@ mod tests {
                         port,
                         "AGND",
                         Color32::BLACK,
+                        false,
                     );
                     [fields[0].unwrap(), fields[1].unwrap(), caption]
                         .map(|r| [r.min.to_vec2() / scale, r.max.to_vec2() / scale])

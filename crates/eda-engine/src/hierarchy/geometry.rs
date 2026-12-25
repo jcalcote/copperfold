@@ -258,6 +258,7 @@ fn route(
     if let Some((original, taps)) = source {
         changed.extend(crate::bus::extend_interfaces(
             &original,
+            s.manifest.exact_names(),
             &mut s.schematic,
             sheet,
             optimize_wires,
@@ -354,6 +355,7 @@ pub(super) fn group(
         .iter()
         .flat_map(|n| n.drawing_ids.iter().copied())
         .collect();
+    let exact = s.manifest.exact_names();
     let changed = route(s, ids.clone(), optimize, |s| {
         let sheet = s
             .schematic
@@ -434,7 +436,7 @@ pub(super) fn group(
             if sym
                 .entries
                 .iter()
-                .any(|t| t.position == new || t.named(&term.name))
+                .any(|t| t.position == new || t.matches_name(&term.name, exact))
             {
                 return Err(invalid("Occupied position or duplicate name"));
             }

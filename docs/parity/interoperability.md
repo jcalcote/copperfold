@@ -48,6 +48,8 @@
 
 [M8g nested and renamed designs](../verification/013-m08g.md) · [Acceptance](../specs/workflow-matrix.md#m8g-nested-and-renamed-designs) · 2026-12-24. IO-001/002. Hierarchy, occurrence selection and matching prior projects.
 
+[M8h exact scalar names](../verification/013-m08h.md) · [Acceptance](../specs/workflow-matrix.md#m8h-exact-scalar-names) · 2026-12-24. IO-001/002. Migrated spelling and scope checked against KiCad XML, ECO and offline project data. Grouped signal declarations continue in M8I.
+
 ## Tasks
 
 | ID and user task | Altium source and date | Required for 1.0 | Status | Counterpart | Design evidence | Interaction evidence | Gap, next release or deferral reason |

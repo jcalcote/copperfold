@@ -2098,13 +2098,13 @@ impl Engine {
                 .schematic
                 .labels
                 .iter()
-                .filter(|l| crate::connectivity::scalar_label(l))
+                .filter(|l| crate::connectivity::scalar_label(&next, l))
             {
                 if crate::connectivity::ambiguous_crossing(&next, label.sheet_id, label.position)
                     && !self.state.schematic.labels.iter().any(|old| {
                         old.id == label.id
                             && converting != Some(old.id)
-                            && crate::connectivity::scalar_label(old)
+                            && crate::connectivity::scalar_label(&self.state, old)
                             && old.position == label.position
                             && old.sheet_id == label.sheet_id
                             && crate::connectivity::ambiguous_crossing(
@@ -2122,7 +2122,7 @@ impl Engine {
         }
         if documents.contains(&next.schematic.id) {
             for sheet in &next.schematic.sheets {
-                eda_format::project_io::validate_interface_names(sheet)
+                eda_format::project_io::validate_interface_names(sheet, &next.manifest)
                     .map_err(|e| EngineError::Hierarchy(e.to_string()))?;
             }
         }
@@ -3541,7 +3541,12 @@ fn apply_reporting(
             Ok((vec![terminal], vec![state.schematic.id], vec![]))
         }
         Command::SynchronizeChannelEntries { source, target } => {
-            let targets = crate::hierarchy::matching_entries(&state.schematic, source, target)?;
+            let targets = crate::hierarchy::matching_entries(
+                &state.schematic,
+                source,
+                target,
+                state.manifest.exact_names(),
+            )?;
             for &id in &targets {
                 crate::hierarchy::synchronize(state, source, id)?;
             }
@@ -6212,7 +6217,8 @@ fn apply_reporting(
                     rotation,
                 }),
             };
-            if !label.valid_power() || crate::bus::indexed(&label.name) {
+            if !label.valid_power(state.manifest.exact_names()) || crate::bus::label(state, &label)
+            {
                 return Err(EngineError::InvalidGeometry);
             }
             state.schematic.labels.push(label);
@@ -6278,7 +6284,16 @@ fn apply_reporting(
             if let Some(p) = position {
                 next.position = p.to_native()?;
             }
-            if !next.valid_power() || (next.power.is_some() && crate::bus::indexed(&next.name)) {
+            if !next.valid_power(state.manifest.exact_names())
+                || (next.power.is_some()
+                    && crate::bus::declaration_on(
+                        &state.schematic.sheets,
+                        state.manifest.exact_names(),
+                        next.sheet_id,
+                        next.position,
+                        &next.name,
+                    ))
+            {
                 return Err(EngineError::InvalidGeometry);
             }
             if next == *label {
@@ -6292,11 +6307,11 @@ fn apply_reporting(
             position,
             name,
         } => {
-            crate::bus::check_declaration(&name)?;
+            crate::bus::check_declaration(&name, state.manifest.exact_names())?;
             if !state.schematic.sheets.iter().any(|s| s.id == sheet_id) {
                 return Err(EngineError::UnknownId);
             }
-            if name.trim().is_empty() {
+            if !eda_model::schematic::valid_signal(&name, state.manifest.exact_names()) {
                 return Err(EngineError::InvalidGeometry);
             }
             let id = Id::new_v4();
@@ -6323,7 +6338,9 @@ fn apply_reporting(
                 .iter_mut()
                 .find(|l| l.id == label_id)
                 .ok_or(EngineError::UnknownId)?;
-            if name.as_ref().is_some_and(|name| name.trim().is_empty()) {
+            if name.as_ref().is_some_and(|name| {
+                !eda_model::schematic::valid_signal(name, state.manifest.exact_names())
+            }) {
                 return Err(EngineError::InvalidGeometry);
             }
             let position = position
@@ -6332,7 +6349,7 @@ fn apply_reporting(
                 .unwrap_or(label.position);
             let name = name.unwrap_or_else(|| label.name.clone());
             if name != label.name {
-                crate::bus::check_declaration(&name)?;
+                crate::bus::check_declaration(&name, state.manifest.exact_names())?;
             }
             if label.position == position && label.name == name {
                 return Ok((vec![label_id], vec![], vec![]));
@@ -6342,7 +6359,16 @@ fn apply_reporting(
                 name,
                 ..label.clone()
             };
-            if !next.valid_power() || (next.power.is_some() && crate::bus::indexed(&next.name)) {
+            if !next.valid_power(state.manifest.exact_names())
+                || (next.power.is_some()
+                    && crate::bus::declaration_on(
+                        &state.schematic.sheets,
+                        state.manifest.exact_names(),
+                        next.sheet_id,
+                        next.position,
+                        &next.name,
+                    ))
+            {
                 return Err(EngineError::InvalidGeometry);
             }
             *label = next;

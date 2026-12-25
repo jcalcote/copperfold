@@ -97,6 +97,7 @@ impl DesktopApp {
                     sym,
                     origin,
                     self.preferences.wiring.entry_direction,
+                    state.manifest.exact_names(),
                 ) {
                     hit = Some((t.id, t.position, None));
                     break;

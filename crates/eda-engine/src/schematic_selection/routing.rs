@@ -949,7 +949,7 @@ fn riding_labels(
         let p = l.position;
         if l.sheet_id != sheet
             || l.power.is_some()
-            || crate::bus::indexed(&l.name)
+            || crate::bus::label(state, l)
             || changed.contains(&l.id)
             || counts.get(&p) != Some(&1)
         {

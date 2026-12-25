@@ -461,9 +461,14 @@ impl DesktopApp {
                 }
             }
             for (t, _, rect) in sheet.symbols.iter().flat_map(|sym| {
-                hierarchy::entry_labels(&p, v, sym, self.preferences.wiring.entry_direction, |_| {
-                    Color32::BLACK
-                })
+                hierarchy::entry_labels(
+                    &p,
+                    v,
+                    sym,
+                    self.preferences.wiring.entry_direction,
+                    s.manifest.exact_names(),
+                    |_| Color32::BLACK,
+                )
             }) {
                 if rect.contains(pos) || v.screen(t.position).distance(pos) < 7. {
                     drawings.insert(physical(t.id));

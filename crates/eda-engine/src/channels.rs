@@ -305,7 +305,7 @@ pub(crate) fn expanded(state: &ProjectState) -> Cow<'_, ProjectState> {
             sheet.name = name.clone();
             for t in &mut sheet.ports {
                 t.id = id(t.id);
-                if !crate::bus::indexed(&t.name) {
+                if !crate::bus::terminal(state.manifest.exact_names(), &sheet.buses, t) {
                     t.name = physical_name(&t.name, name);
                 }
             }
@@ -387,12 +387,16 @@ pub(crate) fn expanded(state: &ProjectState) -> Cow<'_, ProjectState> {
         sch.wires.extend(copy.wires);
         sch.junctions.extend(copy.junctions);
     }
-    for symbol in sch.sheets.iter_mut().flat_map(|p| &mut p.symbols) {
+    for (buses, symbol) in sch
+        .sheets
+        .iter_mut()
+        .flat_map(|p| p.symbols.iter_mut().map(|sym| (&p.buses, sym)))
+    {
         if let Some(&(target, name)) = targets.get(&symbol.id) {
             symbol.child = target;
             symbol.channel = None;
             for entry in &mut symbol.entries {
-                if !crate::bus::indexed(&entry.name) {
+                if !crate::bus::terminal(state.manifest.exact_names(), buses, entry) {
                     entry.name = physical_name(&entry.name, name);
                 }
             }

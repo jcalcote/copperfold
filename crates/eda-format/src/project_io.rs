@@ -338,13 +338,16 @@ fn valid_probe_constraint(c: &eda_model::Constraint) -> bool {
     }
 }
 
-pub fn validate_interface_names(sheet: &eda_model::schematic::Sheet) -> Result<(), FormatError> {
+pub fn validate_interface_names(
+    sheet: &eda_model::schematic::Sheet,
+    manifest: &eda_model::Manifest,
+) -> Result<(), FormatError> {
     for group in std::iter::once(&sheet.ports).chain(sheet.symbols.iter().map(|s| &s.entries)) {
         let mut names = HashSet::new();
-        if group
-            .iter()
-            .any(|t| t.name.trim().is_empty() || !names.insert(t.name.to_lowercase()))
-        {
+        if group.iter().any(|t| {
+            !eda_model::schematic::valid_signal(&t.name, manifest.exact_names())
+                || !names.insert(manifest.signal_key(&t.name))
+        }) {
             return Err(FormatError::Invalid(
                 "empty or duplicate interface terminal name".into(),
             ));
@@ -636,7 +639,7 @@ pub fn validate_project(state: &ProjectState) -> Result<(), FormatError> {
             }
             id = *parent;
         }
-        validate_interface_names(sheet)?;
+        validate_interface_names(sheet, &state.manifest)?;
     }
     let listed: HashSet<_> = state
         .manifest
@@ -755,7 +758,7 @@ pub fn validate_project(state: &ProjectState) -> Result<(), FormatError> {
         }
     }
     for item in &state.schematic.labels {
-        if !item.valid_power() {
+        if !item.valid_power(state.manifest.exact_names()) {
             return Err(FormatError::Invalid("invalid power port".into()));
         }
         unique(item.id)?;

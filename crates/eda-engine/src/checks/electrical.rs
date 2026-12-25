@@ -411,7 +411,7 @@ fn structure(s: &ProjectState, out: &mut Vec<Finding>) {
             .iter()
             .chain(page.symbols.iter().flat_map(|sym| &sym.entries))
         {
-            if !crate::bus::indexed(&t.name)
+            if !crate::bus::terminal(s.manifest.exact_names(), &page.buses, t)
                 && let Some(bus) = page
                     .buses
                     .iter()

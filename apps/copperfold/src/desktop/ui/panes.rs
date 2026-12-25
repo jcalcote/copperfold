@@ -72,6 +72,10 @@ impl DesktopApp {
         }
         let channel = self.color_channel();
         self.highlight_validated(painter, view, state);
+        let exact = state.manifest.exact_names();
+        if exact {
+            self.draw_sheet_interfaces(painter, state, view);
+        }
         let rects = draw_schematic(
             painter,
             state,
@@ -119,7 +123,9 @@ impl DesktopApp {
                 }
             }
         }
-        self.draw_sheet_interfaces(painter, state, view);
+        if !exact {
+            self.draw_sheet_interfaces(painter, state, view);
+        }
         compile_mask::paint(painter, view, state, selection);
         rects
     }

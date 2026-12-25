@@ -189,6 +189,9 @@ pub fn convert_project_with_prior(
     } else {
         convert_schematic_with_prior(path, prior)?
     };
+    if loose {
+        names::enable(&mut state, &mut report.notices);
+    }
     let schematic_notes = report.notices.clone();
     let filename = Path::new(path.file_name().context("Missing project name")?);
     let rules = filename.with_extension("kicad_dru");

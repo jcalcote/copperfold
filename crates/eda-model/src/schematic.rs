@@ -184,6 +184,13 @@ impl SheetTerminal {
     }
 
     /// Match the key used by native interface name validation.
+    pub fn matches_name(&self, name: &str, exact: bool) -> bool {
+        if exact {
+            self.name == name
+        } else {
+            self.named(name)
+        }
+    }
     pub fn named(&self, name: &str) -> bool {
         self.name.to_lowercase() == name.to_lowercase()
             || (self.name.starts_with('@')
@@ -1784,6 +1791,14 @@ impl PowerStyle {
         }
     }
 }
+/// Exact identifiers preserve whitespace. A tab is data, not a field separator.
+pub fn valid_signal(name: &str, exact: bool) -> bool {
+    if exact {
+        !name.is_empty() && !name.chars().any(|c| c.is_control() && c != '\t')
+    } else {
+        !name.trim().is_empty() && !name.contains(char::is_control)
+    }
+}
 impl NetLabel {
     /// Retain KiCad negation syntax in the electrical identifier.
     pub fn caption(&self) -> &str {
@@ -1806,13 +1821,12 @@ impl NetLabel {
     pub fn is_power_flag(&self) -> bool {
         self.power.is_some_and(|p| p.style == PowerStyle::Flag)
     }
-    pub fn valid_power(&self) -> bool {
+    pub fn valid_power(&self, exact: bool) -> bool {
         self.power.is_none_or(|p| {
             matches!(p.rotation, 0 | 90 | 180 | 270)
                 && self.global != self.is_power_flag()
-                && !self.name.trim().is_empty()
-                && self.name.trim() == self.name
-                && !self.name.chars().any(char::is_control)
+                && valid_signal(&self.name, exact)
+                && (exact || self.name.trim() == self.name)
                 && (!self.is_power_flag() || self.name == PowerStyle::Flag.default_name())
         })
     }

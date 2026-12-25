@@ -339,7 +339,7 @@ pub fn erc(state: &ProjectState) -> Vec<Finding> {
             }
             continue;
         }
-        if crate::bus::indexed(&label.name) {
+        if crate::bus::label(state, label) {
             continue;
         }
         let attached = pins.contains(&(label.sheet_id, label.position))
@@ -584,7 +584,7 @@ pub fn erc(state: &ProjectState) -> Vec<Finding> {
         for group in std::iter::once(&sheet.ports).chain(sheet.symbols.iter().map(|s| &s.entries)) {
             let mut names = HashMap::new();
             for t in group {
-                if let Some(prev) = names.insert(t.name.to_lowercase(), t.id) {
+                if let Some(prev) = names.insert(state.manifest.signal_key(&t.name), t.id) {
                     findings.push(located(
                         finding(
                             "ERC_DUPLICATE_TERMINAL",

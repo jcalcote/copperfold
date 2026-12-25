@@ -715,7 +715,16 @@ impl DesktopApp {
         } else {
             Some(&sym.entries)
         };
-        if let Some(t) = terms.and_then(|terms| terms.iter().find(|t| t.named(&source.name))) {
+        if let Some(t) = terms.and_then(|terms| {
+            terms.iter().find(|t| {
+                t.matches_name(
+                    &source.name,
+                    self.state
+                        .as_ref()
+                        .is_some_and(|s| s.manifest.exact_names()),
+                )
+            })
+        }) {
             let (tab, at, target_id) = (self.tab_for_object(t.id), t.position, t.id);
             let channel = down
                 .then(|| {
@@ -813,6 +822,7 @@ impl DesktopApp {
                 view,
                 sym,
                 self.preferences.wiring.entry_direction,
+                state.manifest.exact_names(),
                 |id| self.terminal_ink(id).unwrap_or(ink),
             ) {
                 let at = view.screen(t.position);
@@ -923,11 +933,12 @@ fn port_text(
         .appearance
         .font_percent
         .unwrap_or(100);
-    sheet_text(
+    SheetText::signal(
         p,
         &placement::caption(t),
         scale * 1.9 * f32::from(percent) / 100.,
         ink,
+        state.manifest.exact_names(),
     )
 }
 
@@ -1058,6 +1069,7 @@ pub(super) fn entry_labels<'a>(
     view: &View,
     sym: &'a SheetSymbol,
     direction: bool,
+    exact: bool,
     ink: impl Fn(Id) -> Color32,
 ) -> Vec<(&'a SheetTerminal, SheetText, Rect)> {
     let rect = symbol_rect(view, sym);
@@ -1066,7 +1078,7 @@ pub(super) fn entry_labels<'a>(
     let mut labels: Vec<(&SheetTerminal, SheetText, Rect)> = Vec::with_capacity(entries.len());
     for t in entries {
         let caption = placement::entry_caption(t, direction);
-        let text = sheet_text(p, &caption, view.camera.scale * 1.9, ink(t.id));
+        let text = SheetText::signal(p, &caption, view.camera.scale * 1.9, ink(t.id), exact);
         let mut bounds = entry_bounds(rect, view.screen(t.position), text.size);
         let clear = |r: Rect| {
             !labels
@@ -1182,13 +1194,14 @@ fn wire_entry_adjacent_top_captions_after_left_expansion() {
                 },
             };
             for show in [true, false] {
-                let labels = entry_labels(ui.painter(), &view, &sym, show, |_| Color32::BLACK);
+                let labels =
+                    entry_labels(ui.painter(), &view, &sym, show, false, |_| Color32::BLACK);
                 assert_eq!(labels.len(), 2);
                 assert!(!labels[0].2.intersects(labels[1].2));
                 for (t, _, rect) in labels {
                     assert!(rect.top() > symbol_rect(&view, &sym).top());
                     assert_eq!(
-                        navigate::entry_hit(ui.painter(), &view, &sym, rect.center(), show),
+                        navigate::entry_hit(ui.painter(), &view, &sym, rect.center(), show, false),
                         Some(t)
                     );
                 }

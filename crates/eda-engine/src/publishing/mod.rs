@@ -234,7 +234,7 @@ impl Page {
     }
 }
 mod label_layout;
-pub use label_layout::{LabelLayout, LabelPlacement};
+pub use label_layout::{LabelCaption, LabelLayout, LabelPlacement};
 mod schematic;
 pub use schematic::{schematic_page, schematics, title_lines};
 fn rgb([r, g, b]: [u8; 3]) -> String {

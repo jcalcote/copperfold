@@ -104,8 +104,18 @@ impl DesktopApp {
                 "Net label changed in the session. Reload its properties before renaming.".into();
             return false;
         }
-        if draft.name.trim().is_empty()
-            || (draft.source.power.is_some() && !valid_name(&draft.name))
+        if !eda_model::schematic::valid_signal(
+            &draft.name,
+            self.state
+                .as_ref()
+                .is_some_and(|s| s.manifest.exact_names()),
+        ) || (draft.source.power.is_some()
+            && !valid_name(
+                &draft.name,
+                self.state
+                    .as_ref()
+                    .is_some_and(|s| s.manifest.exact_names()),
+            ))
         {
             draft.name.clone_from(&draft.source.name);
             self.status = "Invalid net name. Original name restored.".into();
@@ -194,6 +204,10 @@ impl DesktopApp {
                 return;
             }
         }
+        let exact = self
+            .state
+            .as_ref()
+            .is_some_and(|s| s.manifest.exact_names());
         let draft = self.label_draft.as_mut().expect("selected label");
         if draft.source != *label {
             let clean = draft.name == draft.source.name
@@ -221,12 +235,16 @@ impl DesktopApp {
         if label.is_power_flag() {
             ui.label("ERC only · no net name");
         } else {
-            ui.label("Net Name");
+            name_heading(ui, exact, label.global);
+        }
+        if exact && (draft.name.contains('\t') || draft.name.trim() != draft.name) {
+            ui.weak(format!("Whitespace · {:?}", draft.name));
         }
         let field = ui
             .add_enabled(
                 !label.is_power_flag(),
                 egui::TextEdit::singleline(&mut draft.name)
+                    .desired_width(ui.available_width())
                     .id(egui::Id::unique(("net-label-name", label.id))),
             )
             .on_hover_text("Enter or Tab to apply. Esc cancels the name edit.");
@@ -253,9 +271,9 @@ impl DesktopApp {
             }
         }
         let position = position(draft);
-        let valid = !draft.name.trim().is_empty()
+        let valid = eda_model::schematic::valid_signal(&draft.name, exact)
             && position.is_some()
-            && (label.power.is_none() || valid_name(&draft.name));
+            && (label.power.is_none() || valid_name(&draft.name, exact));
         if !valid {
             ui.colored_label(Color32::DARK_RED, "Check net name and anchor coordinates.");
         }
@@ -299,7 +317,7 @@ impl DesktopApp {
     ) -> Option<Point> {
         if !self.preferences.wiring.electrical {
             None
-        } else if eda_engine::bus::indexed(&source.name) {
+        } else if eda_engine::bus::label(state, source) {
             buses::snap(state, view, anchor, self.grid)
         } else {
             schematic_hotspot_radius(
@@ -514,7 +532,15 @@ impl DesktopApp {
                 Color32::from_rgb(156, 56, 37)
             };
             painter.circle_stroke(at, 5., Stroke::new(1.5, color));
-            power_glyph(painter, at, view.camera.scale, port, &self.label, color);
+            power_glyph(
+                painter,
+                at,
+                view.camera.scale,
+                port,
+                &self.label,
+                color,
+                state.manifest.exact_names(),
+            );
         }
         false
     }
@@ -605,11 +631,18 @@ pub(super) fn lock_axis(point: &mut Point, origin: Point, axis: &mut Option<bool
     }
 }
 
-pub(super) fn valid_name(name: &str) -> bool {
-    !name.is_empty()
-        && name.trim() == name
-        && !name.contains(char::is_control)
-        && !eda_engine::bus::indexed(name)
+pub(super) fn name_heading(ui: &mut egui::Ui, exact: bool, global: bool) {
+    ui.label("Net Name");
+    if exact {
+        let scope = if global { "Global" } else { "Sheet-local" };
+        ui.label(egui::RichText::new(format!("{scope} · Case-sensitive")).small().strong())
+            .on_hover_text("KiCad exact names. Spaces and ~{…} are part of the electrical name. The overline checkbox changes appearance only.");
+    }
+}
+pub(super) fn valid_name(name: &str, exact: bool) -> bool {
+    eda_model::schematic::valid_signal(name, exact)
+        && (exact || name.trim() == name)
+        && (exact || !eda_engine::bus::indexed(name))
 }
 
 pub(super) fn appearance(ui: &mut egui::Ui, port: &mut PowerPort) {
@@ -646,6 +679,7 @@ pub(super) fn appearance(ui: &mut egui::Ui, port: &mut PowerPort) {
         },
         "",
         ui.visuals().text_color(),
+        false,
     );
 }
 
@@ -656,6 +690,7 @@ pub(super) fn power_glyph(
     port: PowerPort,
     name: &str,
     color: Color32,
+    exact: bool,
 ) -> (Rect, Rect) {
     use PowerStyle::*;
     let unit = scale;
@@ -737,7 +772,7 @@ pub(super) fn power_glyph(
     } else {
         (at(0., if port.style == Earth { 3.9 } else { 3.5 }), align)
     };
-    let text = sheet_text(painter, name, scale * 1.8, color);
+    let text = SheetText::signal(painter, name, scale * 1.8, color, exact);
     let rect = align.anchor_size(center, text.size);
     let rotation = (360 - port.rotation % 360) % 360;
     let rect = captions::paint(
@@ -853,7 +888,7 @@ pub(super) fn style_controls(ui: &mut egui::Ui, style: &mut LabelStyle) {
 
 pub(super) fn paint(
     p: &egui::Painter,
-    mut text: SheetText,
+    (mut text, bars): (SheetText, &[[f64; 2]]),
     anchor: Pos2,
     style: LabelStyle,
     placement: eda_engine::publishing::LabelPlacement,
@@ -877,6 +912,13 @@ pub(super) fn paint(
             [origin, origin + rot * Vec2::X * size.x],
             Stroke::new((size.y * 0.065).max(1.), color),
         );
+    } else {
+        for &[a, b] in bars {
+            p.line_segment(
+                [a, b].map(|x| origin + rot * Vec2::X * (x as f32 * size.y)),
+                Stroke::new((size.y * 0.065).max(1.), color),
+            );
+        }
     }
     text.paint(p, origin, angle);
     rect
@@ -977,7 +1019,9 @@ impl DesktopApp {
                         .iter()
                         .find(|l| l.id == id && !l.is_power_flag())
                 {
-                    if let Some(h) = eda_engine::bus::Harness::fields(&l.name) {
+                    if let Some(h) = eda_engine::bus::Harness::fields(&l.name)
+                        && eda_engine::bus::label(state, l)
+                    {
                         self.edit_harness(id, h);
                         return true;
                     }
@@ -1379,7 +1423,15 @@ mod tests {
                         scale * placement.height as f32,
                         Color32::BLACK,
                     );
-                    let r = paint(p, text, anchor, l.style, placement, Color32::BLACK, scale);
+                    let r = paint(
+                        p,
+                        (text, &[]),
+                        anchor,
+                        l.style,
+                        placement,
+                        Color32::BLACK,
+                        scale,
+                    );
                     assert!(r.center().distance(anchor) < 0.001);
                     assert!((r.width() - scale * placement.height as f32).abs() < 0.001);
                     assert!((r.height() - scale * placement.width as f32).abs() < 0.001);
@@ -1422,6 +1474,7 @@ mod tests {
                             port,
                             style.default_name(),
                             Color32::BLACK,
+                            false,
                         )
                     };
                     let (glyph, text) = draw(port);

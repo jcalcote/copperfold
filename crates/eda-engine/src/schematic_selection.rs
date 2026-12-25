@@ -588,14 +588,14 @@ fn anchors(state: &ProjectState, sch: &eda_model::Schematic, sheet: Id) -> Vec<(
         points.extend(
             page.ports
                 .iter()
-                .filter(|p| !crate::bus::indexed(&p.name))
+                .filter(|p| !crate::bus::declaration(state, sheet, p.position, &p.name))
                 .map(|p| (p.position, p.id)),
         );
         for sym in &page.symbols {
             points.extend(
                 sym.entries
                     .iter()
-                    .filter(|p| !crate::bus::indexed(&p.name))
+                    .filter(|p| !crate::bus::declaration(state, sheet, p.position, &p.name))
                     .map(|e| (e.position, sym.id)),
             );
         }
@@ -603,7 +603,7 @@ fn anchors(state: &ProjectState, sch: &eda_model::Schematic, sheet: Id) -> Vec<(
     points.extend(
         sch.labels
             .iter()
-            .filter(|l| l.sheet_id == sheet && !l.is_power_flag() && !crate::bus::indexed(&l.name))
+            .filter(|l| l.sheet_id == sheet && !l.is_power_flag() && !crate::bus::label(state, l))
             .map(|l| (l.position, l.id)),
     );
     points.extend(
@@ -637,7 +637,7 @@ pub(crate) fn pin_labels(
         .iter()
         .filter(|l| {
             l.sheet_id == sheet
-                && !crate::bus::indexed(&l.name)
+                && !crate::bus::label(state, l)
                 && owners.contains(&l.position)
                 && !fixed.contains(&l.position)
                 && !sch.wires.iter().any(|w| {
@@ -903,6 +903,7 @@ pub(crate) fn plan(
     if keep {
         changed.extend(crate::bus::extend_interfaces(
             &s.schematic,
+            s.manifest.exact_names(),
             &mut target,
             sheet,
             options.optimize_wires,

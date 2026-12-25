@@ -3207,3 +3207,14 @@ DC-373–376 retain table editing, generated schedules, controlled templates and
 | --- | --- |
 | Design | Paired nested control with three documents, seven instances, four components and three exact groups. Shared port synchronization, undo, redo, offline reopen, no ECO. D2-specific copper and silk retained, competing annotation choices reviewed. Source ONE/TWO dangling labels also reported by KiCad. Q301 and bus aliases remain release blockers. |
 | Interaction | [Channel reference](https://www.altium.com/documentation/altium-designer/schematic/creating-multi-channel-design). X11 and native Wayland import, explicit choice in Log of Analyzing, wrong-choice recovery, Back, review, publish, physical tabs, Ctrl+double-click ascent and descent, Navigator, Editor, Properties, Design → Synchronize Sheet Entries and Ports and Save All. Alternative Tools navigation and non-Linux platforms unverified in this replay. |
+
+## M8H exact scalar names
+
+2026-12-24 · IO-001/002
+
+[Contract and sources](013-m08h.md) · [Evidence](../verification/013-m08h.md) · [ADR 0160](../adr/0160-exact-signal-names.md)
+
+| Check | Observation |
+| --- | --- |
+| Design | KiCad 10 XML compared by pin group, including two unrelated /A/B networks. Data alone renamed to Sensor. Offline CLI comparison empty and MCP preserved DATA on D3.A/D4.A. Poppler confirmed separate captions and partial negation. Stock PIC remains blocked on J1 units and Q1 artwork. |
+| Interaction | [Net labels](https://www.altium.com/documentation/altium-designer/schematic/creating-circuit-connectivity). X11 and native Wayland wizard, sheet label selection, case-sensitive Net Name, Enter, Escape, undo/redo, PCB update, validation, execution and Save All. Place → Net Label, Tab, resume and repeat on wire. Exact matching is specific to new KiCad migrations. Windows and macOS untested. |

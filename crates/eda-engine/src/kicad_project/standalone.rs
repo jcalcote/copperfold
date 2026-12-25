@@ -279,7 +279,7 @@ pub(super) fn board<'a>(
             ensure!(name.is_empty(), "Net 0 must have an empty name");
         } else {
             ensure!(
-                !name.trim().is_empty() && names.insert(name),
+                eda_model::schematic::valid_signal(name, true) && names.insert(name),
                 "Empty or duplicate PCB net name {name}"
             );
         }
@@ -312,7 +312,7 @@ pub(super) fn board<'a>(
                 continue;
             }
             ensure!(
-                !key.trim().is_empty(),
+                eda_model::schematic::valid_signal(key, true),
                 "Unknown PCB net ID {key} without a net table"
             );
             table.insert(key, key);

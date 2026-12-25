@@ -188,7 +188,7 @@ pub fn parse_project(source: &str) -> Result<Manifest, FormatError> {
                 unit: get_string(&section, "unit")?,
             });
         } else if section_name == "extension.schematic_connectivity"
-            && section.get("mode").map(String::as_str) != Some("1")
+            && !matches!(section.get("mode").map(String::as_str), Some("1" | "2"))
         {
             return Err(FormatError::Invalid(
                 "Unknown schematic connectivity mode".into(),

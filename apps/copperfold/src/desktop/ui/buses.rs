@@ -352,6 +352,7 @@ impl DesktopApp {
             .iter()
             .find(|l| Some(l.id) == self.selection.single())
             && let Some(h) = Harness::fields(&l.name)
+            && eda_engine::bus::label(s, l)
         {
             self.declaration_properties(ui, l.id, h);
             return true;

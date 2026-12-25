@@ -51,7 +51,7 @@ impl Ink {
             if overlaps(b, r) {
                 cost = cost.max(w);
             }
-            cost == 3
+            cost == 4
         };
         if let Some(keys) = cells(b) {
             for i in self
@@ -86,6 +86,20 @@ impl Ink {
             .flat_map(|s| &s.buses)
         {
             line(&b.vertices, f64::from(b.width_um) / 2000.);
+        }
+        if state.manifest.exact_names() {
+            // An electrical anchor may be a sheet entry. Keep its automatic
+            // caption outside the opaque sheet, including after rotation.
+            for sym in sch
+                .sheets
+                .iter()
+                .filter(|s| s.id == id)
+                .flat_map(|s| &s.symbols)
+            {
+                let [x, y] = xy(sym.position);
+                let [w, h] = xy(sym.dimensions());
+                ink.reserve([[x, y], [x + w, y + h]], 4);
+            }
         }
         let leads = crate::alignment::PinLeads::new(sch);
         let symbols: HashMap<_, _> = state.symbols.symbols.iter().map(|s| (s.id, s)).collect();
@@ -218,14 +232,8 @@ impl Ink {
                     ink.reserve(expand([mid, mid], width(&l.name, 2.2).max(2.)), 2);
                 }
             } else if let Some(fixed) = l.style.fixed() {
-                let text = crate::bus::Harness::fields(&l.name).map(|h| h.caption());
-                let p = LabelPlacement::new(
-                    state,
-                    l,
-                    text.as_deref().unwrap_or(l.caption()),
-                    fixed,
-                    0.,
-                );
+                let caption = LabelCaption::new(state, l);
+                let p = LabelPlacement::new(state, l, &caption.text, fixed, 0.);
                 ink.reserve(p.bounds(l), 3);
             }
         }
@@ -251,7 +259,7 @@ impl LabelPlacement {
     fn new(state: &ProjectState, l: &NetLabel, text: &str, anchor: [u8; 2], offset: f64) -> Self {
         let height = f64::from(l.style.height_um.unwrap_or(2000)) / 1000.;
         let width = width(text, height);
-        let gap = if crate::bus::indexed(&l.name) {
+        let gap = if crate::bus::label(state, l) {
             state
                 .schematic
                 .sheets
@@ -318,10 +326,10 @@ impl LabelLayout {
                 l.sheet_id == label.sheet_id && l.power.is_none() && l.style.fixed().is_none()
             })
         {
-            let text = crate::bus::Harness::fields(&l.name).map(|h| h.caption());
-            layout.place(state, l, text.as_deref().unwrap_or(l.caption()));
+            let caption = LabelCaption::new(state, l);
+            layout.place(state, l, &caption.text);
         }
-        layout.place(state, label, label.caption())
+        layout.place(state, label, &LabelCaption::new(state, label).text)
     }
     pub fn place(&mut self, state: &ProjectState, l: &NetLabel, text: &str) -> LabelPlacement {
         if let Some(a) = l.style.fixed() {
@@ -359,5 +367,76 @@ impl LabelLayout {
         }
         ink.reserve(best.1.bounds(l), 3);
         best.1
+    }
+}
+
+/// Bar positions are in ems of the shared print/canvas font. The editable
+/// string remains untouched, including literal backslashes and spaces.
+#[derive(Default, Debug, PartialEq)]
+pub struct LabelCaption {
+    pub text: String,
+    pub bars: Vec<[f64; 2]>,
+}
+impl LabelCaption {
+    pub fn new(state: &ProjectState, label: &NetLabel) -> Self {
+        if let Some(h) = crate::bus::Harness::fields(&label.name)
+            && crate::bus::label(state, label)
+        {
+            return Self {
+                text: h.caption(),
+                ..Self::default()
+            };
+        }
+        if !state.manifest.exact_names() {
+            return Self {
+                text: label.caption().into(),
+                ..Self::default()
+            };
+        }
+        Self::signal(&label.name)
+    }
+    pub fn signal(name: &str) -> Self {
+        let visible;
+        let mut name = if name.contains('\t') || name.trim().is_empty() {
+            visible = if name.trim().is_empty() {
+                name.replace(' ', "·").replace('\t', "→")
+            } else {
+                name.replace('\t', "→")
+            };
+            &visible[..]
+        } else {
+            name
+        };
+        let mut result = Self::default();
+        let mut x = 0.;
+        while let Some((prefix, tail)) = name.split_once("~{") {
+            let mut depth = 1;
+            let end = tail.char_indices().find_map(|(i, c)| {
+                match c {
+                    '{' => depth += 1,
+                    '}' => depth -= 1,
+                    _ => {}
+                }
+                (depth == 0).then_some(i)
+            });
+            let Some(end) = end else {
+                break;
+            };
+            result.text.push_str(prefix);
+            x += width(prefix, 1.);
+            let body = &tail[..end];
+            if body.is_empty() {
+                result.text.push_str("~{}");
+                x += width("~{}", 1.);
+            } else {
+                result.text.push_str(body);
+                let next = x + width(body, 1.);
+                result.bars.push([x, next]);
+                x = next;
+            }
+            name = &tail[end + 1..];
+        }
+        result.text.push_str(name);
+        result
     }
 }
