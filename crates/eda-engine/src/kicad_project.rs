@@ -538,6 +538,7 @@ pub fn inspect_with_prior(project: &Path, prior: Prior<'_>) -> Result<Inspection
 }
 
 pub(crate) struct Source {
+    max_error_nm: Option<u32>,
     kind: Input,
     root: PathBuf,
     report: Inspection,
@@ -557,8 +558,14 @@ impl Source {
             Input::detect(&project)? == kind,
             "Source link changes KiCad format"
         );
+        let mut max_error_nm = None;
         if kind == Input::Project {
             let settings: serde_json::Value = settings::read(&project)?;
+            if let Some(max) = settings.pointer("/board/design_settings/rules/max_error") {
+                let mm = max.as_f64().context("Check KiCad max_error in mm")?;
+                ensure!((0.000001..=1.).contains(&mm), "Check KiCad max_error in mm");
+                max_error_nm = Some((mm * 1e6).round() as u32);
+            }
             ensure!(settings.is_object(), "invalid KiCad project settings");
         }
         let mut reader = Reader {
@@ -720,6 +727,7 @@ impl Source {
             .map(|(p, n)| Ok((p.strip_prefix(reader.root)?.to_owned(), n)))
             .collect::<Result<_>>()?;
         Ok(Self {
+            max_error_nm,
             kind,
             root: reader.root.to_owned(),
             report: reader.report,
@@ -863,6 +871,18 @@ impl LibrarySource for Source {
         let model = kicad::local_models(placed, Some(&self.embedded), &self.root)?;
         let mut part = kicad::placed_part(definition, placed, key, model)
             .with_context(|| format!("{} · PCB model {}", fp.reference, fp.library_id))?;
+        if let Some(error) = self.max_error_nm {
+            for p in part
+                .footprint
+                .pads
+                .iter_mut()
+                .filter(|p| p.custom.is_some())
+            {
+                p.frame.max_error_nm = Some(error);
+            }
+            crate::custom_land::validate(&part.footprint)
+                .with_context(|| format!("Check {} custom pad geometry", fp.reference))?;
+        }
         if fp.library_id != symbol.footprint {
             part.notices.push(format!("{} · Schematic hint {:?} differs from PCB {:?}. Retained linked PCB geometry by source path. Original library not validated.",fp.reference,symbol.footprint,fp.library_id));
         }
@@ -1392,6 +1412,14 @@ fn read_masks(state: &mut eda_model::ProjectState, pcb: &Node, overlay: bool) ->
     let (left, bottom) = board_origin(state, pcb)?;
     let setup = pcb.one("setup")?;
     let (tent, _) = kicad::protection::setup(setup)?;
+    let key = "allow_soldermask_bridges_in_footprints";
+    if !overlay && setup.children(key).next().is_some() {
+        state.pcb.board.allow_soldermask_bridges_in_footprints = match setup.scalar(key)? {
+            "yes" => true,
+            "no" => false,
+            _ => bail!("Check setup {key}. Use yes or no"),
+        };
+    }
     if overlay {
         // Q05 transfers only a board-wide mask and registered holes. Never
         // infer individual via identities from array order.

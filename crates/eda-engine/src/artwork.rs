@@ -7,6 +7,7 @@ pub struct Artwork {
     pub regions: Vec<Region>,
 }
 pub struct Region {
+    pub pad_clearance: Option<i64>,
     pub id: Id,
     pub net: Option<Id>,
     pub bit: u64,
@@ -16,6 +17,17 @@ pub struct Region {
     pub filled: bool,
 }
 impl Region {
+    pub fn kind(&self) -> usize {
+        use crate::checks::physical::{PAD, REGION};
+        if self.pad_clearance.is_some() {
+            PAD
+        } else {
+            REGION
+        }
+    }
+    pub fn clearance(&self) -> i64 {
+        self.pad_clearance.unwrap_or_default()
+    }
     pub(crate) fn edges(&self, points: &[P]) -> impl Iterator<Item = Shape> {
         points
             .iter()
@@ -41,6 +53,7 @@ pub fn placed(state: &ProjectState) -> Artwork {
     let mut out = Artwork::default();
     out.regions
         .extend(state.pcb.board.fixed_copper.iter().map(|item| Region {
+            pad_clearance: None,
             id: item.id,
             net: item.net_id,
             bit: item.bit(),
@@ -52,6 +65,7 @@ pub fn placed(state: &ProjectState) -> Artwork {
     for g in &state.pcb.board.graphics {
         if g.material == eda_model::pcb::GraphicMaterial::Copper {
             out.regions.extend(g.triangles.iter().map(|t| Region {
+                pad_clearance: None,
                 id: g.id,
                 net: None,
                 bit: if g.bottom { 2 } else { 1 },
@@ -98,14 +112,35 @@ pub fn placed(state: &ProjectState) -> Artwork {
                 ));
             }
         }
+        let mut custom = std::collections::HashSet::new();
+        for p in fp.pads.iter().filter(|p| p.custom.is_some()) {
+            let Some(pad) = land(p.id) else { continue };
+            custom.insert(p.id);
+            for path in crate::custom_land::contours(fp, p, 0) {
+                out.regions.push(Region {
+                    pad_clearance: Some(p.clearance.unwrap_or_default()),
+                    id: pad.id,
+                    net: pad.net_id,
+                    bit: if c.bottom { 2 } else { 1 },
+                    legend: false,
+                    points: path.into_iter().map(at).collect(),
+                    width: 0,
+                    filled: true,
+                });
+            }
+        }
         for (path, pad, legend) in fp
             .details
             .copper
             .iter()
+            .filter(|r| !r.pad.is_some_and(|id| custom.contains(&id)))
             .map(|r| (&r.outline, r.pad.and_then(land), false))
             .chain(fp.details.top_legend.iter().map(|p| (p, None, true)))
         {
             out.regions.push(Region {
+                pad_clearance: pad
+                    .and_then(|placed| fp.pads.iter().find(|p| p.id == placed.footprint_pad_id))
+                    .map(|p| p.clearance.unwrap_or(0)),
                 id: pad.map_or(c.id, |p| p.id),
                 net: pad.and_then(|p| p.net_id),
                 bit: if c.bottom { 2 } else { 1 },
@@ -166,7 +201,30 @@ pub(crate) fn extensions(s: &ProjectState, members: &[&crate::geometry::Copper])
         else {
             continue;
         };
+        for p in fp.pads.iter().filter(|p| p.custom.is_some()) {
+            if let Some(&pad) = pads.get(&(c.id, p.id)) {
+                for ring in crate::custom_land::contours(fp, p, 0) {
+                    pending.push(Extension {
+                        pad,
+                        bit: if c.bottom { 2 } else { 1 },
+                        ring: ring
+                            .into_iter()
+                            .map(|v| {
+                                let d = rotate(v, c.rotation, c.bottom);
+                                P::from(Point::new(c.position.x + d.x, c.position.y + d.y))
+                            })
+                            .collect(),
+                    });
+                }
+            }
+        }
         for region in &fp.details.copper {
+            if region
+                .pad
+                .is_some_and(|id| fp.pads.iter().any(|p| p.id == id && p.custom.is_some()))
+            {
+                continue;
+            }
             let Some(&pad) = region.pad.and_then(|id| pads.get(&(c.id, id))) else {
                 continue;
             };

@@ -135,6 +135,13 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
     if tool == "eda.pcb_resolve_rules" {
         properties.insert("layer".into(), layer.clone());
     }
+    if tool == "eda.edit_custom_land" {
+        let schema = schemars::generate::SchemaSettings::draft2020_12()
+            .with(|s| s.inline_subschemas = true)
+            .into_generator()
+            .into_root_schema_for::<eda_engine::custom_land::Edit>();
+        properties.insert("spec".into(), json!(schema));
+    }
     if matches!(tool, "eda.package_preview" | "eda.package_create") {
         let dim = json!({"type":"integer","minimum":0});
         properties.insert("spec".into(),json!({"type":"object","description":"Complete preset from package_preview, with edits. Dimensions in µm.","additionalProperties":false,
@@ -965,7 +972,8 @@ fn definitions() -> Vec<Tool> {
         ("eda.pcb_edit_primitive","Place or replace a PCB object in native integer units. Supply object_id for edit/delete. item contains kind (pad, via, line, arc, keepout_track, keepout_arc, keepout_fill, keepout_region, cutout, slot, text, dimension, mask, paste), face (top, bottom, multi, top_overlay, bottom_overlay, mechanical), points [{x,y}], width, height, drill, optional net_id, rectangular, locked, tented [top,bottom], mask_expansion, paste_expansion. Via requires multi. New vias inherit board tenting unless supplied explicitly. On edit omitted or unchanged tenting retains its source. Use eda.pcb_set_via_tenting to make a matching value explicit. Omit net_id for an unassigned through via. Pad, mask and paste rotation uses 0, 90, 180 or 270 degrees. Keepout fill takes opposite corners or four rectangle vertices. Line takes 2 points. Arc takes center, radius handle, start and end rays, optional clockwise. Text takes text, rotation, mirror_x, mirror_y and optional text_width (zero for automatic). Signal text uses unassigned copper on top, bottom or {inner:n}. For live text round-trip caption including owner, field, original, copper_source and review. The engine recalculates display. Mechanical dimension takes two endpoints and an offset point, optional axis (aligned/horizontal/vertical), units (auto/mm/mil/inch/cm), precision (0–6), text_position and references [C,D]. Each reference is null for free or {owner:UUID,feature:zero-based index} matching the endpoint. Use PCB document ID for board, 0 for centers or origins, 0/1/2 for arc center/start/end. Omitted references detach on complete replacement. Mechanical cutout takes polygon vertices and optional corner_radii (one per vertex, zero for sharp), slot takes endpoints and width. Keepout restrictions [tracks,vias,smd,through,copper] flags. Use null item to delete.",vec!["expected_revision","item"]),
         ("eda.pcb_set_fixed_copper","Place or replace a fixed copper fill (two opposite corners or four ordered rectangle corners including rotated fills) or solid region (simple open vertex list). Use native integer coordinates. Omitted net and lock default to No Net and unlocked.",vec!["expected_revision","kind","layer","vertices"]),
         ("eda.pcb_remove_fixed_copper","Remove one unlocked fill or solid region.",vec!["expected_revision","object_id"]),
-        ("eda.package_create","Generate a new editable custom part from a complete package_preview preset with user dimensions.",vec!["expected_revision","spec"]),
+        ("eda.edit_custom_land","Edit a custom pad contour or independent mask rectangle by zero-based index in a local definition. Supply symbol_id or use a PCB component UUID in copy_from for Save as Copy. Use native coordinates.",vec!["expected_revision","spec"]),
+ ("eda.package_create","Generate a new editable custom part from a complete package_preview preset with user dimensions.",vec!["expected_revision","spec"]),
         ("eda.routing_start","Start a read-only background preflight with optional proposed geometry. Pass {} as spec for all nets or guided alone for ActiveRoute review or batch alone for Auto Route.",vec!["spec"]),
  ("eda.routing_status","Read revision-bound preflight results, protected IDs and optional trial score.",vec!["job_id"]),
  ("eda.routing_pause","Pause a batch job after the current work unit.",vec!["job_id"]),
@@ -1462,6 +1470,14 @@ impl EdaMcp {
  json!({"item":p,"pending":eda_engine::captions::pending(&s.pcb,p),"proposal":proposal.message(),"disposition":proposal.decision()})
  }).collect::<Vec<_>>();
  return Ok(CallToolResult::structured(json!({"project_revision":resp.project_revision,"items":items})))
+ },
+ "eda.edit_custom_land"=>{
+ let revision=arg_revision(&mut args)?;
+ let edit:eda_engine::custom_land::Edit=serde_json::from_value(args.remove("spec").ok_or("Missing spec")?).map_err(|e|e.to_string())?;
+ if !args.is_empty(){return Err("Unexpected edit arguments".into());}
+ let snapshot=self.client.request(Operation::Snapshot).map_err(|e|e.to_string())?;
+ let s=serde_json::from_value(snapshot.result.ok_or("Missing project")?).map_err(|e|e.to_string())?;
+ self.client.execute(revision,edit.command(&s).map_err(|e|format!("{e:#}"))?)
  },
  "eda.package_create"=>{
  let spec=serde_json::from_value(args.remove("spec").ok_or("missing spec")?).map_err(|e|e.to_string())?;

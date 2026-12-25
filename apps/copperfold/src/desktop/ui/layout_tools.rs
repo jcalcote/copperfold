@@ -177,9 +177,45 @@ impl Layout {
         ));
         let slot = fp.details.slots.iter().find(|slot| slot.pad == p.id);
         ui.strong("Pad Stack");
-        pad_stack::preview(ui, p, slot, c.rotation, c.bottom);
+        if let Some(policy) = &p.custom {
+            ui.label(format!(
+                "Shape · Custom Shape   /   Zone clearance · {policy:?}"
+            ));
+            pad_stack::custom::preview(ui, fp, p, c.rotation, c.bottom);
+        } else {
+            pad_stack::preview(ui, p, slot, c.rotation, c.bottom);
+        }
+        for (i, r) in fp
+            .mask_artwork
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| pad_stack::custom::rectangle(r))
+        {
+            let a = r.vertices[0];
+            let b = r.vertices[2];
+            ui.label(format!(
+                "{} Solder Mask · Independent rectangle {} · {:.5} × {:.5} mm",
+                if c.bottom { "Bottom" } else { "Top" },
+                i + 1,
+                authoring::length((a.x - b.x).abs()),
+                authoring::length((a.y - b.y).abs())
+            ));
+        }
+        if p.custom.is_some() {
+            ui.small(format!(
+                "Mask bridges · Footprint {} · Board {} · Exclude from BOM {}",
+                fp.details.allow_soldermask_bridges,
+                s.pcb.board.allow_soldermask_bridges_in_footprints,
+                fp.details.exclude_from_bom
+            ));
+        }
         ui.label(format!(
-            "Copper · {:?}   {:.5} × {:.5} mm · Local rotation {:.6}°",
+            "{} · {:?}   {:.5} × {:.5} mm · Local rotation {:.6}°",
+            if p.custom.is_some() {
+                "Anchor"
+            } else {
+                "Copper"
+            },
             p.shape,
             authoring::length(p.width),
             authoring::length(p.height),
@@ -212,7 +248,7 @@ impl Layout {
         pad_stack::process(ui, p);
         ui.horizontal_wrapped(|ui|{
             if ui.button("Save as Copy…").clicked(){self.copy=Some((c.id,index));}
-            ui.small("Protected definition · Edit a new component in Component Editor → PCB Footprint. Existing placements stay unchanged.");
+            ui.small("Protected definition · Edit a new component in Component Editor > PCB Footprint. Existing placements stay unchanged.");
         });
         if let Some(err) = &self.copy_error {
             ui.colored_label(Color32::ORANGE, err);

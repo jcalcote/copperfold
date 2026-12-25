@@ -283,9 +283,9 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-119 | Configure import reporting | Project | Usability | Desirable | Medium | M21 · Migration | - |
 | DC-175 | Translate custom power symbols | Schematic | Specialized | Post-1.0 | Large | M21 · Migration | - |
 | DC-412 | Explain mismatched source connectivity before writing | Project | Fundamental | Required | Medium | M21 · Migration | - |
-| DC-451 | Preserve custom pads and local mask | PCB | Fundamental | Required | Large | M21 · Migration | - |
 | DC-452 | Retain mounting hole roles | PCB | Fundamental | Required | Medium | M21 · Migration | - |
 | DC-453 | Preserve placed component angles | PCB | Fundamental | Required | Large | M21 · Migration | - |
+| DC-454 | Preserve plated mounting stacks | PCB | Fundamental | Required | Medium | M21 · Migration | - |
 | DC-429 | Retain board annotations and geometry | Drawings | Fundamental | Required | Large | M21 · Migration | - |
 | DC-430 | Retain supplied external 3D models | Library | Fundamental | Required | Large | M21 · Migration | - |
 | DC-431 | Carry fabrication metadata | Manufacturing | Fundamental | Required | Large | M21 · Migration | - |

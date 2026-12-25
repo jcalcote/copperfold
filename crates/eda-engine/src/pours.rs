@@ -533,6 +533,13 @@ fn build_pass(
     } else {
         vec![]
     };
+    let defaults: std::collections::HashMap<_, _> = s
+        .footprints
+        .footprints
+        .iter()
+        .filter_map(|f| f.details.zone_connect.map(|z| (f, z)))
+        .flat_map(|(f, z)| f.pads.iter().map(move |p| (p.id, z)))
+        .collect();
     let overrides: std::collections::HashMap<_, _> = s
         .footprints
         .footprints
@@ -546,10 +553,10 @@ fn build_pass(
         .map(|p| {
             (
                 p.id,
-                match overrides
-                    .get(&p.footprint_pad_id)
-                    .and_then(|land| land.zone_connect)
-                {
+                match overrides.get(&p.footprint_pad_id).and_then(|land| {
+                    land.zone_connect
+                        .or_else(|| defaults.get(&land.id).copied())
+                }) {
                     Some(0) => Some(Connect::None),
                     Some(1) => Some(Connect::Thermal),
                     Some(2) => Some(Connect::Direct),
@@ -720,7 +727,7 @@ fn build_pass(
                     || avoid && pcb.board.fixed_copper.iter().any(|f| f.id == r.id))
         }) {
             let contour = vec![ring(&r.points)];
-            let distance = spacing(r.net, phys::REGION);
+            let distance = spacing(r.net, r.kind()).max(r.clearance() as f64);
             let width = r.width as f64 / 2.;
             let d = if r.net != Some(net)
                 && (pcb.board.fixed_copper.iter().any(|f| f.id == r.id)
@@ -780,12 +787,33 @@ fn build_pass(
                 Connect::Direct
             };
             let air = relief.map_or(z.gap, |r| r.gap) as f64;
+            let extension = extensions.iter().find(|e| {
+                e.pad == c.object_id
+                    && e.bit == bit
+                    && pcb
+                        .pads
+                        .iter()
+                        .find(|pad| pad.id == e.pad)
+                        .and_then(|pad| overrides.get(&pad.footprint_pad_id))
+                        .is_some_and(|p| p.custom.is_some())
+            });
+            let relief_mask = |distance| {
+                if let Some(ext) = extension {
+                    let mut contour: Ring = ext.ring.iter().map(|v| [v.x, v.y]).collect();
+                    if area(&contour) < 0. {
+                        contour.reverse();
+                    }
+                    return offset(&vec![vec![contour]], distance);
+                }
+                vec![vec![envelope(c.shape, distance)]]
+            };
             match style {
                 Connect::Direct => (),
-                Connect::None => cuts.push(vec![envelope(c.shape, gap.max(air))]),
+                Connect::None => cuts.extend(relief_mask(gap.max(air))),
                 Connect::Thermal => {
                     thermal_ids.insert(c.object_id);
-                    let mask = envelope(c.shape, air);
+                    let masks = relief_mask(air);
+                    let mask = &masks[0][0];
                     let p = c.shape.midpoint();
                     let (x, y, w) = (p.x, p.y, relief.map_or(z.width, |r| r.width) as f64 / 2.);
                     let span = mask
@@ -798,7 +826,8 @@ fn build_pass(
                         .or(z.thermal_angle)
                         .map(f64::from)
                         .unwrap_or_else(|| angles.get(&c.object_id).copied().unwrap_or_default());
-                    let eligible = z.kicad_thermals
+                    let eligible = extension.is_none()
+                        && z.kicad_thermals
                         && z.pattern.mode == eda_model::pcb::PourMode::Solid
                         && relief.is_none()
                         && c.drill.is_none()
@@ -873,7 +902,7 @@ fn build_pass(
                     if relief.map_or(z.spokes, |r| r.spokes) == 4 {
                         bars.push(spoke(x, y, span, w, angle + 90.));
                     }
-                    cuts.extend(mask.overlay(&bars, Difference, FillRule::NonZero));
+                    cuts.extend(masks.overlay(&bars, Difference, FillRule::NonZero));
                 }
             }
         }

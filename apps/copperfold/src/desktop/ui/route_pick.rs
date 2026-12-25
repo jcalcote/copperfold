@@ -366,9 +366,12 @@ fn completion_target(
     let members: Vec<_> = shapes.iter().filter(|s| s.net_id == Some(net)).collect();
     let groups = eda_engine::connections::routing_groups(state, &members);
     let mask = Layer::bit;
+    let start_hits = eda_engine::custom_land::hits(state, start);
+    let end_hits = eda_engine::custom_land::hits(state, cursor);
     let start_index = members.iter().position(|s| {
         s.layers & mask(first) != 0
-            && (separation(Shape::Circle(start.into(), 0.), s.shape) == 0.
+            && (start_hits.contains(&s.object_id)
+                || separation(Shape::Circle(start.into(), 0.), s.shape) == 0.
                 || state.pcb.board.fixed_copper.iter().any(|f| {
                     f.id == s.object_id
                         && eda_engine::geometry::inside_polygon(
@@ -385,7 +388,8 @@ fn completion_target(
     if members.iter().zip(&groups).any(|(s, g)| {
         *g != start_group
             && s.layers & mask(active) != 0
-            && separation(Shape::Circle(cursor.into(), 0.), s.shape) == 0.
+            && (end_hits.contains(&s.object_id)
+                || separation(Shape::Circle(cursor.into(), 0.), s.shape) == 0.)
     }) {
         return Some(cursor);
     }
@@ -552,6 +556,7 @@ impl DesktopApp {
             .filter(|v| !(self.preferences.routing.protect_locked && v.locked))
             .map(|v| v.id)
             .collect();
+        let custom = eda_engine::custom_land::hits(state, view.native(pointer, 0.));
         for shape in eda_engine::geometry::copper(state) {
             let Some(net) = shape.net_id else {
                 continue;
@@ -569,7 +574,8 @@ impl DesktopApp {
             let position = shape.anchor();
             let gap = view.screen(position).distance_sq(pointer);
             if (self.tool == Tool::Route && !self.snap_pads)
-                || (gap > 12.0_f32.powi(2)
+                || (!custom.contains(&shape.object_id)
+                    && gap > 12.0_f32.powi(2)
                     && eda_engine::geometry::separation(
                         eda_engine::geometry::Shape::Circle(view.native(pointer, 0.).into(), 0.),
                         shape.shape,

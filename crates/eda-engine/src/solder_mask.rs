@@ -84,7 +84,11 @@ pub fn openings(
         )
         .collect();
     let process = process_windows(state, false);
+    let custom = custom_ids(state);
     let mut apertures = offset_lands(shapes, layer, &process, true, |s| {
+        if custom.contains(&s.object_id) {
+            return None;
+        }
         lands.get(&s.object_id).copied()
     });
     let mounting = state
@@ -143,8 +147,9 @@ pub fn variant_paste_openings(
         }
     }
     let process = process_windows(state, true);
+    let custom = custom_ids(state);
     let mut apertures = offset_lands(shapes, layer, &process, false, |s| {
-        if allows_paste(s, layer, &process) {
+        if !custom.contains(&s.object_id) && allows_paste(s, layer, &process) {
             pads.get(&s.object_id).map(|v| v.unwrap_or(expansion))
         } else {
             None
@@ -187,13 +192,102 @@ fn omitted_paste(
         .collect()
 }
 
+pub(crate) fn custom_ids(s: &ProjectState) -> std::collections::HashSet<Id> {
+    let defs: std::collections::HashSet<_> = s
+        .footprints
+        .footprints
+        .iter()
+        .flat_map(|f| &f.pads)
+        .filter(|p| p.custom.is_some())
+        .map(|p| p.id)
+        .collect();
+    if defs.is_empty() {
+        return Default::default();
+    }
+    s.pcb
+        .pads
+        .iter()
+        .filter(|p| defs.contains(&p.footprint_pad_id))
+        .map(|p| p.id)
+        .collect()
+}
+
+/// Empty contours are reported by process DRC and block publication.
+pub(crate) fn custom_windows(
+    state: &ProjectState,
+    layer: u64,
+    paste: bool,
+    variant: Option<&eda_model::project::AssemblyVariant>,
+) -> Vec<eda_model::schematic::SymbolStroke> {
+    use eda_model::schematic::SymbolStroke;
+    let defs: HashMap<_, _> = state
+        .footprints
+        .footprints
+        .iter()
+        .flat_map(|f| {
+            f.pads
+                .iter()
+                .filter(|p| p.custom.is_some() && crate::custom_land::enabled(p, paste))
+                .map(move |p| (p.id, (f, p)))
+        })
+        .collect();
+    if defs.is_empty() {
+        return vec![];
+    }
+    let parents: HashMap<_, _> = state.pcb.components.iter().map(|c| (c.id, c)).collect();
+    let rules = crate::checks::constraints(state);
+    let default = match (paste, layer) {
+        (true, 1) => rules.top_paste_expansion,
+        (true, _) => rules.bottom_paste_expansion,
+        (false, 1) => rules.top_mask_expansion,
+        _ => rules.bottom_mask_expansion,
+    }
+    .unwrap_or_default();
+    let omitted = omitted_paste(state, variant);
+    let margins = margins(state, layer, paste);
+    let mut result = vec![];
+    for pad in &state.pcb.pads {
+        let Some(&(f, p)) = defs.get(&pad.footprint_pad_id) else {
+            continue;
+        };
+        let Some(c) = parents.get(&pad.component_id) else {
+            continue;
+        };
+        if (layer == 2) != c.bottom || paste && omitted.contains(&c.id) {
+            continue;
+        }
+        let Some(expansion) = margins.get(&pad.id) else {
+            continue;
+        };
+        let mut rings = crate::custom_land::contours(f, p, expansion.unwrap_or(default));
+        if rings.is_empty() {
+            rings.push(vec![]);
+        }
+        for mut vertices in rings {
+            for v in &mut vertices {
+                let d = crate::geometry::rotate(*v, c.rotation, c.bottom);
+                *v = eda_model::Point::new(c.position.x + d.x, c.position.y + d.y);
+            }
+            result.push(SymbolStroke {
+                ink: Default::default(),
+                id: pad.id,
+                width: 0,
+                filled: true,
+                vertices,
+            });
+        }
+    }
+    result
+}
+
 pub fn process_artwork(
     state: &ProjectState,
     layer: u64,
     paste: bool,
     variant: Option<&eda_model::project::AssemblyVariant>,
 ) -> Vec<eda_model::schematic::SymbolStroke> {
-    let mut result = Vec::new();
+    let mut result = custom_windows(state, layer, paste, variant);
+    result.retain(|p| !p.vertices.is_empty());
     if !paste {
         for g in &state.pcb.board.graphics {
             if g.material == eda_model::pcb::GraphicMaterial::SolderMask

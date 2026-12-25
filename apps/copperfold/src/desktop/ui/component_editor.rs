@@ -39,6 +39,8 @@ pub(super) struct Editor {
     pad: Option<eda_model::FootprintPad>,
     paused: bool,
     exact: bool,
+    shape_edit: Option<pad_stack::custom::ShapeEdit>,
+    mask_selection: Option<Id>,
     pending_slot: Option<eda_model::schematic::PlatedSlot>,
     cursor: Option<Point>,
     axis: Option<(Point, Option<bool>)>,
@@ -188,6 +190,8 @@ impl Editor {
             pad: None,
             paused: false,
             exact: false,
+            shape_edit: None,
+            mask_selection: None,
             pending_slot: None,
             cursor: None,
             axis: None,
@@ -216,6 +220,22 @@ impl Editor {
         }
     }
     fn build(&self) -> Result<LibraryPart> {
+        ensure!(
+            self.shape_edit.is_none(),
+            "Apply Shape or Cancel before saving"
+        );
+        if let Some(id) = self.draft.pad_edits.problem() {
+            ensure!(
+                !self
+                    .draft
+                    .part
+                    .footprint
+                    .mask_artwork
+                    .iter()
+                    .any(|m| m.id == id),
+                "Correct the independent Solder Mask corners before saving"
+            );
+        }
         if let Some(id) = self.draft.pad_edits.problem()
             && let Some(p) = self.draft.part.footprint.pads.iter().find(|p| p.id == id)
         {
@@ -276,6 +296,8 @@ impl Editor {
         self.pending_slot = None;
         self.paused = false;
         self.exact = false;
+        self.shape_edit = None;
+        self.mask_selection = None;
         self.cursor = None;
         self.axis = None;
         self.graphic = None;
@@ -284,6 +306,10 @@ impl Editor {
         self.tool = ToolMode::Select;
     }
     fn contents(&mut self, ui: &mut egui::Ui, library: &eda_model::FootprintLibrary) {
+        if self.shape_edit.is_some() {
+            self.canvas(ui, false);
+            return;
+        }
         if self.general.is_some() {
             self.canvas(ui, false);
             return;
@@ -545,6 +571,17 @@ impl Editor {
         }
     }
     fn canvas(&mut self, ui: &mut egui::Ui, standalone: bool) {
+        if let Some(edit) = &mut self.shape_edit {
+            if edit.show(
+                ui,
+                &mut self.draft.part.footprint,
+                self.selected,
+                &mut self.grid,
+            ) {
+                self.shape_edit = None;
+            }
+            return;
+        }
         let sch = self.tab == 0;
         if sch {
             if let Some(general) = &mut self.general {
@@ -665,6 +702,10 @@ impl Editor {
                             pin_properties(ui, p, options.metric, false);
                         }
                         if let Some(p) = &mut self.pad {
+                            if p.custom.is_some() {
+                                ui.label("Custom Shape · Place, then edit Pad Properties");
+                                return;
+                            }
                             let old = p.drill;
                             pad_properties(ui, p, false);
                             if old != p.drill {
@@ -689,15 +730,41 @@ impl Editor {
         }
         if self.exact && !sch && self.selected < self.draft.part.footprint.pads.len() {
             let fp = &mut self.draft.part.footprint;
-            let attached = fp
-                .details
-                .copper
-                .iter()
-                .any(|r| r.pad == Some(fp.pads[self.selected].id));
-            if attached {
-                ui.label("Fixed custom copper · orientation and offset locked");
+            let p = &fp.pads[self.selected];
+            let linked = fp.details.copper.iter().any(|r| r.pad == Some(p.id));
+            let legacy = linked && p.custom.is_none();
+            if p.layer_mask == 1 && p.drill == 0 && !legacy {
+                ui.horizontal_wrapped(|ui| {
+                    ui.strong("Pad Stack");
+                    ui.selectable_label(true, "Top Layer")
+                        .on_hover_text("Local copper face");
+                    ui.label("Shape");
+                    let mut custom = p.custom.is_some();
+                    egui::ComboBox::from_id_salt(("shape", p.id))
+                        .selected_text(if custom {
+                            "Custom Shape".to_string()
+                        } else {
+                            format!("{:?}", p.shape)
+                        })
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut custom, true, "Custom Shape");
+                        });
+                    if ui
+                        .add_enabled(custom && !self.locked, egui::Button::new("Edit Shape…"))
+                        .clicked()
+                        || custom && p.custom.is_none() && !self.locked
+                    {
+                        self.shape_edit = Some(pad_stack::custom::ShapeEdit::new(fp, p));
+                    }
+                });
+                if p.custom.is_some() {
+                    pad_stack::custom::preview(ui, fp, p, 0, false);
+                }
             }
-            ui.add_enabled_ui(!attached, |ui| {
+            if legacy {
+                ui.label("Legacy fixed copper · Geometry locked");
+            }
+            ui.add_enabled_ui(!legacy && !self.locked, |ui| {
                 pad_stack::properties(ui, fp, self.selected, &mut self.draft.pad_edits)
             });
             if ui
@@ -709,6 +776,14 @@ impl Editor {
             {
                 self.exact = false;
             }
+        }
+        if !sch && !self.locked {
+            pad_stack::custom::masks(
+                ui,
+                &mut self.draft.part.footprint,
+                &mut self.mask_selection,
+                &mut self.draft.pad_edits,
+            );
         }
         let (r, painter) =
             ui.allocate_painter(vec2(ui.available_width(), 244.), Sense::click_and_drag());
@@ -947,6 +1022,17 @@ impl Editor {
             ] {
                 stroke_path(points, 2., layers::outline(&view, role));
             }
+            for m in &part.footprint.mask_artwork {
+                let color = pad_stack::custom::mask_color(self.mask_selection == Some(m.id));
+                let v: Vec<_> = m.vertices.iter().copied().map(pos).collect();
+                if m.filled {
+                    painter.add(egui::Shape::mesh(super::board_fill(
+                        &v,
+                        color.gamma_multiply(0.23),
+                    )));
+                }
+                painter.add(egui::Shape::closed_line(v, (1.5, color)));
+            }
             for (i, p) in part.footprint.pads.iter().enumerate() {
                 let Some(fill) = layers::pad(&view, p) else {
                     targets.push(Pos2::new(f32::INFINITY, f32::INFINITY));
@@ -963,7 +1049,15 @@ impl Editor {
                 } else {
                     Stroke::NONE
                 };
-                pad_stack::paint(&painter, shape, screen, fill, outline);
+                if p.custom.is_some() {
+                    for path in eda_engine::custom_land::contours(&part.footprint, p, 0) {
+                        let v: Vec<_> = path.into_iter().map(pos).collect();
+                        painter.add(egui::Shape::mesh(super::board_fill(&v, fill)));
+                        painter.add(egui::Shape::closed_line(v, outline));
+                    }
+                } else {
+                    pad_stack::paint(&painter, shape, screen, fill, outline);
+                }
                 if p.drill > 0 {
                     let slot = part.footprint.details.slots.iter().find(|s| s.pad == p.id);
                     pad_stack::paint(
@@ -1038,13 +1132,37 @@ impl Editor {
                     let screen = |q: eda_engine::geometry::P| {
                         pos(Point::new(q.x.round() as i64, q.y.round() as i64))
                     };
-                    pad_stack::paint(
-                        &painter,
-                        eda_engine::geometry::placed_land(pad, at.into(), 0, false),
-                        screen,
-                        Color32::TRANSPARENT,
-                        style,
-                    );
+                    if pad.custom.is_some() {
+                        let fp = &self.draft.part.footprint;
+                        if let Some(source) = fp
+                            .pads
+                            .iter()
+                            .find(|p| p.id == pad.id)
+                            .or_else(|| fp.pads.last())
+                        {
+                            for ring in eda_engine::custom_land::contours(fp, source, 0) {
+                                painter.add(egui::Shape::closed_line(
+                                    ring.into_iter()
+                                        .map(|v| {
+                                            pos(Point::new(
+                                                at.x + v.x - source.position.x,
+                                                at.y + v.y - source.position.y,
+                                            ))
+                                        })
+                                        .collect(),
+                                    style,
+                                ));
+                            }
+                        }
+                    } else {
+                        pad_stack::paint(
+                            &painter,
+                            eda_engine::geometry::placed_land(pad, at.into(), 0, false),
+                            screen,
+                            Color32::TRANSPARENT,
+                            style,
+                        );
+                    }
                     if pad.drill > 0 {
                         let slot = self
                             .draft
@@ -1103,28 +1221,52 @@ impl Editor {
                             x: ((from.x - center.x) / scale) as f64 / 0.00000254,
                             y: ((center.y - from.y) / scale) as f64 / 0.00000254,
                         };
-                        self.draft
-                            .part
-                            .footprint
-                            .pads
+                        let fp = &self.draft.part.footprint;
+                        self.mask_selection = fp
+                            .mask_artwork
+                            .iter()
+                            .rev()
+                            .find(|m| {
+                                pad_stack::custom::rectangle(m)
+                                    && eda_engine::custom_land::contains(
+                                        &m.vertices,
+                                        cursor,
+                                        2. / scale as f64 / 0.00000254,
+                                    )
+                            })
+                            .map(|m| m.id);
+                        fp.pads
                             .iter()
                             .enumerate()
                             .rev()
                             .find(|(i, p)| {
                                 targets[*i].is_finite()
-                                    && eda_engine::geometry::separation(
-                                        eda_engine::geometry::placed_land(
-                                            p,
-                                            p.position.into(),
-                                            0,
-                                            false,
-                                        ),
-                                        eda_engine::geometry::Shape::Circle(cursor, 0.),
-                                    ) <= 2. / scale as f64 / 0.00000254
+                                    && (p.custom.is_some()
+                                        && eda_engine::custom_land::contours(fp, p, 0).iter().any(
+                                            |v| {
+                                                eda_engine::custom_land::contains(
+                                                    v,
+                                                    cursor,
+                                                    2. / scale as f64 / 0.00000254,
+                                                )
+                                            },
+                                        )
+                                        || eda_engine::geometry::separation(
+                                            eda_engine::geometry::placed_land(
+                                                p,
+                                                p.position.into(),
+                                                0,
+                                                false,
+                                            ),
+                                            eda_engine::geometry::Shape::Circle(cursor, 0.),
+                                        ) <= 2. / scale as f64 / 0.00000254)
                             })
                             .map(|(i, _)| i)
                     }
                     .unwrap_or(usize::MAX);
+                    if self.selected != usize::MAX {
+                        self.mask_selection = None;
+                    }
                     self.exact = !sch && r.double_clicked() && self.selected < targets.len();
                     self.graphic = None;
                     if !self.locked && self.selected == usize::MAX {
@@ -1193,8 +1335,10 @@ impl Editor {
                             .iter_mut()
                             .find(|p| p.id == pad.id)
                     {
+                        let old = target.clone();
                         pad.position = at;
                         *target = pad;
+                        eda_engine::custom_land::reposition(&mut self.draft.part.footprint, &old);
                     }
                 }
             } else if !self.paused && (r.clicked() || place) {
@@ -1223,6 +1367,27 @@ impl Editor {
                             .details
                             .slots
                             .extend(self.pending_slot.take());
+                        if p.custom.is_some()
+                            && let Some(template) = part.footprint.pads.last()
+                        {
+                            let mut regions = part
+                                .footprint
+                                .details
+                                .copper
+                                .iter()
+                                .filter(|r| r.pad == Some(template.id))
+                                .cloned()
+                                .collect::<Vec<_>>();
+                            for region in &mut regions {
+                                region.pad = Some(p.id);
+                                region.outline.id = Id::new_v4();
+                                for v in &mut region.outline.vertices {
+                                    v.x += at.x - template.position.x;
+                                    v.y += at.y - template.position.y;
+                                }
+                            }
+                            part.footprint.details.copper.extend(regions);
+                        }
                         part.footprint.pads.push(p);
                     }
                 } else if let Some(a) = self.start.take() {
@@ -1390,7 +1555,13 @@ impl Editor {
                             for (i, p) in part.footprint.pads.iter_mut().enumerate() {
                                 ui.selectable_value(&mut self.selected, i, (i + 1).to_string());
                                 if ui.small_button("Properties…").clicked(){self.selected=i;self.exact=true;}
-                                let old=p.drill;
+                                if p.custom.is_some(){
+ ui.label(&p.number);ui.label("Custom Shape");for n in [p.position.x,p.position.y,p.width,p.height]{ui.label(format!("{:.4}",length(n)));}
+ ui.label("—");ui.label("Top Layer");ui.label("—");
+ if ui.add_enabled(!self.locked,egui::Button::new("Remove")).clicked(){remove=Some(i);}
+ ui.end_row();continue;
+ }
+ let old=p.drill;
                                 pad_properties(ui,p,true);
                                 if old!=p.drill{
                                     if p.drill==0 {p.frame.offset=Point::default();p.frame.hole_rotation=0;part.footprint.details.slots.retain(|s|s.pad!=p.id);}
@@ -1416,7 +1587,9 @@ impl Editor {
                         part.symbol.display.pin_functions.remove(&part.symbol.pins[i].id);
                         part.symbol.display.pin_text.remove(&part.symbol.pins.remove(i).id);
                     } else {
-                        self.draft.pad_edits.discard(part.footprint.pads.remove(i).id);
+                        let id=part.footprint.pads.remove(i).id;
+ part.footprint.details.copper.retain(|r|r.pad!=Some(id));
+ self.draft.pad_edits.discard(id);
                     }
                 }
                 if self.locked{return}
@@ -2085,7 +2258,7 @@ impl DesktopApp {
             let height=(ctx.content_rect().height()-165.).clamp(180.,540.);
             ui.set_max_height(height+100.);
             egui::ScrollArea::vertical().id_salt("part_editor").max_height(height).auto_shrink([false,false]).show(ui,|ui|e.contents(ui,self.state.as_ref().map_or(&empty,|s|&s.footprints)));
-            if e.general.is_some(){return}
+            if e.general.is_some()||e.shape_edit.is_some(){return}
             let down=ui.input(|i|i.pointer.primary_down());
             if !down{e.drag_recorded=false;}
             if before!=e.draft {e.message.clear();}
@@ -2165,6 +2338,48 @@ impl DesktopApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn collapsed_mask_stays_editable_until_correction_or_discard() {
+        use pad_stack::custom::{rectangle, update_mask};
+        let mut e = Editor::new();
+        e.edit_pad(0, None);
+        let id = Id::new_v4();
+        let a = Point::new(mm(-0.5), mm(-0.5));
+        let b = Point::new(mm(0.5), mm(0.5));
+        let mut path = SymbolStroke {
+            id,
+            ink: Default::default(),
+            width: 0,
+            filled: true,
+            vertices: vec![],
+        };
+        eda_engine::custom_land::set_rectangle(&mut path, a, b);
+        e.draft.part.footprint.mask_artwork.push(path.clone());
+        assert!(e.build().is_ok());
+        let enter = |e: &mut Editor, p| {
+            update_mask(
+                &mut e.draft.pad_edits,
+                &mut e.draft.part.footprint.mask_artwork[0],
+                [p, b],
+            )
+        };
+        for bad in [Point::new(b.x, a.y), Point::new(a.x, b.y)] {
+            enter(&mut e, bad);
+            assert!(e.build().is_err());
+            assert_eq!(e.draft.pad_edits.mask_corners[&id], [bad, b]);
+            assert!(rectangle(&e.draft.part.footprint.mask_artwork[0]));
+            assert_eq!(e.draft.part.footprint.mask_artwork[0], path);
+            e.draft.pad_edits.discard(id);
+            assert!(e.build().is_ok());
+        }
+        enter(&mut e, b);
+        let repaired = Point::new(mm(-0.75), a.y);
+        enter(&mut e, repaired);
+        assert_eq!(
+            e.build().unwrap().footprint.mask_artwork[0].vertices[0],
+            repaired
+        );
+    }
     #[test]
     fn invalid_hole_draft_blocks_save_until_repaired_or_cancelled() {
         let mut e = Editor::new();

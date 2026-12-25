@@ -314,6 +314,11 @@ pub fn footprint_bounds(footprint: &eda_model::Footprint) -> (Point, Point) {
         include(Point::new(a.x.floor() as i64, a.y.floor() as i64), 0, 0);
         include(Point::new(b.x.ceil() as i64, b.y.ceil() as i64), 0, 0);
     }
+    for region in &footprint.details.copper {
+        for &v in &region.outline.vertices {
+            include(v, region.outline.width, region.outline.width);
+        }
+    }
     for line in &footprint.legend {
         for point in &line.vertices {
             include(*point, line.width, line.width);
@@ -567,7 +572,10 @@ fn build_copper(state: &ProjectState, tracks: &[eda_model::Track]) -> Vec<Copper
             x: (component.position.x + local.x) as f64,
             y: (component.position.y + local.y) as f64,
         };
-        let shape = placed_land(pad, center, component.rotation, component.bottom);
+        let shape = crate::custom_land::inner_anchor(
+            pad,
+            placed_land(pad, center, component.rotation, component.bottom),
+        );
         let layers = if component.bottom {
             ((pad.layer_mask & 1) << 1) | ((pad.layer_mask & 2) >> 1)
         } else {

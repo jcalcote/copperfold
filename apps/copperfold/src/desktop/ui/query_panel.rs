@@ -71,6 +71,8 @@ impl DesktopApp {
                     ("Ground routing", "IsTrack And InNet('GND')"),
                     ("Top tracks", "IsTrack And OnLayer('Top Layer')"),
                     ("Through-hole pads", "IsThruPin"),
+                    ("Custom pads", "IsCustomShapePad"),
+                    ("Top custom pads", "IsCustomPadShapeOnLayer('Top Layer')"),
                     (
                         "Small drills",
                         "AsMM(HoleDiameter) > 0 And AsMM(HoleDiameter) < 0.5",

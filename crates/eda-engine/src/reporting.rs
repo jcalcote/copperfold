@@ -143,6 +143,7 @@ pub fn set(
 pub const DRC_RULES: &[&str] = &[
     "DRC_UNCONNECTED_PIN",
     "DRC_PROCESS_OPENING",
+    "DRC_MASK_BRIDGE",
     "DRC_PASTE_BRIDGE",
     "DRC_THERMAL_SPOKES",
     "DRC_DAISY_STUB",

@@ -1691,6 +1691,13 @@ pub struct FootprintUnit {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FootprintDetails {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub allow_soldermask_bridges: bool,
+    /// Board footprint attribute, distinct from the schematic part option.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub exclude_from_bom: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zone_connect: Option<u16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub jumper_pad_groups: Option<Vec<Vec<String>>>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
@@ -1747,7 +1754,10 @@ impl FootprintDetails {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.units.is_none()
+        !self.allow_soldermask_bridges
+            && !self.exclude_from_bom
+            && self.zone_connect.is_none()
+            && self.units.is_none()
             && self.kicad_id.is_none()
             && self.duplicate_pad_numbers_are_jumpers.is_none()
             && self.jumper_pad_groups.is_none()
@@ -1845,7 +1855,16 @@ impl Footprint {
 
     pub fn valid_process_geometry(&self) -> bool {
         self.pads.iter().all(|p| {
-            p.frame.rotation < 360_000_000
+            (p.custom.is_none()
+                || (p.layer_mask == 1
+                    && p.drill == 0
+                    && matches!(p.shape, PadShape::Rectangle | PadShape::Circle)
+                    && self
+                        .details
+                        .copper
+                        .iter()
+                        .any(|r| r.pad == Some(p.id) && r.outline.filled)))
+                && p.frame.rotation < 360_000_000
                 && p.frame.hole_rotation < 360_000_000
                 && (p.frame.hole_rotation == 0 || self.details.slots.iter().any(|s| s.pad == p.id))
                 && (p.frame.offset == Point::default()
@@ -1916,7 +1935,17 @@ pub struct PadProcess {
     pub paste: Aperture,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CustomClearance {
+    Outline,
+    ConvexHull,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FootprintPad {
+    /// Anchor dimensions and shape remain physical. The associated filled
+    /// copper paths live in footprint coordinates, linked by pad UUID.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom: Option<CustomClearance>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_tenting: Option<[Option<bool>; 2]>,
     /// Single-sided mask on a plated land, true for the local back.
@@ -1960,6 +1989,12 @@ pub struct FootprintPad {
 /// degree. Copper offset is measured in pad axes from the plated hole.
 #[derive(Default, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PadFrame {
+    /// Handedness of fixed-angle chord joins in the imported pad frame.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reverse_joins: bool,
+    /// Maximum chord error for a custom polygon source, in nm.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_error_nm: Option<u32>,
     pub rotation: u32,
     pub offset: Point,
     /// Extra CCW rotation of a slot relative to its width and height axes.

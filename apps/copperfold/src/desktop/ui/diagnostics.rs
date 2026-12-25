@@ -1930,6 +1930,7 @@ fn finding_layer(state: &ProjectState, finding: &Finding, target: Option<Id>) ->
         | "DRC_SILK_MASK"
         | "DRC_SILK_CLEARANCE"
         | "DRC_MASK_SLIVER"
+        | "DRC_MASK_BRIDGE"
         | "DRC_PROCESS_OPENING" => words.next(),
         "DRC_PASTE_BRIDGE" if words.next() == Some("Touching") => words.next(),
         "DRC_TESTPOINT_ACCESS" if matches!(words.next(), Some("Assembly" | "Fabrication")) => {

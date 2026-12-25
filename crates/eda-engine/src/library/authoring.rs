@@ -376,6 +376,13 @@ pub fn validate(part: &LibraryPart) -> Result<()> {
         );
     }
     part.validate()?;
+    for m in &fp.mask_artwork {
+        ensure!(
+            m.vertices.iter().copied().all(valid)
+                && (!m.filled || crate::board_shape::valid_outline(&m.vertices)),
+            "Solder Mask · Check corners and nonzero opening size"
+        );
+    }
     let shapes: Vec<_> = fp
         .pads
         .iter()
@@ -384,7 +391,7 @@ pub fn validate(part: &LibraryPart) -> Result<()> {
     for (i, a) in shapes.iter().enumerate() {
         for (j, b) in shapes.iter().enumerate().skip(i + 1) {
             ensure!(
-                crate::geometry::separation(*a, *b) > 0.,
+                crate::geometry::separation(*a, *b) > 0. && !crate::custom_land::overlap(fp, i, j),
                 "Pads {} and {} touch or overlap",
                 fp.pads[i].number,
                 fp.pads[j].number

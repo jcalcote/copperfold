@@ -47,6 +47,7 @@ fn pad(
         package_um: None,
         clearance: None,
         paste_expansion: None,
+        custom: None,
         zone_connect: None,
         thermal_angle: None,
         footprint_only: false,
@@ -539,6 +540,7 @@ fn build_power_io(starter_library: bool) -> ProjectState {
         id: Id::new_v4(),
         revision: 0,
         board: Board {
+            allow_soldermask_bridges_in_footprints: false,
             parameters: Default::default(),
             drawings: Default::default(),
             drops: Default::default(),

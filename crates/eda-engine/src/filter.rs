@@ -130,6 +130,7 @@ impl Parser {
             | "isjumpercomponent"
             | "iscomponent"
             | "ispart"
+            | "iscustomshapepad"
             | "ispad"
             | "isvia"
             | "istrack"
@@ -169,7 +170,7 @@ impl Parser {
                     Ok(flag)
                 }
             }
-            "innet" | "incomponent" | "onlayer" | "existsonlayer" => {
+            "iscustompadshapeonlayer" | "innet" | "incomponent" | "onlayer" | "existsonlayer" => {
                 self.expect(Token::L)?;
                 let text = self.string()?;
                 self.expect(Token::R)?;
@@ -210,6 +211,7 @@ impl Parser {
 }
 #[derive(Default)]
 struct Row<'a> {
+    custom: bool,
     jumper: bool,
     kind: &'static str,
     name: Option<&'a str>,
@@ -255,6 +257,7 @@ impl Expr {
             Self::Not(a) => !a.matches(r, exact),
             Self::Flag(k) => match k.as_str() {
                 "all" => true,
+                "iscustomshapepad" => r.custom,
                 "isjumpercomponent" => r.jumper,
                 "inanynet" => r.net.is_some(),
                 "istestpoint" | "testpoint" => r.test.contains(&true),
@@ -288,6 +291,9 @@ impl Expr {
                 })
             }
             Self::Text(k, op, s) => {
+                if k == "iscustompadshapeonlayer" && !r.custom {
+                    return false;
+                }
                 if k == "existsonlayer" {
                     return match s.to_ascii_lowercase().as_str() {
                         "top layer" => r.layers & 1 != 0,
@@ -459,6 +465,7 @@ pub fn matching(s: &ProjectState, doc: Id, expression: &str) -> Result<Vec<Id>, 
                 p.id,
                 Row {
                     kind: "Pad",
+                    custom: land.is_some_and(|p| p.custom.is_some()),
                     name: Some(&p.number),
                     owner: owner.map(|c| c.designator.as_str()),
                     net: p.net_id.and_then(|id| nets.get(&id).copied()),

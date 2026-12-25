@@ -63,3 +63,21 @@ During a midpoint drag, Shift+Space changes the current preview between Move Edg
 When inspecting a project footprint use the drawing's context **Tools → Footprint Wizard**. For a PGA set the plated slot length above the drill width and below the pad length. In the component editor use **Slot Y (mm)** for the long dimension of a vertical slot. **Round** removes the slot. Unsupported per-layer diameter edits on slotted pads are rejected.
 
 Routed channel copies compare corresponding inner land overrides by foil. Checking the layers in a different order preserves compatibility. Surface fanout excludes through pads even when an individual layer has a smaller land. Thermal arrays must fit the actual via land on the mounting foil.
+
+## Editing custom lands · 2026-12-25
+
+See [M8N3 and dated references](013-m08n3.md) and [native records](native-files.md#custom-lands-and-independent-mask-rectangles--2026-12-25). Inspect a placed child through **Design → Pad Stacks**. Use **Save as Copy** to revise a protected instance as a local definition. In **Component Editor → PCB Footprint**, select the pad and choose **Edit Shape**. The contour uses local footprint axes with an origin crosshair at the anchor. Move a vertex or edit its coordinates, insert a midpoint or remove a corner. Apply the outline to the draft, then save the part to the project. The closed contour must be simple and contain the origin in its interior. The physical anchor remains part of the land. A separate solder mask rectangle has its own opposing corners, rotation, reflection, duplication and deletion controls. Its opening can overlap calculated pad openings without connecting pads.
+
+The shared MCP tool `eda.edit_custom_land` takes `expected_revision` and a `spec`. Supply exactly one of `copy_from` (placed PCB component UUID for Save as Copy) and `symbol_id` (editable local symbol UUID). Supply one `change` object. Indices start at zero. Points use integer native coordinates with keys `x` and `y`.
+
+| change.action | Required fields |
+| --- | --- |
+| `shape` | `pad_index` and `vertices` relative to the pad anchor in footprint axes. Omit the repeated closing vertex. |
+| `mask_rectangle` | `artwork_index` and `corners`, two opposite corners in footprint coordinates. Both spans must be nonzero. |
+| `delete_mask_rectangle` | `artwork_index` in the footprint mask artwork list. |
+
+Each successful save uses the existing undoable library transaction and ownership guards. Updating placed uses follows the usual component and ECO workflow. PCB Filter supports `IsCustomShapePad`, `IsCustomPadShapeOnLayer('Top Layer')` and `IsCustomPadShapeOnLayer('Bottom Layer')` for inspecting placed lands.
+
+During **Edit Shape**, Pad Stack stays beside the canvas or moves above it in a narrow view. The snap grid uses the pad origin. A dense grid draws a subset of the lines while snapping retains the selected interval. The mask overlay shows the opening before this edit. A local definition uses zero expansion for the preview of a board rule. Independent mask rectangles retain their last valid contours while a zero span is corrected. Save remains blocked until correction or discard.
+
+**DRC_MASK_BRIDGE** checks connected openings on each face. Positive footprints, automatic apertures and independent windows can form a continuous opening through several overlaps. Check all assigned copper exposed through it, even if no single rectangle reaches both nets. This deliberately warns on chains of openings missed by KiCad in the M8N3 control. A positive gap separates the openings. A floating pad seen only through independent artwork does not add an assigned net. Direct pad-window conflicts still require review. Same-owner exceptions never waive foreign tracks.

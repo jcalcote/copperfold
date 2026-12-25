@@ -77,7 +77,11 @@ fn pad_geometry(node: &Node) -> Result<(i64, i64, PadShape, Option<i64>)> {
     pad_angle(at)?;
     let mut corner_radius = None;
     let shape = match node.atom(3)? {
-        "custom" if node.one("options")?.value("anchor")? == "rect" => PadShape::Rectangle,
+        "custom" => match node.one("options")?.scalar("anchor")? {
+            "rect" => PadShape::Rectangle,
+            "circle" => PadShape::Circle,
+            _ => bail!("Use a rect or circle custom anchor"),
+        },
         "rect" => PadShape::Rectangle,
         "circle" => PadShape::Circle,
         "oval" => PadShape::Obround,
@@ -215,6 +219,37 @@ fn polygon(node: &Node, owner: &str, kind: &str, index: usize) -> Result<SymbolS
     })
 }
 
+fn custom_polygon(node: &Node, owner: &str, index: usize) -> Result<SymbolStroke> {
+    for n in node.items().iter().skip(1) {
+        let name = n.atom(0)?;
+        ensure!(
+            matches!(name, "pts" | "width" | "stroke" | "fill" | "uuid"),
+            "Unsupported polygon field {name}"
+        );
+        node.one(name)?;
+    }
+    node.scalar("fill")?;
+    let raw = if node.children("stroke").next().is_some() {
+        let s = node.one("stroke")?;
+        ensure!(
+            s.items().len() == 3 && node.children("width").next().is_none(),
+            "Use one stroke width"
+        );
+        s.scalar("type")?;
+        s.scalar("width")?
+    } else {
+        node.scalar("width")?
+    };
+    let width = raw.parse::<f64>()?;
+    ensure!(
+        width == 0. || width > 0. && mm(raw)? > 0,
+        "Use a representable nonnegative polygon width"
+    );
+    for n in node.one("pts")?.items().iter().skip(1) {
+        ensure!(n.items().len() == 3, "Expected xy vertex");
+    }
+    polygon(node, owner, "copper", index)
+}
 fn pad(node: &Node, owner: &str, notices: &mut Vec<String>, bottom: bool) -> Result<FootprintPad> {
     let number = node.atom(1)?;
     let source_tenting = super::protection::pad(node)?;
@@ -228,15 +263,59 @@ fn pad(node: &Node, owner: &str, notices: &mut Vec<String>, bottom: bool) -> Res
         );
     }
     let custom = node.atom(3)? == "custom";
-    if custom {
+    let policy = if custom {
+        use eda_model::schematic::CustomClearance;
+        let mut seen = std::collections::HashSet::new();
+        for n in node.items().iter().skip(4) {
+            let name = n.atom(0)?;
+            ensure!(seen.insert(name), "Duplicate custom pad {name}");
+        }
         ensure!(
             node.atom(2)? == "smd"
-                && node.one("layers")?.items().len() == 2
-                && node.value("layers")? == "F.Cu"
-                && node.one("primitives")?.items().len() > 1,
-            "unsupported custom copper pad geometry"
+                && node
+                    .one("layers")?
+                    .items()
+                    .iter()
+                    .any(|l| matches!(l,Node::Atom(s) if s=="F.Cu"))
+                && node.one("primitives")?.items().len() > 1
+                && node.children("roundrect_rratio").next().is_none(),
+            "Expected a custom surface pad with local front copper and filled polygons"
         );
-    }
+        let options = node.one("options")?;
+        for n in options.items().iter().skip(1) {
+            ensure!(
+                matches!(n.atom(0)?, "anchor" | "clearance"),
+                "Unsupported custom option {}",
+                n.atom(0)?
+            );
+        }
+        let policy = if options.children("clearance").next().is_some() {
+            options.scalar("clearance")?
+        } else {
+            ensure!(
+                node.one("layers")?.items().len() == 2,
+                "Missing clearance option. Select outline or convexhull"
+            );
+            notice(
+                notices,
+                "Legacy copper-only custom pad without a clearance option uses outline.",
+            );
+            "outline"
+        };
+        Some(match policy {
+            "outline" => CustomClearance::Outline,
+            "convexhull" => {
+                notice(
+                    notices,
+                    "Custom pad convexhull zone option retained. Review generated pours against source outlines before fabrication.",
+                );
+                CustomClearance::ConvexHull
+            }
+            _ => bail!("Invalid custom clearance {policy}. Choose outline or convexhull"),
+        })
+    } else {
+        None
+    };
     for n in node.items().iter().skip(4) {
         let tag = n.atom(0)?;
         if custom && matches!(tag, "primitives" | "options") {
@@ -350,7 +429,11 @@ fn pad(node: &Node, owner: &str, notices: &mut Vec<String>, bottom: bool) -> Res
     let zone_connect = node
         .children("zone_connect")
         .next()
-        .map(|n| n.atom(1)?.parse::<u16>().map_err(anyhow::Error::from))
+        .map(|_| {
+            node.scalar("zone_connect")?
+                .parse::<u16>()
+                .map_err(anyhow::Error::from)
+        })
         .transpose()?;
     ensure!(
         zone_connect.is_none_or(|z| z <= 3),
@@ -382,11 +465,7 @@ fn pad(node: &Node, owner: &str, notices: &mut Vec<String>, bottom: bool) -> Res
             "Pad connection overrides apply to solid pours. Review the regenerated thermal spoke angles.",
         );
     }
-    let clearance = node
-        .children("clearance")
-        .next()
-        .map(|n| mm(n.atom(1)?))
-        .transpose()?;
+    let clearance = clearance(node)?;
     ensure!(clearance.is_none_or(|c| c >= 0), "negative pad clearance");
     let rotation = (local * 1e6).round();
     ensure!(
@@ -394,9 +473,12 @@ fn pad(node: &Node, owner: &str, notices: &mut Vec<String>, bottom: bool) -> Res
         "pad angle requires more than six decimal places"
     );
     Ok(FootprintPad {
+        custom: policy,
         source_tenting,
         mask_side,
         frame: eda_model::schematic::PadFrame {
+            max_error_nm: None,
+            reverse_joins: custom && bottom,
             rotation: rotation as u32 % 360_000_000,
             offset: copper_offset(node)?,
             hole_rotation: 0,
@@ -638,6 +720,28 @@ pub(super) fn footprint(
         mounting_hole,
         ..Default::default()
     };
+    if fp.children("attr").next().is_some() {
+        let attr = fp.one("attr")?;
+        let mut seen = std::collections::HashSet::new();
+        for i in 1..attr.items().len() {
+            let flag = attr.atom(i)?;
+            ensure!(seen.insert(flag), "Duplicate footprint attr {flag}");
+            match flag {
+                "allow_soldermask_bridges" => details.allow_soldermask_bridges = true,
+                "exclude_from_bom" => details.exclude_from_bom = true,
+                _ => (),
+            }
+        }
+    }
+    if fp.children("zone_connect").next().is_some() {
+        let z = fp.scalar("zone_connect")?.parse::<u16>()?;
+        ensure!(z <= 3, "Invalid footprint zone connection");
+        details.zone_connect = Some(z);
+        notice(
+            notices,
+            "Footprint zone connection retained. Review generated connections after import.",
+        );
+    }
     let mut pads = vec![];
     let mut legend = vec![];
     let mut process_windows = vec![];
@@ -844,19 +948,36 @@ pub(super) fn footprint(
                 });
             }
             "pad" => {
+                let reference = super::property(fp, "Reference").unwrap_or(fp.atom(1)?);
                 let mut land = pad(
                     node,
                     owner,
                     notices,
                     placement.is_some_and(|(_, bottom)| bottom),
                 )
-                .with_context(|| format!("pad {}", node.atom(1).unwrap_or("?")))?;
+                .map_err(|e| {
+                    anyhow::anyhow!("{reference} pad {} · {e:#}", node.atom(1).unwrap_or("?"))
+                })?;
                 land.clearance = land.clearance.filter(|c| *c != 0).or(local_clearance);
-                land.mask_expansion = land.mask_expansion.filter(specified).or(mask_margin);
-                land.paste_expansion = land
-                    .paste_expansion
-                    .filter(|v| *v != 0)
-                    .or(paste_margin.filter(|v| *v != 0));
+                if land.custom.is_some()
+                    && node.one("layers")?.items().len() == 2
+                    && node
+                        .one("primitives")?
+                        .children("gr_poly")
+                        .all(|p| p.scalar("width").is_ok_and(|w| w == "0"))
+                {
+                    land.frame.reverse_joins = false;
+                }
+                if land.custom.is_some() {
+                    land.mask_expansion = land.mask_expansion.or(mask_margin);
+                    land.paste_expansion = land.paste_expansion.or(paste_margin);
+                } else {
+                    land.mask_expansion = land.mask_expansion.filter(specified).or(mask_margin);
+                    land.paste_expansion = land
+                        .paste_expansion
+                        .filter(|v| *v != 0)
+                        .or(paste_margin.filter(|v| *v != 0));
+                }
                 let occurrence = occurrences.entry(land.number.clone()).or_default();
                 if *occurrence > 0 {
                     land.id = id(
@@ -883,18 +1004,25 @@ pub(super) fn footprint(
                 }
                 details.slots.extend(slot);
                 if node.atom(3)? == "custom" {
-                    let rotation = quarter(node.one("at")?.atom(3).unwrap_or("0"))? as u16 * 90;
+                    let rotation = land.frame.angle(0, false);
                     for primitive in node.one("primitives")?.items().iter().skip(1) {
                         ensure!(
                             primitive.atom(0)? == "gr_poly",
-                            "unsupported custom copper primitive"
+                            "Check {reference} pad {}. Use filled gr_poly instead of {}",
+                            land.number,
+                            primitive.atom(0)?
                         );
-                        let mut outline =
-                            polygon(primitive, owner, "copper", details.copper.len())?;
+                        let mut outline = custom_polygon(primitive, owner, details.copper.len())
+                            .with_context(|| {
+                                format!("Check {reference} pad {} custom polygon", land.number)
+                            })?;
                         for vertex in &mut outline.vertices {
-                            let delta = crate::geometry::rotate(*vertex, rotation, false);
-                            *vertex =
-                                Point::new(land.position.x + delta.x, land.position.y + delta.y);
+                            let delta = crate::geometry::P::from(*vertex)
+                                .around(Point::default().into(), rotation);
+                            *vertex = Point::new(
+                                land.position.x + delta.x.round() as i64,
+                                land.position.y + delta.y.round() as i64,
+                            );
                         }
                         details.copper.push(CopperRegion {
                             pad: Some(land.id),
@@ -907,7 +1035,53 @@ pub(super) fn footprint(
             "zone" => keepouts.push(keepout(node)?),
             "group" => notice(notices, "KiCad editor groups are flattened."),
             "point" if matches!(node.value("layer")?, "F.Fab" | "B.Fab") => (),
-            "solder_mask_margin" | "solder_paste_margin" | "clearance" => (),
+            "solder_mask_margin" | "solder_paste_margin" | "clearance" | "zone_connect" => (),
+            "fp_rect" if node.scalar("layer")? == "F.Mask" => {
+                for field in node.items().iter().skip(1) {
+                    let key = field.atom(0)?;
+                    ensure!(
+                        matches!(
+                            key,
+                            "start"
+                                | "end"
+                                | "stroke"
+                                | "fill"
+                                | "layer"
+                                | "uuid"
+                                | "tstamp"
+                                | "locked"
+                        ),
+                        "Unsupported mask rectangle {key}"
+                    );
+                    node.one(key)?;
+                }
+                let stroke = node.one("stroke")?;
+                ensure!(
+                    stroke.items().len() == 3
+                        && matches!(stroke.scalar("type")?, "solid" | "default")
+                        && stroke.scalar("width")?.parse::<f64>()? == 0.
+                        && matches!(node.scalar("fill")?, "yes" | "solid"),
+                    "Use a filled mask rectangle with zero stroke"
+                );
+                let a = node.one("start")?;
+                let b = node.one("end")?;
+                ensure!(
+                    a.items().len() == 3 && b.items().len() == 3,
+                    "Check mask rectangle corners"
+                );
+                let (a, b) = (coord(a)?, coord(b)?);
+                ensure!(
+                    a.x != b.x && a.y != b.y,
+                    "Mask rectangle must have positive area"
+                );
+                mask_artwork.push(SymbolStroke {
+                    ink: Default::default(),
+                    id: id(owner, "mask-rectangle", &mask_artwork.len().to_string()),
+                    vertices: vec![a, Point::new(b.x, a.y), b, Point::new(a.x, b.y)],
+                    filled: true,
+                    width: 0,
+                });
+            }
             "fp_rect" | "fp_line" if node.value("layer")? == "F.Paste" => {
                 let a = coord(node.one("start")?)?;
                 let b = coord(node.one("end")?)?;
@@ -1143,6 +1317,12 @@ pub(super) fn footprint(
         pads,
         legend,
     };
+    crate::custom_land::validate(&result).map_err(|e| {
+        anyhow::anyhow!(
+            "{} · {e:#}",
+            super::property(fp, "Reference").unwrap_or(&result.name)
+        )
+    })?;
     let links = result.details.connections();
     if !links.absent() {
         notices.push(format!(

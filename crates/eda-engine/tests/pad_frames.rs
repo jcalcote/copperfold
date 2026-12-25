@@ -521,3 +521,303 @@ fn physical_tenting_and_process_overrides_survive_offline_batch_reset() -> anyho
     }
     Ok(())
 }
+
+fn custom_pair() -> tempfile::TempDir {
+    let src = pair();
+    let file = src.path().join("Pair.kicad_pcb");
+    let mut text = fs::read_to_string(&file).unwrap();
+    let i = text.find("(segment").unwrap();
+    let j = text.find("(footprint").unwrap();
+    text.replace_range(i..j, "");
+    let i = text.find("(pad").unwrap();
+    let j = text[i..].find("(footprint").unwrap() + i;
+    text.replace_range(i..j,r#"
+ (attr smd exclude_from_bom)(zone_connect 1)
+ (fp_rect(start -1.225 0.75)(end 1.225 -0.75)(layer F.Mask)(stroke(width 0)(type default))(fill yes))
+ (pad 1 smd custom(at -0.725 0)(size 0.3 0.3)(layers F.Cu F.Mask)
+ (thermal_bridge_angle 45)(zone_connect 2)
+ (options(anchor rect)(clearance outline))
+ (primitives(gr_poly(pts(xy 1 0)(xy 0.5 -0.75)(xy -0.5 -0.75)(xy -0.5 0.75)(xy 0.5 0.75))(width 0)(fill yes))))
+ (pad 2 smd custom(at 0.725 0)(size 0.3 0.3)(layers F.Cu F.Mask)
+ (net 1 LINK)(options(anchor rect)(clearance convexhull))
+ (primitives(gr_poly(pts(xy 0.5 -0.75)(xy -0.65 -0.75)(xy -0.15 0)(xy -0.65 0.75)(xy 0.5 0.75))(width 0)(fill yes)))))"#);
+    fs::write(file, text).unwrap();
+    src
+}
+
+#[test]
+fn custom_contours_and_mask_survive_copy_rotation_and_source_retirement() {
+    use eda_engine::{custom_land, filter, solder_mask};
+    let src = custom_pair();
+    let pro = src.path().join("Pair.kicad_pro");
+    let (state, _) = convert_project(&pro).unwrap();
+    let native = tempfile::tempdir().unwrap();
+    let file = native.path().join("pair.cfproj");
+    save_all(&file, &state).unwrap();
+    drop(src);
+    let mut state = load_project(&file).unwrap();
+    assert_eq!(state.footprints, load_project(&file).unwrap().footprints);
+    let first = state
+        .pcb
+        .components
+        .iter()
+        .position(|c| c.designator == "R1")
+        .unwrap();
+    let owner = state.pcb.components[first].id;
+    let pad = state
+        .pcb
+        .pads
+        .iter()
+        .find(|p| p.component_id == owner && p.number == "2")
+        .unwrap()
+        .id;
+    let mut copy = placed_copy(&state, owner).unwrap();
+    let fp = &mut copy.footprint;
+    assert_eq!(fp.details.zone_connect, Some(1));
+    assert!(fp.details.exclude_from_bom && !fp.details.allow_soldermask_bridges);
+    assert_eq!(fp.pads[0].zone_connect, Some(2));
+    assert_eq!(fp.pads[0].thermal_angle.as_deref(), Some("45"));
+    assert_eq!(
+        fp.pads[1].custom,
+        Some(eda_model::schematic::CustomClearance::ConvexHull)
+    );
+    let original = fp.clone();
+    for shape in [
+        vec![(1., 1.), (2., 1.), (2., 2.)],
+        vec![(-0.2, -0.2), (0.2, 0.2), (-0.2, 0.2), (0.2, -0.2)],
+    ] {
+        let v: Vec<_> = shape
+            .iter()
+            .map(|&(x, y)| Point::new(mm(x), mm(y)))
+            .collect();
+        assert!(custom_land::replace(fp, 0, &v).is_err());
+        assert_eq!(*fp, original);
+    }
+    let v = [
+        (-0.4, -0.4),
+        (0.5, -0.4),
+        (0.55, 0.),
+        (0.5, 0.4),
+        (-0.4, 0.4),
+    ]
+    .map(|(x, y)| Point::new(mm(x), mm(y)));
+    custom_land::replace(fp, 0, &v).unwrap();
+    let p = fp.pads[0].clone();
+    fp.pads[0].frame.rotation = 90_000_000;
+    custom_land::reposition(fp, &p);
+    assert_eq!(fp.mask_artwork, original.mask_artwork);
+    assert_eq!(custom_land::contours(fp, &fp.pads[0], 0)[0].len(), 5);
+    let q = |s: &eda_model::ProjectState, text| filter::matching(s, s.pcb.id, text).unwrap();
+    assert_eq!(q(&state, "IsCustomShapePad").len(), 2);
+    for bottom in [false, true] {
+        state.pcb.components[first].bottom = bottom;
+        let bit = if bottom { 2 } else { 1 };
+        let top = q(&state, "IsCustomPadShapeOnLayer('Top Layer')");
+        assert_eq!(top.contains(&pad), !bottom);
+        let point =
+            |x: f64, y: f64| Point::new(mm(if bottom { 10. - x } else { 10. + x }), mm(10. + y));
+        assert!(custom_land::hits(&state, point(0.2, 0.7)).contains(&pad));
+        assert!(
+            custom_land::hits(&state, point(0.2, 0.))
+                .is_disjoint(&std::collections::HashSet::from([pad]))
+        );
+        assert_eq!(
+            solder_mask::process_artwork(&state, bit, false, None).len(),
+            3
+        );
+        assert!(solder_mask::process_artwork(&state, bit, true, None).is_empty());
+        assert!(solder_mask::process_artwork(&state, bit ^ 3, false, None).is_empty());
+    }
+}
+
+#[test]
+fn custom_mask_permission_never_clears_foreign_track() {
+    use eda_engine::checks::drc;
+    let src = custom_pair();
+    let file = src.path().join("Pair.kicad_pcb");
+    let text = fs::read_to_string(&file)
+        .unwrap()
+        .replace("(net 1 \"LINK\")", "(net 1 \"LINK\")(net 2 \"OTHER\")")
+        .replace("(pad 1 smd custom", "(pad 1 smd custom(net 2 OTHER)");
+    for (owner, global) in [(false, false), (true, false), (false, true), (true, true)] {
+        let pcb = text
+            .replace(
+                "(setup",
+                &format!(
+                    "(setup(allow_soldermask_bridges_in_footprints {})",
+                    if global { "yes" } else { "no" }
+                ),
+            )
+            .replace(
+                "(attr smd",
+                if owner {
+                    "(attr smd allow_soldermask_bridges"
+                } else {
+                    "(attr smd"
+                },
+            );
+        fs::write(&file, &pcb).unwrap();
+        let (s, _) = convert_project(&file).unwrap();
+        let issue = |s: &eda_model::ProjectState| {
+            drc(s).into_iter().any(|f| f.rule_id == "DRC_MASK_BRIDGE")
+        };
+        assert_eq!(issue(&s), !(owner || global));
+        fs::write(
+            &file,
+            pcb.replacen(
+                "(footprint",
+                "(segment(start 50.2 50)(end 57 50)(layer F.Cu)(width 0.1)(net 1))(footprint",
+                1,
+            ),
+        )
+        .unwrap();
+        let (s, _) = convert_project(&file).unwrap();
+        assert!(issue(&s));
+        assert!(
+            drc(&s)
+                .iter()
+                .any(|f| f.rule_id == "DRC_CLEARANCE" && f.measured == Some(0))
+        );
+    }
+}
+
+#[test]
+fn custom_import_rejects_invalid_options_and_ambiguous_geometry() {
+    let src = custom_pair();
+    let file = src.path().join("Pair.kicad_pcb");
+    let text = fs::read_to_string(&file).unwrap();
+    for (from, to) in [
+        ("clearance outline", "clearance invalid"),
+        ("anchor rect", "anchor wrong"),
+        ("(anchor rect)", "(anchor rect)(anchor circle)"),
+        ("(options(anchor rect)(clearance outline))", ""),
+        ("(layers F.Cu F.Mask)", "(layers F.Cu B.Mask)"),
+        ("(xy 1 0)", "(xy 1 0 90)"),
+        ("(xy 1 0)", "(xy -1 0)"),
+        ("(width 0)(fill yes)", "(width -0.1)(fill yes)"),
+        (
+            "(primitives",
+            "(primitives(gr_poly(pts(xy 5 0)(xy 6 0)(xy 6 1))(width 0)(fill yes))",
+        ),
+        (
+            "(layers F.Cu F.Mask)",
+            "(layers F.Cu F.Mask)(solder_mask_margin -1)",
+        ),
+    ] {
+        let invalid = text.replacen(from, to, 1);
+        assert_ne!(invalid, text);
+        fs::write(&file, invalid).unwrap();
+        assert!(convert_project(&file).is_err(), "{from} -> {to}");
+    }
+}
+
+#[test]
+fn rotated_mask_edits_require_coordinates_or_explicit_deletion() {
+    use eda_engine::custom_land::{Change, Edit, rectangle};
+    for bad in [
+        r#"{"action":"mask_rectangle","artwork_index":0}"#,
+        r#"{"action":"mask_rectangle","artwork_index":0,"corners":null}"#,
+    ] {
+        assert!(serde_json::from_str::<Change>(bad).is_err());
+    }
+    let src = custom_pair();
+    let (mut state, _) = convert_project(&src.path().join("Pair.kicad_pro")).unwrap();
+    let owner = state
+        .pcb
+        .components
+        .iter()
+        .find(|c| c.designator == "R1")
+        .unwrap()
+        .id;
+    let path = state
+        .footprints
+        .footprints
+        .iter_mut()
+        .find_map(|fp| fp.mask_artwork.first_mut())
+        .unwrap();
+    for point in &mut path.vertices {
+        *point = geometry::rotate(*point, 90, false);
+    }
+    assert!(rectangle(path));
+    let copy = |change| {
+        Edit {
+            copy_from: Some(owner),
+            symbol_id: None,
+            change,
+        }
+        .command(&state)
+        .unwrap()
+    };
+    let corners = [Point::new(mm(-0.5), mm(-1.)), Point::new(mm(0.5), mm(1.))];
+    let Command::SaveCustomPart { part, .. } = copy(Change::MaskRectangle {
+        artwork_index: 0,
+        corners,
+    }) else {
+        unreachable!()
+    };
+    let out = &part.footprint.mask_artwork[0];
+    assert!(rectangle(out));
+    assert_eq!([out.vertices[0], out.vertices[2]], corners);
+    let Command::SaveCustomPart { part, .. } =
+        copy(Change::DeleteMaskRectangle { artwork_index: 0 })
+    else {
+        unreachable!()
+    };
+    assert!(part.footprint.mask_artwork.is_empty());
+    assert_eq!(
+        placed_copy(&state, owner)
+            .unwrap()
+            .footprint
+            .mask_artwork
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn mask_bridge_follows_transitive_opening_across_drawings_and_pads() {
+    let src = custom_pair();
+    let file = src.path().join("Pair.kicad_pcb");
+    let input = fs::read_to_string(&file).unwrap();
+    let original = input.lines().find(|l| l.contains("fp_rect")).unwrap();
+    let window = |a: f64, b: f64| {
+        format!(
+            "(fp_rect(start {a} 0.05)(end {b} -0.05)(layer F.Mask)(stroke(width 0)(type default))(fill yes))"
+        )
+    };
+    for (gap, assigned, permission, expected) in [
+        (0., true, false, true),
+        (0.001, true, false, false),
+        (0., false, false, false),
+        (0., true, true, false),
+    ] {
+        let end = if gap == 0. { 0.42 } else { 0.4 - gap };
+        let windows = window(-1.225, 0.33) + &window(0.32, end) + &window(0.4, 1.225);
+        let mut text = input.replace(original, &windows);
+        if assigned {
+            text = text
+                .replace("(net 1 \"LINK\")", "(net 1 \"LINK\")(net 2 \"OTHER\")")
+                .replace("(pad 1 smd custom", "(pad 1 smd custom(net 2 OTHER)");
+        }
+        if permission {
+            text = text.replace("(attr smd", "(attr smd allow_soldermask_bridges");
+        }
+        fs::write(&file, text).unwrap();
+        let (mut s, _) = convert_project(&file).unwrap();
+        for bottom in [false, true] {
+            s.pcb
+                .components
+                .iter_mut()
+                .find(|c| c.designator == "R1")
+                .unwrap()
+                .bottom = bottom;
+            assert_eq!(
+                eda_engine::checks::drc(&s)
+                    .iter()
+                    .any(|f| f.rule_id == "DRC_MASK_BRIDGE"),
+                expected,
+                "gap {gap}, assigned {assigned}, permission {permission}, bottom {bottom}"
+            );
+        }
+    }
+}

@@ -389,7 +389,7 @@ fn items_for_layer(
         let omit = unused_flashes(state, bit, &shapes);
         shapes.retain(|c| !omit.contains(&c.object_id));
     }
-    let shapes = if layer.ends_with("mask") {
+    let mut shapes = if layer.ends_with("mask") {
         let rules = crate::checks::constraints(state);
         let expansion = if bit == 1 {
             rules.top_mask_expansion
@@ -416,6 +416,19 @@ fn items_for_layer(
     };
     let paste = layer.ends_with("_paste");
     let paths = if paste || layer.ends_with("_mask") {
+        if crate::solder_mask::custom_windows(
+            state,
+            bit,
+            paste,
+            crate::assembly::population(state, G::Gerber),
+        )
+        .iter()
+        .any(|w| w.vertices.is_empty())
+        {
+            return Err(ExportError::Input(format!(
+                "{layer} expansion closes a custom aperture. Reduce negative expansion."
+            )));
+        }
         crate::solder_mask::process_artwork(
             state,
             bit,
@@ -464,6 +477,12 @@ fn items_for_layer(
             .map(|p| p.id)
             .collect();
         cam.check_land_contacts(&shapes, bit, &precise, &text, state)?;
+    }
+    if layer.ends_with("_copper") {
+        // Custom pads already include the complete anchor in their plotted
+        // region. A second flash would change the inscribed circle contour.
+        let custom = crate::solder_mask::custom_ids(state);
+        shapes.retain(|c| !custom.contains(&c.object_id));
     }
     let mut items: Vec<_> = shapes
         .into_iter()

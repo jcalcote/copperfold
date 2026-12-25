@@ -80,6 +80,8 @@
 
 [M8N2 internal connections](../verification/013-m08n2.md) · [Acceptance](../specs/workflow-matrix.md#m8n2-internal-connections) · 2026-12-25. IO-001/002/005. Internal pin and pad declarations, discrete jumpers, transfer, visibility and open checks. PIC qualification still pending.
 
+[M8N3 custom lands](../verification/013-m08n3.md) · [Acceptance](../specs/workflow-matrix.md#m8n3-custom-lands) · 2026-12-25. IO-001/002/005. JP1 contours, independently editable window and assigned-net exposure passed. H101 identified as DC-454 for M8N4.
+
 ## Tasks
 
 | ID and user task | Altium source and date | Required for 1.0 | Status | Counterpart | Design evidence | Interaction evidence | Gap, next release or deferral reason |

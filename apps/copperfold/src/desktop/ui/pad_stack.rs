@@ -1,5 +1,6 @@
 //! Shared pad stack preview. PCB inspection uses the placed transform, while
 //! definition edits and their numeric dimensions stay in footprint coordinates.
+pub(super) mod custom;
 use super::*;
 use eda_engine::{
     geometry::{self, P, Shape},
@@ -22,11 +23,13 @@ pub(super) fn layer(p: &FootprintPad, bottom: bool) -> &'static str {
 #[derive(Clone, Default, PartialEq)]
 pub(super) struct Edits {
     invalid: std::collections::BTreeMap<(Id, &'static str), String>,
+    pub(super) mask_corners: std::collections::BTreeMap<Id, [Point; 2]>,
     holes: std::collections::BTreeMap<Id, [i64; 2]>,
 }
 impl Edits {
     pub(super) fn discard(&mut self, id: Id) {
         self.holes.remove(&id);
+        self.mask_corners.remove(&id);
         self.invalid.retain(|k, _| k.0 != id);
     }
     pub(super) fn problem(&self) -> Option<Id> {
@@ -34,6 +37,7 @@ impl Edits {
             .keys()
             .next()
             .copied()
+            .or_else(|| self.mask_corners.keys().next().copied())
             .or_else(|| self.invalid.keys().next().map(|k| k.0))
     }
     fn value(
@@ -43,7 +47,7 @@ impl Edits {
         label: &'static str,
         value: &mut f64,
         angle: bool,
-    ) -> bool {
+    ) -> egui::Response {
         let key = (id, label);
         let result = std::cell::RefCell::new(None);
         let mut widget = egui::DragValue::new(value)
@@ -68,7 +72,7 @@ impl Edits {
         if let Some(raw) = self.invalid.get(&key) {
             widget = widget.custom_formatter(|_, _| raw.clone());
         }
-        let changed = ui.add(widget).changed();
+        let response = ui.add(widget);
         match result.into_inner() {
             Some(Some(raw)) => {
                 self.invalid.insert(key, raw);
@@ -76,7 +80,7 @@ impl Edits {
             Some(None) => {
                 self.invalid.remove(&key);
             }
-            None if changed => {
+            None if response.changed() => {
                 self.invalid.remove(&key);
             }
             _ => {}
@@ -91,22 +95,30 @@ impl Edits {
                 },
             );
         }
-        changed
+        response
     }
     fn angle(&mut self, ui: &mut egui::Ui, id: Id, label: &'static str, n: &mut u32) -> bool {
         let mut v = *n as f64 / 1e6;
-        if self.value(ui, id, label, &mut v, true) {
+        if self.value(ui, id, label, &mut v, true).changed() {
             *n = (v.rem_euclid(360.) * 1e6).round() as u32 % 360_000_000;
             return true;
         }
         false
     }
-    fn field(&mut self, ui: &mut egui::Ui, id: Id, label: &'static str, n: &mut i64) {
+    fn field(
+        &mut self,
+        ui: &mut egui::Ui,
+        id: Id,
+        label: &'static str,
+        n: &mut i64,
+    ) -> egui::Response {
         ui.label(label);
         let mut v = length(*n);
-        if self.value(ui, id, label, &mut v, false) {
+        let r = self.value(ui, id, label, &mut v, false);
+        if r.changed() {
             *n = mm(v);
         }
+        r
     }
     pub(super) fn hole(
         &mut self,
@@ -215,6 +227,23 @@ pub(super) fn paint(
 pub(super) fn process(ui: &mut egui::Ui, p: &FootprintPad) {
     let expansion =
         |v: Option<i64>| v.map_or("rule".to_string(), |n| format!("{:.5} mm", length(n)));
+    if p.custom.is_some() {
+        use eda_model::schematic::Aperture;
+        for (name, a, v) in [
+            ("Solder Mask", p.process.map(|w| w.mask), p.mask_expansion),
+            ("Paste Mask", p.process.map(|w| w.paste), p.paste_expansion),
+        ] {
+            ui.small(format!(
+                "{name} · {}",
+                if a == Some(Aperture::Closed) {
+                    "Closed".to_string()
+                } else {
+                    format!("Calculated · {}", expansion(v))
+                }
+            ));
+        }
+        return;
+    }
     ui.small(format!(
         "Solder Mask · {}    Paste Mask · {}",
         expansion(p.mask_expansion),
@@ -238,6 +267,7 @@ pub(super) fn properties(
     let Some(p) = fp.pads.get_mut(index) else {
         return;
     };
+    let old = p.clone();
     let slots = &mut fp.details.slots;
     ui.strong(format!("Pad Properties · {} · Pad {}", fp.name, p.number));
     ui.horizontal_wrapped(|ui| {
@@ -263,10 +293,24 @@ pub(super) fn properties(
             );
         }
     });
-    ui.strong("Pad Stack");
-    preview(ui, p, slots.iter().find(|s| s.pad == p.id), 0, false);
+    if p.custom.is_none() {
+        ui.strong("Pad Stack");
+    }
+    if p.custom.is_some() {
+        ui.small("Anchor dimensions in local axes");
+    } else {
+        preview(ui, p, slots.iter().find(|s| s.pad == p.id), 0, false);
+    }
     ui.horizontal_wrapped(|ui| {
-        ui.label(format!("Copper · {:?}", p.shape));
+        ui.label(format!(
+            "{} · {:?}",
+            if p.custom.is_some() {
+                "Anchor"
+            } else {
+                "Copper"
+            },
+            p.shape
+        ));
         edits.field(ui, p.id, "Width", &mut p.width);
         if p.shape == eda_model::PadShape::Circle {
             p.height = p.width;
@@ -277,6 +321,17 @@ pub(super) fn properties(
             edits.field(ui, p.id, "Radius", r);
         }
     });
+    if p.custom.is_some() {
+        custom::process_controls(ui, p, edits);
+        if edits.problem() == Some(p.id) && ui.button("Discard invalid entries").clicked() {
+            edits.discard(p.id);
+        }
+        eda_engine::custom_land::reposition(fp, &old);
+        if let Err(e) = eda_engine::custom_land::validate(fp) {
+            ui.colored_label(Color32::ORANGE, e.to_string());
+        }
+        return;
+    }
     let plated = p.layer_mask == 3 && p.drill != 0;
     ui.strong(if plated {
         "Hole · Plated"

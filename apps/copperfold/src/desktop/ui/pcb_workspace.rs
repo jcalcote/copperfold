@@ -689,10 +689,12 @@ impl DesktopApp {
             let p = view.native(pos, 0.);
             let pointer = eda_engine::geometry::Shape::Circle(p.into(), 0.);
             let pads: HashMap<_, _> = state.pcb.pads.iter().map(|p| (p.id, p)).collect();
+            let hits_custom = eda_engine::custom_land::hits(state, p);
             for shape in eda_engine::geometry::copper(state) {
                 if shape.layers & mask != 0
                     && let Some(pad) = pads.get(&shape.object_id)
-                    && eda_engine::geometry::separation(shape.shape, pointer) == 0.
+                    && (hits_custom.contains(&shape.object_id)
+                        || eda_engine::geometry::separation(shape.shape, pointer) == 0.)
                 {
                     let owner = state
                         .pcb

@@ -107,6 +107,32 @@ fn render(state: &ProjectState, bottom: bool, mut bodies: Option<&mut Bodies>) -
         let mut bounds = (cx, cy, cx, cy);
         for pad in &fp.pads {
             let (anchor_x, anchor_y) = world(pad.position);
+            if pad.custom.is_some() {
+                for ring in crate::custom_land::contours(fp, pad, 0) {
+                    let mut left = anchor_x;
+                    let points = ring
+                        .into_iter()
+                        .map(|v| {
+                            let (x, y) = world(v);
+                            left = left.min(x);
+                            bounds = (
+                                bounds.0.min(x),
+                                bounds.1.min(y),
+                                bounds.2.max(x),
+                                bounds.3.max(y),
+                            );
+                            format!("{x:.6},{y:.6}")
+                        })
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    writeln!(svg,r##"<polygon data-pad="{}" points="{points}" fill="#dddddd" stroke="#555" stroke-width="0.09"/>"##,escape_markup(&pad.number)).unwrap();
+                    if pad.number == "1" {
+                        let x = left - 0.16;
+                        writeln!(svg,r##"<circle class="pin-one" cx="{x:.6}" cy="{anchor_y:.6}" r="0.10" fill="#222"><title>Pad 1</title></circle>"##).unwrap();
+                    }
+                }
+                continue;
+            }
             let local =
                 crate::geometry::placed_land(pad, Point::default().into(), p.rotation, p.bottom);
             let (lo, hi) = local.bounds();

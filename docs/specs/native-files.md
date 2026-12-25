@@ -567,3 +567,17 @@ Read with `eda.document_get`. Write with `eda.connections` using the current `ex
 | remove / back_annotate | component |
 
 An empty settings object resets a placed override. Use explicit false and an empty group list to disable both inherited settings. Setting a jumper net changes all contacts of that internal link. Update Schematics copies only the component model, type and identifying Comment for discrete jumpers.
+
+## Custom lands and independent mask rectangles · 2026-12-25
+
+[M8N3](013-m08n3.md) and [ADR 0176](../adr/0176-custom-land.md) extend the following records. New fields use type 5 UTF-8 JSON. Writers omit defaults. The additional field IDs are required for readers encountering those records, so older readers cannot discard the new policy and reinterpret a custom land as a simple pad.
+
+| Stream and tag | Field | Content |
+| --- | --- | --- |
+| Footprints/Data 30 | 8 | Full footprint details in place of field 7 when a footprint allows solder mask bridges, excludes the part from BOM or carries a zone connection choice. Other definitions retain field 7 when details are present. |
+| Footprints/Data 30 | 6 | Existing mask artwork list. A filled four-corner path of zero stroke width can represent an independent mask rectangle with its own UUID. |
+| Pads/Data 31 in footprint library | 22 | Custom land clearance choice, JSON string `outline` or `convexhull`. The pad still carries its physical anchor dimensions and shape (fields 5, 6 and 9). |
+| Pads/Data 31 in footprint library | 19 | Pad frame can include `reverse_joins` for reflected source geometry and `max_error_nm` for curve approximation. Omission gives ordinary handedness and 5,000 nm default chord error for custom contours. |
+| Board/Data 40 | 24 | Boolean true for `allow_soldermask_bridges_in_footprints`. Omission leaves the board exception off. |
+
+The footprint details carry the filled polygons and stroke widths in footprint coordinates, linked to the definition pad by UUID. The effective land includes the physical anchor. Primitive boundaries inside that union have no electrical significance. An edited contour replaces the linked polygons with one filled path. Placed pad identity, pin and net remain on the existing PCB records. The independent rectangle follows the footprint when placed or flipped and remains fixed during edits to a single pad.

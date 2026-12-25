@@ -1326,8 +1326,11 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
                     region.net,
                     r.net,
                     region.bit,
-                    rules.copper_clearance,
-                    || [physical::REGION, physical::REGION],
+                    rules
+                        .copper_clearance
+                        .max(region.clearance())
+                        .max(r.clearance()),
+                    || [region.kind(), r.kind()],
                 );
                 if physical::violates_limit(&state.pcb, gap, (required, source)) {
                     reported.insert((region.id, r.id));
@@ -1338,7 +1341,12 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
                             vec![region.id, r.id],
                             gap,
                             required.native(),
-                            if gap == 0. && region.net.is_some() && r.net.is_some() {
+                            if gap == 0.
+                                && (region.pad_clearance.is_some() || r.pad_clearance.is_some())
+                                && (region.net.is_none() || r.net.is_none())
+                            {
+                                "Short involving an unassigned pad"
+                            } else if gap == 0. && region.net.is_some() && r.net.is_some() {
                                 "Short between copper regions on different nets"
                             } else {
                                 "Copper region clearance"
@@ -1382,8 +1390,11 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
                 region.net,
                 other.net_id,
                 region.bit,
-                rules.copper_clearance.max(other.clearance),
-                || [physical::REGION, physical::kind(&state.pcb, other)],
+                rules
+                    .copper_clearance
+                    .max(other.clearance)
+                    .max(region.clearance()),
+                || [region.kind(), physical::kind(&state.pcb, other)],
             );
             if physical::violates_limit(&state.pcb, gap, (required, source))
                 && reported.insert((region.id, other.object_id))
@@ -1395,7 +1406,12 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
                         vec![region.id, other.object_id],
                         gap,
                         required.native(),
-                        if gap == 0. && region.net.is_some() && other.net_id.is_some() {
+                        if gap == 0.
+                            && region.pad_clearance.is_some()
+                            && (region.net.is_none() || other.net_id.is_none())
+                        {
+                            "Short involving an unassigned pad"
+                        } else if gap == 0. && region.net.is_some() && other.net_id.is_some() {
                             "Short between a copper region and a different net"
                         } else {
                             "Copper region clearance"

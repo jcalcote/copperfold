@@ -3353,3 +3353,12 @@ DC-373–376 retain table editing, generated schedules, controlled templates and
 | --- | --- |
 | Design result | Pin and pad groups, repeated numbers, physical-only contacts, assignment, mixed inheritance, conflicting nets, partial ECO and back annotation. Verified offline after edits. Internal bridges change open checks without adding Gerber strokes. PIC remains blocked separately. |
 | Interaction | [Jumper tutorial](https://www.altium.com/documentation/altium-designer/components-libraries/working-with-jumper-components), REF-76. X11 and native Wayland Place → Component, Properties, Tab during movement, pad Net, curved line, View and N visibility, designation lookup, Design transfer both ways, save and reopen. Started schematic examples via MCP. See checks for tested paths and limits. |
+
+## M8N3 custom lands
+
+2026-12-25 · IO-001/002/005 · DC-451 · [Contract](013-m08n3.md) · [Evidence](../verification/013-m08n3.md) · [Decision](../adr/0176-custom-land.md)
+
+| Check | Evidence |
+| --- | --- |
+| Design result | Calibrated six-film comparisons across 124 conversions, plus 20 linked opening tests. JP1 land separation and shared window measured against original PIC output. Saved edited copy, placed R3 by ECO, routed to an ordinary pad and read both endpoints. M8N4 owns P101 and H101, M8N5 placement angles, M8R effective zone overrides. |
+| Interaction | [Custom pad stack](https://www.altium.com/documentation/altium-designer/pcb/custom-pad-stack), REF-77. X11 and native Wayland Wizard, Design → Pad Stacks, protected copy, vertex editing, independent opening, correction, Escape, Undo/Redo, F12 by face, L, Ctrl+W and Save All. Local library edit substitutes for direct placed-child changes. DC-230 covers outline conversion and stack authoring. See checks for unverified routes. |

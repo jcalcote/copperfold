@@ -3926,6 +3926,18 @@ fn apply_reporting(
                 .find(|p| p.id == pad_id)
                 .ok_or(EngineError::UnknownId)?
                 .faces = Some(faces);
+            if crate::solder_mask::custom_ids(state).contains(&pad_id)
+                && [1, 2].into_iter().any(|bit| {
+                    crate::solder_mask::custom_windows(state, bit, false, None)
+                        .iter()
+                        .any(|w| w.id == pad_id && w.vertices.is_empty())
+                })
+            {
+                return Err(EngineError::InvalidParameters(
+                    "Reduce negative solder mask expansion to leave a nonempty custom aperture"
+                        .into(),
+                ));
+            }
             Ok(result)
         }
         Command::SetPadExpansions {
@@ -3939,12 +3951,16 @@ fn apply_reporting(
                 .iter_mut()
                 .find(|p| p.id == pad_id)
                 .ok_or(EngineError::UnknownId)?;
-            let land = state
+            let (fp, land) = state
                 .footprints
                 .footprints
                 .iter()
-                .flat_map(|fp| &fp.pads)
-                .find(|p| p.id == pad.footprint_pad_id)
+                .find_map(|fp| {
+                    fp.pads
+                        .iter()
+                        .find(|p| p.id == pad.footprint_pad_id)
+                        .map(|p| (fp, p))
+                })
                 .ok_or(EngineError::UnknownId)?;
             if paste_expansion.is_some() && (land.drill != 0 || !matches!(land.layer_mask, 1 | 2)) {
                 return Err(EngineError::InvalidGeometry);
@@ -3955,6 +3971,18 @@ fn apply_reporting(
                 .any(|v| v.unsigned_abs() > 100_000_000)
             {
                 return Err(EngineError::InvalidGeometry);
+            }
+            if land.custom.is_some() {
+                for (paste, amount) in [(true, paste_expansion), (false, mask_expansion)] {
+                    if let Some(d) = amount.filter(|v| *v < 0)
+                        && crate::custom_land::enabled(land, paste)
+                        && crate::custom_land::contours(fp, land, d).is_empty()
+                    {
+                        return Err(EngineError::InvalidParameters(
+                            "Reduce negative expansion to leave a nonempty custom aperture".into(),
+                        ));
+                    }
+                }
             }
             pad.faces = None;
             pad.mask_expansion = mask_expansion;

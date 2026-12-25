@@ -254,7 +254,7 @@ fn known_fields(kind: u8, stream: &str, tag: u16) -> Option<&'static [u16]> {
         (1, "Main", 5) => Some(&[1, 2, 3, 4, 5, 6, 7, 8]),
         (1, "Main", 6) => Some(&[1, 2, 3]),
         (2, "Board/Data", 40) => Some(&[
-            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23,
+            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24,
         ]),
         (2, "Board/Data", 49) => Some(&[1, 2, 3, 4, 5]),
         (2, "Board/Data", 48) => Some(&[1, 2, 3, 4, 5]),
@@ -274,9 +274,9 @@ fn known_fields(kind: u8, stream: &str, tag: u16) -> Option<&'static [u16]> {
         (3, "Pins/Data", 21) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]),
         (4, "Graphics/Data", 32) => Some(&[1, 2, 3, 4]),
         (4, "Footprints/Data", 33) => Some(&[1]),
-        (4, "Footprints/Data", 30) => Some(&[1, 2, 3, 4, 5, 6, 7]),
+        (4, "Footprints/Data", 30) => Some(&[1, 2, 3, 4, 5, 6, 7, 8]),
         (4, "Pads/Data", 31) => Some(&[
-            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21,
+            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22,
         ]),
         _ => None,
     }
@@ -1570,7 +1570,12 @@ pub fn encode_footprints(model: &FootprintLibrary) -> Result<NativeDocument, For
     }
     for footprint in &model.footprints {
         let mut fields = vec![text(1, &footprint.name)];
-        if !footprint.details.is_empty() {
+        if footprint.details.allow_soldermask_bridges
+            || footprint.details.exclude_from_bom
+            || footprint.details.zone_connect.is_some()
+        {
+            fields.push(process_field(8, &footprint.details)?);
+        } else if !footprint.details.is_empty() {
             fields.push(text(
                 7,
                 &serde_json::to_string(&footprint.details)
@@ -1644,6 +1649,9 @@ pub fn encode_footprints(model: &FootprintLibrary) -> Result<NativeDocument, For
                     },
                 ),
             ];
+            if let Some(v) = &pad.custom {
+                fields.push(process_field(22, v)?);
+            }
             if pad.source_tenting != Default::default() {
                 fields.push(process_field(20, &pad.source_tenting)?);
             }
@@ -1743,10 +1751,15 @@ pub fn decode_footprints(doc: &NativeDocument) -> Result<FootprintLibrary, Forma
                 ));
             }
             Ok(Footprint {
-                details: optional(row, 7, 5)?
-                    .map(library_json)
-                    .transpose()?
-                    .unwrap_or_default(),
+                details: match (process_value(row, 8)?, optional(row, 7, 5)?) {
+                    (Some(_), Some(_)) => {
+                        return Err(FormatError::Invalid(
+                            "duplicate footprint detail records".into(),
+                        ));
+                    }
+                    (Some(d), None) => d,
+                    (None, old) => old.map(library_json).transpose()?.unwrap_or_default(),
+                },
                 mask_artwork: optional(row, 6, 5)?
                     .map(library_json)
                     .transpose()?
@@ -1806,6 +1819,7 @@ pub fn decode_footprints(doc: &NativeDocument) -> Result<FootprintLibrary, Forma
             _ => return Err(FormatError::Invalid("pad shape".into())),
         };
         footprints[*index].pads.push(FootprintPad {
+            custom: process_value(row, 22)?,
             mask_side: process_value(row, 21)?,
             source_tenting: process_value(row, 20)?,
             frame: optional(row, 19, 5)?
@@ -2052,6 +2066,9 @@ pub fn encode_pcb(model: &Pcb) -> Result<NativeDocument, FormatError> {
                 serde_json::to_vec(&model.board.pours)
                     .map_err(|e| FormatError::Invalid(e.to_string()))?,
             ));
+        }
+        if model.board.allow_soldermask_bridges_in_footprints {
+            fields.push(process_field(24, &true)?);
         }
         if model.board.via_process != Default::default() {
             fields.push(process_field(22, &model.board.via_process)?);
@@ -2439,6 +2456,8 @@ pub fn decode_pcb(doc: &NativeDocument) -> Result<Pcb, FormatError> {
         primitives,
         fixed_copper,
         via_tenting: decode_faces(board_rows[0])?,
+        allow_soldermask_bridges_in_footprints: process_value(board_rows[0], 24)?
+            .unwrap_or_default(),
         via_process: process_value(board_rows[0], 22)?.unwrap_or_default(),
         graphics: optional(board_rows[0], 7, 5)?
             .map(serde_json::from_slice)

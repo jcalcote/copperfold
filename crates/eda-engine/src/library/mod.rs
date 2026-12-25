@@ -117,6 +117,7 @@ impl LibraryPart {
         }
         let mut ids = HashSet::new();
         for fp in std::iter::once(&self.footprint).chain(&self.alternates) {
+            crate::custom_land::validate(fp)?;
             ensure!(ids.insert(fp.id), "duplicate footprint variant");
             ensure!(
                 fp.valid_process_geometry()

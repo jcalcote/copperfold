@@ -1038,6 +1038,32 @@ pub fn convert_project_with_prior(
         source.residuals = residuals;
     }
     read_masks(&mut state, &doc, false)?;
+    for bit in [1, 2] {
+        for paste in [false, true] {
+            for w in crate::solder_mask::custom_windows(&state, bit, paste, None) {
+                if w.vertices.is_empty() {
+                    let p = state
+                        .pcb
+                        .pads
+                        .iter()
+                        .find(|p| p.id == w.id)
+                        .context("Missing custom pad")?;
+                    let c = state
+                        .pcb
+                        .components
+                        .iter()
+                        .find(|c| c.id == p.component_id)
+                        .context("Missing custom pad owner")?;
+                    bail!(
+                        "{} pad {} · Reduce negative {} expansion to leave a nonempty opening",
+                        c.designator,
+                        p.number,
+                        if paste { "paste" } else { "mask" }
+                    );
+                }
+            }
+        }
+    }
     joins.check_contacts(&state)?;
     state.output_job.registration = crate::export::effective_registration(&state);
     state.output_job.gerber_layers = [

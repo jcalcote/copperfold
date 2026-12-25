@@ -90,6 +90,7 @@ fn pad(key: &str, c: &Coordinates, f: &[&str]) -> Result<FootprintPad> {
         package_um: None,
         clearance: None,
         paste_expansion: None,
+        custom: None,
         zone_connect: None,
         thermal_angle: None,
         id: id(key, "pad", number),

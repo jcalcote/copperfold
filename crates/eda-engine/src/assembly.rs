@@ -339,7 +339,15 @@ fn grouped<'a>(
         .iter()
         .map(|c| (c.physical_id(), &c.part_options))
         .collect();
-    let excluded = assembly_exclusions(state);
+    let mut excluded = assembly_exclusions(state);
+    excluded.extend(
+        state
+            .footprints
+            .footprints
+            .iter()
+            .filter(|f| f.details.exclude_from_bom)
+            .map(|f| f.id),
+    );
     let mut groups = std::collections::BTreeMap::new();
     let mut seen = std::collections::HashSet::new();
     for (part, id, designator) in

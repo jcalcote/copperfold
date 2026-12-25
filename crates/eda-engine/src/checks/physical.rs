@@ -714,8 +714,8 @@ pub fn route_boundaries(
             Some(net),
             r.net,
             bit,
-            rules.copper_clearance,
-            || [active, REGION],
+            rules.copper_clearance.max(r.clearance()),
+            || [active, r.kind()],
         )
         .0;
         let points: Vec<P> = r.points.iter().copied().map(Into::into).collect();
@@ -739,9 +739,14 @@ pub(super) fn blocked_by_art(p: &Pcb, c: Copper, art: &crate::artwork::Artwork, 
                 && (r.net.is_none() || r.net != c.net_id)
         })
         .any(|r| {
-            let floor = exact_gap(p, c.net_id, r.net, r.bit, base.max(c.clearance), || {
-                [kind(p, &c), REGION]
-            });
+            let floor = exact_gap(
+                p,
+                c.net_id,
+                r.net,
+                r.bit,
+                base.max(c.clearance).max(r.clearance()),
+                || [kind(p, &c), r.kind()],
+            );
             let poly: Vec<P> = r.points.iter().copied().map(Into::into).collect();
             r.filled && crate::geometry::inside_polygon(c.shape.center().into(), &poly)
                 || poly

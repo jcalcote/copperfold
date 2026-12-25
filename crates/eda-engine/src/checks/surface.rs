@@ -109,14 +109,26 @@ pub(super) fn findings(
     rules: &RuleSettings,
     shapes: &[crate::geometry::Copper],
 ) -> Vec<Finding> {
+    let mut result = Vec::new();
+    for (bit, expansion) in [
+        (1, rules.top_mask_expansion),
+        (2, rules.bottom_mask_expansion),
+    ] {
+        bridges(
+            state,
+            shapes,
+            bit,
+            expansion.unwrap_or_default(),
+            &mut result,
+        );
+    }
     if rules.mask_sliver.is_none()
         && rules.silk_clearance.is_none()
         && rules.silk_mask_clearance.is_none()
         && rules.silk_text_width.is_none()
     {
-        return Vec::new();
+        return result;
     }
-    let mut result = Vec::new();
     let art = crate::artwork::placed(state);
     for bottom in [false, true] {
         let strokes = crate::legend::strokes(state, bottom);
@@ -299,7 +311,10 @@ pub(super) fn process(
             ),
         ] {
             let pads = crate::solder_mask::margins(s, bit, paste);
+            let custom = crate::solder_mask::custom_ids(s);
+            let windows = crate::solder_mask::custom_windows(s, bit, paste, None);
             let default = amount.unwrap_or_default();
+
             // A via can contribute overlapping discs of different diameters
             // on one foil. Only flag an owner if its whole aperture vanishes.
             let mut surviving = HashSet::new();
@@ -319,7 +334,13 @@ pub(super) fn process(
                 }
                 let delta = local.unwrap_or(default);
                 if delta < 0 {
-                    if offset(shape.shape, delta as f64).is_some() {
+                    if if custom.contains(&shape.object_id) {
+                        windows
+                            .iter()
+                            .any(|w| w.id == shape.object_id && !w.vertices.is_empty())
+                    } else {
+                        offset(shape.shape, delta as f64).is_some()
+                    } {
                         surviving.insert(shape.object_id);
                     } else {
                         collapsed.push(shape);
@@ -435,4 +456,141 @@ pub(crate) fn check_plotted_paste(
         }
     }
     Ok(())
+}
+
+/// Mask bridges are a manufacturing hazard, independent of copper shorts,
+/// minimum printable web and paste. A shared window cannot connect nets.
+fn bridges(
+    s: &ProjectState,
+    shapes: &[crate::geometry::Copper],
+    bit: u64,
+    expansion: i64,
+    out: &mut Vec<Finding>,
+) {
+    if !s
+        .footprints
+        .footprints
+        .iter()
+        .any(|f| !f.mask_artwork.is_empty() || f.pads.iter().any(|p| p.custom.is_some()))
+    {
+        return;
+    }
+    let pads: HashMap<_, _> = s.pcb.pads.iter().map(|p| (p.id, p.component_id)).collect();
+    let permitted: HashSet<_> = s
+        .pcb
+        .components
+        .iter()
+        .filter(|c| {
+            s.pcb.board.allow_soldermask_bridges_in_footprints
+                || s.footprints
+                    .footprints
+                    .iter()
+                    .any(|f| f.id == c.footprint_id && f.details.allow_soldermask_bridges)
+        })
+        .map(|c| c.id)
+        .collect();
+    let mut metal = vec![];
+    let mut nets = HashMap::new();
+    for c in shapes.iter().filter(|c| c.layers & bit != 0) {
+        nets.insert(c.object_id, c.net_id);
+        metal.push(Mark::new(c.object_id, false, vec![c.shape], vec![]));
+    }
+    for r in crate::artwork::placed(s)
+        .regions
+        .into_iter()
+        .filter(|r| r.bit == bit && !r.legend)
+    {
+        nets.insert(r.id, r.net);
+        metal.push(Mark::path(r.id, false, &r.points, r.width, r.filled));
+    }
+    let mut windows: Vec<_> = crate::solder_mask::openings(s, shapes, bit, expansion)
+        .into_iter()
+        .map(|a| Mark::new(a.object_id, false, vec![a.shape], vec![]))
+        .collect();
+    windows.extend(
+        crate::solder_mask::process_artwork(s, bit, false, None)
+            .into_iter()
+            .map(|p| Mark::path(p.id, false, &p.vertices, p.width, p.filled)),
+    );
+    let mut seen = HashSet::new();
+    let mut report = |a, b, at| {
+        if a == b || nets.get(&a) == nets.get(&b) {
+            return;
+        }
+        if let Some(owner) = pads.get(&a)
+            && pads.get(&b) == Some(owner)
+            && permitted.contains(owner)
+        {
+            return;
+        }
+        let ids = [a.min(b), a.max(b)];
+        if seen.insert(ids) {
+            let side = if bit == 1 { "Top" } else { "Bottom" };
+            out.push(located(
+                finding(
+                    "DRC_MASK_BRIDGE",
+                    s.pcb.id,
+                    ids.to_vec(),
+                    format!("{side} solder mask aperture exposes copper on different nets"),
+                ),
+                at,
+            ));
+        }
+    };
+    let overlaps = |a: &Mark, b: &Mark| {
+        a.bounds[2] >= b.bounds[0]
+            && b.bounds[2] >= a.bounds[0]
+            && a.bounds[3] >= b.bounds[1]
+            && b.bounds[3] >= a.bounds[1]
+            && a.contacts(b)
+    };
+    windows.sort_by(|a, b| a.bounds[0].total_cmp(&b.bounds[0]));
+    metal.sort_by(|a, b| a.bounds[0].total_cmp(&b.bounds[0]));
+    // Exposure belongs to the complete opening on this face. A drawing
+    // between pad windows can bridge a gap without touching copper itself.
+    let mut groups = crate::connectivity::DisjointSet::new(windows.len());
+    for (i, w) in windows.iter().enumerate() {
+        for (j, b) in windows
+            .iter()
+            .enumerate()
+            .skip(i + 1)
+            .take_while(|(_, b)| b.bounds[0] <= w.bounds[2])
+        {
+            if overlaps(w, b) {
+                groups.join(i, j);
+                // Direct pad-window contact still counts a floating pad.
+                if pads.contains_key(&w.owner) && pads.contains_key(&b.owner) {
+                    report(w.owner, b.owner, w.edges[0].center());
+                }
+            }
+        }
+    }
+    let mut exposed = vec![Vec::new(); windows.len()];
+    let mut active = Vec::<&Mark>::new();
+    let mut next = 0;
+    for (i, w) in windows.iter().enumerate() {
+        while next < metal.len() && metal[next].bounds[0] <= w.bounds[2] {
+            active.push(&metal[next]);
+            next += 1;
+        }
+        active.retain(|m| m.bounds[2] >= w.bounds[0]);
+        let Some(edge) = w.edges.first() else {
+            continue;
+        };
+        let at = edge.center();
+        let group = &mut exposed[groups.root(i)];
+        for m in active.iter().filter(|m| overlaps(w, m)) {
+            if pads.contains_key(&w.owner) {
+                report(w.owner, m.owner, at);
+            }
+            // A floating pad seen through independent artwork has no net
+            // to compare. Track assigned copper across any number of windows.
+            if nets[&m.owner].is_some() && !group.contains(&m.owner) {
+                for &other in group.iter() {
+                    report(other, m.owner, at);
+                }
+                group.push(m.owner);
+            }
+        }
+    }
 }

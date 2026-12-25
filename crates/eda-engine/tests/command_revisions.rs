@@ -40,6 +40,7 @@ fn empty_project() -> (ProjectState, Id, Id) {
         bindings: vec![],
     };
     let board = Board {
+        allow_soldermask_bridges_in_footprints: false,
         parameters: Default::default(),
         drawings: Default::default(),
         drops: Default::default(),

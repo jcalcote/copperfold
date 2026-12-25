@@ -819,10 +819,34 @@ pub(super) fn draw_details(
     copper: Option<egui::Color32>,
     silk: Option<egui::Color32>,
 ) {
+    if let Some(color) = copper {
+        for p in fp.pads.iter().filter(|p| p.custom.is_some()) {
+            for ring in eda_engine::custom_land::contours(fp, p, 0) {
+                let points = ring.iter().copied().map(&screen).collect();
+                let path = eda_model::schematic::SymbolStroke {
+                    ink: Default::default(),
+                    id: p.id,
+                    width: 0,
+                    filled: true,
+                    vertices: ring,
+                };
+                super::symbol_art::draw_stroke(
+                    painter,
+                    &path,
+                    points,
+                    egui::Stroke::new(0., color),
+                );
+            }
+        }
+    }
     for (graphic, color) in fp
         .details
         .copper
         .iter()
+        .filter(|r| {
+            !r.pad
+                .is_some_and(|id| fp.pads.iter().any(|p| p.id == id && p.custom.is_some()))
+        })
         .map(|r| (&r.outline, copper))
         .chain(fp.details.top_legend.iter().map(|g| (g, silk)))
     {
