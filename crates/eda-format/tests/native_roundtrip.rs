@@ -65,6 +65,7 @@ fn optional_extensions_survive_model_edit_and_required_extensions_fail() {
         revision: 0,
         sheets: vec![Sheet {
             graphics: vec![],
+            text_variables: Default::default(),
             notes: vec![],
             buses: vec![],
             directives: vec![],

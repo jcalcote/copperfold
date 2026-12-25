@@ -6,6 +6,7 @@ pub(super) struct Panel {
     pub(super) context: Option<usize>,
     pub(super) focus: Option<usize>,
     pub(super) search: String,
+    pub(super) cell: usize,
     row: usize,
     invalid: bool,
 }
@@ -206,7 +207,7 @@ impl Panel {
         }
     }
 }
-fn opacity(ui: &mut egui::Ui, a: &mut u8) {
+pub(super) fn opacity(ui: &mut egui::Ui, a: &mut u8) {
     ui.horizontal_wrapped(|ui| {
         let mut t = 100. - f64::from(*a) * 100. / 255.;
         ui.label("Transparency");
@@ -219,7 +220,7 @@ fn opacity(ui: &mut egui::Ui, a: &mut u8) {
     });
 }
 
-fn appearance(ui: &mut egui::Ui, g: &mut SheetGraphic) {
+pub(super) fn appearance(ui: &mut egui::Ui, g: &mut SheetGraphic) {
     if let Some(radius) = &mut g.corner_radius {
         egui::Grid::new("rounding").show(ui, |ui| {
             number(ui, "Corner radius", radius, 1.);

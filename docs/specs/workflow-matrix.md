@@ -3290,3 +3290,12 @@ DC-373–376 retain table editing, generated schedules, controlled templates and
 | --- | --- |
 | Design result | After removing sources, compared net groups for physical and virtual supplies, local scope, transformed contacts, drive assertions and physical component participation. Checked all 101 installed supply styles and the PIC ground in PDF. Name, visibility, style and field position survive reopening. Font substitution affects spacing. Drive reporting defaults differ. |
 | Interaction | [Power Ports](https://www.altium.com/documentation/altium-designer/schematic/creating-circuit-connectivity), REF-69. X11 and native Wayland regulator, Wizard switches and Back, PIC and custom selection, preview, eye, text location, style change and restoration, connected move with rotation and reflection, undo and save. KiCad Custom is an extension. Selection count, expanded net sections and advanced typography differ. |
+
+## M8K4 sheet text and tables
+
+[Contract](013-m08k4.md) · [Evidence](../verification/013-m08k4.md) · [ADR 0169](../adr/0169-sheet-text-and-tables.md) · IO-001/002/005 · 2026-12-25
+
+| Check | Evidence |
+| --- | --- |
+| Design result | Compare individual frame and cell contents, XML groups, visual plots and saved project after source retirement. Validated alternate sizes, signed rotations, merged spans, cross-cell update, undo, repeat-channel variables, eight previously missing Minima strings and unchanged ECO. Bundled font metrics change line breaks. See DC-447 for a separate physical PDF option. |
+| Interaction | [Text Objects](https://www.altium.com/documentation/altium-designer/schematic/text-objects), REF-70. X11 and native Wayland Wizard, cell owner, delayed click, F2, double-click, F11, inline confirmation and discard, drag, resize and transform. Place → Text Frame with Tab, newline, preview and Enter, and Place → Text String. Tables are a local extension. Notes, broader type controls and expression authoring remain DC-318–320. |

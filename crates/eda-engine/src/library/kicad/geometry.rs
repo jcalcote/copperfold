@@ -111,7 +111,7 @@ pub(super) struct SymbolDrawing {
 }
 
 /// Strip KiCad's markup while retaining formatting over UTF-8 display ranges.
-fn annotation_spans(input: &str) -> Result<(String, Vec<SymbolTextSpan>)> {
+pub(crate) fn annotation_spans(input: &str) -> Result<(String, Vec<SymbolTextSpan>)> {
     let mut value = String::new();
     let mut spans: Vec<SymbolTextSpan> = Vec::new();
     let mut styles = vec![(ScriptPosition::Baseline, false)];
@@ -157,13 +157,7 @@ fn annotation_spans(input: &str) -> Result<(String, Vec<SymbolTextSpan>)> {
     Ok((value, spans))
 }
 
-pub(crate) fn sheet_note(item: &Node) -> Result<Option<SymbolText>> {
-    text(item, true, false)
-}
-fn symbol_text(item: &Node, power: bool) -> Result<Option<SymbolText>> {
-    text(item, false, power)
-}
-fn text(item: &Node, sheet: bool, power_text: bool) -> Result<Option<SymbolText>> {
+fn symbol_text(item: &Node, power_text: bool) -> Result<Option<SymbolText>> {
     let effects = item.one("effects")?;
     if effects
         .children("hide")
@@ -213,11 +207,6 @@ fn text(item: &Node, sheet: bool, power_text: bool) -> Result<Option<SymbolText>
     let at = item.one("at")?;
     // KiCad symbol graphic text stores angles in tenths of a degree.
     let angle: i32 = at.atom(3)?.parse()?;
-    let angle = if sheet {
-        angle.rem_euclid(360) * 10
-    } else {
-        angle
-    };
     ensure!(angle % 900 == 0, "unsupported symbol text rotation {angle}");
     let mut horizontal = TextAnchor::Center;
     let mut vertical = TextAnchor::Center;
@@ -233,15 +222,12 @@ fn text(item: &Node, sheet: bool, power_text: bool) -> Result<Option<SymbolText>
         }
     }
     Ok(Some(SymbolText {
+        sheet: None,
         value,
         spans,
         bold,
         italic,
-        position: if sheet {
-            Point::new(mm(at.atom(1)?)?, mm(at.atom(2)?)?)
-        } else {
-            coord(at)?
-        },
+        position: coord(at)?,
         height,
         rotation: (-(angle / 10)).rem_euclid(360) as u16,
         horizontal,

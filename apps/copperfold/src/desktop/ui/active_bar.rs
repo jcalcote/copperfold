@@ -5,6 +5,7 @@ use super::*;
 enum Icon {
     Directives,
     String,
+    Frame,
     Figures,
     Save,
     Selection,
@@ -45,9 +46,13 @@ fn icon(ui: &mut egui::Ui, kind: Icon, title: &str, active: bool, group: bool) -
     let at = |x: f32, y: f32| origin + Vec2::new(x, y);
     let color = match kind {
         Icon::Part => Color32::from_rgb(248, 212, 120),
-        Icon::String | Icon::Figures | Icon::Filter | Icon::Wire | Icon::Label | Icon::Sheets => {
-            Color32::from_rgb(147, 205, 241)
-        }
+        Icon::String
+        | Icon::Frame
+        | Icon::Figures
+        | Icon::Filter
+        | Icon::Wire
+        | Icon::Label
+        | Icon::Sheets => Color32::from_rgb(147, 205, 241),
         Icon::Power | Icon::Ground | Icon::Cancel => Color32::from_rgb(240, 144, 147),
         _ => visuals.fg_stroke.color,
     };
@@ -74,6 +79,7 @@ fn icon(ui: &mut egui::Ui, kind: Icon, title: &str, active: bool, group: bool) -
                 Stroke::NONE,
             ));
         }
+        Icon::Frame => super::drawing::frame_icon(p, rect.center(), color),
         Icon::String => {
             line(&[(3., 17.), (10., 3.), (17., 17.)]);
             line(&[(6., 12.), (14., 12.)]);
@@ -481,11 +487,24 @@ impl DesktopApp {
                 {
                     self.place_string();
                 }
+                if icon(
+                    ui,
+                    Icon::Frame,
+                    "Text Frame",
+                    self.drawing.tool() == Some("Text Frame"),
+                    false,
+                )
+                .clicked()
+                {
+                    self.place_frame();
+                }
                 egui::Popup::menu(&icon(
                     ui,
                     Icon::Figures,
                     "Drawing Tools",
-                    self.drawing.tool().is_some_and(|t| t != "Text String"),
+                    self.drawing
+                        .tool()
+                        .is_some_and(|t| !matches!(t, "Text String" | "Text Frame")),
                     true,
                 ))
                 .show(|ui| self.figure_menu(ui));

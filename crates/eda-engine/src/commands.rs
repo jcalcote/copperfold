@@ -6317,11 +6317,7 @@ fn apply_reporting(
             notes,
             graphics,
         } => {
-            if notes
-                .iter()
-                .any(|v| !v.valid() || v.value.trim().is_empty())
-                || graphics.iter().any(|g| !g.valid())
-            {
+            if notes.iter().any(|v| !v.valid_note()) || graphics.iter().any(|g| !g.valid()) {
                 return Err(EngineError::InvalidGeometry);
             }
             let sheet = state
@@ -6332,6 +6328,16 @@ fn apply_reporting(
                 .ok_or(EngineError::UnknownId)?;
             // Drawings are revision-bound, ordered records. Require an explicit
             // unlock before an edit or deletion, including via whole-sheet MCP.
+            let mut text = notes.iter();
+            for old in sheet.notes.iter().filter(|t| t.locked()) {
+                let mut unlocked = old.clone();
+                unlocked.sheet.as_mut().unwrap().locked = false;
+                if !text.any(|t| t == old || t == &unlocked) {
+                    return Err(EngineError::InvalidParameters(
+                        "Unlock text in Properties before editing".into(),
+                    ));
+                }
+            }
             let mut remaining = graphics.iter();
             for old in sheet.graphics.iter().filter(|g| g.style.locked) {
                 if !remaining.any(|g| {

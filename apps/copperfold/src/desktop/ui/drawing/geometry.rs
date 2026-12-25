@@ -41,19 +41,21 @@ pub(super) fn kind_name(kind: DrawingKind) -> &'static str {
 impl Item {
     pub(super) fn name(&self) -> &'static str {
         match self {
+            Self::Text(t) if t.table().is_some() => "Table",
+            Self::Text(t) if t.frame().is_some() => "Text Frame",
             Self::Text(_) => "Text String",
             Self::Figure(g) => kind_name(g.kind),
         }
     }
+    pub(super) fn locked(&self) -> bool {
+        match self {
+            Self::Text(t) => t.locked(),
+            Self::Figure(g) => g.style.locked,
+        }
+    }
     pub(super) fn valid(&self) -> bool {
         match self {
-            Self::Text(t) => {
-                t.valid()
-                    && !t.value.trim().is_empty()
-                    && t.value
-                        .chars()
-                        .all(|c| !c.is_control() && !matches!(c, '\u{fffe}' | '\u{ffff}'))
-            }
+            Self::Text(t) => t.valid_note(),
             Self::Figure(g) => g.valid(),
         }
     }
@@ -108,6 +110,25 @@ impl Item {
         };
         match self {
             Self::Text(t) => {
+                if let Some(f) = t.sheet.as_mut().and_then(|d| d.frame.as_mut()) {
+                    let size = f.size();
+                    let mut end = Point::new(
+                        t.position.x.checked_add(size.x)?,
+                        t.position.y.checked_add(size.y)?,
+                    );
+                    map(&mut end)?;
+                    map(&mut t.position)?;
+                    t.position.x = t.position.x.min(end.x);
+                    t.position.y = t.position.y.min(end.y);
+                    f.turn = (f.turn + turn) % 360;
+                    for (axis, enabled) in flip.into_iter().enumerate() {
+                        if enabled {
+                            f.turn = ((if axis == 0 { 540 } else { 360 }) - f.turn) % 360;
+                            f.reflected = !f.reflected;
+                        }
+                    }
+                    return Some(());
+                }
                 map(&mut t.position)?;
                 t.rotation = (t.rotation + turn) % 360;
                 if flip[usize::from(t.rotation.is_multiple_of(180))] {
@@ -149,13 +170,35 @@ pub(super) fn keys(s: &Sheet, f: SchematicFilter) -> impl Iterator<Item = Key> {
                 .map(Key::Figure),
         )
 }
-pub(super) fn text_rect(p: &egui::Painter, v: &View, t: &SymbolText) -> Rect {
-    crate::desktop::symbol_art::draw_sheet_text(
+pub(super) fn frame_rect(t: &SymbolText) -> Option<SheetGraphic> {
+    let f = t.frame()?;
+    let size = f.size();
+    let mut g = f.outline.clone();
+    g.start = t.position;
+    g.end = Point::new(
+        t.position.x.saturating_add(size.x),
+        t.position.y.saturating_add(size.y),
+    );
+    Some(g)
+}
+pub(super) fn set_frame(t: &mut SymbolText, a: Point, b: Point) {
+    t.position = Point::new(a.x.min(b.x), a.y.min(b.y));
+    let f = t.sheet.as_mut().unwrap().frame.as_mut().unwrap();
+    let size = Point::new(a.x.abs_diff(b.x) as i64, a.y.abs_diff(b.y) as i64);
+    f.outline.end = if f.turn.is_multiple_of(180) {
+        size
+    } else {
+        Point::new(size.y, size.x)
+    };
+}
+pub(super) fn text_rect(p: &egui::Painter, v: &View, s: &Sheet, t: &SymbolText) -> Rect {
+    render::note(
         &p.with_clip_rect(Rect::NOTHING),
+        v,
+        s,
         t,
-        v.screen(t.position),
-        t.height as f32 / NATIVE_PER_MM * v.camera.scale,
         Color32::WHITE,
+        false,
     )
 }
 fn overlaps(g: &SheetGraphic, v: &View, r: Rect, cross: bool) -> bool {
@@ -220,7 +263,7 @@ pub(super) fn matching(
     keys(s, f)
         .filter(|k| match *k {
             Key::Text(i) => {
-                let bounds = text_rect(p, v, &s.notes[i]);
+                let bounds = text_rect(p, v, s, &s.notes[i]);
                 bounds.is_positive()
                     && if cross {
                         r.intersects(bounds)
@@ -389,7 +432,19 @@ pub(super) fn highlight(p: &egui::Painter, v: &View, s: &Sheet, k: Key, edge: Op
     let green = Color32::from_rgb(12, 155, 77);
     match k {
         Key::Text(i) => {
-            let r = text_rect(p, v, &s.notes[i]).expand(2.);
+            let t = &s.notes[i];
+            if t.table().is_none()
+                && let Some(g) = frame_rect(t)
+            {
+                for (pos, _) in handles(v, &g) {
+                    p.rect_filled(
+                        Rect::from_center_size(pos, Vec2::splat(7.)),
+                        0.,
+                        if t.locked() { Color32::GRAY } else { green },
+                    );
+                }
+            }
+            let r = text_rect(p, v, s, t).expand(2.);
             if r.is_positive() {
                 p.extend(egui::Shape::dashed_line(
                     &[r.min, r.right_top(), r.max, r.left_bottom(), r.min],

@@ -132,6 +132,21 @@ impl SchematicReview {
         if directives != 0 {
             lines.push(format!("{directives} directives and rule areas · colors {}. Check generated classes and exclusions in Properties.",if options.use_colors{"retained"}else{"reset"}));
         }
+        let texts = schematic
+            .sheets
+            .iter()
+            .map(|s| s.notes.len())
+            .sum::<usize>();
+        if texts > 0 {
+            lines.push(format!(
+                "{texts} text objects · colors {} including frames and tables. Opacity retained.",
+                if options.use_colors {
+                    "retained"
+                } else {
+                    "reset"
+                }
+            ));
+        }
         if total > 0 {
             lines.push(format!("{total} editable drawings · RGB {} on {borders} borders and {fills} fills including hatches. Opacity retained.",if options.use_colors{"retained"}else{"reset to native defaults"}));
         }
@@ -250,6 +265,26 @@ pub fn configure_schematic(
                     }
                 }
             }
+        }
+        fn reset(t: &mut eda_model::schematic::SymbolText) {
+            if let Some(d) = &mut t.sheet {
+                d.color = None;
+                if let Some(f) = &mut d.frame {
+                    f.outline.color = [34, 58, 107];
+                    if let Some(fill) = &mut f.outline.style.fill {
+                        fill.color = [255, 244, 181];
+                    }
+                }
+                if let Some(table) = &mut d.table {
+                    table.separators.color = [34, 58, 107];
+                    for c in &mut table.cells {
+                        reset(&mut c.text);
+                    }
+                }
+            }
+        }
+        for t in schematic.sheets.iter_mut().flat_map(|s| &mut s.notes) {
+            reset(t);
         }
         for g in schematic.sheets.iter_mut().flat_map(|s| &mut s.graphics) {
             g.color = [34, 58, 107];

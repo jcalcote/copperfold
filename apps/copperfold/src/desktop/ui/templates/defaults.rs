@@ -1574,6 +1574,7 @@ mod tests {
         })
         .to_vec();
         sheet.notes = vec![SymbolText {
+            sheet: None,
             value: "Literal note".into(),
             position: Point::new(8_000_000, 9_000_000),
             height: 800_000,

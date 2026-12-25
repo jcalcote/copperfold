@@ -115,6 +115,16 @@ impl DesktopApp {
                 };
             }
         }
+        if let [Key::Text(i)] = e.selected.as_slice()
+            && s.notes[*i].table().is_none()
+            && let Some(g) = frame_rect(&s.notes[*i])
+        {
+            handle = handles(v, &g)
+                .into_iter()
+                .filter(|(q, _)| q.distance(pos) <= 6.)
+                .min_by(|a, b| a.0.distance(pos).total_cmp(&b.0.distance(pos)))
+                .map(|(_, h)| h);
+        }
         let shift = ui.input(|i| i.modifiers.shift);
         let circuit = self.selection.circuit_hit(pos)
             || self.sch_filter.wires && wire_at(state, v, pos).is_some()
@@ -143,10 +153,7 @@ impl DesktopApp {
             }
             let step = self.snap_step();
             let e = &mut self.drawing;
-            if e.selected
-                .iter()
-                .any(|k| matches!(k,Key::Figure(i) if s.graphics[*i].style.locked))
-            {
+            if e.selected.iter().any(|k| k.read(s).locked()) {
                 self.status = "Unlock drawing in Properties first".into();
                 return true;
             }
@@ -206,7 +213,7 @@ impl DesktopApp {
                 "Segment selected · hold and Insert to add a vertex · click again to cycle".into();
         } else if ks.len() == 1
             && !circuit
-            && matches!(ks[0], Key::Text(_))
+            && matches!(ks[0], Key::Text(i) if s.notes[i].table().is_none()&&!s.notes[i].locked())
             && selected.is_some()
             && e.selected.len() == 1
             && e.clicked.is_some_and(|last| now - last > 0.3)
@@ -223,6 +230,14 @@ impl DesktopApp {
             if ks.len() > 1 || circuit {
                 self.status =
                     "Overlapping objects · click again to cycle · double-click Properties".into();
+            }
+        }
+        if let [Key::Text(i)] = self.drawing.selected.as_slice() {
+            let t = &s.notes[*i];
+            let q = v.native(pos, 0.);
+            let local = Point::new(q.x - t.position.x, q.y - t.position.y);
+            if let Some(cell) = eda_engine::sheet_text::layout::hit_cell(t, local) {
+                self.drawing.panel.cell = cell;
             }
         }
         true
@@ -423,7 +438,15 @@ impl DesktopApp {
                 }
             }
         }
+        let corner = if let Mode::Place { previous, .. } = &g.mode
+            && matches!(&g.items[0],Item::Text(t) if t.frame().is_some())
+        {
+            previous.first().copied()
+        } else {
+            None
+        };
         if ui.input(|i| i.modifiers.alt)
+            && corner.is_none()
             && let Some(a) = g.origin.or(e.cursor)
         {
             let a = *g.origin.get_or_insert(a);
@@ -431,6 +454,14 @@ impl DesktopApp {
                 q.y = a.y;
             } else {
                 q.x = a.x;
+            }
+        } else if let Some(a) = corner {
+            if ui.input(|i| i.modifiers.alt) {
+                let size = q.x.abs_diff(a.x).min(q.y.abs_diff(a.y)) as i64;
+                q = Point::new(
+                    a.x + (q.x - a.x).signum() * size,
+                    a.y + (q.y - a.y).signum() * size,
+                );
             }
         } else if matches!(g.mode, Mode::Place { .. }) && matches!(g.items[0], Item::Text(_)) {
             g.origin = None;
@@ -468,6 +499,18 @@ impl DesktopApp {
         let mut items = g.items.clone();
         match &mut g.mode {
             Mode::Place { previous, bend, .. } => match &mut items[0] {
+                Item::Text(t) if t.frame().is_some() => {
+                    if let Some(a) = corner {
+                        set_frame(t, a, q);
+                    } else if click {
+                        previous.push(q);
+                        g.origin = Some(q);
+                        self.status = "Text Frame · click opposite corner · Esc cancels".into();
+                        return true;
+                    } else {
+                        t.position = q;
+                    }
+                }
                 Item::Text(t) => t.position = q,
                 Item::Figure(f) => {
                     if !placement::place(f, previous, *bend, q, click, &mut self.status) {
@@ -480,6 +523,12 @@ impl DesktopApp {
                 handle: Some(handle),
                 ..
             } => {
+                if let Item::Text(t) = &mut items[0]
+                    && let Some(mut rect) = frame_rect(t)
+                {
+                    resize(&mut rect, *handle, g.origin.unwrap(), q, false);
+                    set_frame(t, rect.start, rect.end);
+                }
                 if let Item::Figure(f) = &mut items[0] {
                     if matches!(f.kind, Line | Polygon) {
                         if let Handle::Vertex(i) = *handle

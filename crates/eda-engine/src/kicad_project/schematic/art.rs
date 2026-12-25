@@ -42,7 +42,7 @@ impl Defaults {
         })
     }
 }
-fn optional<'a>(n: &'a Node, key: &str) -> Result<Option<&'a Node>> {
+pub(super) fn optional<'a>(n: &'a Node, key: &str) -> Result<Option<&'a Node>> {
     n.children(key).next().map(|_| n.one(key)).transpose()
 }
 fn fields(n: &Node, allowed: &[&str]) -> Result<()> {
@@ -52,7 +52,7 @@ fn fields(n: &Node, allowed: &[&str]) -> Result<()> {
     }
     Ok(())
 }
-fn rgba(node: &Node) -> Result<Option<([u8; 3], u8)>> {
+pub(super) fn rgba(node: &Node) -> Result<Option<([u8; 3], u8)>> {
     let Some(c) = optional(node, "color")? else {
         return Ok(None);
     };
@@ -66,7 +66,7 @@ fn rgba(node: &Node) -> Result<Option<([u8; 3], u8)>> {
     ensure!((0.0..=1.).contains(&a), "Invalid drawing opacity");
     Ok((rgb != [0; 3] || a != 0.).then_some((rgb, (a * 255.).round() as u8)))
 }
-pub(super) fn figure(n: &Node, d: Defaults, old: bool) -> Result<SheetGraphic> {
+pub(super) fn appearance(n: &Node, d: Defaults, old: bool) -> Result<SheetGraphic> {
     let tag = n.atom(0)?;
     let mut g = SheetGraphic {
         color: [0, 0, 194],
@@ -129,6 +129,11 @@ pub(super) fn figure(n: &Node, d: Defaults, old: bool) -> Result<SheetGraphic> {
             alpha,
         });
     }
+    Ok(g)
+}
+pub(super) fn figure(n: &Node, d: Defaults, old: bool) -> Result<SheetGraphic> {
+    let tag = n.atom(0)?;
+    let mut g = appearance(n, d, old)?;
     let point = |p: &Node| -> Result<Point> {
         ensure!(p.items().len() == 3, "Expected two coordinates");
         xy(p)

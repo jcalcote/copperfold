@@ -681,3 +681,151 @@ fn directive_placement_uses_release_before_coalesced_hover() {
     frame(&ctx, &mut app, vec![key(K::Enter)]);
     assert_eq!(app.page().unwrap().directives.len(), 1, "{}", app.status);
 }
+
+#[test]
+fn frame_placement_rotation_multiline_recovery_and_single_undo() {
+    let (_dir, mut app, ctx) = setup();
+    let i = app.page().unwrap().notes.len();
+    let a = Pos2::new(410., 360.);
+    let b = Pos2::new(660., 460.);
+    app.place_frame();
+    frame(&ctx, &mut app, vec![Event::PointerMoved(a), key(K::Space)]);
+    frame(&ctx, &mut app, vec![key(K::Enter)]);
+    assert_eq!(app.page().unwrap().notes.len(), i);
+    frame(&ctx, &mut app, vec![Event::PointerMoved(b), key(K::Enter)]);
+    frame(&ctx, &mut app, vec![key(K::Escape)]);
+    let s = app.page().unwrap().clone();
+    let t = &s.notes[i];
+    assert_eq!(t.rotation, 0);
+    let f = t.frame().unwrap();
+    assert_eq!(f.turn, 270);
+    let size = f.size();
+    assert!(size.x > size.y);
+    for cancel in [true, false] {
+        app.select_drawings(&s, vec![Key::Text(i)]);
+        frame(&ctx, &mut app, vec![key(K::F2)]);
+        frame(&ctx, &mut app, vec![Event::Text("First".into())]);
+        frame(&ctx, &mut app, vec![key(K::Enter)]);
+        frame(&ctx, &mut app, vec![Event::Text("12".into())]);
+        assert!(
+            matches!(app.drawing.draft.as_ref(),Some(Item::Text(t)) if t.value=="First\n12"),
+            "{:?}",
+            app.drawing.draft
+        );
+        if cancel {
+            frame(&ctx, &mut app, vec![key(K::Escape)]);
+            assert_eq!(app.page().unwrap(), &s);
+        } else {
+            let away = Pos2::new(800., 550.);
+            frame(
+                &ctx,
+                &mut app,
+                vec![Event::PointerMoved(away), button(away, true)],
+            );
+            frame(&ctx, &mut app, vec![button(away, false)]);
+            assert_eq!(app.page().unwrap().notes[i].value, "First\n12");
+            app.change_history(false);
+            assert_eq!(app.page().unwrap().notes, s.notes);
+        }
+    }
+    let mut item = Item::Text(t.clone());
+    item.transform(t.position, t.position, 90, [true, false])
+        .unwrap();
+    let Item::Text(moved) = item else {
+        unreachable!()
+    };
+    assert_eq!(moved.rotation, 0);
+    assert_eq!(moved.frame().unwrap().size(), Point::new(size.y, size.x));
+    assert!(moved.frame().unwrap().reflected);
+}
+
+#[test]
+fn narrow_table_properties_keep_actions_below_justification() -> anyhow::Result<()> {
+    let (dir, mut app, ctx) = setup();
+    let file = dir.path().join("cell.kicad_sch");
+    let source = include_str!("../../../../../../fixtures/kicad_rules/Channel.kicad_sch");
+    let start = source.split_once("(instances").unwrap().0;
+    let table = r#"(table(column_count 1)(column_widths 12)(row_heights 6)(cells(table_cell "Entry"(at 10 12 0)(size 12 6)(span 1 1))))"#;
+    std::fs::write(&file, format!("{start}){table})"))?;
+    let (s, _) = eda_engine::kicad_project::convert_project(&file)?;
+    let mut page = app.page().unwrap().clone();
+    page.notes = s.schematic.sheets[0].notes.clone();
+    app.execute(update(&page));
+    let page = app.page().unwrap().clone();
+    let draw = |app: &mut DesktopApp, events, offset| {
+        let mut size = 0.;
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(264., 490.))),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                let area = egui::ScrollArea::both()
+                    .auto_shrink([false, false])
+                    .vertical_scroll_offset(offset)
+                    .show(ui, |ui| {
+                        ui.set_max_width(264.);
+                        ui.set_max_height(490.);
+                        app.drawing_properties(ui);
+                    });
+                size = (area.content_size.y - area.inner_rect.height()).max(0.);
+            },
+        );
+        out.textures_delta.clear();
+        let labels = out
+            .shapes
+            .into_iter()
+            .filter_map(|s| {
+                let egui::Shape::Text(t) = s.shape else {
+                    return None;
+                };
+                Some((
+                    t.galley.text().to_string(),
+                    Rect::from_min_size(t.pos, t.galley.size()),
+                ))
+            })
+            .collect::<std::collections::BTreeMap<_, _>>();
+        (size, labels)
+    };
+    for action in ["Cancel", "Apply"] {
+        app.select_drawings(&page, vec![Key::Text(0)]);
+        draw(&mut app, vec![], 0.);
+        let (_, labels) = draw(&mut app, vec![], 0.);
+        let pos = labels["Entry"].right_center() + Vec2::X * 10.;
+        draw(
+            &mut app,
+            vec![Event::PointerMoved(pos), button(pos, true)],
+            0.,
+        );
+        draw(&mut app, vec![button(pos, false)], 0.);
+        let (height, _) = draw(&mut app, vec![Event::Text("44".into())], 0.);
+        assert!(height > 0.);
+        draw(&mut app, vec![], height);
+        let (_, labels) = draw(&mut app, vec![], height);
+        for pair in ["Bottom", "Apply", "Cancel", "1 selected"].windows(2) {
+            assert!(
+                labels[pair[0]].bottom() <= labels[pair[1]].top(),
+                "{labels:?}"
+            );
+        }
+        let p = labels[action].center();
+        draw(
+            &mut app,
+            vec![Event::PointerMoved(p), button(p, true)],
+            height,
+        );
+        draw(&mut app, vec![button(p, false)], height);
+        assert_eq!(
+            app.page().unwrap().notes[0].table().unwrap().cells[0]
+                .text
+                .value,
+            if action == "Apply" {
+                "Entry44"
+            } else {
+                "Entry"
+            }
+        );
+    }
+    Ok(())
+}

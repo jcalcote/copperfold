@@ -16,7 +16,7 @@ pub(super) use gesture::release_position;
 mod panel;
 mod placement;
 mod properties;
-mod render;
+pub(super) mod render;
 use eda_engine::sheet_art::{self, Sweep};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -199,7 +199,7 @@ impl DesktopApp {
         let Some(target) = self.drawing_target() else {
             return;
         };
-        if matches!(&item, Item::Figure(g) if g.style.locked) {
+        if item.locked() {
             self.status = "Unlock in Properties first".into();
             return;
         }
@@ -232,6 +232,7 @@ impl DesktopApp {
     pub(super) fn place_string(&mut self) {
         self.start_drawing(
             Item::Text(SymbolText {
+                sheet: None,
                 value: "Text".into(),
                 spans: vec![],
                 position: Point::default(),
@@ -244,6 +245,43 @@ impl DesktopApp {
             }),
             false,
         );
+    }
+    pub(super) fn place_frame(&mut self) {
+        use eda_model::schematic::{SheetText, TextFrame};
+        let frame = TextFrame {
+            outline: SheetGraphic {
+                kind: Rectangle,
+                width_um: 200,
+                color: [34, 58, 107],
+                end: Point::new(12_000_000, 5_000_000),
+                ..Default::default()
+            },
+            margins: [400000; 4],
+            wrap: true,
+            clip: true,
+            spill_vertical: false,
+            turn: 0,
+            reflected: false,
+        };
+        self.start_drawing(
+            Item::Text(SymbolText {
+                value: "Text".into(),
+                spans: vec![],
+                position: Point::default(),
+                height: 800000,
+                rotation: 0,
+                bold: false,
+                italic: false,
+                horizontal: TextAnchor::Start,
+                vertical: TextAnchor::Start,
+                sheet: Some(Box::new(SheetText {
+                    frame: Some(frame),
+                    ..Default::default()
+                })),
+            }),
+            false,
+        );
+        self.status="Text Frame · click or Enter at first corner · Tab Properties · Space rotate · X/Y reflect".into();
     }
     pub(super) fn figure_menu(&mut self, ui: &mut egui::Ui) {
         for kind in [
@@ -344,6 +382,18 @@ impl DesktopApp {
                 .clicked()
             {
                 self.place_string();
+                ui.close();
+            }
+            if ui
+                .button((
+                    egui::Atom::paint(Vec2::new(18., 16.), |ui, args| {
+                        frame_icon(ui.painter(), args.rect.center(), Color32::LIGHT_BLUE)
+                    }),
+                    "Text Frame",
+                ))
+                .clicked()
+            {
+                self.place_frame();
                 ui.close();
             }
             ui.menu_button("Drawing Tools", |ui| self.figure_menu(ui));
@@ -451,4 +501,23 @@ mod tests;
 
 pub(super) fn power_figure(p: &egui::Painter, v: &View, g: &SheetGraphic) {
     render::paint(p, v, g);
+}
+
+pub(super) fn frame_icon(p: &egui::Painter, c: Pos2, color: Color32) {
+    let line = Stroke::new(1.4, color);
+    p.rect_stroke(
+        Rect::from_center_size(c, Vec2::new(17., 14.)),
+        1.,
+        line,
+        egui::StrokeKind::Inside,
+    );
+    for y in [-3., 0., 3.] {
+        p.line_segment(
+            [
+                c + Vec2::new(-5., y),
+                c + Vec2::new(if y == 3. { 1. } else { 5. }, y),
+            ],
+            line,
+        );
+    }
 }

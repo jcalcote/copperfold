@@ -1,3 +1,5 @@
+mod text;
+pub use text::*;
 mod functions;
 use crate::{Id, Point};
 pub use functions::*;
@@ -44,6 +46,8 @@ pub struct Schematic {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Sheet {
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub text_variables: std::collections::BTreeMap<Id, TextVariables>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub graphics: Vec<SheetGraphic>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -506,7 +510,7 @@ impl SheetDefaults {
             && self
                 .notes
                 .iter()
-                .all(|n| n.valid() && !n.value.trim().is_empty() && printable(&n.value))
+                .all(|n| n.valid_note() && printable(&n.value))
             && self.graphics.iter().all(|g| g.valid())
     }
 
@@ -1008,6 +1012,8 @@ pub fn has_reflex_vertex(points: &[Point]) -> bool {
 /// Non-electrical text anchored in symbol-local coordinates.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SymbolText {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sheet: Option<Box<SheetText>>,
     pub value: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub spans: Vec<SymbolTextSpan>,
@@ -1046,7 +1052,8 @@ impl SymbolText {
 
     pub fn valid(&self) -> bool {
         let mut end = 0;
-        self.height > 0
+        self.sheet.as_ref().is_none_or(|d| self.valid_sheet_text(d))
+            && self.height > 0
             && matches!(self.rotation, 0 | 90 | 180 | 270)
             && self.spans.iter().all(|span| {
                 let valid = end <= span.range.start
@@ -1068,6 +1075,8 @@ pub enum TextAnchor {
 /// Caption metrics in native ticks. Alignment is in unrotated glyph axes.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Lettering {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alpha: Option<u8>,
     pub height: i64,
     pub width: i64,
     pub color: Option<[u8; 3]>,
@@ -1077,6 +1086,7 @@ pub struct Lettering {
 impl Default for Lettering {
     fn default() -> Self {
         Self {
+            alpha: None,
             height: 500_000,
             width: 500_000,
             color: None,

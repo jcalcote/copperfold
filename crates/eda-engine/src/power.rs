@@ -52,6 +52,10 @@ impl<'a> Layout<'a> {
                 ));
             }
         }
+        // Power artwork already applies the original per-field opacity.
+        for (label, _) in labels.iter_mut().chain(caption.iter_mut()) {
+            label.font.alpha = None;
+        }
         Some(Self {
             art,
             orientation,

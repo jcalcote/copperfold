@@ -26,6 +26,9 @@ pub(crate) fn hidden(p: &Node) -> bool {
     }
 }
 fn font(n: &Node, mut style: Lettering) -> Result<Lettering> {
+    if let Some(alpha) = super::geometry::text_alpha(n)? {
+        style.alpha = (alpha != 255).then_some(alpha);
+    }
     style.color = color(n)?.or(style.color);
     if let Some(e) = n.children("effects").next() {
         style.color = color(e)?.or(style.color);

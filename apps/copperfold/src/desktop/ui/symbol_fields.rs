@@ -10,6 +10,7 @@ pub(super) fn paint(
     l: &layout::Label,
     color: Color32,
 ) -> Rect {
+    let color = color.gamma_multiply(f32::from(l.font.alpha.unwrap_or(255)) / 255.);
     let (x, y, w, h) = l.metrics();
     let [x, y, w, h] = [x, y, w, h].map(|v| v as f32 * scale);
     let r = (l.angle as f32).to_radians();

@@ -866,7 +866,7 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
         properties.insert("graphics".into(), json!({"type":"array","items":graphic}));
         properties.insert(
             "notes".into(),
-            json!({"type":"array","items":{"type":"object"}}),
+            json!({"type":"array","description":"Ordered notes from document_get. Keep sheet extensions. Edit raw value on strings and frames, or sheet.table.cells[j].text.value on the row-major spanning owner. Preserve covered slots, styles and dimensions.","items":{"type":"object"}}),
         );
     }
     if tool == "eda.schematic_set_bus" {

@@ -447,6 +447,7 @@ fn label_style(
     })
 }
 
+mod annotations;
 mod art;
 mod directives;
 fn drawing(
@@ -456,7 +457,7 @@ fn drawing(
     doc: &Node,
     notices: &mut BTreeSet<String>,
 ) -> Result<()> {
-    for tag in ["text_box", "table", "image"] {
+    for tag in ["image"] {
         if doc.children(tag).next().is_some() {
             notices.insert(format!("Omitted schematic {tag} objects"));
         }
@@ -471,20 +472,7 @@ fn drawing(
     page.auto_net_names = true;
     page.port_label_links = true;
     page.graphics = art::read(doc, defaults, notices)?;
-    for n in doc.children("text") {
-        match kicad::sheet_note(n) {
-            Ok(Some(note)) => page.notes.push(note),
-            Ok(None) => (),
-            Err(err) => {
-                notices.insert(format!(
-                    "{}: skipped text {} ({err})",
-                    page.name,
-                    n.atom(1)?
-                ));
-            }
-        }
-    }
-
+    page.notes = annotations::read(doc, defaults, notices)?;
     if doc.children("paper").next().is_some() {
         let paper = doc.one("paper")?;
         if let Some((width, height)) =
@@ -1708,6 +1696,11 @@ pub fn convert_schematic_with_prior(
     // only supply physical annotations and footprint overrides.
     let mut visits = BTreeMap::from([(root.instance_path.as_str(), (root, parent, None))]);
     let mut links = BTreeMap::new();
+    let mut page_numbers = BTreeMap::new();
+    let root_doc = &source.sheets[&root.file];
+    if let Some(number) = annotations::legacy_page(root_doc, "/") {
+        page_numbers.insert(root.instance_path.as_str(), number);
+    }
     for sheet in report.sheets.iter().skip(1) {
         let (prefix, raw) = sheet
             .instance_path
@@ -1719,6 +1712,14 @@ pub fn convert_schematic_with_prior(
             .children("sheet")
             .find(|n| n.value("uuid").ok().and_then(|s| s.parse::<Id>().ok()) == Some(uuid))
             .context("Missing sheet link")?;
+        if let Some(number) = annotations::page_number(node, &state.manifest.name, prefix, prior)
+            .or_else(|| {
+                let path = sheet.instance_path.strip_prefix(&root.instance_path)?;
+                annotations::legacy_page(root_doc, path)
+            })
+        {
+            page_numbers.insert(sheet.instance_path.as_str(), number);
+        }
         let name = property(node, "Sheetname")?;
         let position = at(node)?;
         let repeated = sources.contains_key(&sheet.file);
@@ -1883,6 +1884,56 @@ pub fn convert_schematic_with_prior(
                 .or_default()
                 .insert(file.clone());
             notices.insert(note);
+        }
+    }
+    let mut vars = BTreeMap::new();
+    if !loose
+        && let Some(map) = settings::read(&project)?
+            .get("text_variables")
+            .and_then(|m| m.as_object())
+    {
+        vars = map
+            .iter()
+            .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.into())))
+            .collect();
+    }
+    for (index, sheet) in report.sheets.iter().enumerate() {
+        let (_, id, scope) = visits[sheet.instance_path.as_str()];
+        let Some(page) = state
+            .schematic
+            .sheets
+            .iter_mut()
+            .find(|p| p.id == id && !p.notes.is_empty())
+        else {
+            continue;
+        };
+        let values = annotations::variables(
+            &source.sheets[&sheet.file],
+            sheet,
+            &state.manifest.name,
+            vars.clone(),
+            page_numbers
+                .get(sheet.instance_path.as_str())
+                .map_or_else(|| (index + 1).to_string(), |n| (*n).to_owned()),
+            report.sheets.len(),
+        )?;
+        for t in &page.notes {
+            for warning in crate::sheet_text::evaluate(t, &values).warnings {
+                let note = format!("{} · {warning}", sheet.name);
+                notice_sources
+                    .entry(note.clone())
+                    .or_default()
+                    .insert(sheet.file.clone());
+                notices.insert(note);
+            }
+        }
+        page.text_variables
+            .entry(id)
+            .or_insert_with(|| values.clone());
+        if let Some(instance) = scope {
+            notices.insert(format!("{} · logical sheet and PDF use {}. Select a compiled channel to inspect occurrence-specific text.",sheet.file.display(),page.text_variables[&id]["SHEETPATH"]));
+            page.text_variables
+                .insert(crate::channels::scoped(instance, id), values);
         }
     }
     directives::settings(&mut state, &mut notices);

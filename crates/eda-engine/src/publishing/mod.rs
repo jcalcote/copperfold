@@ -236,6 +236,7 @@ impl Page {
 mod label_layout;
 pub use label_layout::{LabelCaption, LabelLayout, LabelPlacement};
 mod schematic;
+pub(crate) use schematic::advance;
 pub use schematic::{schematic_page, schematics, title_lines};
 fn rgb([r, g, b]: [u8; 3]) -> String {
     format!("#{r:02x}{g:02x}{b:02x}")

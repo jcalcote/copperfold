@@ -23,6 +23,7 @@ pub mod placement;
 pub mod planning;
 pub mod publishing;
 pub mod sheet_art;
+pub mod sheet_text;
 pub mod signals;
 pub use component_drag::drag_component;
 pub mod connectivity;

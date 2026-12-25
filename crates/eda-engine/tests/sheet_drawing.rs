@@ -13,6 +13,7 @@ fn decorative_shapes_cross_wires_without_changing_the_design() {
     let sheet_id = s.schematic.sheets[0].id;
     let start = s.schematic.wires[0].vertices[0];
     let notes = vec![SymbolText {
+        sheet: None,
         value: "Power stage".into(),
         spans: vec![],
         position: start,

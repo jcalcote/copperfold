@@ -112,3 +112,86 @@ pub(super) fn paint(p: &egui::Painter, v: &View, g: &SheetGraphic) {
         ));
     }
 }
+
+pub(in super::super) fn note(
+    p: &egui::Painter,
+    v: &View,
+    s: &Sheet,
+    t: &SymbolText,
+    default: Color32,
+    draw: bool,
+) -> Rect {
+    if t.sheet.is_none() {
+        return crate::desktop::symbol_art::draw_sheet_text(
+            p,
+            t,
+            v.screen(t.position),
+            t.height as f32 / NATIVE_PER_MM * v.camera.scale,
+            default,
+        );
+    }
+    if t.sheet.as_ref().is_some_and(|d| d.hidden) {
+        return Rect::NOTHING;
+    }
+    let mut bounds = Rect::NOTHING;
+    if let Some(g) = frame_rect(t) {
+        bounds = Rect::from_two_pos(v.screen(g.start), v.screen(g.end));
+        if !draw {
+            return bounds;
+        }
+    }
+    let layout = eda_engine::sheet_text::layout::layout(t, eda_engine::sheet_text::variables(s));
+    for g in layout.figures {
+        paint(p, v, &g);
+    }
+    for run in layout.runs {
+        let painter = if let Some([a, b]) = run.clip {
+            p.with_clip_rect(Rect::from_two_pos(screen(v, a), screen(v, b)))
+        } else {
+            p.clone()
+        };
+        let scale = v.camera.scale;
+        let angle = (run.angle as f32).to_radians();
+        let rot = egui::emath::Rot2::from_angle(angle);
+        let at = screen(v, run.at);
+        let w = run.width as f32 * scale;
+        let h = run.height as f32 * scale;
+        let rect = Rect::from_two_pos(at, at + rot * Vec2::new(w, -h));
+        if t.frame().is_none() {
+            bounds = bounds.union(rect)
+        }
+        if !draw || h < 0.6 || !painter.clip_rect().intersects(rect.expand(h * 0.3)) {
+            continue;
+        }
+        let color = run
+            .color
+            .map_or(default, rgb)
+            .gamma_multiply(f32::from(run.alpha) / 255.);
+        if run.bar {
+            let a = at - rot * Vec2::Y * h * 1.18;
+            painter.line_segment([a, a + rot * Vec2::X * w], Stroke::new(h * 0.085, color));
+        }
+        let mut text = sheet_text(&painter, &run.text, h * 1.44, color);
+        let shape = std::sync::Arc::make_mut(&mut text.shape.galley);
+        let xscale = w / shape.size().x.max(0.001);
+        for row in &mut shape.rows {
+            let row = std::sync::Arc::make_mut(&mut row.row);
+            for vertex in &mut row.visuals.mesh.vertices {
+                vertex.pos.x = vertex.pos.x * xscale
+                    + if run.italic {
+                        (h * 1.3 - vertex.pos.y) * 0.18
+                    } else {
+                        0.
+                    };
+            }
+        }
+        text.shape.pos = at - rot * Vec2::Y * h * 1.34;
+        if run.weight > 0. {
+            let mut extra = text.shape.clone();
+            extra.pos += rot * Vec2::X * run.weight as f32 * scale;
+            painter.add(extra.with_angle(angle));
+        }
+        painter.add(text.shape.with_angle(angle));
+    }
+    bounds
+}

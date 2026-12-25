@@ -296,7 +296,6 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-438 | Import per-pad tenting | PCB | Fundamental | Required | Medium | M21 · Migration | - |
 | DC-441 | Qualify transient recovery lock contention | Project | Fundamental | Required | Medium | M01 · Output and recovery checks | - |
 | DC-443 | Respect position file exclusion | Manufacturing | Fundamental | Required | Medium | M21 · Migration | - |
-| DC-445 | Preserve schematic tables | Schematic | Fundamental | Required | Large | M21 · Migration | - |
 | DC-410 | Verify secondary project first Save As ownership | Desktop | Verification | Required | Medium | M22 · Workspace and input | - |
 | DC-378 | Diagnose virtual Wayland replacement startup | Desktop | Verification | Undecided | Medium | M22 · Workspace and input | - |
 | DC-380 | Review Route menu access keys | Desktop | Usability | Desirable | Medium | M22 · Workspace and input | - |
@@ -370,6 +369,7 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-328 | Configure default print sets | Drawings | Usability | Desirable | Medium | M28 · Print workflow | - |
 | DC-329 | Print physical channel names | Drawings | Fundamental | Desirable | Large | M28 · Print workflow | - |
 | DC-331 | Check bitmap transparency | Drawings | Verification | Undecided | Medium | M28 · Print workflow | - |
+| DC-447 | Publish expanded schematic channels | Drawings | Usability | Desirable | Large | M28 · Print workflow | - |
 | DC-332 | Select PCB print regions | Drawings | Usability | Desirable | Medium | M28 · Print workflow | - |
 | DC-333 | Print multiple PCB composites | Drawings | Usability | Desirable | Large | M28 · Print workflow | - |
 | DC-334 | Generate preset print sets | Drawings | Usability | Desirable | Medium | M28 · Print workflow | - |

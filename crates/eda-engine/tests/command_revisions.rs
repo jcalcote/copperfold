@@ -14,6 +14,7 @@ fn empty_project() -> (ProjectState, Id, Id) {
         sheets: vec![Sheet {
             graphics: vec![],
             notes: vec![],
+            text_variables: Default::default(),
             buses: vec![],
             directives: vec![],
             masks: vec![],

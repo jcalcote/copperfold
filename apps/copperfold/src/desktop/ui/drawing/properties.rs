@@ -63,55 +63,189 @@ pub(super) fn axis(
         };
     }
 }
-fn fields(panel: &mut panel::Panel, ui: &mut egui::Ui, item: &mut Item, placing: bool) {
+fn fields(panel: &mut panel::Panel, ui: &mut egui::Ui, item: &mut Item, placing: bool, s: &Sheet) {
     ui.strong(item.name());
     ui.separator();
     match item {
+        Item::Figure(f) => panel.fields(ui, f, placing),
         Item::Text(t) => {
-            if !placing {
-                ui.strong("Location");
-                egui::Grid::new("string location").show(ui, |ui| {
-                    number(ui, "X", &mut t.position.x, 1.);
-                    number(ui, "Y", &mut t.position.y, 1.);
-                });
+            if !placing && let Some(d) = &mut t.sheet {
+                ui.checkbox(&mut d.locked, "Locked");
             }
-            ui.horizontal_wrapped(|ui| {
-                ui.label("Rotation");
-                for angle in [0, 90, 180, 270] {
-                    ui.selectable_value(&mut t.rotation, angle, format!("{angle}°"));
+            ui.add_enabled_ui(!t.locked(), |ui| {
+                if !placing {
+                    ui.strong("Location");
+                    egui::Grid::new("string location").show(ui, |ui| {
+                        number(ui, "X", &mut t.position.x, 1.);
+                        number(ui, "Y", &mut t.position.y, 1.);
+                        let table = t.table().is_some();
+                        if let Some(f) = t.sheet.as_mut().and_then(|d| d.frame.as_mut()) {
+                            if table {
+                                for (name, n) in [("Width", f.size().x), ("Height", f.size().y)] {
+                                    ui.label(name);
+                                    ui.label(format!("{:.4} mm", n as f64 * 0.00000254));
+                                    ui.end_row();
+                                }
+                            } else {
+                                let mut size = f.size();
+                                if number(ui, "Width", &mut size.x, 1.)
+                                    | number(ui, "Height", &mut size.y, 1.)
+                                {
+                                    f.outline.end = if f.turn.is_multiple_of(180) {
+                                        size
+                                    } else {
+                                        Point::new(size.y, size.x)
+                                    };
+                                }
+                            }
+                        }
+                    });
                 }
-            });
-            ui.strong("Text");
-            string_edit(ui, t);
-            egui::Grid::new("string size").show(ui, |ui| {
-                number(ui, "Height", &mut t.height, 1.);
-            });
-            ui.horizontal_wrapped(|ui| {
-                ui.checkbox(&mut t.bold, "Bold");
-                ui.checkbox(&mut t.italic, "Italic");
-            });
-            ui.strong("Justification");
-            for (names, a) in [
-                (["Left", "Center", "Right"], &mut t.horizontal),
-                (["Top", "Middle", "Bottom"], &mut t.vertical),
-            ] {
-                ui.horizontal_wrapped(|ui| {
-                    for (name, value) in names.into_iter().zip([
-                        TextAnchor::Start,
-                        TextAnchor::Center,
-                        TextAnchor::End,
-                    ]) {
-                        ui.selectable_value(a, value, name);
+                if let Some(f) = t.frame() {
+                    ui.weak(format!(
+                        "Frame {}°{}",
+                        f.turn,
+                        if f.reflected { " · reflected" } else { "" }
+                    ));
+                }
+                let display =
+                    eda_engine::sheet_text::evaluate(t, eda_engine::sheet_text::variables(s));
+                let (index, active) =
+                    if let Some(table) = t.sheet.as_mut().and_then(|d| d.table.as_mut()) {
+                        let owners = table.owners().unwrap();
+                        let i = panel.cell.min(owners.len() - 1);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label("Cell");
+                            egui::ComboBox::from_id_salt("active cell")
+                                .selected_text(table.address(i))
+                                .show_ui(ui, |ui| {
+                                    for (j, &owner) in owners.iter().enumerate() {
+                                        let mut name = table.address(j);
+                                        if j != owner {
+                                            name.push_str(&format!(" → {}", table.address(owner)));
+                                        }
+                                        ui.selectable_value(&mut panel.cell, j, name);
+                                    }
+                                });
+                        });
+                        let owner = owners[panel.cell];
+                        let [dx, dy] = table.cells[owner].span;
+                        ui.label(format!("Editing {} · {dx} × {dy}", table.address(owner)));
+                        (owner, &mut table.cells[owner].text)
+                    } else {
+                        (0, t)
+                    };
+                ui.push_id(index, |ui| {
+                    ui.strong("Text");
+                    string_edit(ui, active);
+                    if display.values[index] != active.value {
+                        ui.label(format!("Display · {}", display.values[index]));
+                    }
+                    for warning in display.warnings.iter().take(5) {
+                        ui.colored_label(Color32::LIGHT_RED, warning);
+                    }
+
+                    if let Some(f) = active.sheet.as_mut().and_then(|d| d.frame.as_mut()) {
+                        let mut margin = f.margins[0];
+                        if f.margins != [margin; 4] {
+                            ui.colored_label(
+                                Color32::YELLOW,
+                                format!(
+                                    "L/T/R/B {:?} mm · changing Text Margin replaces all four.",
+                                    f.margins.map(|n| (n as f64 * 0.00254).round() / 1000.)
+                                ),
+                            );
+                        }
+                        egui::Grid::new("inset").show(ui, |ui| {
+                            if number(ui, "Text Margin", &mut margin, 1.) {
+                                f.margins = [margin; 4];
+                            }
+                        });
+                        ui.horizontal_wrapped(|ui| {
+                            ui.checkbox(&mut f.wrap, "Word Wrap");
+                            ui.add_enabled(
+                                !f.wrap,
+                                egui::Checkbox::new(&mut f.clip, "Clip to Area"),
+                            );
+                            if f.wrap {
+                                ui.checkbox(&mut f.spill_vertical, "Allow vertical overflow");
+                            }
+                        });
+                        ui.collapsing("Border and Fill", |ui| {
+                            panel::appearance(ui, &mut f.outline)
+                        });
+                    }
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label("Text rotation");
+                        for angle in [0, 90, 180, 270] {
+                            ui.selectable_value(&mut active.rotation, angle, format!("{angle}°"));
+                        }
+                    });
+                    egui::Grid::new("string size").show(ui, |ui| {
+                        number(ui, "Text Height", &mut active.height, 1.);
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        ui.checkbox(&mut active.bold, "Bold");
+                        ui.checkbox(&mut active.italic, "Italic");
+                    });
+                    if let Some(d) = &mut active.sheet {
+                        if let Some(face) = &d.face {
+                            ui.label(format!("{face} · Ubuntu substitute"));
+                        }
+                        if let Some(link) = &d.hyperlink {
+                            ui.label(format!("Link · {link}"));
+                        }
+                        ui.horizontal_wrapped(|ui| {
+                            let mut color = d.color.unwrap_or([0, 0, 194]);
+                            if ui.color_edit_button_srgb(&mut color).changed() {
+                                d.color = Some(color);
+                            }
+                            ui.checkbox(&mut d.hidden, "Hidden");
+                        });
+                        panel::opacity(ui, &mut d.alpha);
+                        if d.kicad {
+                            ui.label(if d.excluded_from_sim {
+                                "Excluded from source simulation"
+                            } else {
+                                "Inert text · simulation disabled"
+                            });
+                        }
+                    }
+                    ui.strong("Justification");
+                    for (names, a) in [
+                        (["Left", "Center", "Right"], &mut active.horizontal),
+                        (["Top", "Middle", "Bottom"], &mut active.vertical),
+                    ] {
+                        ui.horizontal_wrapped(|ui| {
+                            for (name, value) in names.into_iter().zip([
+                                TextAnchor::Start,
+                                TextAnchor::Center,
+                                TextAnchor::End,
+                            ]) {
+                                ui.selectable_value(a, value, name);
+                            }
+                        });
                     }
                 });
-            }
+            });
         }
-        Item::Figure(f) => panel.fields(ui, f, placing),
     }
 }
+fn multiline<'a>(ui: &egui::Ui, text: &'a mut String) -> egui::TextEdit<'a> {
+    let modifiers = ui.input(|i| i.modifiers);
+    egui::TextEdit::multiline(text)
+        .return_key(egui::KeyboardShortcut::new(modifiers, egui::Key::Enter))
+}
 fn string_edit(ui: &mut egui::Ui, t: &mut SymbolText) {
-    let field = egui::TextEdit::singleline(&mut t.value).desired_width(ui.available_width());
-    ui.add_enabled(t.spans.is_empty(), field);
+    let field = if t.frame().is_some() || t.value.contains('\n') {
+        multiline(ui, &mut t.value).desired_rows(3)
+    } else {
+        egui::TextEdit::singleline(&mut t.value)
+    };
+    ui.add_enabled(
+        t.spans.is_empty(),
+        field.desired_width(ui.available_width()),
+    );
     if !t.spans.is_empty() {
         ui.weak("Imported formatted text · clear formatting before changing the string.");
         if ui.button("Clear spans").clicked() {
@@ -119,7 +253,6 @@ fn string_edit(ui: &mut egui::Ui, t: &mut SymbolText) {
         }
     }
 }
-
 impl DesktopApp {
     pub(in super::super) fn drawing_properties(&mut self, ui: &mut egui::Ui) -> bool {
         if !self.check_drawing() || self.drawing.target.is_none() {
@@ -128,11 +261,14 @@ impl DesktopApp {
         let Some(mut s) = self.page().cloned() else {
             return false;
         };
+        // The dock already owns scrolling. Its viewport height would otherwise
+        // clamp nested rows at the bottom and overlap the action buttons.
+        ui.set_max_height(f32::INFINITY);
         let mut e = std::mem::take(&mut self.drawing);
         if let Some(g) = &mut e.gesture {
             if matches!(g.mode, Mode::Place { .. }) {
                 ui.add_enabled_ui(e.paused, |ui| {
-                    fields(&mut e.panel, ui, &mut g.items[0], true)
+                    fields(&mut e.panel, ui, &mut g.items[0], true, &s)
                 });
                 if e.paused {
                     let valid = placement_valid(&g.items[0]);
@@ -156,10 +292,10 @@ impl DesktopApp {
                 e = Editor::default();
             }
         } else if e.inline.is_some() {
-            ui.strong("Editing Text String · Enter to apply");
+            ui.strong("Editing text · click the green check to apply · Escape cancels");
         } else if let (Some(item), [k]) = (&mut e.draft, e.selected.as_slice()) {
             let k = *k;
-            ui.push_id((s.id, k), |ui| fields(&mut e.panel, ui, item, false));
+            ui.push_id((s.id, k), |ui| fields(&mut e.panel, ui, item, false, &s));
             if !item.valid() || !e.panel.valid() {
                 ui.colored_label(
                     Color32::LIGHT_RED,
@@ -223,6 +359,10 @@ impl DesktopApp {
                             }
                         }
                         ui.label(match item {
+                            Item::Text(t) if t.table().is_some() => "Table".into(),
+                            Item::Text(t) if t.frame().is_some() => {
+                                format!("Text Frame · {}", t.value)
+                            }
                             Item::Text(t) => t.value,
                             Item::Figure(g) => kind_name(g.kind).to_owned(),
                         });
@@ -260,32 +400,106 @@ impl DesktopApp {
             self.revision.map(|r| r.sequence),
             *k,
         ));
-        let at = text_rect(
+        let bounds = text_rect(
             ui.painter(),
             v,
+            s,
             &s.notes[match *k {
                 Key::Text(i) => i,
                 _ => unreachable!(),
             }],
-        )
-        .min
-        .clamp(
-            v.rect.min,
-            (v.rect.max - Vec2::new(210., 25.)).max(v.rect.min),
         );
-        let escape =
-            ui.input(|i| i.key_pressed(egui::Key::Escape) || i.pointer.secondary_pressed());
-        let enter = ui.input(|i| i.key_pressed(egui::Key::Enter)) && ui.memory(|m| m.has_focus(id));
-        // Tab activation happens on release. Losing focus on the initial
-        // press must never publish a draft into the departing sheet.
-        let within = ui.input(|i| i.pointer.interact_pos().is_some_and(|p| v.rect.contains(p)));
-        let canvas_click = within && canvas.clicked_by(egui::PointerButton::Primary);
-        let outside_press =
-            ui.input(|i| i.pointer.primary_pressed()) && (!within || !canvas.contains_pointer());
-        let response = ui.put(
-            Rect::from_min_size(at, Vec2::new(205., 24.)),
-            egui::TextEdit::singleline(&mut t.value).id(id),
-        );
+        let frame = t.frame().is_some();
+        // Reserve room below the floating Active Bar, even when the frame
+        // is partially outside the viewport or the Properties dock opens.
+        let top = v.rect.min + Vec2::Y * 48.;
+        let available = (v.rect.max - top - Vec2::new(56., 4.)).max(Vec2::splat(24.));
+        let size = if frame {
+            bounds.size().max(Vec2::new(160., 60.))
+        } else {
+            Vec2::new(205., 24.)
+        }
+        .min(available);
+        let at = bounds
+            .min
+            .clamp(top, (v.rect.max - size - Vec2::new(54., 0.)).max(top));
+        let area = Rect::from_min_size(at, size);
+        let buttons = Rect::from_min_size(area.right_top(), Vec2::new(52., 24.));
+        let button = |ui: &mut egui::Ui, x: f32, apply: bool, color| {
+            let r = Rect::from_min_size(buttons.min + Vec2::new(x, 0.), Vec2::splat(24.));
+            let response = ui
+                .put(r, egui::Button::new("").fill(color))
+                .on_hover_text(if apply { "Apply" } else { "Cancel" });
+            let c = response.rect.center();
+            let line = Stroke::new(2.2, Color32::WHITE);
+            let point = |x, y| c + Vec2::new(x, y);
+            if apply {
+                ui.painter().add(egui::Shape::line(
+                    vec![point(-6., 0.), point(-2., 5.), point(6., -5.)],
+                    line,
+                ));
+            } else {
+                for dir in [-5., 5.] {
+                    ui.painter()
+                        .line_segment([point(-5., dir), point(5., -dir)], line);
+                }
+            }
+            response.clicked()
+        };
+        let confirm = button(ui, 2., true, Color32::from_rgb(0, 145, 58));
+        let discard = button(ui, 28., false, Color32::from_rgb(193, 34, 28));
+        let escape = discard
+            || ui.input(|i| i.key_pressed(egui::Key::Escape) || i.pointer.secondary_pressed());
+        let enter = confirm
+            || !frame
+                && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                && ui.memory(|m| m.has_focus(id));
+        let pointer = ui.input(|i| i.pointer.interact_pos());
+        let within = pointer.is_some_and(|p| v.rect.contains(p));
+        let inside = pointer.is_some_and(|p| area.contains(p) || buttons.contains(p));
+        let canvas_click = within && !inside && canvas.clicked_by(egui::PointerButton::Primary);
+        // A departing tab must never receive a click-away commit.
+        let outside_press = ui.input(|i| i.pointer.primary_pressed())
+            && !inside
+            && (!within || !canvas.contains_pointer());
+        let response = if frame {
+            let wrap = t.frame().unwrap().wrap;
+            ui.painter()
+                .rect_filled(area, 0., ui.visuals().extreme_bg_color);
+            ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| {
+                ui.set_clip_rect(area.intersect(v.rect));
+                egui::ScrollArea::new([!wrap, true])
+                    .id_salt(id)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        let width = if wrap {
+                            ui.available_width()
+                        } else {
+                            ui.painter()
+                                .layout_no_wrap(
+                                    t.value.clone(),
+                                    egui::TextStyle::Body.resolve(ui.style()),
+                                    Color32::WHITE,
+                                )
+                                .size()
+                                .x
+                                .max(size.x)
+                                + 12.
+                        };
+                        ui.add(
+                            multiline(ui, &mut t.value)
+                                .id(id)
+                                .desired_width(width)
+                                .min_size(Vec2::new(width, size.y))
+                                .margin(0.),
+                        )
+                    })
+                    .inner
+            })
+            .inner
+        } else {
+            ui.put(area, egui::TextEdit::singleline(&mut t.value).id(id))
+        };
         if first {
             response.request_focus();
             let mut state = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
@@ -298,7 +512,8 @@ impl DesktopApp {
             ui.ctx().request_repaint();
         } else if escape
             || (outside_press && !response.contains_pointer())
-            || (!enter
+            || (!inside
+                && !enter
                 && !canvas_click
                 && response.lost_focus()
                 && !ui.input(|i| i.pointer.primary_down()))

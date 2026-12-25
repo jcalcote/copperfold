@@ -121,11 +121,7 @@ impl DesktopApp {
         }
         let mut e = std::mem::take(&mut self.drawing);
         let items: Vec<_> = e.selected.iter().map(|k| k.read(&s)).collect();
-        if matches!(action, Cut | Delete | Move)
-            && items
-                .iter()
-                .any(|i| matches!(i,Item::Figure(g) if g.style.locked))
-        {
+        if matches!(action, Cut | Delete | Move) && items.iter().any(Item::locked) {
             self.status = "Unlock drawing in Properties first".into();
             self.drawing = e;
             return;
@@ -181,7 +177,18 @@ impl DesktopApp {
         if !self.check_drawing() {
             return true;
         }
+        if self.drawing.inline.is_none()
+            && (self.drawing.selected() || self.drawing.paused)
+            && ui.input(|i| i.key_pressed(K::Escape))
+        {
+            self.drawing = Editor::default();
+            self.status = "Drawing canceled".into();
+            return true;
+        }
         if self.drawing.busy() {
+            return true;
+        }
+        if self.drawing.selected() && ui.input(|i| i.key_pressed(K::Enter)) {
             return true;
         }
         if ui.ctx().text_edit_focused()
@@ -228,7 +235,8 @@ impl DesktopApp {
         }
         if selected {
             if ui.input(|i| i.key_pressed(K::F2)) {
-                if matches!(self.drawing.draft, Some(Item::Text(_))) {
+                if matches!(&self.drawing.draft, Some(Item::Text(t)) if t.table().is_none()&&!t.locked())
+                {
                     self.drawing.inline = Some(true);
                 }
                 return true;
@@ -241,10 +249,7 @@ impl DesktopApp {
                 let mut e = std::mem::take(&mut self.drawing);
                 let mut s = self.page().unwrap().clone();
                 let mut items: Vec<_> = e.selected.iter().map(|k| k.read(&s)).collect();
-                if items
-                    .iter()
-                    .any(|i| matches!(i,Item::Figure(g) if g.style.locked))
-                {
+                if items.iter().any(Item::locked) {
                     self.status = "Unlock drawing in Properties first".into();
                     self.drawing = e;
                     return true;

@@ -81,7 +81,11 @@ fn render(s: &ProjectState, print: &Print, only: Option<usize>) -> Result<Vec<Pa
             Page::figure(&mut p, g);
         }
         for t in &sheet.notes {
-            p.note(t, xy(t.position), 0);
+            if t.sheet.is_some() {
+                p.sheet_annotation(t, sheet)
+            } else {
+                p.note(t, xy(t.position), 0);
+            }
         }
         for b in &sheet.buses {
             p.path(
@@ -379,7 +383,7 @@ fn render(s: &ProjectState, print: &Print, only: Option<usize>) -> Result<Vec<Pa
     }
     Ok(pages)
 }
-pub(super) fn advance(c: char) -> f64 {
+pub(crate) fn advance(c: char) -> f64 {
     static FACE: std::sync::LazyLock<ttf_parser::Face<'static>> = std::sync::LazyLock::new(|| {
         ttf_parser::Face::parse(epaint_default_fonts::UBUNTU_LIGHT, 0).expect("bundled Ubuntu")
     });
@@ -579,6 +583,59 @@ impl Page {
             self.end();
         }
     }
+    fn sheet_annotation(&mut self, t: &SymbolText, s: &eda_model::Sheet) {
+        use crate::sheet_text::{layout::layout, variables};
+        let l = layout(t, variables(s));
+        // Expression diagnostics are reported at import and in Properties.
+        // Keep unresolved text printable for manual review.
+        for g in l.figures {
+            Self::figure(self, &g);
+        }
+        for run in l.runs {
+            let clipped = if let Some([[a, b], [u, v]]) = run.clip {
+                let id = self.svg.len();
+                let _ = write!(
+                    self.svg,
+                    r#"<clipPath id="frame{id}"><rect x="{a}" y="{b}" width="{}" height="{}"/></clipPath><g clip-path="url(#frame{id})">"#,
+                    u - a,
+                    v - b
+                );
+                true
+            } else {
+                false
+            };
+            let [x, y] = run.at;
+            let color = run.color.map(rgb).unwrap_or_else(|| INK.into());
+            let c = self.tint(&color);
+            let alpha = f64::from(run.alpha) / 255.;
+            let _ = write!(
+                self.svg,
+                r#"<g opacity="{alpha}" transform="translate({x} {y}) rotate({})">"#,
+                run.angle
+            );
+            if run.bar {
+                self.line(
+                    [0., -run.height * 1.18],
+                    [run.width, -run.height * 1.18],
+                    &color,
+                    run.height * 0.085,
+                );
+            }
+            let _ = write!(
+                self.svg,
+                r#"<text xml:space="preserve" transform="scale({} 1) skewX({})" font-size="{}" fill="{c}" stroke="{c}" stroke-width="{}">{}</text>"#,
+                run.stretch,
+                if run.italic { -10 } else { 0 },
+                run.height * 1.44,
+                run.weight,
+                escape(&run.text)
+            );
+            self.end();
+            if clipped {
+                self.end();
+            }
+        }
+    }
     fn note(&mut self, n: &SymbolText, at: XY, rotation: u16) {
         self.note_ink(n, at, rotation, INK)
     }
@@ -756,7 +813,8 @@ impl Page {
         let italic = if label.font.italic { -0.18 } else { 0. };
         let _ = write!(
             self.svg,
-            r#"<g transform="translate({} {}) rotate({}) translate({x} {}) scale({scale_x} {}) skewX({})">"#,
+            r#"<g opacity="{}" transform="translate({} {}) rotate({}) translate({x} {}) scale({scale_x} {}) skewX({})">"#,
+            f64::from(label.font.alpha.unwrap_or(255)) / 255.,
             origin[0] + a,
             origin[1] + b,
             label.angle,

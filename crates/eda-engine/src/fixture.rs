@@ -507,6 +507,7 @@ fn build_power_io(starter_library: bool) -> ProjectState {
         revision: 0,
         sheets: vec![Sheet {
             graphics: vec![],
+            text_variables: Default::default(),
             notes: vec![],
             buses: vec![],
             directives: vec![],

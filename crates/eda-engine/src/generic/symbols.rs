@@ -239,6 +239,7 @@ struct Drawing<'a> {
 impl Drawing<'_> {
     fn label(&mut self, value: &str, pos: XY, height: i64) {
         self.text.push(SymbolText {
+            sheet: None,
             value: value.into(),
             position: point(pos),
             height: height * 100_000,

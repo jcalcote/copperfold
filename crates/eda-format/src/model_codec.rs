@@ -226,7 +226,7 @@ fn known_fields(kind: u8, stream: &str, tag: u16) -> Option<&'static [u16]> {
     match (kind, stream, tag) {
         (1, "Main", 1) => Some(&[
             1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24,
-            25, 26, 27, 28, 29, 30,
+            25, 26, 27, 28, 29, 30, 31, 32,
         ]),
         (1, "Main", 7) => Some(&[1, 2, 3, 4, 5, 6, 7, 8]),
         (1, "Main", 8 | 9) => Some(&[1, 2, 3, 4, 5, 6, 7]),
@@ -432,7 +432,20 @@ pub fn encode_schematic(model: &Schematic) -> Result<NativeDocument, FormatError
                 ));
             }
         }
-        if !sheet.notes.is_empty() {
+        if !sheet.text_variables.is_empty() {
+            fields.push(text(
+                32,
+                &serde_json::to_string(&sheet.text_variables)
+                    .map_err(|e| FormatError::Invalid(e.to_string()))?,
+            ));
+        }
+        if sheet.notes.iter().any(|n| n.sheet.is_some()) {
+            fields.push(text(
+                31,
+                &serde_json::to_string(&sheet.notes)
+                    .map_err(|e| FormatError::Invalid(e.to_string()))?,
+            ));
+        } else if !sheet.notes.is_empty() {
             appearance(&mut fields, 24, &sheet.notes)?;
         }
         if !sheet.directives.is_empty() {
@@ -676,7 +689,7 @@ pub fn decode_sheet_template(doc: &NativeDocument) -> Result<Sheet, FormatError>
     for row in stream(doc, "Main")?.iter().filter(|r| r.tag == 1) {
         for field in &row.fields {
             let expected = match field.id {
-                24 => serde_json::to_value(&sheet.notes),
+                24 | 31 => serde_json::to_value(&sheet.notes),
                 25 | 29 => serde_json::to_value(&sheet.graphics),
                 _ => continue,
             };
@@ -765,7 +778,26 @@ pub fn decode_schematic(doc: &NativeDocument) -> Result<Schematic, FormatError> 
                         }
                         drawings
                     },
-                    notes: read_appearance(row, 24)?,
+                    text_variables: read_appearance(row, 32)?,
+                    notes: {
+                        let ext = row.fields.iter().find(|f| f.id == 31);
+                        if ext.is_some_and(|f| !f.required || row.fields.iter().any(|x| x.id == 24))
+                            || row.fields.iter().any(|x| x.id == 32 && !x.required)
+                        {
+                            return Err(FormatError::Invalid(
+                                "Extended sheet text must be required and unique".into(),
+                            ));
+                        }
+                        let notes: Vec<eda_model::schematic::SymbolText> =
+                            read_appearance(row, if ext.is_some() { 31 } else { 24 })?;
+                        if notes
+                            .iter()
+                            .any(|t| !t.valid() || ext.is_none() && t.sheet.is_some())
+                        {
+                            return Err(FormatError::Invalid("Invalid sheet text".into()));
+                        }
+                        notes
+                    },
                     buses: read_appearance(row, 23)?,
                     directives: read_appearance(row, 30)?,
                     masks: read_appearance(row, 28)?,

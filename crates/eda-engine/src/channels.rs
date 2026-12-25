@@ -536,6 +536,9 @@ pub fn display_channel(state: &ProjectState, instance: Id) -> Option<Schematic> 
     if let Some(path) = &path {
         let name = &path.name;
         for page in &mut view.sheets {
+            if let Some(values) = page.text_variables.get(&id(page.id)).cloned() {
+                page.text_variables.insert(page.id, values);
+            }
             if page.page.title == child.name {
                 page.page.title.clone_from(name);
             }

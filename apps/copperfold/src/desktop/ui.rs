@@ -10895,13 +10895,7 @@ fn draw_schematic(
     if let Some(sheet) = state.schematic.sheets.first() {
         drawing::paint(painter, view, sheet);
         for note in &sheet.notes {
-            super::symbol_art::draw_sheet_text(
-                painter,
-                note,
-                view.screen(note.position),
-                note.height as f32 / NATIVE_PER_MM * view.camera.scale,
-                rgb(palette.value),
-            );
+            drawing::render::note(painter, view, sheet, note, rgb(palette.value), true);
         }
     }
     buses::paint(painter, state, view, selected, &net_color, settings.dots);
