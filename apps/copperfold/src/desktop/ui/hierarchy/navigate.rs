@@ -1,5 +1,36 @@
 use super::*;
 
+// Both the parent menu and a port jump must resolve the same occurrence.
+pub(super) fn parent_link(
+    full: &eda_model::Schematic,
+    child: Id,
+    instance: Option<Id>,
+) -> Option<(Tab, &SheetSymbol, Option<Id>)> {
+    for parent in &full.sheets {
+        for sym in parent.symbols.iter().filter(|sym| sym.child == child) {
+            let parent_instance = instance.and_then(|i| {
+                let parents = eda_engine::channels::views(full, parent.id);
+                if parents.len() < 2 {
+                    return None;
+                }
+                parents.into_iter().find_map(|(v, _)| {
+                    let scope = eda_engine::channels::drawing_scope(full, Some(v));
+                    (scope.map_or(sym.id, |id| eda_engine::channels::scoped(id, sym.id)) == i)
+                        .then_some(v)
+                })
+            });
+            if instance.is_none_or(|i| sym.id == i) || parent_instance.is_some() {
+                return Some((
+                    parent.file.map_or(Tab::Schematic, |f| Tab::Child(f.0)),
+                    sym,
+                    parent_instance,
+                ));
+            }
+        }
+    }
+    None
+}
+
 impl DesktopApp {
     pub(in crate::desktop::ui) fn begin_hierarchy_navigation(&mut self) {
         self.reset_editor_interaction();
@@ -34,7 +65,9 @@ impl DesktopApp {
                         .unwrap_or(id)
                 });
                 self.select_tab(tab);
-                self.documents.hierarchy.compiled = compiled;
+                if self.tab == tab {
+                    self.set_hierarchy_channel(compiled);
+                }
                 return;
             }
             if let Some(t) = sym.entries.iter().find(|t| t.id == id) {
@@ -42,32 +75,14 @@ impl DesktopApp {
                 return;
             }
         }
-        if let Some(t) = sheet.ports.iter().find(|t| t.id == id) {
-            for parent in &full.sheets {
-                for sym in parent.symbols.iter().filter(|sym| sym.child == sheet.id) {
-                    let parent_instance = instance.and_then(|i| {
-                        let parents = eda_engine::channels::views(full, parent.id);
-                        if parents.len() < 2 {
-                            return None;
-                        }
-                        parents.into_iter().find_map(|(v, _)| {
-                            let scope = eda_engine::channels::drawing_scope(full, Some(v));
-                            (scope.map_or(sym.id, |id| eda_engine::channels::scoped(id, sym.id))
-                                == i)
-                                .then_some(v)
-                        })
-                    });
-                    if instance.is_none_or(|i| sym.id == i) || parent_instance.is_some() {
-                        let sym = sym.clone();
-                        let from = self.tab;
-                        self.follow_terminal(&sym, t, false);
-                        if self.tab != from {
-                            self.documents.hierarchy.compiled = parent_instance;
-                        }
-                        return;
-                    }
-                }
+        if let Some(t) = sheet.ports.iter().find(|t| t.id == id)
+            && let Some((_, sym, parent_instance)) = parent_link(full, sheet.id, instance)
+        {
+            let sym = sym.clone();
+            if self.follow_terminal(&sym, t, false) {
+                self.set_hierarchy_channel(parent_instance);
             }
+            return;
         }
         self.status = "No linked sheet or matching terminal".into();
     }

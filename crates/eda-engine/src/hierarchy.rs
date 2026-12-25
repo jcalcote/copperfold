@@ -105,6 +105,24 @@ pub(crate) fn place_instance(
     name: &str,
     position: Point,
 ) -> Result<Id, EngineError> {
+    if !s.schematic.sheets.iter().any(|p| {
+        p.id == parent
+            && p.symbols
+                .iter()
+                .any(|sym| sym.child == child && sym.channel.is_none())
+    }) {
+        return Err(invalid("Choose a child of this sheet"));
+    }
+    link_instance(s, parent, child, name, position)
+}
+
+pub(crate) fn link_instance(
+    s: &mut ProjectState,
+    parent: Id,
+    child: Id,
+    name: &str,
+    position: Point,
+) -> Result<Id, EngineError> {
     let name = name.trim();
     if let Some(error) = s.schematic.channel_designator_error(name) {
         return Err(invalid(error));
@@ -133,12 +151,7 @@ pub(crate) fn place_instance(
         .schematic
         .sheets
         .iter_mut()
-        .find(|p| {
-            p.id == parent
-                && p.symbols
-                    .iter()
-                    .any(|sym| sym.child == child && sym.channel.is_none())
-        })
+        .find(|p| p.id == parent)
         .ok_or_else(|| invalid("Choose a child of this sheet"))?;
     let id = Id::new_v4();
     add(

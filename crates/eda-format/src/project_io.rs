@@ -566,10 +566,10 @@ pub fn validate_project(state: &ProjectState) -> Result<(), FormatError> {
             if let Some(name) = &symbol.channel {
                 if name.trim().is_empty()
                     || !channels.insert(name.to_lowercase())
-                    || !item
-                        .symbols
-                        .iter()
-                        .any(|s| s.channel.is_none() && s.child == symbol.child)
+                    || !state
+                        .schematic
+                        .instances(symbol.child)
+                        .any(|s| s.channel.is_none())
                     || !state.schematic.sheets.iter().any(|s| s.id == symbol.child)
                 {
                     return Err(FormatError::Invalid("invalid repeated channel".into()));

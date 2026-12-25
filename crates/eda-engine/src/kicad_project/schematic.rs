@@ -877,21 +877,15 @@ impl Source {
                 && self.definition(linked)? == def,
             "Conflicting package definitions"
         );
-        if !std::ptr::eq(linked, part) {
+        if !std::ptr::eq(linked, part) && fp.library_id != part.footprint {
             ensure!(
-                [linked, part].iter().all(|p| self
-                    .report
-                    .sheets
-                    .iter()
-                    .filter(|s| s.file == p.sheet_file)
-                    .count()
-                    == 1),
-                "Package spans repeated channels"
-            );
-            ensure!(
-                fp.library_id == part.footprint,
+                fp.library_id.rsplit(':').next() == part.footprint.rsplit(':').next(),
                 "Package footprint differs from board"
             );
+            notices.insert(format!(
+                "{}: using linked {} from PCB instead of schematic library hint {}.",
+                part.reference, fp.library_id, part.footprint
+            ));
         }
         let library = self.resolve(&fp.uuid.to_string())?;
         let symbol_id = placed_unit(
@@ -1217,8 +1211,9 @@ fn local_geometry(mut fp: eda_model::Footprint) -> Result<eda_model::Footprint> 
 
 fn check_repeated_footprint(
     source: &Source,
-    state: &ProjectState,
+    state: &mut ProjectState,
     package: Id,
+    scope: Id,
     path: &str,
     notices: &mut BTreeSet<String>,
 ) -> Result<()> {
@@ -1322,13 +1317,10 @@ fn check_repeated_footprint(
         }
         counts
     }
-    ensure!(
-        labels(shared) == labels(&part.footprint),
-        "Repeated channels must share fixed silkscreen text and placement"
-    );
+    let different_text = labels(shared) != labels(&part.footprint);
     notices.extend(part.notices);
     let mut shared = local_geometry(shared.clone())?;
-    let mut current = local_geometry(part.footprint)?;
+    let mut current = local_geometry(part.footprint.clone())?;
     if shared.details.drawings != current.details.drawings {
         notices.insert(format!("{} has different assembly reference or drawing artwork. Individual placements retain their own paths.",fp.reference));
     }
@@ -1347,19 +1339,36 @@ fn check_repeated_footprint(
         lengths(&shared) == lengths(&current),
         "Repeated channels must share package pin lengths"
     );
-    ensure!(
-        shared == current,
-        "Repeated channels must share footprint geometry and fabrication settings. Correct the source or import the parts individually by reference."
-    );
+    if different_text || shared != current {
+        let physical = crate::channels::scoped(scope, package);
+        notices.insert(format!("{} retains its own PCB footprint geometry at {path}. Review the physical placement before production.",fp.reference));
+        state
+            .manifest
+            .extensions
+            .entry(crate::channels::FOOTPRINT_OVERRIDES.into())
+            .or_default()
+            .insert(
+                physical.to_string(),
+                serde_json::to_string(&part.footprint.id)?,
+            );
+        state.footprints.footprints.push(part.footprint);
+    }
     Ok(())
 }
 
 pub fn convert_schematic(project: &Path) -> Result<(ProjectState, Conversion)> {
+    convert_schematic_with_prior(project, Prior::Automatic)
+}
+pub fn convert_schematic_with_prior(
+    project: &Path,
+    prior: Prior<'_>,
+) -> Result<(ProjectState, Conversion)> {
     ensure!(
         Input::detect(project)? != Input::Board,
         "Select a schematic or project. Use import-kicad for a standalone PCB."
     );
-    let source = Source::open(project).with_context(|| format!("Check {}", project.display()))?;
+    let source = Source::open_with_prior(project, prior)
+        .with_context(|| format!("Check {}", project.display()))?;
     let project = project.canonicalize()?;
     let filename = Path::new(project.file_name().context("Missing project name")?);
     let mut inputs = BTreeMap::from([(filename.to_owned(), "Project settings".to_owned())]);
@@ -1412,7 +1421,7 @@ pub fn convert_schematic(project: &Path) -> Result<(ProjectState, Conversion)> {
         report.diagnostics
     );
     let root = &report.sheets[0];
-    let doc = &source.sheets[&root.file];
+
     let mut state = fixture::empty_project(
         project
             .file_stem()
@@ -1445,6 +1454,10 @@ pub fn convert_schematic(project: &Path) -> Result<(ProjectState, Conversion)> {
         .find(|d| d.id == state.schematic.id)
         .context("Missing root document")?
         .path = document_name(root)?;
+    for (note, files) in &report.annotation_notices {
+        notices.insert(note.clone());
+        notice_sources.insert(note.clone(), files.clone());
+    }
     let mut populate =
         |state: &mut ProjectState, sheet: &SheetInstance, id, notices: &mut BTreeSet<String>| {
             let mut local = BTreeSet::new();
@@ -1462,67 +1475,145 @@ pub fn convert_schematic(project: &Path) -> Result<(ProjectState, Conversion)> {
         };
     populate(&mut state, root, parent, &mut notices)?;
     let mut sources = BTreeMap::<PathBuf, (Id, BTreeMap<Id, Id>)>::new();
-    // File serialization order is unrelated to the sheet designators.
-    let mut children: Vec<_> = doc.children("sheet").collect();
-    children.sort_by_key(|s| property(s, "Sheetname").unwrap_or_default().to_lowercase());
-    for node in children {
-        let path = format!("{}/{}", root.instance_path, node.value("uuid")?);
-        let sheet = report
-            .sheets
-            .iter()
-            .find(|s| s.instance_path == path)
-            .context("missing child instance")?;
-        ensure!(
-            source.sheets[&sheet.file]
-                .children("sheet")
-                .next()
-                .is_none(),
-            "Nested sheet {} is unsupported",
-            sheet.name
-        );
+    // Reader produces deterministic parent-first order. A link is drawn
+    // once in its logical parent. Further visits below a repeated parent
+    // only supply physical annotations and footprint overrides.
+    let mut visits = BTreeMap::from([(root.instance_path.as_str(), (root, parent, None))]);
+    let mut links = BTreeMap::new();
+    for sheet in report.sheets.iter().skip(1) {
+        let (prefix, raw) = sheet
+            .instance_path
+            .rsplit_once('/')
+            .context("Missing parent")?;
+        let uuid = raw.parse::<Id>()?;
+        let (owner, parent, parent_scope) = visits[prefix];
+        let node = source.sheets[&owner.file]
+            .children("sheet")
+            .find(|n| n.value("uuid").ok().and_then(|s| s.parse::<Id>().ok()) == Some(uuid))
+            .context("Missing sheet link")?;
         let name = property(node, "Sheetname")?;
         let position = at(node)?;
-        let mut annotations = BTreeMap::new();
-        if let Some((id, parts)) = sources.get(&sheet.file) {
-            hierarchy::place_instance(&mut state, parent, *id, name, position)?;
-            for (&uuid, &package) in parts {
-                let occurrence = report
-                    .symbols
-                    .get(&path_for(sheet, uuid))
-                    .context("missing repeated part")?;
-                check_repeated_footprint(
-                    &source,
-                    &state,
-                    package,
-                    &path_for(sheet, uuid),
-                    &mut notices,
-                )
-                .with_context(|| format!("Reading repeated {}", occurrence.reference))?;
-                annotations.insert(package, occurrence.reference.clone());
-            }
-            notices
-                .insert("Repeated channels share the first occurrence's library geometry.".into());
+        let repeated = sources.contains_key(&sheet.file);
+        let link = if let Some(&link) = links.get(&(parent, uuid)) {
+            link
         } else {
-            let id = hierarchy::add_child_document(
-                &mut state,
-                parent,
-                name,
-                position,
-                document_name(sheet)?,
-            )?;
-            let packages = populate(&mut state, sheet, id, &mut notices)?;
-            sources.insert(sheet.file.clone(), (id, packages));
+            let mut designator = name.to_owned();
+            if state.schematic.channel_designator_error(name).is_some() {
+                let mut base = sheet.name.trim_matches('/').replace('/', "_");
+                base.retain(|c| {
+                    c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | ' ' | '(' | ')' | ',')
+                });
+                base.truncate(60);
+                designator = (1..)
+                    .map(|i| {
+                        if i == 1 {
+                            base.clone()
+                        } else {
+                            format!("{base}_{i}")
+                        }
+                    })
+                    .find(|s| state.schematic.channel_designator_error(s).is_none())
+                    .unwrap();
+                notices.insert(format!(
+                    "{} {} uses unique sheet designator {designator} for {name}.",
+                    sheet.file.display(),
+                    sheet.instance_path
+                ));
+            }
+            if let Some((id, _)) = sources.get(&sheet.file) {
+                hierarchy::link_instance(&mut state, parent, *id, &designator, position)?;
+            } else {
+                let mut filename = document_name(sheet)?;
+                if state
+                    .manifest
+                    .documents
+                    .iter()
+                    .any(|d| d.path.eq_ignore_ascii_case(&filename))
+                {
+                    let stem = filename.trim_end_matches(".cfsch");
+                    filename = (2..)
+                        .map(|i| format!("{stem}_{i}.cfsch"))
+                        .find(|p| {
+                            !state
+                                .manifest
+                                .documents
+                                .iter()
+                                .any(|d| d.path.eq_ignore_ascii_case(p))
+                        })
+                        .unwrap();
+                    notices.insert(format!(
+                        "{} imported as {filename} to distinguish matching filenames.",
+                        sheet.file.display()
+                    ));
+                }
+                let id = hierarchy::add_child_document(
+                    &mut state,
+                    parent,
+                    &designator,
+                    position,
+                    filename,
+                )?;
+                let packages = populate(&mut state, sheet, id, &mut notices)?;
+                sources.insert(sheet.file.clone(), (id, packages));
+            }
+            let symbol = state
+                .schematic
+                .sheets
+                .iter_mut()
+                .find(|p| p.id == parent)
+                .and_then(|p| p.symbols.last_mut())
+                .context("Missing sheet symbol")?;
+            symbol.size = Some(xy(node.one("size")?)?);
+            symbol.entries = node
+                .children("pin")
+                .map(|pin| terminal(pin, pin.atom(2)?))
+                .collect::<Result<_>>()?;
+            links.insert((parent, uuid), symbol.id);
+            symbol.id
+        };
+        let (child, parts) = &sources[&sheet.file];
+        let scope = parent_scope
+            .map(|p| crate::channels::scoped(p, link))
+            .or(repeated.then_some(link));
+        if let Some(scope) = scope {
+            let mut annotations = BTreeMap::new();
+            for (&uuid, &package) in parts {
+                let key = path_for(sheet, uuid);
+                let occurrence = &report.symbols[&key];
+                let original = &report.symbols[&path_for(
+                    report.sheets.iter().find(|s| s.file == sheet.file).unwrap(),
+                    uuid,
+                )];
+                ensure!(
+                    occurrence.unit == original.unit && occurrence.on_board == original.on_board,
+                    "{} {}: inconsistent unit or board participation at {key}",
+                    sheet.file.display(),
+                    occurrence.reference
+                );
+                check_repeated_footprint(&source,&mut state,package,scope,&key,&mut notices).with_context(||format!("Reading repeated {} at {key}",occurrence.reference))?;
+                let id = if parent_scope.is_some() {
+                    crate::channels::scoped(scope, package)
+                } else {
+                    package
+                };
+                ensure!(
+                    annotations
+                        .insert(id, occurrence.reference.clone())
+                        .is_none_or(|r| r == occurrence.reference),
+                    "Conflicting package annotations at {key}"
+                );
+            }
+            state
+                .schematic
+                .sheets
+                .iter_mut()
+                .flat_map(|p| &mut p.symbols)
+                .find(|s| s.id == link)
+                .context("Missing repeated link")?
+                .annotations
+                .extend(annotations);
         }
-        let symbol = state.schematic.sheets[0]
-            .symbols
-            .last_mut()
-            .context("missing sheet symbol")?;
-        symbol.annotations = annotations;
-        symbol.size = Some(xy(node.one("size")?)?);
-        symbol.entries = node
-            .children("pin")
-            .map(|pin| terminal(pin, pin.atom(2)?))
-            .collect::<Result<_>>()?;
+        visits.insert(sheet.instance_path.as_str(), (sheet, *child, scope));
     }
 
     // Native interface lookup is case insensitive. Reject a case-only
@@ -1603,6 +1694,7 @@ pub fn convert_schematic(project: &Path) -> Result<(ProjectState, Conversion)> {
         notices.insert(finding.explanation);
     }
     eda_format::project_io::validate_project(&state)?;
+    crate::channels::check_references(Some(&Default::default()), &state.schematic)?;
     let physical = crate::channels::expanded(&state);
     let refs: BTreeMap<_, _> = physical
         .schematic

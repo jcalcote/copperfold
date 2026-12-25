@@ -142,11 +142,21 @@ pub(super) fn microns(l: &Node, key: &str) -> Result<u32> {
     Ok(x.round() as u32)
 }
 pub fn convert_project(path: &Path) -> Result<(ProjectState, Conversion)> {
+    convert_project_with_prior(path, Prior::Automatic)
+}
+pub fn convert_project_with_prior(
+    path: &Path,
+    prior: Prior<'_>,
+) -> Result<(ProjectState, Conversion)> {
     let input = Input::detect(path)?;
     if input == Input::Schematic {
-        return convert_schematic(path);
+        return convert_schematic_with_prior(path, prior);
     }
     let loose = input == Input::Board;
+    ensure!(
+        !loose || !matches!(prior, Prior::Named(_)),
+        "No prior project candidates for a standalone PCB"
+    );
     let project = path
         .canonicalize()
         .with_context(|| format!("Check {}", path.display()))?;
@@ -177,7 +187,7 @@ pub fn convert_project(path: &Path) -> Result<(ProjectState, Conversion)> {
             },
         )
     } else {
-        convert_schematic(path)?
+        convert_schematic_with_prior(path, prior)?
     };
     let schematic_notes = report.notices.clone();
     let filename = Path::new(path.file_name().context("Missing project name")?);

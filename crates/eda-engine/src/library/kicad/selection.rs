@@ -1,7 +1,9 @@
 //! The wizard reads individual files. Never search siblings or resolve a
 //! Footprint property against the design, the catalog or a different library.
 use super::*;
-use crate::kicad_project::{Conversion, Input, convert_project, convert_schematic};
+use crate::kicad_project::{
+    Conversion, Input, Prior, convert_project_with_prior, convert_schematic_with_prior,
+};
 use eda_model::{DocumentKind, DocumentRef, Footprint, ProjectState};
 use std::{
     collections::{BTreeSet, HashSet},
@@ -553,11 +555,19 @@ pub fn convert_selection(
     schematics_only: bool,
     files: &[PathBuf],
 ) -> Result<(ProjectState, Conversion)> {
+    convert_selection_with_prior(design, schematics_only, files, Prior::Automatic)
+}
+pub fn convert_selection_with_prior(
+    design: Option<&Path>,
+    schematics_only: bool,
+    files: &[PathBuf],
+    prior: Prior<'_>,
+) -> Result<(ProjectState, Conversion)> {
     let (mut state, mut report) = match design {
         Some(path) if schematics_only && Input::detect(path)? == Input::Project => {
-            convert_schematic(path)?
+            convert_schematic_with_prior(path, prior)?
         }
-        Some(path) => convert_project(path)?,
+        Some(path) => convert_project_with_prior(path, prior)?,
         None => libraries_only(files.first().context("Choose a design or library")?)?,
     };
     if files.is_empty() {

@@ -3,7 +3,8 @@ use super::project_picker::Destination;
 use crate::desktop::surface;
 use anyhow::{Context, Result, ensure};
 use eda_engine::kicad_project::{
-    Conversion, Input, convert_selection, library_kind, suggested_link,
+    Conversion, Input, Prior, PriorProjects, convert_selection_with_prior, library_kind,
+    suggested_link,
 };
 use eda_model::{ProjectState, Track};
 use eframe::egui;
@@ -233,10 +234,15 @@ fn messages(r: &Conversion) -> String {
 impl Preview {
     #[cfg(test)]
     fn analyze(project: &Path, only: bool) -> Result<Self> {
-        Self::selection(Some(project), only, &[])
+        Self::selection(Some(project), only, &[], Prior::Automatic)
     }
-    fn selection(design: Option<&Path>, only: bool, files: &[PathBuf]) -> Result<Self> {
-        let (state, report) = convert_selection(design, only, files)?;
+    fn selection(
+        design: Option<&Path>,
+        only: bool,
+        files: &[PathBuf],
+        prior: Prior<'_>,
+    ) -> Result<Self> {
+        let (state, report) = convert_selection_with_prior(design, only, files, prior)?;
         crate::imported_manifest_filename(&state.manifest.name)?;
         let link = if !only && report.drc_count == 1 {
             suggested_link(&state)
@@ -309,6 +315,9 @@ pub(super) struct ImportWizard {
     pcb: eda_engine::kicad_project::PcbOptions,
     before_probes: Option<Arc<Preview>>,
     analysis: Option<Arc<Preview>>,
+    prior: Option<PriorProjects>,
+    choice: Option<String>,
+    selection: Option<(String, bool, Vec<PathBuf>)>,
     repair: bool,
     accept_micro: bool,
     pending: Option<JoinHandle<Result<Preview>>>,
@@ -365,6 +374,15 @@ impl ImportWizard {
             ctx.request_repaint();
             match result(self.pending.take().unwrap()) {
                 Ok(p) => {
+                    if !p
+                        .report
+                        .notices
+                        .iter()
+                        .any(|n| n.starts_with("Using prior project "))
+                    {
+                        self.prior = None;
+                        self.choice = None;
+                    }
                     self.destination = project_path(&self.source)
                         .or_else(|| {
                             self.libraries.first().map(|file| {
@@ -379,7 +397,15 @@ impl ImportWizard {
                         .to_string();
                     self.preview = Some(Arc::new(p));
                 }
-                Err(e) => self.error = format!("Cannot convert · {e:#}"),
+                Err(e) => {
+                    if let Some(review) = e.downcast_ref::<PriorProjects>() {
+                        self.prior = Some(review.clone());
+                        self.choice = None;
+                        self.scroll_to_top = true;
+                    } else {
+                        self.error = format!("Cannot convert · {e:#}");
+                    }
+                }
             }
         }
         if self.saving.as_ref().is_some_and(JoinHandle::is_finished) {
@@ -423,8 +449,18 @@ impl ImportWizard {
                     && design.as_deref().and_then(|p| Input::detect(p).ok())
                         == Some(Input::Project);
                 let files = self.libraries.clone();
+                let selection = (self.source.clone(), only, files.clone());
+                if self.selection.as_ref() != Some(&selection) {
+                    self.prior = None;
+                    self.choice = None;
+                }
+                self.selection = Some(selection);
+                let prior = self.prior.clone().zip(self.choice.clone());
                 self.pending = Some(std::thread::spawn(move || {
-                    Preview::selection(design.as_deref(), only, &files)
+                    let prior = prior
+                        .as_ref()
+                        .map_or(Prior::Automatic, |(r, n)| Prior::Reviewed(r, n));
+                    Preview::selection(design.as_deref(), only, &files, prior)
                 }));
                 self.page = Page::Analysis;
             }
@@ -677,10 +713,34 @@ impl ImportWizard {
                 ui.label(&self.source);
                 if let Some(p) = &self.preview {
                     ui.label("Analysis complete. Use Back and then Next to rescan changed files.");
+                    if let Some(name) = &self.choice {
+                        ui.label(format!("Physical annotations from prior project {name}"));
+                        if ui.button("Change prior project…").clicked() {
+                            self.back();
+                            self.choice = None;
+                            self.next();
+                            return false;
+                        }
+                    }
                     log(ui, &p.report);
                     true
                 } else {
-                    ui.label("Use Back to correct the file selection or retry after repairing the source files.");
+                    if let Some(review) = &self.prior {
+                        ui.colored_label(ui.visuals().warn_fg_color,"Unresolved prior project. Choose one interpretation for all affected paths.");
+                        ui.label(&review.details);
+                        for candidate in &review.candidates {
+                            ui.radio_value(&mut self.choice, Some(candidate.clone()), candidate);
+                        }
+                        if ui
+                            .add_enabled(self.choice.is_some(), egui::Button::new("Reanalyze"))
+                            .clicked()
+                        {
+                            self.page = Page::Libraries;
+                            self.next();
+                        }
+                    } else {
+                        ui.label("Use Back to correct the file selection or retry after repairing the source files.");
+                    }
                     false
                 }
             }
@@ -1125,6 +1185,66 @@ mod tests {
             fs::copy(f.path(), dir.join(f.file_name())).unwrap();
         }
         dir.join("Dual.kicad_pro")
+    }
+
+    #[test]
+    fn prior_choice_survives_retry_but_not_changed_evidence() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let project = fixture(dir.path());
+        let file = dir.path().join("Channel.kicad_sch");
+        let original = fs::read_to_string(&file)?;
+        let start = original.find("(project Dual").unwrap();
+        let end = original.find("(project \"\"").unwrap();
+        let path = &original[start..end];
+        let input = original.replace(
+            path,
+            &format!(
+                "{}{}",
+                path.replace("Dual", "Old").replace("D1", "D9"),
+                path.replace("Dual", "Other")
+            ),
+        );
+        fs::write(&file, &input)?;
+        let mut wizard = ImportWizard {
+            page: Page::Libraries,
+            source: project.display().to_string(),
+            ..Default::default()
+        };
+        let run = |wizard: &mut ImportWizard| {
+            wizard.next();
+            while !wizard.pending.as_ref().unwrap().is_finished() {
+                std::thread::yield_now()
+            }
+            wizard.poll(&egui::Context::default());
+            assert_eq!(wizard.page, Page::Analysis);
+        };
+        run(&mut wizard);
+        assert!(wizard.preview.is_none());
+        assert!(
+            wizard
+                .prior
+                .as_ref()
+                .unwrap()
+                .details
+                .contains("Suggested \"Other\"")
+        );
+        wizard.next();
+        assert_eq!(wizard.page, Page::Analysis);
+        wizard.choice = Some("Other".into());
+        for _ in 0..2 {
+            wizard.back();
+            run(&mut wizard);
+            assert!(
+                messages(&wizard.preview.as_ref().unwrap().report)
+                    .contains("Using prior project \"Other\"")
+            );
+        }
+        fs::write(file, input.replace("LED", "Changed"))?;
+        wizard.back();
+        run(&mut wizard);
+        assert!(wizard.preview.is_none() && wizard.choice.is_none() && wizard.prior.is_some());
+        assert!(!dir.path().join("Dual-Copperfold").exists());
+        Ok(())
     }
 
     #[test]

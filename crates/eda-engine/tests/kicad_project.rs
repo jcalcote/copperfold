@@ -63,8 +63,35 @@ fn two_instances_use_their_saved_annotations_and_board_land_patterns() {
     assert_eq!(report.sheets.len(), 3);
     assert!(report.diagnostics.is_empty());
     assert_eq!(report.part_check.len(), 2);
-    let error = kicad_project::convert_schematic(&project).err().unwrap();
-    assert!(format!("{error:#}").contains("share footprint geometry"));
+    let (state, _) = kicad_project::convert_schematic(&project).unwrap();
+    let mut edit = Engine::new(state);
+    let proposal = eda_engine::eco::propose(edit.snapshot(), edit.revision());
+    edit.execute(
+        edit.revision(),
+        Command::ApplyEco {
+            enabled_row_ids: proposal.rows.iter().map(|r| r.id).collect(),
+            proposal,
+        },
+    )
+    .unwrap();
+    let physical = edit.snapshot();
+    assert_eq!(physical.pcb.components.len(), 2);
+    for c in &physical.pcb.components {
+        let fp = physical
+            .footprints
+            .footprints
+            .iter()
+            .find(|f| f.id == c.footprint_id)
+            .unwrap();
+        assert_eq!(
+            fp.pads.iter().find(|p| p.number == "A").unwrap().width,
+            parse_length(
+                if c.designator == "D1" { "2" } else { "4" },
+                Unit::Millimeter
+            )
+            .unwrap()
+        );
+    }
     let matching = pcb.replace("(size 4 1)", "(size 2 1)");
     fs::create_dir(at("other")).unwrap();
     fs::write(at("other/Diode.step"), format!("{step} ")).unwrap();
@@ -721,8 +748,8 @@ fn two_instances_use_their_saved_annotations_and_board_land_patterns() {
         kicad_project::inspect(&project)
             .err()
             .unwrap()
-            .to_string()
-            .contains("recursive")
+            .chain()
+            .any(|e| e.to_string().contains("recursive"))
     );
 }
 
@@ -940,4 +967,194 @@ fn split_package_and_mechanical_hardware_roundtrip() {
         fs::write(at("Split.kicad_sch"), bad).unwrap();
         assert!(kicad_project::convert_schematic(&project).is_err());
     }
+}
+
+#[test]
+fn nested_multiunit_packages_follow_parent_paths() -> anyhow::Result<()> {
+    use eda_engine::{channels, eco};
+    use eda_format::project_io::{load_project, save_all};
+    let tmp = tempfile::tempdir()?;
+    let dir = tmp.path();
+    let [root, a, b, branch, leaf, page, x, y] = std::array::from_fn(|_| Id::new_v4());
+    let link = |name: &str, id, file: &str, x| {
+        format!(
+            "(sheet(at {x} 10)(size 10 10)(uuid {id})(property Sheetname {name})(property Sheetfile {file}.kicad_sch))"
+        )
+    };
+    let project = dir.join("Tree.kicad_pro");
+    fs::write(&project, "{}")?;
+    let main = format!(
+        "(kicad_sch(uuid {root}){}{})",
+        link("B", b, "Branch", 50),
+        link("A", a, "Branch", 10)
+    );
+    fs::write(dir.join("Tree.kicad_sch"), &main)?;
+    let parent = format!(
+        "(kicad_sch(uuid {branch}){})",
+        link("Stage", leaf, "Gate", 25)
+    );
+    fs::write(dir.join("Branch.kicad_sch"), &parent)?;
+    let unit = |id, n, x| {
+        format!(
+            r#"(symbol(lib_id Gate)(at {x} 12.7 0)(unit {n})(uuid {id})(on_board yes)
+       (property Reference U1)(property Value Pair)(property Footprint Lib:Gate)
+       (instances(project Tree(path "/{root}/{b}/{leaf}"(reference U301)(unit {n}))(path "/{root}/{a}/{leaf}"(reference U201)(unit {n})))))"#
+        )
+    };
+    let gates = format!(
+        r#"(kicad_sch(uuid {page})
+        (lib_symbols(symbol Gate(property Reference U)(property Footprint Lib:Gate)
+        (symbol Gate_1_1(pin input line(at -2.54 0 0)(length 1)(name A)(number 1)))
+        (symbol Gate_2_1(pin output line(at 2.54 0 180)(length 1)(name Y)(number 2)))))
+        (wire(pts(xy 10.16 12.7)(xy 27.94 12.7))){}{})"#,
+        unit(y, 2, 25.4),
+        unit(x, 1, 12.7)
+    );
+    fs::write(dir.join("Gate.kicad_sch"), &gates)?;
+    let placement = |id, r: &str, n, xpos| {
+        format!(
+            r#"(footprint Board:Gate(layer F.Cu)(uuid {})(at {xpos} 50 0)(path "/{id}/{leaf}/{x}")(property Reference {r}(layer F.SilkS))
+        (pad 1 smd rect(at -1 0)(size 1 1)(layers F.Cu F.Mask F.Paste)(net {n} {r}))
+        (pad 2 smd rect(at 1 0)(size 1 1)(layers F.Cu F.Mask F.Paste)(net {n} {r})))"#,
+            Id::new_v4()
+        )
+    };
+    fs::write(
+        dir.join("Tree.kicad_pcb"),
+        format!(
+            "(kicad_pcb(net 1 U201)(net 2 U301){}{})",
+            placement(b, "U301", 2, 60),
+            placement(a, "U201", 1, 50)
+        ),
+    )?;
+    for distinct in [false, true] {
+        if distinct {
+            fs::create_dir(dir.join("other"))?;
+            // A distinct parent with the same filename links the same leaf.
+            fs::write(
+                dir.join("Tree.kicad_sch"),
+                main.replacen("Branch.kicad_sch", "other/Branch.kicad_sch", 1),
+            )?;
+            fs::write(
+                dir.join("other/Branch.kicad_sch"),
+                format!(
+                    "(kicad_sch(uuid {}){})",
+                    Id::new_v4(),
+                    link("Stage", leaf, "../Gate", 25)
+                ),
+            )?;
+        }
+        let (state, report) = kicad_project::convert_schematic(&project)?;
+        assert_eq!(
+            (
+                report.occurrences,
+                report.components,
+                report.matching_groups
+            ),
+            (5, 2, 2)
+        );
+        assert_eq!(report.documents, if distinct { 4 } else { 3 });
+        assert_eq!(state.schematic.components.len(), 2);
+        for r in ["U201", "U301"] {
+            let packages = channels::occurrences(&state.schematic)
+                .filter(|(_, _, name)| name == r)
+                .map(|(_, pkg, _)| pkg)
+                .collect::<Vec<_>>();
+            assert_eq!(packages.len(), 2);
+            assert_eq!(packages[0], packages[1]);
+        }
+        let mut edit = Engine::new(state);
+        let proposal = eco::propose(edit.snapshot(), edit.revision());
+        edit.execute(
+            edit.revision(),
+            Command::ApplyEco {
+                enabled_row_ids: proposal.rows.iter().map(|r| r.id).collect(),
+                proposal,
+            },
+        )?;
+        let out = dir.join(format!("out-{distinct}/Tree.cfproj"));
+        save_all(&out, edit.snapshot())?;
+        let reopened = load_project(&out)?;
+        assert_eq!(reopened.pcb.components.len(), 2);
+        assert_eq!(reopened.pcb.pads.len(), 4);
+        assert_eq!(reopened.pcb.nets.len(), 2);
+        assert!(eco::propose(&reopened, edit.revision()).rows.is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+fn competing_prior_projects_must_be_coherent_and_current() -> anyhow::Result<()> {
+    use kicad_project::{Prior, PriorProjects, inspect_with_prior};
+    let dir = tempfile::tempdir()?;
+    let project = dir.path().join("Renamed.kicad_pro");
+    fs::write(&project, "{}")?;
+    let [root, a, b, c, d] = std::array::from_fn(|_| Id::new_v4());
+    let record = |name: &str, r: &str| {
+        format!(r#"(project "{name}"(path "/{root}"(reference {r})(unit 1)))"#)
+    };
+    let symbol = |id, rows: String| {
+        format!(
+            r#"(symbol(uuid {id})(lib_id R)(property Reference R15)(property Value R)(property Footprint F)(on_board yes)(instances {rows}))"#
+        )
+    };
+    let pcb = |id, r: &str| {
+        format!(
+            r#"(footprint F(uuid {})(property Reference {r})(path "/{root}/{id}"))"#,
+            Id::new_v4()
+        )
+    };
+    fs::write(
+        project.with_extension("kicad_pcb"),
+        format!("(kicad_pcb{}{})", pcb(a, "R1"), pcb(b, "R2")),
+    )?;
+    let schematic = project.with_extension("kicad_sch");
+    for reverse in [false, true] {
+        let pair = |one, two| {
+            let (a, b) = (record("Old", one), record("Other", two));
+            if reverse { b + &a } else { a + &b }
+        };
+        let body = format!(
+            "(kicad_sch(uuid {root}){}{}{}{})",
+            symbol(a, pair("R1", "R8")),
+            symbol(b, pair("R9", "R2")),
+            symbol(c, record("Third", "R3") + &record("Fourth", "R3")),
+            symbol(d, record("Fifth", "R4"))
+        );
+        fs::write(&schematic, &body)?;
+        let err = kicad_project::inspect(&project).err().unwrap();
+        let review = err.downcast_ref::<PriorProjects>().unwrap();
+        assert_eq!(review.candidates, ["Old", "Other"]);
+        assert!(review.details.contains("PCB R2 differs") && !review.details.contains("Suggested"));
+        for (name, x, y) in [("Old", "R1", "R9"), ("Other", "R8", "R2")] {
+            let result = inspect_with_prior(&project, Prior::Reviewed(review, name))?;
+            for (id, r) in [(a, x), (b, y), (c, "R3"), (d, "R4")] {
+                assert_eq!(result.symbols[&format!("/{id}")].reference, r);
+            }
+            assert!(
+                result
+                    .diagnostics
+                    .iter()
+                    .any(|s| s.contains("links to schematic"))
+            );
+            assert!(
+                kicad_project::convert_project_with_prior(&project, Prior::Named(name)).is_err()
+            );
+        }
+        assert!(inspect_with_prior(&project, Prior::Named("Unknown")).is_err());
+        fs::write(&schematic, body.replace("R15", "R16"))?;
+        assert!(inspect_with_prior(&project, Prior::Reviewed(review, "Old")).is_err());
+        for invalid in [
+            body.replace(&pair("R9", "R2"), &(record("Z", "R9") + &record("Y", "R2"))),
+            body.replace("R4", "R3"),
+            body.replace(
+                &record("Third", "R3"),
+                &(record("Third", "R3") + &record("Third", "R5")),
+            ),
+        ] {
+            fs::write(&schematic, invalid)?;
+            assert!(inspect_with_prior(&project, Prior::Named("Old")).is_err());
+        }
+    }
+    Ok(())
 }

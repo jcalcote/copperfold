@@ -13,6 +13,7 @@ use std::{
 #[derive(Default, Serialize)]
 pub struct Inspection {
     pub input: Input,
+    pub annotation_notices: BTreeMap<String, BTreeSet<PathBuf>>,
     pub sheets: Vec<SheetInstance>,
     pub symbols: BTreeMap<String, PlacedSymbol>,
     pub board: Option<Board>,
@@ -165,7 +166,10 @@ fn parameters(node: &Node) -> BTreeMap<String, String> {
         .collect()
 }
 
+mod annotations;
+pub use annotations::{Prior, PriorProjects};
 struct Reader<'a> {
+    annotations: annotations::Annotations,
     root: &'a Path,
     project: &'a str,
     loose: bool,
@@ -238,6 +242,11 @@ impl Reader<'_> {
                 }
             }
             let source = symbol.value("lib_id")?;
+            let key = if board_prefix.is_empty() {
+                format!("/{id}")
+            } else {
+                format!("/{board_prefix}/{id}")
+            };
             let (reference, unit) = if self.loose
                 && symbol.children("instances").next().is_none()
                 && parent_path.is_none()
@@ -247,41 +256,20 @@ impl Reader<'_> {
                 } else {
                     1
                 };
-                (property(symbol, "Reference")?, unit)
+                (property(symbol, "Reference")?.to_owned(), unit)
             } else {
-                let instances = symbol.one("instances")?;
-                let mut annotation = None;
-                for project_name in [self.project, ""] {
-                    let mut paths = instances
-                        .children("project")
-                        .filter(|p| p.atom(1).ok() == Some(project_name) || self.loose)
-                        .flat_map(|p| p.children("path"))
-                        .filter(|p| p.atom(1).ok() == Some(instance.as_str()));
-                    annotation = paths.next();
-                    ensure!(
-                        paths.next().is_none(),
-                        "ambiguous annotation for {id} on {name}"
-                    );
-                    if annotation.is_some() {
-                        break;
-                    }
-                }
-                let path = annotation.with_context(|| {
-                    format!(
-                        "missing annotation for {source} {id} on {name} in {}",
-                        self.project
-                    )
-                })?;
-                (path.scalar("reference")?, path.scalar("unit")?.parse()?)
+                self.annotations.read(
+                    symbol.one("instances")?,
+                    self.project,
+                    relative,
+                    &instance,
+                    id,
+                    Some(key.clone()),
+                )?
             };
             ensure!(!reference.trim().is_empty(), "Empty component reference");
-            let key = if board_prefix.is_empty() {
-                format!("/{id}")
-            } else {
-                format!("/{board_prefix}/{id}")
-            };
             let part = PlacedSymbol {
-                reference: reference.into(),
+                reference: reference.clone(),
                 unit,
                 value: property(symbol, "Value")?.into(),
                 lib_id: source.into(),
@@ -302,42 +290,59 @@ impl Reader<'_> {
                 } else {
                     property(symbol, "Footprint")?.into()
                 },
-                on_board: !reference.starts_with('#')
-                    && ((self.loose && symbol.children("on_board").next().is_none())
-                        || symbol.scalar("on_board")? == "yes"),
+                on_board: ((self.loose || reference.starts_with('#'))
+                    && symbol.children("on_board").next().is_none())
+                    || symbol.scalar("on_board")? == "yes",
             };
             ensure!(
                 self.report.symbols.insert(key.clone(), part).is_none(),
-                "duplicate symbol path {key}"
+                "{}: duplicate symbol path {instance}/{id}. Repair the UUID in KiCad and retry.",
+                relative.display()
             );
         }
         let mut children = BTreeSet::new();
-        for child in sheet.children("sheet") {
+        let mut names = BTreeSet::new();
+        let mut links = sheet.children("sheet").collect::<Vec<_>>();
+        links.sort_by_key(|s| {
+            (
+                property(s, "Sheetname").unwrap_or_default().to_lowercase(),
+                s.value("uuid").unwrap_or_default(),
+            )
+        });
+        for child in links {
             let id = child.scalar("uuid")?.parse::<Id>()?;
             ensure!(
                 !id.is_nil() && children.insert(id),
-                "Invalid or duplicate sheet link {id}"
+                "{} {instance}: Invalid or duplicate sheet link {id}. Repair the link in KiCad and retry.",
+                relative.display()
+            );
+            ensure!(
+                names.insert(property(child, "Sheetname")?.to_lowercase()),
+                "{} {instance}: duplicate sibling sheet name. Rename one sheet symbol and retry.",
+                relative.display()
             );
             let link = property(child, "Sheetfile")?;
             ensure!(
                 !link.is_empty()
                     && !link.contains([':', char::from(92)])
-                    && Path::new(link)
-                        .components()
-                        .all(|c| matches!(c, std::path::Component::Normal(_))),
-                "Unsafe child sheet path {link}"
+                    && Path::new(link).components().all(|c| matches!(
+                        c,
+                        std::path::Component::Normal(_)
+                            | std::path::Component::CurDir
+                            | std::path::Component::ParentDir
+                    )),
+                "{} {instance}/{id}: Unsafe child sheet path {link}. Use a file within the project directory and retry.",
+                relative.display()
             );
             if child.children("instances").next().is_some() {
-                let links = child.one("instances")?;
-                let matches = links
-                    .children("project")
-                    .filter(
-                        |p| matches!(p.atom(1),Ok(name) if self.loose || name==self.project || name.is_empty()),
-                    )
-                    .flat_map(|p| p.children("path"))
-                    .filter(|p| p.atom(1).ok() == Some(&instance))
-                    .count();
-                ensure!(matches == 1, "Missing or ambiguous sheet instance {id}");
+                self.annotations.read(
+                    child.one("instances")?,
+                    self.project,
+                    relative,
+                    &instance,
+                    id,
+                    None,
+                )?;
             }
 
             let child_file = file.parent().context("missing sheet directory")?.join(link);
@@ -347,7 +352,8 @@ impl Reader<'_> {
                 property(child, "Sheetname")?
             );
             let path = format!("{instance}/{id}");
-            self.sheet(&child_file, &child_name, Some(&path))?;
+            self.sheet(&child_file, &child_name, Some(&path))
+                .with_context(|| format!("Check {} at {path} and retry", child_file.display()))?;
         }
         self.visiting.remove(&file);
         Ok(())
@@ -368,6 +374,11 @@ fn board(pcb: &Node) -> Result<Board> {
     }
     let mut footprints = Vec::new();
     for fp in pcb.children("footprint") {
+        ensure!(
+            fp.children("path").count() <= 1,
+            "ambiguous path for PCB footprint {}. Repair the link and retry.",
+            property(fp, "Reference")?
+        );
         let mut pads = Vec::new();
         for pad in fp.children("pad") {
             let net = if pad.children("net").next().is_some() {
@@ -429,14 +440,17 @@ fn board(pcb: &Node) -> Result<Board> {
 
 mod settings;
 mod standalone;
-pub use kicad::selection::{convert_selection, library_kind};
+pub use kicad::selection::{convert_selection, convert_selection_with_prior, library_kind};
 pub use standalone::Input;
 
 pub fn inspect(project: &Path) -> Result<Inspection> {
+    inspect_with_prior(project, Prior::Automatic)
+}
+pub fn inspect_with_prior(project: &Path, prior: Prior<'_>) -> Result<Inspection> {
     let kind = Input::detect(project)?;
-    let mut source = Source::open(project)?;
+    let mut source = Source::open_with_prior(project, prior)?;
     if kind != Input::Project {
-        let (_, conversion) = convert_project(project)?;
+        let (_, conversion) = convert_project_with_prior(project, prior)?;
         source.report.diagnostics = conversion.notices.into_iter().collect();
     }
     for entry in source.search("")? {
@@ -462,6 +476,9 @@ pub(crate) struct Source {
 
 impl Source {
     pub(crate) fn open(project: &Path) -> Result<Self> {
+        Self::open_with_prior(project, Prior::Automatic)
+    }
+    fn open_with_prior(project: &Path, prior: Prior<'_>) -> Result<Self> {
         let kind = Input::detect(project)?;
         let project = project.canonicalize()?;
         ensure!(
@@ -473,6 +490,7 @@ impl Source {
             ensure!(settings.is_object(), "invalid KiCad project settings");
         }
         let mut reader = Reader {
+            annotations: Default::default(),
             loose: kind == Input::Schematic,
             root: project.parent().context("missing project directory")?,
             project: project
@@ -497,8 +515,54 @@ impl Source {
         } else {
             None
         };
-        if let Some(node) = &pcb_node {
-            let pcb = board(node)?;
+        let mut pcb = pcb_node.as_ref().map(board).transpose()?;
+        if let (Some(root), Some(board)) = (report.sheets.first(), pcb.as_mut()) {
+            for fp in &mut board.footprints {
+                if let Some(path) = &mut fp.schematic_path
+                    && let Some(short) = path.strip_prefix(&root.instance_path)
+                    && short.starts_with('/')
+                    && report.symbols.contains_key(short)
+                {
+                    ensure!(
+                        !report.symbols.contains_key(path),
+                        "Ambiguous rooted PCB path {path}"
+                    );
+                    *path = short.into();
+                }
+            }
+        }
+        reader
+            .annotations
+            .resolve(report, prior, &project, &reader.documents, pcb.as_ref())?;
+        for symbol in report.symbols.values_mut() {
+            symbol.on_board &= !symbol.reference.starts_with('#');
+        }
+        if !report.annotation_notices.is_empty() {
+            let mut packages = BTreeMap::new();
+            let mut units = BTreeSet::new();
+            for (key, s) in &report.symbols {
+                if s.reference.starts_with('#') {
+                    continue;
+                }
+                let name = s.reference.to_lowercase();
+                ensure!(
+                    units.insert((name.clone(), s.unit))
+                        && packages.insert(name, s).is_none_or(|other| other.reference
+                            == s.reference
+                            && other.lib_id == s.lib_id
+                            && other.value == s.value
+                            && other.footprint == s.footprint
+                            && other.parameters == s.parameters
+                            && other.on_board == s.on_board),
+                    "{} {}{key}: conflicting package {} unit {}. Check annotations in KiCad and retry.",
+                    s.sheet_file.display(),
+                    report.sheets[0].instance_path,
+                    s.reference,
+                    s.unit
+                );
+            }
+        }
+        if let Some(pcb) = pcb {
             let ids: BTreeSet<_> = pcb.footprints.iter().map(|f| f.uuid).collect();
             ensure!(
                 ids.len() == pcb.footprints.len(),
@@ -843,7 +907,7 @@ impl LibrarySource for Source {
 
 pub(crate) mod models;
 mod schematic;
-pub use schematic::{Conversion, convert_schematic};
+pub use schematic::{Conversion, convert_schematic, convert_schematic_with_prior};
 
 /// Transfer positive copper into a routed, origin-normalized board copy.
 pub fn import_pours(state: &mut eda_model::ProjectState, path: &Path) -> Result<()> {
@@ -1330,7 +1394,7 @@ pub use probes::PcbOptions;
 mod review;
 mod zones;
 use eda_model::Layer;
-pub use layout::{convert_project, suggested_link};
+pub use layout::{convert_project, convert_project_with_prior, suggested_link};
 fn copper_layer(s: &str) -> Option<Layer> {
     match s {
         "F.Cu" => Some(Layer::TopCopper),

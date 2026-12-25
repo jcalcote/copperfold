@@ -158,6 +158,22 @@ impl NetNavigator {
     }
 }
 impl DesktopApp {
+    // Explicit hierarchy navigation follows the occurrence even without
+    // Interactive Navigation. Keep broad document browsing independent.
+    pub(super) fn set_hierarchy_channel(&mut self, channel: Option<Id>) {
+        self.documents.hierarchy.compiled = channel;
+        if self.sch_nets.page.is_none() || self.sch_nets.scope == 1 {
+            return;
+        }
+        self.sch_nets.page = self
+            .state
+            .as_ref()
+            .and_then(|s| s.schematic.sheets.first())
+            .map(|p| p.id);
+        self.sch_nets.channel = channel;
+        self.sch_nets.selected = None;
+    }
+
     fn compiled_drawing(&self, id: Id) -> Id {
         self.documents
             .full_schematic
@@ -746,4 +762,40 @@ fn nested_tree_retains_original_and_scoped_parent_chains() {
             .iter()
             .any(|r| r.page.name == "IO" && r.channel.is_none())
     );
+}
+
+#[test]
+fn hierarchy_switch_clears_pin_detail_but_preserves_broad_browsing() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("controller.edaproj");
+    let state = hierarchy::controller::build();
+    eda_format::project_io::save_all(&path, &state).unwrap();
+    let host = Host::start(&path, SessionMode::Visible).unwrap();
+    let mut app = DesktopApp::new(Client::attach(&path).unwrap(), Some(host));
+    let leaf = state
+        .schematic
+        .sheets
+        .iter()
+        .find(|s| s.name == "IO")
+        .unwrap();
+    let root = state.schematic.sheets[0].id;
+    let tab = channels::views(&state.schematic, leaf.id)[7].0;
+    app.select_tab(Tab::Child(leaf.file.unwrap().0));
+    for (scope, filter) in [(0, None), (1, Some(root)), (0, Some(root)), (2, Some(root))] {
+        app.sch_nets.scope = scope;
+        app.sch_nets.page = filter;
+        app.sch_nets.channel = None;
+        app.sch_nets.selected = Some(root);
+        app.set_hierarchy_channel(Some(tab));
+        assert_eq!(app.documents.hierarchy.compiled, Some(tab));
+        if filter.is_none() || scope == 1 {
+            assert_eq!(app.sch_nets.page, filter);
+            assert_eq!(app.sch_nets.channel, None);
+            assert_eq!(app.sch_nets.selected, Some(root));
+        } else {
+            assert_eq!(app.sch_nets.page, Some(leaf.id));
+            assert_eq!(app.sch_nets.channel, Some(tab));
+            assert_eq!(app.sch_nets.selected, None);
+        }
+    }
 }

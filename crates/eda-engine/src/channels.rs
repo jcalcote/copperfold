@@ -3,6 +3,8 @@ use eda_model::{Component, Id, ProjectState, Schematic};
 use sha2::{Digest, Sha256};
 use std::borrow::Cow;
 
+pub(crate) const FOOTPRINT_OVERRIDES: &str = "extension.channel_footprints";
+
 /// A board link must survive edits, renumbering and document reordering.
 pub fn scoped(instance: Id, source: Id) -> Id {
     let hash = Sha256::new()
@@ -31,6 +33,13 @@ struct Path<'a> {
 }
 impl Path<'_> {
     fn designator(&self, c: &Component) -> String {
+        if let Some(reference) = self
+            .symbol
+            .annotations
+            .get(&scoped(self.instance, c.physical_id()))
+        {
+            return reference.clone();
+        }
         if let Some(parent) = &self.parent
             && let Some(name) = self.symbol.annotations.get(&c.physical_id())
         {
@@ -301,15 +310,62 @@ pub(crate) fn expanded(state: &ProjectState) -> Cow<'_, ProjectState> {
                 }
             }
         }
+        let mut overridden = std::collections::HashMap::new();
         for c in &mut copy.components {
             c.designator = path.designator(c);
             c.sheet_id = sheet_id;
             c.id = id(c.id);
             c.package_id = c.package_id.map(id);
+            if let Some(value) = state
+                .manifest
+                .extensions
+                .get(FOOTPRINT_OVERRIDES)
+                .and_then(|map| map.get(&c.physical_id().to_string()))
+            {
+                // Keep a broken override visible to ECO as a missing footprint.
+                let original = c.footprint_id;
+                c.footprint_id = serde_json::from_str(value).ok();
+                let find = |id| {
+                    state
+                        .footprints
+                        .footprints
+                        .iter()
+                        .find(|f| Some(f.id) == id)
+                };
+                if let (Some(old), Some(new)) = (find(original), find(c.footprint_id)) {
+                    overridden.insert(c.id, (old, new));
+                }
+            }
         }
         for b in &mut copy.bindings {
             b.id = id(b.id);
             b.component_id = id(b.component_id);
+        }
+        if !overridden.is_empty() {
+            // Explicit bindings refer to logical library pad IDs. Preserve
+            // swaps by number and include every physical land of that number.
+            let mut mapped = std::collections::HashSet::new();
+            let mut bindings = Vec::new();
+            for b in copy.bindings {
+                let Some((old, new)) = overridden.get(&b.component_id) else {
+                    bindings.push(b);
+                    continue;
+                };
+                let Some(source) = old.pads.iter().find(|p| p.id == b.footprint_pad_id) else {
+                    bindings.push(b);
+                    continue;
+                };
+                for pad in new.pads.iter().filter(|p| p.number == source.number) {
+                    if mapped.insert((b.component_id, b.symbol_pin_id, pad.id)) {
+                        bindings.push(eda_model::PinBinding {
+                            id: scoped(b.id, pad.id),
+                            footprint_pad_id: pad.id,
+                            ..b.clone()
+                        });
+                    }
+                }
+            }
+            copy.bindings = bindings;
         }
         for w in &mut copy.wires {
             w.id = id(w.id);

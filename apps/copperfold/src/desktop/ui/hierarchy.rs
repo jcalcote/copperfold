@@ -387,7 +387,7 @@ impl DesktopApp {
         self.reset_editor_interaction();
         self.selection.replace(None);
         self.tool = Tool::Select;
-        self.documents.hierarchy.compiled = selected;
+        self.set_hierarchy_channel(selected);
         self.show_trace();
         self.status = if selected.is_some() {
             "Compiled channel is read only · Select Editor to change all channels"
@@ -485,15 +485,14 @@ impl DesktopApp {
         let Some(current) = self.state.as_ref().and_then(|s| s.schematic.sheets.first()) else {
             return;
         };
-        let parent = full
-            .sheets
-            .iter()
-            .find(|s| s.symbols.iter().any(|sym| sym.child == current.id))
-            .map(|s| s.file.map_or(Tab::Schematic, |f| Tab::Child(f.0)));
-        if let Some(tab) = parent
+        if let Some((tab, _, channel)) =
+            navigate::parent_link(full, current.id, self.documents.hierarchy.compiled)
             && ui.button("Open Parent Sheet").clicked()
         {
             self.select_tab(tab);
+            if self.tab == tab {
+                self.set_hierarchy_channel(channel);
+            }
             ui.close();
         }
         if ui.button("Synchronize Sheet Entries and Ports…").clicked() {
@@ -737,7 +736,12 @@ impl DesktopApp {
                 })
                 .flatten();
             self.select_tab(tab);
-            self.documents.hierarchy.compiled = channel;
+            if self.tab != tab {
+                return false;
+            }
+            if down {
+                self.set_hierarchy_channel(channel);
+            }
             self.selection.replace(Some(target_id));
             self.focused = Some((tab, at));
             self.jump_marker = self.focused;
@@ -746,6 +750,7 @@ impl DesktopApp {
                 instance: Some(sym.id),
                 ..Default::default()
             });
+            return false;
         }
         true
     }
@@ -1383,7 +1388,9 @@ fn nested_tabs_reveal_selection_on_resize_and_jump_then_drop_missing_channel() {
     surface::install(&ctx);
     for (width, index) in [(1100., 7), (390., 7), (390., 0), (390., 7)] {
         let (id, name) = &tabs[index];
-        app.documents.hierarchy.compiled = Some(*id);
+        app.sch_nets.page = Some(leaf.id);
+        app.switch_channel(Some(*id));
+        assert_eq!(app.sch_nets.channel, Some(*id));
         let mut visible = Vec::new();
         for _ in 0..4 {
             let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 500.));
@@ -1427,8 +1434,12 @@ fn nested_tabs_reveal_selection_on_resize_and_jump_then_drop_missing_channel() {
             eda_engine::channels::views(&state.schematic, bank.id)[index / 4].0,
             parent
         );
+        assert_eq!(app.sch_nets.page, Some(bank.id));
+        assert_eq!(app.sch_nets.channel, Some(parent));
         app.jump_interface(app.selection.single().unwrap());
         assert_eq!(app.documents.hierarchy.compiled, Some(*id));
+        assert_eq!(app.sch_nets.page, Some(leaf.id));
+        assert_eq!(app.sch_nets.channel, Some(*id));
     }
     app.documents.hierarchy.compiled = Some(Id::new_v4());
     ctx.run_ui(Default::default(), |ui| {

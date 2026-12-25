@@ -774,7 +774,19 @@ fn repeated_channel_cannot_discard_holes_or_stencils() {
         LOCATORS.replace("1.6", "1.5"),
     ] {
         fs::write(&pcb, both.replacen(LOCATORS, &changed, 1)).unwrap();
-        assert!(convert_project(&pro).is_err());
+        if changed.contains("B.Cu") && !changed.contains("F&B.Cu") {
+            assert!(convert_project(&pro).is_err());
+        } else {
+            let (s, _) = convert_project(&pro).unwrap();
+            assert_ne!(
+                s.pcb.components[0].footprint_id,
+                s.pcb.components[1].footprint_id
+            );
+            assert_eq!(
+                eda_engine::geometry::nonplated_holes(&s).len(),
+                if changed.is_empty() { 2 } else { 4 }
+            );
+        }
     }
 }
 
@@ -1714,11 +1726,18 @@ fn repeated_overlay_text_is_compared_locally_with_multiplicity() {
         b.replace("mirror", "bottom"),
     ] {
         write(90, &a, &changed);
-        let err = convert_project(&project).err().unwrap();
-        assert!(format!("{err:#}").contains("fixed silkscreen"), "{err:#}");
+        let (s, _) = convert_project(&project).unwrap();
+        assert_ne!(
+            s.pcb.components[0].footprint_id,
+            s.pcb.components[1].footprint_id
+        );
     }
     write(90, "", &a);
-    assert!(convert_project(&project).is_err());
+    let (s, _) = convert_project(&project).unwrap();
+    assert_ne!(
+        s.pcb.components[0].footprint_id,
+        s.pcb.components[1].footprint_id
+    );
     let source = open_source("kicad", project.to_str().unwrap()).unwrap();
     let entries = source.search("").unwrap();
     assert_eq!(entries.len(), 2);
@@ -2059,29 +2078,38 @@ fn repeated_channels_compare_local_fabrication_geometry_before_sharing() {
     .unwrap();
     convert_schematic(&pro).unwrap();
 
-    let reject = |input: String| {
+    let preserve = |input: String| {
         fs::write(&board, input).unwrap();
-        for error in [
-            convert_schematic(&pro).err().unwrap(),
-            convert_project(&pro).err().unwrap(),
-        ] {
-            assert!(
-                format!("{error:#}").contains("share footprint geometry"),
-                "{error:#}"
-            );
-        }
+        let (schematic, _) = convert_schematic(&pro).unwrap();
+        assert_eq!(
+            schematic.manifest.extensions["extension.channel_footprints"].len(),
+            1
+        );
+        let (state, _) = convert_project(&pro).unwrap();
+        assert_ne!(
+            state.pcb.components[0].footprint_id,
+            state.pcb.components[1].footprint_id
+        );
+        let temp = tempfile::tempdir().unwrap();
+        let out = temp.path().join("Dual.cfproj");
+        save_all(&out, &state).unwrap();
+        let reopened = load_project(&out).unwrap();
+        assert_eq!(reopened.footprints.footprints, state.footprints.footprints);
+        let engine = eda_engine::Engine::new(reopened);
+        let eco = eda_engine::eco::propose(engine.snapshot(), engine.revision());
+        assert!(eco.unavailable.is_none() && eco.rows.is_empty());
     };
     for layer in artwork {
-        reject(both.replacen(&layer, &layer.replace("xy 2 2.5", "xy 2 2.6"), 1));
+        preserve(both.replacen(&layer, &layer.replace("xy 2 2.5", "xy 2 2.6"), 1));
     }
-    reject(both.replacen("xy 0 0.5", "xy 0 0.6", 1));
+    preserve(both.replacen("xy 0 0.5", "xy 0 0.6", 1));
     for changed in [
         "(size 1.8 1)",
         "(size 2 1)(clearance 0.3)",
         "(size 2 1)(solder_mask_margin 0.1)",
         "(size 2 1)(solder_paste_margin -0.1)",
     ] {
-        reject(template.replacen("(size 2 1)", changed, 1));
+        preserve(template.replacen("(size 2 1)", changed, 1));
     }
 }
 
@@ -2503,10 +2531,21 @@ fn repeated_footprint_zones_are_local_before_comparison_and_placement() {
         both.replacen("vias not_allowed", "vias allowed", 1),
     ] {
         fs::write(&board, different).unwrap();
-        let err = convert_project(&pro)
-            .err()
-            .expect("incompatible repeated keepout");
-        assert!(format!("{err:#}").contains("footprint geometry"), "{err:#}");
+        let (s, _) = convert_project(&pro).unwrap();
+        let keepouts = s
+            .pcb
+            .components
+            .iter()
+            .map(|c| {
+                &s.footprints
+                    .footprints
+                    .iter()
+                    .find(|f| f.id == c.footprint_id)
+                    .unwrap()
+                    .keepouts
+            })
+            .collect::<Vec<_>>();
+        assert_ne!(keepouts[0], keepouts[1]);
     }
 }
 

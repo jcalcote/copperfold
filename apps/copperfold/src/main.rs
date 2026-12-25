@@ -21,11 +21,11 @@ Usage: copperfold [project.cfproj|group.cfgroup]
        copperfold cli <project.cfproj> pdf <schematics|pcb|drawings> <new.pdf> [profile-json]
        copperfold cli <project.cfproj> <project|mechanical|step-attach|step-export|git-status|git-compare|filter|testpoints|sim-parts|sim-verify|simulate|erc|drc|eco|apply-eco|save|export|local-release|library-refresh|library-search|library-preview|library-import> [arguments]
        copperfold project create <directory> <name> [managed|rules]
-       copperfold project import-kicad <project.kicad_pro|root.kicad_sch|board.kicad_pcb> <new-directory>
-       copperfold project import-kicad-schematic <project.kicad_pro|root.kicad_sch> <new-directory>
+       copperfold project import-kicad <project.kicad_pro|root.kicad_sch|board.kicad_pcb> <new-directory> [--prior-project NAME]
+       copperfold project import-kicad-schematic <project.kicad_pro|root.kicad_sch> <new-directory> [--prior-project NAME]
        copperfold project import-kicad-masks <project.cfproj> <project.kicad_pro> <new-directory>
        copperfold project import-kicad-pours <project.cfproj> <project.kicad_pro> <new-directory>
-       copperfold project inspect-kicad <project.kicad_pro|root.kicad_sch|board.kicad_pcb>
+       copperfold project inspect-kicad <project.kicad_pro|root.kicad_sch|board.kicad_pcb> [--prior-project NAME]
        copperfold fixture create <directory>
        copperfold recover inspect <project.cfproj>
        copperfold recover candidates <project.cfproj>
@@ -74,6 +74,15 @@ fn main() -> anyhow::Result<()> {
     let result = runtime.block_on(run());
     runtime.shutdown_background();
     result
+}
+
+fn prior(options: &[String]) -> anyhow::Result<eda_engine::kicad_project::Prior<'_>> {
+    use eda_engine::kicad_project::Prior;
+    match options {
+        [] => Ok(Prior::Automatic),
+        [flag, name] if flag == "--prior-project" => Ok(Prior::Named(name)),
+        _ => anyhow::bail!("Expected --prior-project NAME"),
+    }
 }
 
 async fn run() -> anyhow::Result<()> {
@@ -222,14 +231,20 @@ async fn run() -> anyhow::Result<()> {
             );
             println!("{}", save_import(folder.as_ref(), &state)?.display());
         }
-        [command, action, project, directory]
+        [command, action, project, directory, options @ ..]
             if command == "project"
                 && matches!(action.as_str(), "import-kicad-schematic" | "import-kicad") =>
         {
             let (state, report) = if action == "import-kicad" {
-                eda_engine::kicad_project::convert_project(project.as_ref())?
+                eda_engine::kicad_project::convert_project_with_prior(
+                    project.as_ref(),
+                    prior(options)?,
+                )?
             } else {
-                eda_engine::kicad_project::convert_schematic(project.as_ref())?
+                eda_engine::kicad_project::convert_schematic_with_prior(
+                    project.as_ref(),
+                    prior(options)?,
+                )?
             };
             desktop::ui::import_wizard::publish(directory.as_ref(), &state, &report)?;
             let mut output = serde_json::to_value(&report)?;
@@ -246,8 +261,13 @@ async fn run() -> anyhow::Result<()> {
             output["log"] = "KiCad import.txt".into();
             println!("{}", serde_json::to_string_pretty(&output)?);
         }
-        [command, action, project] if command == "project" && action == "inspect-kicad" => {
-            let report = eda_engine::kicad_project::inspect(std::path::Path::new(project))?;
+        [command, action, project, options @ ..]
+            if command == "project" && action == "inspect-kicad" =>
+        {
+            let report = eda_engine::kicad_project::inspect_with_prior(
+                std::path::Path::new(project),
+                prior(options)?,
+            )?;
             println!("{}", serde_json::to_string_pretty(&report)?);
         }
         [project, create, folder, name, options @ ..]

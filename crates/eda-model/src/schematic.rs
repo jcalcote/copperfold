@@ -82,7 +82,8 @@ pub struct Sheet {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SheetSymbol {
-    /// Board-level annotation keyed by logical package identity.
+    /// Board-level annotation keyed by logical package identity. Nested
+    /// physical overrides use the fully scoped package ID and take precedence.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub annotations: std::collections::BTreeMap<Id, String>,
     /// Additional instance designator. The owning symbol inherits the source name.
@@ -266,11 +267,13 @@ impl Schematic {
             .iter()
             .filter(|p| !children.contains(&p.id))
             .collect();
+        let mut visited = HashSet::new();
         let mut remaining = self.sheets.len() + 4096;
         while let Some(page) = pending.pop() {
             if remaining == 0 {
                 return false;
             }
+            visited.insert(page.id);
             remaining -= 1;
             pending.extend(
                 page.symbols
@@ -281,7 +284,7 @@ impl Schematic {
                 return false;
             }
         }
-        true
+        visited.len() == pages.len()
     }
     fn repeated_sheets(&self) -> std::collections::HashSet<Id> {
         let mut ids = std::collections::HashSet::new();

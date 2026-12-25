@@ -3198,3 +3198,12 @@ DC-373–376 retain table editing, generated schedules, controlled templates and
 | --- | --- |
 | Design | ecc83-pp_v2 all three paths, nine matching groups and nine G85 slots. Copper and mask compared with KiCad, including combined rotated and displaced synthetic pads. Four high-precision contact cases independently confirmed. Detached CAM slot electrical verification unavailable. U101.1 passed separately. Full complex_hierarchy still blocked in M8G/J/M. |
 | Interaction | [Pad controls](https://www.altium.com/documentation/altium-designer/pcb/pads-vias). X11 and native Wayland wizard, PCB → Design → Pad Stacks, choose occurrence, Save as Copy, modify offset, invalid input, recovery, Save to Project, Components placement, Update PCB, Validate, Execute, undo/redo, Save All and offline reopen. Planar preview and protected definition copy. Direct Altium child mutation differs. Other gestures and platform limits in review. |
+
+## M8G nested and renamed designs
+
+2026-12-24 · IO-001/002 · DC-422 · [Contract](013-m08g.md) · [Review](../verification/013-m08g.md) · [Plan](../plans/0.13.0.md)
+
+| Check | Observation |
+| --- | --- |
+| Design | Paired nested control with three documents, seven instances, four components and three exact groups. Shared port synchronization, undo, redo, offline reopen, no ECO. D2-specific copper and silk retained, competing annotation choices reviewed. Source ONE/TWO dangling labels also reported by KiCad. Q301 and bus aliases remain release blockers. |
+| Interaction | [Channel reference](https://www.altium.com/documentation/altium-designer/schematic/creating-multi-channel-design). X11 and native Wayland import, explicit choice in Log of Analyzing, wrong-choice recovery, Back, review, publish, physical tabs, Ctrl+double-click ascent and descent, Navigator, Editor, Properties, Design → Synchronize Sheet Entries and Ports and Save All. Alternative Tools navigation and non-Linux platforms unverified in this replay. |
