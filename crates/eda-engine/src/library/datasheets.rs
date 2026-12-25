@@ -290,6 +290,9 @@ impl Cad {
 
 /// Only reuse reviewed resistor data on its original model and matching value.
 pub fn placement_value(symbol: &eda_model::Symbol) -> &str {
+    if let Some(value) = &symbol.display.placement_value {
+        return value;
+    }
     if symbol.simulation_only()
         && let Some(value) = symbol
             .import

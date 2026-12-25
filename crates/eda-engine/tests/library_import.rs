@@ -1120,10 +1120,12 @@ fn kicad_symbol_drawing_survives_native_save_and_reopen() {
             );
         }
     }
-    assert!(part.symbol.artwork[4].filled);
-    assert_eq!(part.symbol.artwork[4].vertices.len(), 3);
-    assert!(!part.symbol.artwork[5].filled);
-    assert_eq!(part.symbol.artwork[5].vertices.len(), 4);
+    assert!(!part.symbol.artwork[4].filled);
+    assert_eq!(part.symbol.artwork[4].vertices.len(), 6);
+    assert!(part.symbol.artwork[5].filled);
+    assert_eq!(part.symbol.artwork[5].vertices.len(), 3);
+    assert!(!part.symbol.artwork[6].filled);
+    assert_eq!(part.symbol.artwork[6].vertices.len(), 4);
     assert_eq!(label.rotation, 270);
     assert_eq!(label.position, Point::new(mm("1"), mm("-2")));
     assert_eq!(
@@ -1142,7 +1144,13 @@ fn kicad_symbol_drawing_survives_native_save_and_reopen() {
             .contains(&part.symbol)
     );
     assert!(resolve(&artwork.replace("(radius 0.5)", "(radius 0)")).is_err());
-    assert!(resolve(&artwork.replace("(xy 2 0) (xy 1 1)", "(xy 2 2) (xy 0 2) (xy 2 0)")).is_err());
+    let crossed =
+        resolve(&artwork.replace("(xy 2 0) (xy 1 1)", "(xy 2 2) (xy 0 2) (xy 2 0)")).unwrap();
+    assert!(
+        crossed.symbol.artwork[2..4]
+            .iter()
+            .all(|g| g.filled && g.width == 0 && g.vertices.len() == 3)
+    );
     assert!(resolve(&artwork.replace("~{EN}", "~{EN")).is_err());
 }
 

@@ -468,6 +468,10 @@ impl DesktopApp {
             return true;
         }
         if !editing
+            && self.unit_editor.is_none()
+            && self.symbol_library.is_none()
+            && !self.free_symbols()
+            && (self.free.active.is_some() || self.tab != Tab::Symbols)
             && (!self.free_footprint()
                 && (self.free.active.is_some()
                     || self.tab != Tab::Footprints

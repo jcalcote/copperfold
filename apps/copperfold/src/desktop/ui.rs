@@ -25,6 +25,7 @@ mod fixed;
 mod footprint_layers;
 mod footprint_library;
 mod free;
+mod graphical;
 mod graphics;
 mod group;
 mod hierarchy;
@@ -1183,6 +1184,23 @@ impl DesktopApp {
                                 self.state.as_ref(),
                                 &state,
                             );
+                            if self.tool != Tool::Component
+                                && let Some(current) = state
+                                    .symbols
+                                    .symbols
+                                    .iter()
+                                    .find(|s| Some(s.id) == self.symbol)
+                                && let Some(previous) = self.state.as_ref().and_then(|s| {
+                                    s.symbols.symbols.iter().find(|s| s.id == current.id)
+                                })
+                                && self.state.as_ref().is_some_and(|s| {
+                                    graphical::preferred(&s.symbols.symbols, previous).id
+                                        != graphical::preferred(&state.symbols.symbols, current).id
+                                })
+                            {
+                                self.symbol =
+                                    Some(graphical::preferred(&state.symbols.symbols, current).id);
+                            }
                             selection::retain_present(&mut self.selection.ids, &state, self.tab);
                             for (&tab, ids) in &mut self.documents.selections {
                                 selection::retain_present(ids, &state, tab);
@@ -2968,6 +2986,9 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
         }
     }
     fn component_browser(&mut self, ui: &mut egui::Ui) {
+        // The dock already scrolls. Allow the placement controls below the
+        // bounded results and generic lists their full natural height.
+        ui.set_max_height(f32::INFINITY);
         let Some(state) = self.state.clone() else {
             return;
         };
@@ -3299,7 +3320,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                         self.placement_catalog = None;
                         self.placement_package = None;
                         self.offline.pending = None;
-                        self.symbol = Some(symbol.id);
+                        self.symbol = Some(graphical::preferred(&state.symbols.symbols, symbol).id);
                         self.placement_footprint = if symbol.import.is_none() {
                             let mut bindings = state
                                 .schematic
@@ -3427,7 +3448,9 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                 model_place::details(ui, symbol);
                 return;
             }
-            if symbol.import.is_some() && ui.button("Edit Library Parts…").clicked() {
+            if (symbol.import.is_some() || symbol.unit.is_some() || !symbol.display.is_default())
+                && ui.button("Edit Library Parts…").clicked()
+            {
                 self.unit_editor = self
                     .revision
                     .map(|rev| library_units::UnitEditor::new(&state, symbol, rev));
@@ -3486,6 +3509,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                 });
             } else {
                 ui.weak("No footprint selected");
+                ui.collapsing("Preview symbol", |ui| graphical::preview(ui, symbol));
             }
             if ui
                 .add_enabled(
@@ -3860,6 +3884,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                                 .on_hover_text(sym.id.to_string());
                         }
                     }
+                    self.placed_modes(ui, &state, &[component]);
                     // Catalog placements can share the stock symbol without
                     // carrying editable generic requirements.
                     let mut mode = component.part_options.symbol_mode;
@@ -7624,6 +7649,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                     return;
                 }
                 if self.tool != Tool::Select {
+                    self.reset_mode_choice();
                     self.tool = Tool::Select;
                     self.placement_paused = false;
                     self.clear_draft();
@@ -8103,6 +8129,7 @@ impl DesktopApp {
             self.wire_vertex_drag = None;
             self.wire_segment_drag = None;
             self.route_drag = None;
+            self.reset_mode_choice();
             self.tool = Tool::Select;
             self.placement_paused = false;
         }
@@ -8938,7 +8965,30 @@ fn component_identity(state: &ProjectState, symbol: &eda_model::Symbol) -> (Stri
     let id = origin
         .and_then(|o| o.device_key.parse::<Id>().ok())
         .unwrap_or(symbol.id);
-    let label = format!("{} · {}", symbol.name, &id.to_string()[..8]);
+    // Source UUIDs can have a common prefix (including project-owned
+    // fixtures). Use the stable native family key for these collisions.
+    let prefix = id.as_u128() >> 96;
+    let key = if state
+        .symbols
+        .symbols
+        .iter()
+        .filter(|s| s.name == symbol.name && s.unit.is_none_or(|u| s.id == u.family))
+        .filter(|s| {
+            let other = s
+                .import
+                .as_ref()
+                .and_then(|o| o.device_key.parse::<Id>().ok())
+                .unwrap_or(s.id);
+            other.as_u128() >> 96 == prefix
+        })
+        .nth(1)
+        .is_some()
+    {
+        symbol.unit.map_or(symbol.id, |u| u.family)
+    } else {
+        id
+    };
+    let label = format!("{} · {}", symbol.name, &key.to_string()[..8]);
     let mut lines = vec![symbol.name.clone()];
     if let Some(origin) = origin {
         lines.push(format!("{} · {}", origin.provider, origin.device_key));

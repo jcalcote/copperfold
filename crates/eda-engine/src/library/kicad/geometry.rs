@@ -99,6 +99,7 @@ pub(crate) fn unit_style(unit: &Node) -> Result<(u16, u16)> {
     Ok((unit, style))
 }
 pub(super) struct SymbolDrawing {
+    pub display: eda_model::schematic::SymbolDisplay,
     pub pins: Vec<Pin>,
     pub artwork: Vec<SymbolStroke>,
     pub annotations: Vec<SymbolText>,
@@ -265,42 +266,81 @@ fn symbol_circle(item: &Node) -> Result<Vec<Point>> {
     Ok(points)
 }
 
-/// A filled polyline can double back along the edge of its fill (e.g. a
-/// relay contact and its stem). Preserve that path for stroking, and remove
-/// zero-area excursions only from the implicitly closed fill boundary.
-fn split_retraced_edges(points: &mut Vec<Point>) -> Option<Vec<Point>> {
-    let mut outline = None;
-    if points.len() > 2048 {
-        return None;
+/// Only the area closes. Partition at intersections with parity winding, retaining
+/// the original pen path separately. A contour containing holes needs an interior
+/// mesh because a native filled stroke describes just one simple region.
+fn regions(path: &[Point]) -> Result<Vec<Vec<Point>>> {
+    use i_overlay::{core::fill_rule::FillRule, float::simplify::SimplifyShape};
+    let mut simple = path.to_vec();
+    if librepcb::validate_symbol_fill(&mut simple).is_ok() {
+        return Ok(vec![simple]);
     }
-    let size = points.len() - usize::from(points.len() > 1 && points.first() == points.last());
-    let mut boundary = points[..size].to_vec();
-    boundary.dedup();
-    while boundary.len() >= 3 {
-        let n = boundary.len();
-        let spike = (0..n).find(|&i| {
-            let [a, b, c] = [(i + n - 1) % n, i, (i + 1) % n].map(|j| boundary[j]);
-            let (x, y) = (i128::from(b.x - a.x), i128::from(b.y - a.y));
-            let (u, v) = (i128::from(c.x - b.x), i128::from(c.y - b.y));
-            x * v == y * u && x * u + y * v < 0
-        });
-        let Some(i) = spike else {
-            break;
-        };
-        outline.get_or_insert_with(|| points.clone());
-        boundary.remove(i);
-        boundary.dedup();
-        if boundary.first() == boundary.last() {
-            boundary.pop();
+    let mut result = vec![];
+    let input: Vec<_> = path.iter().map(|p| [p.x as f64, p.y as f64]).collect();
+    for area in input.simplify_shape(FillRule::EvenOdd) {
+        let mut holes = vec![];
+        let mut points = vec![];
+        for ring in area {
+            if !points.is_empty() {
+                holes.push(points.len());
+            }
+            points.extend(
+                ring.into_iter()
+                    .map(|[x, y]| Point::new(x.round() as i64, y.round() as i64)),
+            );
         }
+        if holes.is_empty() && librepcb::validate_symbol_fill(&mut points).is_ok() {
+            result.push(points);
+            continue;
+        }
+        let xy: Vec<_> = points
+            .iter()
+            .flat_map(|p| [p.x as f64, p.y as f64])
+            .collect();
+        let indices = earcutr::earcut(&xy, &holes, 2).context("Triangulating symbol area")?;
+        ensure!(
+            earcutr::deviation(&xy, &holes, 2, &indices) < 1e-8,
+            "Incomplete even-odd symbol area"
+        );
+        result.extend(
+            indices
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .map(|tri| tri.iter().map(|&i| points[i]).collect()),
+        );
     }
-    if outline.is_some() {
-        *points = boundary;
+    Ok(result)
+}
+
+fn color(item: &Node) -> Result<Option<[u8; 3]>> {
+    if item.children("color").next().is_none() {
+        return Ok(None);
     }
-    outline
+    let c = item.one("color")?;
+    ensure!(c.items().len() == 5, "Invalid symbol color");
+    let rgb = [
+        c.atom(1)?.parse()?,
+        c.atom(2)?.parse()?,
+        c.atom(3)?.parse()?,
+    ];
+    let alpha = c.atom(4)?.parse::<f64>()?;
+    ensure!((0.0..=1.).contains(&alpha), "Invalid opacity");
+    Ok((rgb != [0; 3] || alpha != 0.).then_some(rgb))
 }
 
 pub(super) fn symbol(sym: &Node, owner: &str, number: u16, style: u16) -> Result<SymbolDrawing> {
+    drawing(sym, owner, number, style, false)
+}
+
+fn drawing(
+    sym: &Node,
+    owner: &str,
+    number: u16,
+    style: u16,
+    isolated_private: bool,
+) -> Result<SymbolDrawing> {
+    let mut display = eda_model::schematic::SymbolDisplay::default();
     let mut annotations = Vec::new();
     let mut pins = Vec::new();
     let mut strokes = Vec::new();
@@ -309,8 +349,42 @@ pub(super) fn symbol(sym: &Node, owner: &str, number: u16, style: u16) -> Result
         if (n != 0 && n != number) || (body != 0 && body != style) {
             continue;
         }
-        for item in unit.items().iter().skip(2) {
+        for (index, item) in unit.items().iter().enumerate().skip(2) {
             let kind = item.atom(0)?;
+            // The reader unquotes text. In (text "private" (at ...)) the
+            // first atom is the content. A visibility marker precedes it.
+            if !isolated_private
+                && kind != "pin"
+                && item.atom(1).ok() == Some("private")
+                && (!matches!(kind, "text" | "text_box") || item.atom(2).is_ok())
+            {
+                // Strip only the editor visibility marker, preserving the full
+                // source fragment when this version cannot display a primitive.
+                let mut fields = item.items().to_vec();
+                fields.remove(1);
+                let block = Node::List(vec![
+                    Node::Atom("symbol".into()),
+                    Node::Atom("private_0_0".into()),
+                    Node::List(fields),
+                ]);
+                let isolated = Node::List(vec![block]);
+                match drawing(
+                    &isolated,
+                    &format!("{owner}/private/{n}/{body}/{index}"),
+                    number,
+                    style,
+                    true,
+                ) {
+                    Ok(d) if !d.artwork.is_empty() || !d.annotations.is_empty() => {
+                        display.private_artwork.extend(d.artwork);
+                        display.private_text.extend(d.annotations);
+                    }
+                    _ => display.private_source.push(serde_json::to_string(item)?),
+                }
+                continue;
+            }
+            let mut line = None;
+            let mut fill_color = None;
             let mut filled = false;
             let mut hollow = false;
             let mut background = false;
@@ -455,15 +529,67 @@ pub(super) fn symbol(sym: &Node, owner: &str, number: u16, style: u16) -> Result
                         let b = coord(item.one("end")?)?;
                         vec![a, Point::new(b.x, a.y), b, Point::new(a.x, b.y), a]
                     } else {
-                        item.one("pts")?
-                            .children("xy")
-                            .map(coord)
+                        item.one("pts")?.items()[1..]
+                            .iter()
+                            .enumerate()
+                            .map(|(i, p)| {
+                                ensure!(
+                                    p.atom(0)? == "xy" && p.items().len() == 3,
+                                    "Malformed polyline point {i}"
+                                );
+                                coord(p).with_context(|| format!("Invalid polyline point {i}"))
+                            })
                             .collect::<Result<Vec<_>>>()?
                     };
-                    if let Some(fill) = item.children("fill").next() {
+                    ensure!(pts.len() >= 2, "empty {kind}");
+                    let pen = item.one("stroke")?;
+                    let width = mm(pen.scalar("width")?)?;
+                    let width = if kind == "polyline" && width == 0 {
+                        mm("0.1524")?
+                    } else {
+                        width
+                    };
+                    line = color(pen)?;
+                    if item.children("fill").next().is_some() {
+                        let fill = item.one("fill")?;
+                        fill_color = color(fill)?;
                         match fill.value("type")? {
                             "none" => hollow = true,
-                            mode @ ("background" | "outline") => {
+                            mode @ ("background" | "outline" | "color") => {
+                                if kind == "polyline" {
+                                    let areas = regions(&pts)?;
+                                    let single = areas.len() == 1
+                                        && pts.first() == pts.last()
+                                        && pts[..pts.len() - 1] == areas[0];
+                                    for area in areas {
+                                        strokes.push(SymbolStroke {
+                                            ink: eda_model::schematic::SymbolInk {
+                                                line,
+                                                fill: fill_color,
+                                                background: mode == "background",
+                                                ..Default::default()
+                                            },
+                                            id: id(owner, "graphic", &strokes.len().to_string()),
+                                            vertices: area,
+                                            width: if single { width.max(0) } else { 0 },
+                                            filled: true,
+                                        });
+                                    }
+                                    if single || width < 0 {
+                                        continue;
+                                    }
+                                    strokes.push(SymbolStroke {
+                                        ink: eda_model::schematic::SymbolInk {
+                                            line,
+                                            ..Default::default()
+                                        },
+                                        id: id(owner, "graphic", &strokes.len().to_string()),
+                                        vertices: pts,
+                                        width,
+                                        filled: false,
+                                    });
+                                    continue;
+                                }
                                 let mut boundary = pts.clone();
                                 // KiCad fills a sector. Its radii close the area only.
                                 if let Some(c) = center {
@@ -474,13 +600,13 @@ pub(super) fn symbol(sym: &Node, owner: &str, number: u16, style: u16) -> Result
                                     );
                                     boundary.push(c);
                                 }
-                                let retraced = split_retraced_edges(&mut boundary);
+
                                 match librepcb::validate_symbol_fill(&mut boundary) {
                                     Ok(()) => {
                                         background = mode == "background";
                                         filled = true;
                                         separate_outline =
-                                            if kind == "arc" { Some(pts) } else { retraced };
+                                            if kind == "arc" { Some(pts) } else { None };
                                         pts = boundary;
                                     }
                                     Err(_) if mode == "background" => {} // retain the legacy path for degenerate areas
@@ -491,7 +617,7 @@ pub(super) fn symbol(sym: &Node, owner: &str, number: u16, style: u16) -> Result
                         }
                     }
                     ensure!(pts.len() >= 2, "empty {kind}");
-                    let width = mm(item.one("stroke")?.value("width")?)?;
+
                     // KiCad uses negative pen width for background fills with no outline.
                     if width < 0 {
                         separate_outline = None;
@@ -506,6 +632,8 @@ pub(super) fn symbol(sym: &Node, owner: &str, number: u16, style: u16) -> Result
             strokes.push(SymbolStroke {
                 ink: eda_model::schematic::SymbolInk {
                     background,
+                    line,
+                    fill: fill_color,
                     source_hollow: hollow
                         && vertices.len() >= 4
                         && vertices.first() == vertices.last(),
@@ -518,7 +646,10 @@ pub(super) fn symbol(sym: &Node, owner: &str, number: u16, style: u16) -> Result
             });
             if let Some(vertices) = separate_outline {
                 strokes.push(SymbolStroke {
-                    ink: Default::default(),
+                    ink: eda_model::schematic::SymbolInk {
+                        line,
+                        ..Default::default()
+                    },
                     id: id(owner, "graphic", &strokes.len().to_string()),
                     vertices,
                     width,
@@ -554,6 +685,7 @@ pub(super) fn symbol(sym: &Node, owner: &str, number: u16, style: u16) -> Result
         }
     }
     Ok(SymbolDrawing {
+        display,
         pins,
         artwork: strokes,
         annotations,

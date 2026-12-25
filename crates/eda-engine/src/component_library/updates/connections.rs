@@ -12,15 +12,21 @@ enum Member {
 }
 
 #[derive(PartialEq, Eq)]
-pub(super) struct Connections {
+pub(crate) struct Connections {
     contacts: Vec<Vec<Member>>,
     nets: Vec<(Vec<String>, schematic_selection::IslandMembers)>,
 }
 
-pub(super) fn capture(s: &ProjectState, c: &Component, remap: &HashMap<Id, Id>) -> Connections {
+pub(crate) fn capture(s: &ProjectState, c: &Component, remap: &HashMap<Id, Id>) -> Connections {
     let sch = &s.schematic;
-    let owners: HashSet<_> = crate::channels::occurrences(sch)
-        .filter_map(|(source, id, _)| (source.id == c.id).then_some(id))
+    // A compiled pin belongs to the drawn unit occurrence. The physical
+    // package ID is distinct even for a single unit with alternate modes.
+    let owners: HashSet<_> = crate::channels::physical_occurrences(sch)
+        .filter(|(source, _, _, _)| source.id == c.id)
+        .map(|(_, _, tab, _)| {
+            crate::channels::drawing_scope(sch, tab)
+                .map_or(c.id, |instance| crate::channels::scoped(instance, c.id))
+        })
         .collect();
     let mapped = |owner: Id, pin: Id| {
         if owners.contains(&owner) {

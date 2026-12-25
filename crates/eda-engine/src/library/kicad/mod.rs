@@ -539,6 +539,9 @@ impl LibrarySource for Package {
             footprint_id: footprint.id,
         };
         for symbol in &mut symbols {
+            symbol.display.placement_value = attr("Value")
+                .filter(|v| *v != symbol.name)
+                .map(str::to_owned);
             let mut source = origin.clone();
             if symbol.id != family {
                 source.step_model = None;
@@ -579,25 +582,32 @@ pub(crate) fn embedded_symbols(
     if numbers.is_empty() {
         numbers.insert(1);
     }
-    if modes.is_empty() {
-        modes.insert(1);
+    modes.insert(1);
+    let mut names = BTreeMap::new();
+    if body.children("body_styles").next().is_some() {
+        let styles = body.one("body_styles")?;
+        if styles.items().len() == 2 && styles.atom(1)? == "demorgan" {
+            names.insert(2, "De Morgan".to_owned());
+        } else {
+            for i in 1..styles.items().len() {
+                let name = styles.atom(i)?.trim();
+                ensure!(!name.is_empty(), "Empty body style name on {mp}");
+                names.insert(u16::try_from(i)?, name.to_owned());
+            }
+        }
+        modes.extend(names.keys().copied());
     }
     let family = id(owner, "symbol", "");
-    let multi = numbers.len() > 1;
-    let mut symbols = Vec::new();
+    let multi = numbers.len() > 1 || modes.len() > 1;
+    let mut symbols: Vec<Symbol> = Vec::new();
+    let mut notices = vec!["Native designator styling is used.".into()];
+    ensure!(
+        numbers.len() * modes.len() <= 65536,
+        "Too many unit and style combinations for {mp}"
+    );
     for n in numbers {
+        let start = symbols.len();
         for &style in &modes {
-            if style != 1 && !multi {
-                continue;
-            }
-            if style != 1
-                && !body.children("symbol").any(|b| {
-                    geometry::unit_style(b)
-                        .is_ok_and(|(num, mode)| (num == 0 || num == n) && mode == style)
-                })
-            {
-                continue;
-            }
             let part_owner = if multi {
                 format!("{owner}/unit/{n}/{style}")
             } else {
@@ -607,9 +617,60 @@ pub(crate) fn embedded_symbols(
                 pins,
                 artwork,
                 annotations,
-            } = geometry::symbol(body, &part_owner, n, style)?;
-            if pins.is_empty() && artwork.is_empty() && multi {
+                mut display,
+            } = geometry::symbol(body, &part_owner, n, style).map_err(|e| {
+                anyhow::anyhow!(
+                    "{mp} · unit {n} / body style {style} · {e:#}. Correct the symbol and rescan."
+                )
+            })?;
+            display.name = names.get(&style).cloned();
+            display.placement_value = property(body, "Value")
+                .filter(|v| *v != mp)
+                .map(str::to_owned);
+            for fragment in &display.private_source {
+                notices.push(format!("{mp} · unit {n} / body style {style}: private {} retained as source only, unavailable for preview.",fragment.chars().take(64).collect::<String>()));
+            }
+            if pins.is_empty()
+                && artwork.is_empty()
+                && annotations.is_empty()
+                && multi
+                && display.private_artwork.is_empty()
+                && display.private_text.is_empty()
+                && display.private_source.is_empty()
+            {
+                notices.push(format!(
+                    "{mp} · unit {n} / body style {style} has no primitives. Choose another mode."
+                ));
                 continue;
+            }
+            if let Some(normal) = symbols.get(start) {
+                for p in &normal.pins {
+                    let difference = match pins.iter().find(|q| q.number == p.number) {
+                        None => Some("missing".to_owned()),
+                        Some(q)
+                            if q.name != p.name
+                                || q.electrical_type != p.electrical_type
+                                || q.hidden != p.hidden
+                                || q.hidden_net != p.hidden_net
+                                || q.shared != p.shared =>
+                        {
+                            Some(format!(
+                                "{} {:?} differs from {} {:?}",
+                                q.name, q.electrical_type, p.name, p.electrical_type
+                            ))
+                        }
+                        _ => None,
+                    };
+                    if let Some(problem) = difference {
+                        notices.push(format!("{mp} · unit {n} / body style {style}, pin {} {problem}. Review before switching.",p.number));
+                    }
+                }
+                for p in pins
+                    .iter()
+                    .filter(|p| !normal.pins.iter().any(|q| q.number == p.number))
+                {
+                    notices.push(format!("{mp} · unit {n} / body style {style} adds pin {}. Review before switching.",p.number));
+                }
             }
             ensure!(
                 !pins.is_empty()
@@ -622,9 +683,10 @@ pub(crate) fn embedded_symbols(
                         && body
                             .children("symbol")
                             .all(|s| s.children("pin").next().is_none())),
-                "symbol has no pins or supported single-unit artwork"
+                "{mp} · unit {n} / body style {style} has no pins or supported single-unit artwork. Correct and rescan."
             );
             symbols.push(Symbol {
+                display,
                 view: None,
                 unit: multi.then_some(eda_model::schematic::SymbolUnit {
                     family,
@@ -649,7 +711,6 @@ pub(crate) fn embedded_symbols(
             });
         }
     }
-    let mut notices = vec!["Native designator styling is used.".into()];
     let pin_name_offset = body
         .children("pin_names")
         .next()
@@ -662,11 +723,6 @@ pub(crate) fn embedded_symbols(
         .and_then(|n| n.children("offset").next())
         .map(|n| super::librepcb::mm(n.atom(1)?))
         .transpose()?;
-    if !multi && modes.len() > 1 {
-        notices.push(
-            "Normal body imported. Alternate display modes are available in the source.".into(),
-        );
-    }
     for symbol in &mut symbols {
         symbol.pin_name_offset = pin_name_offset;
     }
@@ -963,6 +1019,7 @@ pub(crate) fn mechanical_symbol(def: &Node) -> Result<Symbol> {
     let drawing = geometry::symbol(def, &id.to_string(), 1, 1)?;
     ensure!(!drawing.artwork.is_empty(), "Missing mechanical artwork");
     Ok(Symbol {
+        display: drawing.display,
         view: None,
         id,
         unit: None,

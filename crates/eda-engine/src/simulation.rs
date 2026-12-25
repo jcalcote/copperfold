@@ -269,7 +269,7 @@ fn compiled_targets(s: &ProjectState, mut circuit: Circuit) -> (Catalog, Targets
         .collect();
     let mut parts = Catalog::new();
     let devices = discovery::Devices::new(s);
-    let assets: BTreeMap<_, _> = s
+    let mut assets: BTreeMap<_, _> = s
         .symbols
         .symbols
         .iter()
@@ -283,6 +283,14 @@ fn compiled_targets(s: &ProjectState, mut circuit: Circuit) -> (Catalog, Targets
             })
         })
         .collect();
+    // Library assets are owned once, on the family root.
+    for sym in &s.symbols.symbols {
+        if let Some(unit) = sym.unit
+            && let Some(shared) = assets.get(&unit.family).cloned()
+        {
+            assets.entry(sym.id).or_insert(shared);
+        }
+    }
     for wire in &physical.schematic.wires {
         targets.vertices.insert(wire.id, wire.vertices.clone());
     }

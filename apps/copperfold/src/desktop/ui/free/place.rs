@@ -66,7 +66,7 @@ impl Placement {
         }
         parts[0].validate()?;
         Ok(Self {
-            value: sym.name.clone(),
+            value: eda_engine::library::datasheets::placement_value(sym).to_owned(),
             parts,
             index: 0,
             sheet: Id::nil(),

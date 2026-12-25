@@ -326,6 +326,7 @@ pub fn resistor_symbol(footprint_id: Id) -> Symbol {
         filled: false,
     };
     Symbol {
+        display: Default::default(),
         view: None,
         id: FIXED_SYMBOL_ID,
         name: "Fixed resistor".into(),

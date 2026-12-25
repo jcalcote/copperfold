@@ -296,15 +296,33 @@ impl Targets {
                 .import
                 .as_ref()
                 .map(|i| (&i.provider, &i.device_key, &i.revision, &i.parameters));
+            // Equivalent drawings share the canonical electrical section identity.
+            // Keep legacy digests unchanged for Normal and unrelated units.
+            let mut normal = sym;
+            let mut canonical = None;
+            if let Some(u) = sym.unit.filter(|u| u.style != 1)
+                && let Some(candidate) = symbols
+                    .values()
+                    .find(|s| s.unit.is_some_and(|v| v.same_slot(u) && v.style == 1))
+                && let Ok(mapping) = crate::multipart_modes::mode_pin_map(sym, candidate)
+            {
+                normal = candidate;
+                canonical = bindings.get(&c.id).map(|pairs| {
+                    pairs
+                        .iter()
+                        .map(|(p, pad)| (mapping.get(p).copied().unwrap_or(*p), *pad))
+                        .collect::<BTreeSet<_>>()
+                });
+            }
             let revision = digest(&(
                 (
                     c.id,
                     c.sheet_id,
-                    c.symbol_id,
+                    normal.id,
                     c.footprint_id,
                     &c.value,
-                    sym.unit,
-                    &sym.name,
+                    normal.unit,
+                    &normal.name,
                 ),
                 (
                     o.catalog_part,
@@ -314,8 +332,8 @@ impl Targets {
                     &o.no_connect,
                 ),
                 origin,
-                &sym.pins,
-                bindings.get(&c.id),
+                &normal.pins,
+                canonical.as_ref().or_else(|| bindings.get(&c.id)),
             ));
             pkg.sections.insert(
                 n,

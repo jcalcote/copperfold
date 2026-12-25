@@ -733,6 +733,7 @@ impl Command {
             | Self::SetSchematicCaptions { .. }
             | Self::SetSchematicTextPositions { .. }
             | Self::SetSchematicTextPosition { .. }
+            | Self::SetGraphicalMode { .. }
             | Self::SetSymbolMode { .. }
             | Self::SetPartOptions { .. }
             | Self::PackComponents { .. }
@@ -870,6 +871,7 @@ impl Command {
             | Self::GenerateFootprints { .. }
             | Self::PutGeneric { .. }
             | Self::ImportLibraryPart { .. }
+            | Self::SetPlacementMode { .. }
             | Self::UpdateLibraryUnits { .. } => &[SymbolLibrary],
             Self::InteractiveGateSwap { .. }
             | Self::StageBoardGateSwap { .. }

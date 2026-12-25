@@ -216,6 +216,7 @@ pub fn display_symbol(symbol: &Symbol, iec: bool) -> Cow<'_, Symbol> {
         }
     }
     Cow::Owned(Symbol {
+        display: Default::default(),
         view: None,
         artwork: d.lines,
         annotations: d.text,

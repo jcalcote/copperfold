@@ -967,6 +967,12 @@ impl DesktopApp {
         self.documents.nav.constraint_focus = false;
         self.sync_navigation();
     }
+    pub(super) fn free_symbols(&self) -> bool {
+        self.free
+            .tabs
+            .iter()
+            .any(|s| Some(s.key) == self.free.active && s.kind == 2)
+    }
     pub(super) fn free_footprint(&self) -> bool {
         self.free
             .tabs

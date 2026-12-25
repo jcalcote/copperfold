@@ -209,7 +209,11 @@ pub(super) fn artwork(
             let mut path: Vec<_> = g.vertices.iter().map(|p| screen(*p)).collect();
             path.dedup();
             if path.len() >= 2 {
-                p.add(egui::Shape::line(path, Stroke::new(width, line)));
+                p.add(egui::Shape::line(path.clone(), Stroke::new(width, line)));
+            }
+            // Round caps and joins include coincident endpoints and reversals.
+            for point in path {
+                p.circle_filled(point, width * 0.5, line);
             }
             continue;
         }

@@ -134,6 +134,8 @@ impl Command {
             Self::SetSchematicCaptions { .. }
             | Self::SetSchematicTextPositions { .. }
             | Self::SetSchematicTextPosition { .. } => "Position schematic text",
+            Self::SetPlacementMode { .. } => "Set placement mode",
+            Self::SetGraphicalMode { .. } => "Change graphical mode",
             Self::SetSymbolMode { .. } => "Change symbol mode",
             Self::SetPartOptions { .. } => "Edit package annotation options",
             Self::PackComponents { .. } => "Pack schematic components",

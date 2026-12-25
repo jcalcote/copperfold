@@ -3,6 +3,7 @@ use crate::desktop::surface;
 use eda_model::{Symbol, schematic::SymbolStroke, schematic::SymbolUnit};
 
 pub(super) struct UnitEditor {
+    toolbar: graphical::Toolbar,
     family: Id,
     revision: ProjectRevision,
     units: Vec<Symbol>,
@@ -31,12 +32,46 @@ impl UnitEditor {
         }
         let index = units.iter().position(|s| s.id == symbol.id).unwrap_or(0);
         Self {
+            toolbar: Default::default(),
             family,
             revision,
             units,
             index,
             new_pin: String::new(),
         }
+    }
+    fn choose_part(&mut self, ui: &mut egui::Ui, next: Id) {
+        self.index = self
+            .units
+            .iter()
+            .position(|s| s.id == next)
+            .unwrap_or(self.index);
+        let active = self.units[self.index].unit.unwrap();
+        egui::ComboBox::from_label("Part")
+            .selected_text(active.suffix())
+            .show_ui(ui, |ui| {
+                let mut seen = HashSet::new();
+                for s in &self.units {
+                    let unit = s.unit.unwrap();
+                    if !seen.insert(unit.number) {
+                        continue;
+                    }
+                    let target = self.units.iter().position(|s| {
+                        s.unit
+                            .is_some_and(|u| u.number == unit.number && u.style == active.style)
+                    });
+                    if ui
+                        .add_enabled(
+                            target.is_some(),
+                            egui::Button::selectable(active.number == unit.number, unit.suffix()),
+                        )
+                        .on_disabled_hover_text("No primitives in this mode")
+                        .clicked()
+                    {
+                        self.index = target.unwrap();
+                    }
+                }
+            });
     }
     fn add_part(&mut self, alternate: bool) {
         let mut s = self.units[self.index].clone();
@@ -71,6 +106,11 @@ impl UnitEditor {
             s.pins.clear();
             s.artwork.clear();
             s.annotations.clear();
+        }
+        s.display.name = None;
+        s.display.placement_style = None;
+        for g in &mut s.display.private_artwork {
+            g.id = Id::new_v4();
         }
         s.id = Id::new_v4();
         s.unit = Some(u);
@@ -108,18 +148,35 @@ impl DesktopApp {
         };
         let mut open = true;
         let mut apply = false;
+        let mut open_after_save = true;
         surface::tool("Schematic Library · Parts")
             .open(&mut open)
             .vscroll(true)
             .default_width(480.)
             .show(ctx, |ui| {
-                egui::ComboBox::from_label("Part")
-                    .selected_text(draft.units[draft.index].unit.unwrap().label())
-                    .show_ui(ui, |ui| {
-                        for (i, u) in draft.units.iter().enumerate() {
-                            ui.selectable_value(&mut draft.index, i, u.unit.unwrap().label());
-                        }
-                    });
+                let current = &draft.units[draft.index];
+                let dirty = !state.symbols.symbols.iter()
+                    .filter(|s| s.id == draft.family || s.unit.is_some_and(|u| u.family == draft.family))
+                    .eq(&draft.units);
+                let (next,save) = draft.toolbar.show(ui,&draft.units,current,!dirty);
+                if dirty && draft.units.len() > 1 {
+                    ui.weak("Apply library changes before setting a placement default.");
+                }
+                if save {
+                    if self.revision!=Some(draft.revision) {
+                        self.status="Project changed. Reopen the library editor before setting the default.".into();
+                    } else if self.execute_result(Command::SetPlacementMode{symbol_id:current.id}) {
+                        open_after_save=false;
+                    }
+                    return;
+                }
+                draft.choose_part(ui,next);
+                let current = &draft.units[draft.index];
+                if current.import.is_none(){
+                    graphical::preview(ui,&graphical::library_view(current));
+                    ui.weak("Unbound library symbol · inspect modes and set a placement default.");
+                    return;
+                }
                 ui.horizontal(|ui| {
                     if ui.button("New Part").clicked() {
                         draft.add_part(false);
@@ -152,7 +209,7 @@ impl DesktopApp {
                 }) else {
                     return;
                 };
-                super::super::library::preview_models(ui, current, fp, &mut self.preview_pin);
+                super::super::library::preview_models(ui, &graphical::library_view(current), fp, &mut self.preview_pin);
                 ui.collapsing("Pins", |ui| {
                     let mut remove = None;
                     for (i, p) in current.pins.iter_mut().enumerate() {
@@ -280,11 +337,10 @@ impl DesktopApp {
                 family_id: draft.family,
                 units: draft.units.clone(),
             }) {
-                self.symbol = Some(draft.family);
                 return;
             }
         }
-        if open {
+        if open && open_after_save {
             self.unit_editor = Some(draft);
         }
     }

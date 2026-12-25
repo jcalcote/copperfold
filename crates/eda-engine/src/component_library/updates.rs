@@ -1,5 +1,5 @@
 //! Project-wide review. All edits target logical instances and run on one engine trial.
-mod connections;
+pub(crate) mod connections;
 use super::*;
 use crate::{commands, eco, schematic_selection};
 pub use connections::terminal_nets;

@@ -10,6 +10,7 @@ const TITLES: [&str; 2] = ["SCH Library", "PCB Library"];
 
 #[derive(Default)]
 pub(super) struct Browser {
+    toolbar: graphical::Toolbar,
     readonly: bool,
     loose: bool,
     pub(super) tools: Option<footprint_library::Request>,
@@ -46,6 +47,7 @@ struct Row<K> {
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Action {
     Add,
+    SetDefault,
     Edit,
     Delete,
     Properties,
@@ -562,6 +564,9 @@ impl DesktopApp {
             return;
         };
         match action {
+            Some(SetDefault) => {
+                self.execute(Command::SetPlacementMode { symbol_id: id });
+            }
             Some(Delete) => {
                 let mut names = Vec::new();
                 let mut symbols = Vec::new();
@@ -642,15 +647,12 @@ impl DesktopApp {
             self.status = "Symbol removed".into();
             return;
         };
+        let id = graphical::preferred(&s.symbols.symbols, sym).id;
         if eda_engine::generic::family_of(sym).is_some() {
             self.status = "Configure generic parts in Components before placement".into();
             return;
         }
-        let name = if sym.simulation_only() {
-            eda_engine::library::datasheets::placement_value(sym).to_owned()
-        } else {
-            sym.name.clone()
-        };
+        let name = eda_engine::library::datasheets::placement_value(sym).to_owned();
         if let Some(EditorView::Other(owner, navigation::ProjectView::Tab(tab))) =
             self.free.target(&self.documents.nav)
         {
@@ -727,7 +729,14 @@ fn entries(s: &ProjectState, pcb: bool, collapsed: &HashSet<Id>) -> Vec<Row<Id>>
             }
             let name = x.unit.map_or_else(
                 || x.name.clone(),
-                |u| format!("{} · Part {}", x.name, u.label()),
+                |u| {
+                    format!(
+                        "{} · {} · {}",
+                        component_identity(s, x).0,
+                        u.suffix(),
+                        x.mode_label()
+                    )
+                },
             );
             Some(Row {
                 key: x.id,
@@ -950,6 +959,30 @@ impl Browser {
         }
         let keys = self.entries.prepare(&mut rows);
         self.move_item(nav, &keys);
+        if !pcb
+            && let Some(current) = s
+                .symbols
+                .symbols
+                .iter()
+                .find(|x| Some(x.id) == self.entries.active)
+        {
+            let (id, save) = self
+                .toolbar
+                .show(ui, &s.symbols.symbols, current, !self.readonly);
+            if save {
+                action = Some(SetDefault);
+            }
+            if id != current.id {
+                if !keys.contains(&id) {
+                    self.entries.mask.clear();
+                }
+                if let Some(u) = current.unit {
+                    self.collapsed.remove(&u.family);
+                }
+                self.select(id);
+                self.entries.reveal = true;
+            }
+        }
         if let Some(id) = self.entries.active {
             let items = self.sync(s, id, pcb);
             let symbol = s.symbols.symbols.iter().find(|x| x.id == id);
@@ -985,7 +1018,8 @@ impl Browser {
                     ui.small("2D preview only · 3D and physical models, text sources and drawing text are not rendered separately.");
                 }
             }
-            let (next, a) = self.canvas(ui, symbol, &items, keyboard);
+            let editor = symbol.map(graphical::library_view);
+            let (next, a) = self.canvas(ui, editor.as_deref(), &items, keyboard);
             self.move_item(next, &keys);
             if a.is_some() {
                 action = a;
@@ -1155,7 +1189,7 @@ impl DesktopApp {
             .context("Missing sheet")?
             .id;
         b.designator = next_designator(&trial, &trial.schematic, id);
-        b.value = parts[0].symbol.name.clone();
+        b.value = eda_engine::library::datasheets::placement_value(&parts[0].symbol).to_owned();
         b.foreign = Some(Foreign {
             source,
             target,

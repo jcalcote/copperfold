@@ -1019,8 +1019,30 @@ pub enum TextAnchor {
     End,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
+pub struct SymbolDisplay {
+    pub name: Option<String>,
+    /// Stored once, on the family root. None means Normal.
+    pub placement_style: Option<u16>,
+    /// KiCad library value or project-local device value at import.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub placement_value: Option<String>,
+    /// Library-editor-only primitives are never passed to public drawing code.
+    pub private_artwork: Vec<SymbolStroke>,
+    pub private_text: Vec<SymbolText>,
+    pub private_source: Vec<String>,
+}
+impl SymbolDisplay {
+    pub fn is_default(&self) -> bool {
+        self == &Self::default()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Symbol {
+    #[serde(default, skip_serializing_if = "SymbolDisplay::is_default")]
+    pub display: SymbolDisplay,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub view: Option<crate::symbol_view::Options>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1093,6 +1115,15 @@ impl SymbolLibrary {
     }
 }
 impl Symbol {
+    pub fn mode_label(&self) -> String {
+        let style = self.unit.map_or(1, |u| u.style);
+        match (style, self.display.name.as_deref()) {
+            (1, None | Some("Normal")) => "Normal".into(),
+            (1, Some(name)) => format!("Normal · {name}"),
+            (_, Some(name)) => name.into(),
+            (_, None) => format!("Alternate {}", style - 1),
+        }
+    }
     pub const SIMULATION: &'static str = "copperfold.simulation";
     pub fn simulation_only(&self) -> bool {
         self.import

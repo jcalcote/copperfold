@@ -39,6 +39,7 @@ pub struct SheetInstance {
 pub struct PlacedSymbol {
     pub reference: String,
     pub unit: u32,
+    pub style: u16,
     pub value: String,
     pub lib_id: String,
     pub embedded_symbol: String,
@@ -235,12 +236,24 @@ impl Reader<'_> {
                     "Invalid or duplicate symbol parameter on {id}"
                 );
             }
+            let mut style = None;
             for field in ["convert", "body_style"] {
                 if symbol.children(field).next().is_some() {
+                    let selected = symbol
+                        .scalar(field)
+                        .and_then(|v| Ok(v.parse::<u16>()?))
+                        .with_context(|| {
+                            format!(
+                                "{} {instance}/{id} · invalid {field}. Correct and rescan.",
+                                relative.display()
+                            )
+                        })?;
                     ensure!(
-                        symbol.scalar(field)? == "1",
-                        "Unsupported alternate symbol body on {id}"
+                        selected > 0 && style.is_none_or(|v| v == selected),
+                        "{} {instance}/{id} · conflicting or invalid body_style / convert. Correct and rescan.",
+                        relative.display()
                     );
+                    style = Some(selected);
                 }
             }
             let source = symbol.value("lib_id")?;
@@ -271,6 +284,7 @@ impl Reader<'_> {
             };
             ensure!(!reference.trim().is_empty(), "Empty component reference");
             let part = PlacedSymbol {
+                style: style.unwrap_or(1),
                 reference: reference.clone(),
                 unit,
                 value: property(symbol, "Value")?.into(),
@@ -903,6 +917,18 @@ impl LibrarySource for Source {
             }
         }
         origin.parameters = fields;
+        // Each paired definition belongs to a particular physical device. Its
+        // value can differ from both the library name and the source default.
+        part.symbol.display.placement_value = Some(symbol.value.clone());
+        // Placed overrides belong to the device, independent of its display.
+        for unit in &mut part.other_units {
+            unit.display.placement_value = Some(symbol.value.clone());
+            if let Some(other) = &mut unit.import {
+                other.parameters.clone_from(&origin.parameters);
+                other.source_notice.clone_from(&origin.source_notice);
+                other.datasheet_pdf.clone_from(&origin.datasheet_pdf);
+            }
+        }
         Ok(part)
     }
 }

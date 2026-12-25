@@ -719,6 +719,13 @@ pub enum Command {
         first: Id,
         second: Id,
     },
+    SetGraphicalMode {
+        component_ids: Vec<Id>,
+        style: u16,
+    },
+    SetPlacementMode {
+        symbol_id: Id,
+    },
     SetComponentUnit {
         component_id: Id,
         symbol_id: Id,
@@ -3365,6 +3372,10 @@ fn apply_reporting(
         Command::DeleteSchematicSelection { object_ids }
         | Command::OrientSchematicSelection { object_ids, .. }
         | Command::RepositionSchematicSelection { object_ids, .. }
+        | Command::SetGraphicalMode {
+            component_ids: object_ids,
+            ..
+        }
         | Command::SetComponentValues {
             component_ids: object_ids,
             ..
@@ -5088,6 +5099,7 @@ fn apply_reporting(
                         objects.push(existing.id);
                         documents.push(state.symbols.id);
                     }
+                    symbol.display.placement_style = existing.display.placement_style;
                     crate::appearance::retain_styles(existing, &mut symbol)?;
                     // A new digest alone is safe. All other differences still
                     // fail the full comparison below and roll back this command.
@@ -5331,6 +5343,38 @@ fn apply_reporting(
                 footprint_id,
             });
             Ok((changed, vec![state.schematic.id], vec![]))
+        }
+        Command::SetPlacementMode { symbol_id } => {
+            let u = state
+                .symbols
+                .symbols
+                .iter()
+                .find(|s| s.id == symbol_id && !s.pins.is_empty())
+                .and_then(|s| s.unit)
+                .ok_or(EngineError::MissingLibraryObject)?;
+            let root = state
+                .symbols
+                .symbols
+                .iter_mut()
+                .find(|s| s.id == u.family)
+                .ok_or(EngineError::MissingLibraryObject)?;
+            root.display.placement_style = (u.style != 1).then_some(u.style);
+            Ok((vec![root.id], vec![state.symbols.id], vec![]))
+        }
+        Command::SetGraphicalMode {
+            component_ids,
+            style,
+        } => {
+            let mut changed = vec![];
+            for id in component_ids {
+                changed.extend(crate::multipart_modes::switch(state, id, style)?);
+            }
+            let docs = if changed.is_empty() {
+                vec![]
+            } else {
+                vec![state.schematic.id]
+            };
+            Ok((changed, docs, vec![]))
         }
         Command::UpdateLibraryUnits { family_id, units } => Ok((
             crate::multipart::update_definitions(state, family_id, units)?,
@@ -5607,6 +5651,24 @@ fn apply_reporting(
             }
             if source.symbol_id == symbol_id {
                 return Ok((vec![], vec![], vec![]));
+            }
+            // Whole-package representations spanning multiple dedicated parts
+            // still require the distinct part-reassignment workflow.
+            let old = state
+                .symbols
+                .symbols
+                .iter()
+                .find(|s| s.id == source.symbol_id)
+                .ok_or(EngineError::MissingLibraryObject)?;
+            if old.unit.is_some_and(|u| u.same_slot(unit))
+                && !state.symbols.symbols.iter().any(|other| {
+                    other.unit.is_some_and(|u| {
+                        u.family == unit.family && u.number != unit.number && u.style == 1
+                    }) && (old.overlaps_unit(other) || symbol.overlaps_unit(other))
+                })
+            {
+                let ids = crate::multipart_modes::switch(state, component_id, unit.style)?;
+                return Ok((ids, vec![state.schematic.id], vec![]));
             }
             if source.part_options.lock_part {
                 return Err(EngineError::LibraryImport(

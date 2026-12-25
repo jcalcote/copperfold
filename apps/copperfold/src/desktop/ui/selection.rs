@@ -798,6 +798,17 @@ impl DesktopApp {
                 }
             }
         }
+        if self.tool == Tool::Select && self.tab.is_schematic() && self.selection.ids.len() > 1 {
+            let selected: Vec<_> = state
+                .schematic
+                .components
+                .iter()
+                .filter(|c| self.selection.ids.contains(&c.id))
+                .collect();
+            if selected.len() == self.selection.ids.len() {
+                self.placed_modes(ui, state, &selected);
+            }
+        }
         let ids = &self.selection.ids;
         if ids.is_empty() || self.tool != Tool::Select {
             return false;

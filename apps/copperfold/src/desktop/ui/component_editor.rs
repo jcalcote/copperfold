@@ -443,7 +443,11 @@ impl Editor {
             self.selected = usize::MAX;
         }
         self.locked = locked;
-        self.draft.part.symbol = s.clone();
+        self.draft.part.symbol = if locked {
+            graphical::library_view(s).into_owned()
+        } else {
+            s.clone()
+        };
         self.draft.part.symbol.view = *view;
         self.canvas(ui, true);
         *view = self.draft.part.symbol.view;

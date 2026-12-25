@@ -3227,3 +3227,12 @@ DC-373–376 retain table editing, generated schedules, controlled templates and
 | --- | --- |
 | Design | Paired USB mapped two physical pairs across HOST and DEV. Added unused SHIELD, confirmed generated HOST retained only two nets after offline reopen and comparison was empty. Removing generation removed HOST alone. Conflicting source ranges require repair. Whole and subset native classes exercised in engine tests. Stock Minima remains blocked on drawing, off-board parts and tenting. |
 | Interaction | [Altium buses and harnesses](https://www.altium.com/documentation/altium-designer/schematic/buses-signal-harnesses), [Class Generation](https://www.altium.com/documentation/altium-designer/accessing-defining-managing-project-options#class_generation). X11 and native Wayland Wizard, select group label, Properties → Bus Alias, correct duplicate, apply, undo, redo, Project Options, cancel/reopen, named harness generation, ECO validate/execute, Design → Classes, Save All, reopen, drag child, undo. Net Classes uses the current rules editor. Native section creation on the desktop and non-Linux backends unverified in this replay. |
+
+## M8J symbol display modes
+
+2026-12-24 · IO-001/002/005 · [Contract](013-m08j.md) · [Results](../verification/013-m08j.md) · [Display identity](../adr/0162-symbol-display-modes.md)
+
+| Check | Observation |
+| --- | --- |
+| Design | Paired alternate resistor is twice Normal height. Changed drawing while preserving links. Saved Alternate 1 as a library preference with the placement still Normal. No ECO after source retirement. New R3 used Alternate 1. Six schematic stroke controls and both loose stock schematics matched XML pin groups. Caption placement remains open in M8J3. |
+| Interaction | [Altium symbol display modes](https://www.altium.com/documentation/altium-designer/components-libraries/creating-schematic-symbol) and [Part Properties](https://www.altium.com/documentation/altium-designer/schematic/placed-components). X11 and native Wayland File → Import Wizard, zoom, select, Properties → Graphical → Mode, Ctrl+Z/Y, SCH Library, filter, Tools → Mode, View → Toolbars → Mode, save default, Save All, reopen, Alt+Right/Left, Place, click and Escape. Local explicit default button. Windows and macOS unverified. |

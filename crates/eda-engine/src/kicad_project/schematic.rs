@@ -75,6 +75,12 @@ fn power_stock<'a>(
             "Missing embedded symbol {}",
             part.embedded_symbol
         );
+        ensure!(
+            part.style == 1,
+            "No embedded power body style {} for {}",
+            part.style,
+            part.lib_id
+        );
         return Ok(stock.map(|name| (name, false)));
     };
     ensure!(
@@ -108,7 +114,7 @@ fn power_stock<'a>(
         def.children("pin").next().is_none()
             && pins.next().is_none()
             && unit <= 1
-            && style <= 1
+            && (style == part.style || (style == 0 && part.style == 1))
             && source_nm(pin)? == Point::default(),
         "Expected one active power pin at origin for {}",
         part.lib_id
@@ -672,7 +678,15 @@ impl PinAnchors {
             return Ok(());
         };
         let origin = source_nm(node)?;
-        for pin in def.children("symbol").flat_map(|s| s.children("pin")) {
+        for pin in def
+            .children("symbol")
+            .filter(|block| {
+                kicad::unit_style(block).is_ok_and(|(u, m)| {
+                    (u == 0 || u32::from(u) == part.unit) && (m == 0 || m == part.style)
+                })
+            })
+            .flat_map(|s| s.children("pin"))
+        {
             let Some(native) = symbol
                 .pins
                 .iter()
@@ -739,11 +753,11 @@ fn placed_unit<'a>(
     let symbol = symbols
         .clone()
         .find(|s| {
-            s.unit.map_or(part.unit == 1, |u| {
-                u32::from(u.number) == part.unit && u.style == 1
+            s.unit.map_or(part.unit == 1 && part.style == 1, |u| {
+                u32::from(u.number) == part.unit && u.style == part.style
             })
         })
-        .context("Unknown placed unit")?;
+        .with_context(||format!("Unknown placed unit {} or empty body style {} for {}. Correct the selection and rescan.",part.unit,part.style,part.reference))?;
     // KiCad can serialize all package pin UUIDs on each unit, even
     // when only the current unit's pins are drawn on this sheet.
     if node.children("pin").next().is_some() {
@@ -807,6 +821,7 @@ impl Source {
             ensure!(
                 node.scalar("on_board")? == "no"
                     && part.unit == 1
+                    && part.style == 1
                     && part.footprint.is_empty()
                     && fp.is_none()
                     && flag(node, "in_bom", true)?
@@ -1640,7 +1655,9 @@ pub fn convert_schematic_with_prior(
                     uuid,
                 )];
                 ensure!(
-                    occurrence.unit == original.unit && occurrence.on_board == original.on_board,
+                    occurrence.unit == original.unit
+                        && occurrence.style == original.style
+                        && occurrence.on_board == original.on_board,
                     "{} {}: inconsistent unit or board participation at {key}",
                     sheet.file.display(),
                     occurrence.reference

@@ -461,6 +461,7 @@ fn build_power_io(starter_library: bool) -> ProjectState {
             }
         }
         symbols.push(Symbol {
+            display: Default::default(),
             view: None,
             unit: None,
             pin_name_offset: None,

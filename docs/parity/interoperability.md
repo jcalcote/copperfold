@@ -52,6 +52,8 @@
 
 [M8i grouped buses and classes](../verification/013-m08i.md) · [Acceptance](../specs/workflow-matrix.md#m8i-grouped-buses-and-classes) · 2026-12-24. IO-001/002 and SCH-004. Grouped signals and section classes, alias validation and offline ECO. Source conflicts require explicit repair.
 
+[M8j symbol display modes](../verification/013-m08j.md) · [Acceptance](../specs/workflow-matrix.md#m8j-symbol-display-modes) · 2026-12-24. IO-001/002/005. Imported drawings switch without changing physical contacts. Tested paired placement, reuse after source retirement and schematic PDF paths. Field placement remains open in M8J3.
+
 ## Tasks
 
 | ID and user task | Altium source and date | Required for 1.0 | Status | Counterpart | Design evidence | Interaction evidence | Gap, next release or deferral reason |

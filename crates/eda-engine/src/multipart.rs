@@ -407,6 +407,7 @@ pub(crate) fn update_definitions(
         let mut source = origin.clone();
         if symbol.id != family {
             source.step_model = None;
+            source.spice_models.clear();
         }
         symbol.import = Some(source);
     }

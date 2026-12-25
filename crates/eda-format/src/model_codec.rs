@@ -250,7 +250,7 @@ fn known_fields(kind: u8, stream: &str, tag: u16) -> Option<&'static [u16]> {
         (2, "Rules/Data", 47) => Some(&[1, 2, 3, 4, 5]),
         (3, "Symbols/Data", 23..=25) => Some(&[1]),
         (3, "Symbols/Data", 20) => Some(&[
-            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22,
+            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23,
         ]),
         (3, "Graphics/Data", 22) => Some(&[1, 2, 3, 4, 5]),
         (3, "Pins/Data", 21) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]),
@@ -983,6 +983,13 @@ pub fn encode_symbols(model: &SymbolLibrary) -> Result<NativeDocument, FormatErr
     }
     for symbol in &model.symbols {
         let mut fields = vec![text(1, &symbol.name)];
+        if !symbol.display.is_default() {
+            fields.push(text(
+                23,
+                &serde_json::to_string(&symbol.display)
+                    .map_err(|e| FormatError::Invalid(e.to_string()))?,
+            ));
+        }
         if let Some(view) = symbol.view {
             fields.push(symbol_field(22, view)?);
         }
@@ -1160,6 +1167,10 @@ pub fn decode_symbols(doc: &NativeDocument) -> Result<SymbolLibrary, FormatError
                 (plain, styled) => plain.or(styled),
             };
             Ok(Symbol {
+                display: optional(row, 23, 5)?
+                    .map(library_json)
+                    .transpose()?
+                    .unwrap_or_default(),
                 view: optional(row, 22, 5)?
                     .map(|_| symbol_options(row, 22))
                     .transpose()?,

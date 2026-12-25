@@ -118,6 +118,7 @@ impl General {
 }
 pub(super) fn blank(name: String) -> Symbol {
     Symbol {
+        display: Default::default(),
         id: Id::new_v4(),
         name,
         view: None,
@@ -135,6 +136,7 @@ struct Draft {
     index: usize,
 }
 pub(super) struct Editor {
+    toolbar: graphical::Toolbar,
     file: Option<LocalFile>,
     saved: Option<SymbolLibrary>,
     draft: Draft,
@@ -149,6 +151,7 @@ pub(super) struct Editor {
 impl Editor {
     fn from_library(lib: SymbolLibrary, file: Option<LocalFile>) -> Self {
         Self {
+            toolbar: Default::default(),
             saved: file.as_ref().map(|_| lib.clone()),
             file,
             draft: Draft { lib, index: 0 },
@@ -401,6 +404,26 @@ impl Editor {
                             });
                             ui.vertical(|ui| {
                                 ui.set_width(ui.available_width());
+                                let (id, save) = self.toolbar.show(
+                                    ui,
+                                    &d.lib.symbols,
+                                    &d.lib.symbols[d.index],
+                                    true,
+                                );
+                                if save
+                                    && let Some(unit) = d.lib.symbols[d.index].unit
+                                    && let Some(root) =
+                                        d.lib.symbols.iter_mut().find(|s| s.id == unit.family)
+                                {
+                                    root.display.placement_style =
+                                        (unit.style != 1).then_some(unit.style);
+                                }
+                                d.index = d
+                                    .lib
+                                    .symbols
+                                    .iter()
+                                    .position(|s| s.id == id)
+                                    .unwrap_or(d.index);
                                 let locked = linked(&d.lib, &d.lib.symbols[d.index]);
                                 if self.canvas.symbol(
                                     ui,

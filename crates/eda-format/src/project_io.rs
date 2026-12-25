@@ -953,10 +953,15 @@ pub fn validate_project(state: &ProjectState) -> Result<(), FormatError> {
                 }
             }
         }
-        if symbol.annotations.iter().any(|text| !text.valid()) {
+        if symbol
+            .annotations
+            .iter()
+            .chain(&symbol.display.private_text)
+            .any(|text| !text.valid())
+        {
             return Err(FormatError::Invalid("invalid symbol annotation".into()));
         }
-        for graphic in &symbol.artwork {
+        for graphic in symbol.artwork.iter().chain(&symbol.display.private_artwork) {
             unique(graphic.id)?;
             if graphic.width < 0 || graphic.vertices.len() < if graphic.filled { 3 } else { 2 } {
                 return Err(FormatError::Invalid("invalid symbol outline".into()));

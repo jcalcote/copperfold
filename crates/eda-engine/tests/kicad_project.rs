@@ -934,9 +934,22 @@ fn split_package_and_mechanical_hardware_roundtrip() {
     assert_eq!(assembly::bill_of_materials(&fitted).len(), 1);
     assert!(!fitted.schematic.components[1].part_options.dnp);
     fs::write(at("First.kicad_sch"), &first).unwrap();
+    let alternate = second
+        .replace("(lib_id Gate)", "(lib_id Gate)(convert 2)")
+        .replace("(label BUS(at 12.7 10.16", "(label BUS(at 12.7 15.24");
+    fs::write(at("Second.kicad_sch"), alternate).unwrap();
+    let (converted, report) = kicad_project::convert_schematic(&project).unwrap();
+    assert_eq!(report.matching_groups, 1);
+    assert!(converted.schematic.components.iter().any(|c| {
+        converted
+            .symbols
+            .symbols
+            .iter()
+            .any(|s| s.id == c.symbol_id && s.unit.is_some_and(|u| u.number == 2 && u.style == 2))
+    }));
     for bad in [
         second.replace("(unit 2)", "(unit 1)"),
-        second.replace("(lib_id Gate)", "(lib_id Gate)(convert 2)"),
+        second.replace("(lib_id Gate)", "(lib_id Gate)(convert 3)"),
         second.replace(
             "(lib_id Gate)",
             &format!("(lib_id Gate)(pin 999(uuid {}))", Id::new_v4()),

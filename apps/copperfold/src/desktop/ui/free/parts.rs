@@ -323,11 +323,34 @@ impl Library {
                     "Unsupported library records · cannot snapshot"
                 );
                 d.check_source(lease)?;
-                self.place = Some(ids[0]);
+                let symbols = &d.current().symbols.symbols;
+                let symbol = symbols
+                    .iter()
+                    .find(|s| s.id == ids[0])
+                    .context("Missing symbol")?;
+                self.place = Some(graphical::preferred(symbols, symbol).id);
                 return Ok(());
             }
             d.authorize(lease)?;
             match a {
+                Request::SetDefault => {
+                    let mut s = d.current().clone();
+                    let u = s
+                        .symbols
+                        .symbols
+                        .iter()
+                        .find(|s| s.id == ids[0])
+                        .and_then(|s| s.unit)
+                        .context("Missing mode")?;
+                    let root = s
+                        .symbols
+                        .symbols
+                        .iter_mut()
+                        .find(|s| s.id == u.family)
+                        .context("Missing symbol family")?;
+                    root.display.placement_style = (u.style != 1).then_some(u.style);
+                    d.commit(s, lease)?;
+                }
                 Request::Delete => {
                     let mut s = d.current().clone();
                     let names = ids

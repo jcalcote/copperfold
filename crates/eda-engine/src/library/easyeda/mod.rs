@@ -170,6 +170,7 @@ fn convert(key: &str, response: &Value) -> Result<LibraryPart> {
     let revision = Sha256::digest(serde_json::to_vec(&(name, sch, pcb))?);
     let part = LibraryPart {
         symbol: Symbol {
+            display: Default::default(),
             view: None,
             id: id(key, "symbol", ""),
             name: name.into(),

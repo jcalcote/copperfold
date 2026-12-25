@@ -8,7 +8,10 @@ impl DesktopApp {
         state: &ProjectState,
         symbol: &eda_model::Symbol,
     ) {
-        let Some(unit) = symbol.unit else { return };
+        let Some(unit) = symbol.unit else {
+            graphical::placement(ui, &state.symbols.symbols, symbol, &mut self.symbol);
+            return;
+        };
         let schematic = self
             .documents
             .full_schematic
@@ -86,22 +89,63 @@ impl DesktopApp {
                 self.designator = next_designator(state, schematic, symbol.id);
             }
             if occupied(symbol.id) {
-                self.symbol = units.iter().find(|s| !occupied(s.id)).map(|s| s.id);
+                self.symbol = units
+                    .iter()
+                    .find(|s| !occupied(s.id))
+                    .map(|s| graphical::preferred(&state.symbols.symbols, s).id);
             }
         }
         let selected = units
             .iter()
             .find(|s| Some(s.id) == self.symbol)
             .and_then(|s| s.unit);
-        egui::ComboBox::from_label("Part")
-            .selected_text(selected.map_or_else(String::new, |u| u.label()))
-            .show_ui(ui, |ui| {
-                for s in &units {
-                    ui.add_enabled_ui(!occupied(s.id), |ui| {
-                        ui.selectable_value(&mut self.symbol, Some(s.id), s.unit.unwrap().label());
-                    });
-                }
-            });
+        let active = selected.unwrap_or(unit);
+        if slots > 1 {
+            egui::ComboBox::from_label("Part")
+                .selected_text(active.suffix())
+                .show_ui(ui, |ui| {
+                    let mut seen = HashSet::new();
+                    for s in &units {
+                        let u = s.unit.unwrap();
+                        if !seen.insert(u.number) {
+                            continue;
+                        }
+                        let target = units.iter().find(|t| {
+                            t.unit
+                                .is_some_and(|v| v.number == u.number && v.style == active.style)
+                                && !occupied(t.id)
+                        });
+                        if ui
+                            .add_enabled(
+                                target.is_some(),
+                                egui::Button::selectable(active.number == u.number, u.suffix()),
+                            )
+                            .on_disabled_hover_text("Occupied or unavailable in this mode")
+                            .clicked()
+                        {
+                            self.symbol = target.map(|t| t.id);
+                        }
+                    }
+                });
+        }
+        if let Some(current) = units.iter().find(|s| Some(s.id) == self.symbol) {
+            graphical::placement(ui, &state.symbols.symbols, current, &mut self.symbol);
+        }
+    }
+    pub(super) fn reset_mode_choice(&mut self) {
+        if self.tool == Tool::Component
+            && let Some(state) = &self.state
+            && let Some(s) = state
+                .symbols
+                .symbols
+                .iter()
+                .find(|s| Some(s.id) == self.symbol)
+            && let Some(unit) = s.unit
+            && let Some(root) = state.symbols.symbols.iter().find(|s| s.id == unit.family)
+        {
+            self.symbol = Some(graphical::preferred(&state.symbols.symbols, root).id);
+            self.placement_package = None;
+        }
     }
     pub(super) fn advance_placement(&mut self, symbol: &eda_model::Symbol) {
         let Some(state) = &self.state else { return };
@@ -124,8 +168,7 @@ impl DesktopApp {
             .iter()
             .filter(|s| {
                 !s.pins.is_empty()
-                    && s.unit
-                        .is_some_and(|u| u.family == unit.family && u.style == 1)
+                    && s.unit.is_some_and(|u| u.family == unit.family)
                     && !sch.components.iter().any(|c| {
                         c.package_id == placed.package_id && same_slot(state, c.symbol_id, s.id)
                     })
@@ -133,13 +176,29 @@ impl DesktopApp {
             .collect();
         available.sort_by_key(|s| {
             let n = s.unit.unwrap().number;
-            (n <= unit.number, n)
+            (
+                n <= unit.number,
+                n,
+                s.unit.unwrap().style != unit.style,
+                s.unit.unwrap().style,
+            )
         });
         if let Some(next) = available.first() {
             self.symbol = Some(next.id);
             self.placement_package = placed.package_id;
         } else {
-            self.symbol = Some(unit.family);
+            self.symbol = Some(
+                state
+                    .symbols
+                    .symbols
+                    .iter()
+                    .find(|s| {
+                        s.unit.is_some_and(|u| {
+                            u.family == unit.family && u.number == 1 && u.style == unit.style
+                        })
+                    })
+                    .map_or(unit.family, |s| s.id),
+            );
             self.placement_package = None;
             self.designator = repeat_reference(sch, &self.designator)
                 .unwrap_or_else(|| next_designator(state, sch, symbol.id));
@@ -279,29 +338,43 @@ impl DesktopApp {
             });
         });
         let parts = self.free_parts(state, c);
-        let label = |s: &eda_model::Symbol| {
-            let u = s.unit.unwrap();
-            if u.style == 1 {
-                u.suffix()
-            } else {
-                format!("{} · Alternate {}", u.suffix(), u.style - 1)
-            }
-        };
-        if let Some(selected) = parts.iter().find(|s| s.id == c.symbol_id) {
+        if let Some(active) = parts
+            .iter()
+            .find(|s| s.id == c.symbol_id)
+            .and_then(|s| s.unit)
+            && parts
+                .iter()
+                .any(|s| s.unit.unwrap().number != active.number)
+        {
             egui::ComboBox::from_label("Part")
-                .selected_text(label(selected))
+                .selected_text(active.suffix())
                 .show_ui(ui, |ui| {
+                    let mut seen = HashSet::new();
                     for s in &parts {
-                        if ui.selectable_label(s.id == c.symbol_id, label(s)).clicked()
-                            && s.id != c.symbol_id
+                        let u = s.unit.unwrap();
+                        if !seen.insert(u.number) {
+                            continue;
+                        }
+                        let target = parts.iter().find(|t| {
+                            t.unit
+                                .is_some_and(|v| v.number == u.number && v.style == active.style)
+                        });
+                        if ui
+                            .add_enabled(
+                                target.is_some() && !c.part_options.lock_part,
+                                egui::Button::selectable(active.number == u.number, u.suffix()),
+                            )
+                            .on_disabled_hover_text("Locked or unavailable in this mode")
+                            .clicked()
+                            && active.number != u.number
                         {
-                            self.part_change = self.revision.map(|r| (c.id, s.id, r));
+                            self.part_change =
+                                self.revision.zip(target).map(|(r, t)| (c.id, t.id, r));
                         }
                     }
                 });
         }
     }
-
     pub(super) fn increment_part_menu(&mut self, ui: &mut egui::Ui) {
         let Some(state) = &self.state else {
             return;
@@ -332,7 +405,10 @@ impl DesktopApp {
         };
         let next = parts
             .iter()
-            .filter(|s| s.unit.is_some_and(|p| p.number != u.number && p.style == 1))
+            .filter(|s| {
+                s.unit
+                    .is_some_and(|p| p.number != u.number && p.style == u.style)
+            })
             .min_by_key(|s| {
                 let n = s.unit.unwrap().number;
                 (n <= u.number, n)

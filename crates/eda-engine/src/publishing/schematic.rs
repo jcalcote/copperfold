@@ -648,6 +648,15 @@ impl Page {
             } else {
                 stroke.clone()
             };
+            if !g.filled && g.vertices.iter().all(|p| *p == g.vertices[0]) {
+                self.circle(
+                    at(g.vertices[0]),
+                    (g.width as f64 * MM).max(0.08) * 0.5,
+                    "none",
+                    &stroke,
+                );
+                continue;
+            }
             let mut vertices = g.vertices.clone();
             if g.filled && vertices.first() != vertices.last() {
                 vertices.push(vertices[0]);
