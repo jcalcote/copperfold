@@ -3,14 +3,24 @@ use crate::desktop::surface;
 use eda_engine::geometry::{P, Shape};
 
 impl DesktopApp {
-    fn route_context(&self, s: &ProjectState) -> Option<(Id, Layer, i64)> {
+    // Use the same scalar as the size picker. A native tick can represent
+    // several adjacent rule values.
+    fn route_context(&self, s: &ProjectState) -> Option<(Id, Layer, String)> {
         if let Some((h, _)) = self.route_drag {
             let id = h.id();
             if let Some(t) = s.pcb.tracks.iter().find(|t| t.id == id) {
-                return Some((t.net_id, t.layer, t.width));
+                return Some((t.net_id, t.layer, selection::scalar_mm(t.width, t.width_nm)));
             }
             if let Some(v) = s.pcb.vias.iter().find(|v| v.id == id) {
-                return Some((v.net_id, self.layer, v.diameter));
+                return Some((
+                    v.net_id,
+                    self.layer,
+                    format!(
+                        "Via {} / {}",
+                        selection::scalar_mm(v.diameter, v.diameter_nm),
+                        selection::scalar_mm(v.drill, v.drill_nm)
+                    ),
+                ));
             }
         }
         if self.tool != Tool::Route || self.path.is_empty() {
@@ -19,7 +29,9 @@ impl DesktopApp {
         Some((
             self.net?,
             self.layer,
-            eda_model::units::parse_length(&self.width, Unit::Millimeter).ok()?,
+            eda_model::Microns::parse(&self.width, "mm")?
+                .mm()
+                .to_string(),
         ))
     }
     pub(super) fn clearance_shading(&self, p: &egui::Painter, s: &ProjectState, view: &View) {
@@ -146,7 +158,7 @@ impl DesktopApp {
             format!(
                 "{name}   {}   {} mm   {}\n{} · Ctrl+W boundaries · Shift+F1 help",
                 s.pcb.board.title(layer),
-                selection::width_mm(width),
+                width,
                 self.conflict_mode().label(),
                 if self.route_drag.is_some() {
                     if self.drag_free {
@@ -393,4 +405,62 @@ impl DesktopApp {
             }
         }
     }
+}
+
+#[test]
+fn hud_tracks_the_width_picker_and_retained_drag_sizes() {
+    use eda_model::Microns;
+    use route_pick::WidthMode;
+    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/kicad_rules/Dual.kicad_pro");
+    let (mut state, _) = eda_engine::kicad_project::convert_project(&source).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("Dual.cfproj");
+    eda_format::project_io::save_all(&file, &state).unwrap();
+    let host = Host::start(&file, SessionMode::Visible).unwrap();
+    let mut app = DesktopApp::new(Client::attach(&file).unwrap(), Some(host));
+    let track = &state.pcb.tracks[0];
+    app.tab = Tab::Pcb;
+    app.tool = Tool::Route;
+    app.layer = track.layer;
+    app.net = Some(track.net_id);
+    app.path.push(track.vertices[0]);
+    app.state.as_mut().unwrap().pcb.board.routing.rules.insert(
+        0,
+        eda_model::routing::Rule {
+            name: "Scope".into(),
+            net: app.net,
+            width: Some([200399, 200400, 200401].map(Microns::from_nm)),
+            ..Default::default()
+        },
+    );
+    for (mode, expected) in [
+        (WidthMode::Minimum, "0.200399"),
+        (WidthMode::Preferred, "0.2004"),
+        (WidthMode::Maximum, "0.200401"),
+    ] {
+        app.set_width_mode(mode);
+        app.choose_width();
+        let Some(route_sizes::Picker::Width(picked)) = &app.size_picker else {
+            panic!("missing width picker")
+        };
+        assert_eq!(picked, expected);
+        assert_eq!(app.route_context(&state).unwrap().2, *picked);
+    }
+    let track = &mut state.pcb.tracks[0];
+    track.width_nm = Some(200401);
+    track.width = Microns::from_nm(200401).unwrap().native();
+    let at = track.vertices[0];
+    app.route_drag = Some((RouteHandle::Segment(track.id, 0, at), at));
+    assert_eq!(app.route_context(&state).unwrap().2, "0.200401");
+    let via = &mut state.pcb.vias[0];
+    via.diameter_nm = Some(700401);
+    via.drill_nm = Some(300399);
+    via.diameter = Microns::from_nm(700401).unwrap().native();
+    via.drill = Microns::from_nm(300399).unwrap().native();
+    app.route_drag = Some((RouteHandle::Via(via.id, via.position), via.position));
+    assert_eq!(
+        app.route_context(&state).unwrap().2,
+        "Via 0.700401 / 0.300399"
+    );
 }

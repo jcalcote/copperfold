@@ -580,12 +580,12 @@ fn two_instances_use_their_saved_annotations_and_board_land_patterns() {
         assert!(
             rules
                 .iter()
-                .any(|r| r.diameter == Some([Some(300), None, None]))
+                .any(|r| r.diameter == Some([Some(eda_model::Microns::whole(300)), None, None]))
         );
         assert!(
             rules
                 .iter()
-                .any(|r| r.drill == Some([Some(300), None, None]))
+                .any(|r| r.drill == Some([Some(eda_model::Microns::whole(300)), None, None]))
         );
         let mixed = text.replacen(
             "(via micro",
@@ -604,7 +604,10 @@ fn two_instances_use_their_saved_annotations_and_board_land_patterns() {
         let limits = eda_engine::checks::constraints(&loaded);
         assert_eq!(limits.hole_clearance, Some(mm("0.23")));
         assert_eq!(limits.drill_copper_clearance, mm("0.24"));
-        assert_eq!(loaded.pcb.board.routing.via_ring_um, Some(100));
+        assert_eq!(
+            loaded.pcb.board.routing.via_ring_um,
+            Some(eda_model::Microns::whole(100))
+        );
         let mut undersized = loaded.clone();
         undersized.pcb.vias[1].diameter = mm("0.25");
         assert!(

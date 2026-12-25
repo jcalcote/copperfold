@@ -83,6 +83,18 @@ impl Cam {
         let [x, y] = self.settings().origin_nm;
         (p.x * self.nm() + x, p.y * self.nm() + y)
     }
+    /// Apertures and drill tools are explicit decimal dimensions independent
+    /// of coordinate precision. Keep the historical spelling when possible.
+    pub(super) fn tool_decimal(self, nm: i64) -> String {
+        if nm % self.nm() == 0 {
+            return self.decimal(nm / self.nm());
+        }
+        if self.settings().format.units() == "mm" {
+            format!("{:.6}", nm as f64 / 1e6)
+        } else {
+            format!("{:.8}", nm as f64 / 25_400_000.)
+        }
+    }
     pub fn decimal(self, n: i64) -> String {
         let d = self.settings().format.digits().1;
         let scale = 10i64.pow(d as u32);

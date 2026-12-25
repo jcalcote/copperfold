@@ -7,24 +7,26 @@ use eda_model::{
 };
 use serde_json::Value;
 
-type Size = [Option<u32>; 3];
+use eda_model::Microns;
+type Size = [Option<Microns>; 3];
 
-fn um(v: f64) -> Result<u32> {
-    let n = (v * 1000.).round();
-    ensure!(
-        (1.0..=100000.).contains(&n),
-        "Rule dimension {v} mm outside native range"
-    );
-    Ok(n as u32)
+pub(super) fn json_dimension(v: &Value) -> Result<Microns> {
+    ensure!(v.is_number(), "Invalid KiCad rule dimension {v}");
+    // JSON may render small values using exponents. Expand the
+    // decimal form before applying the source unit and half-up rounding.
+    Microns::parse(
+        &v.as_f64().context("Invalid rule dimension")?.to_string(),
+        "mm",
+    )
+    .filter(|n| *n <= Microns::MAX)
+    .with_context(|| format!("Rule dimension {v} mm outside native range"))
 }
-fn value(src: &Value, key: &str) -> Result<Option<u32>> {
+fn value(src: &Value, key: &str) -> Result<Option<Microns>> {
     if src[key].is_null() {
         return Ok(None);
     }
-    let n = src[key]
-        .as_f64()
-        .with_context(|| format!("Invalid rule parameter {key}"))?;
-    if n == 0. { Ok(None) } else { um(n).map(Some) }
+    let n = json_dimension(&src[key]).with_context(|| format!("Invalid rule parameter {key}"))?;
+    Ok((n.valid() || key == "clearance").then_some(n))
 }
 fn assign(
     settings: &Value,
@@ -152,41 +154,31 @@ fn default_class(settings: &Value, names: &BTreeMap<String, Id>, p: &Policy) -> 
     }
 }
 
-fn ratio(raw: &str) -> Result<(u64, u64)> {
+fn exact(raw: &str, zero: bool) -> Result<Microns> {
     ensure!(
         raw.ends_with("mm") || raw.ends_with("mil"),
         "unsupported dimension {raw}"
     );
-    eda_model::routing::micron_ratio(raw, "").with_context(|| format!("invalid dimension {raw}"))
-}
-fn exact(raw: &str, zero: bool) -> Result<u32> {
-    let (value, scale) = ratio(raw)?;
-    let result = value / scale;
-    ensure!(
-        value.is_multiple_of(scale) && result <= 100000 && (zero || result > 0),
-        "{raw} requires a whole µm value within native limits"
-    );
-    Ok(result as u32)
-}
-
-fn dimension(raw: &str) -> Result<u32> {
-    if let Some(s) = raw.strip_suffix("mm") {
-        um(s.trim().parse()?)
-    } else if let Some(s) = raw.strip_suffix("mil") {
-        um(s.trim().parse::<f64>()? * 0.0254)
-    } else {
-        bail!("unsupported dimension {raw}")
-    }
+    Microns::parse(raw, "")
+        .filter(|v| *v <= Microns::MAX && (zero || v.valid()))
+        .with_context(|| format!("Invalid dimension {raw}"))
 }
 fn limits(c: &Node) -> Result<Size> {
-    let mut limits = [None; 3];
-    for (i, k) in ["min", "opt", "max"].into_iter().enumerate() {
-        if c.children(k).next().is_some() {
-            limits[i] = Some(dimension(c.value(k)?)?)
-        }
+    let mut result = [None; 3];
+    for bound in c.items().iter().skip(2) {
+        let key = bound.atom(0)?;
+        let slot = ["min", "opt", "max"]
+            .iter()
+            .position(|&k| k == key)
+            .context("unknown size bound")?;
+        result[slot] = Some(exact(c.scalar(key)?, c.atom(1)? == "length")?);
     }
-    ensure!(limits.iter().any(Option::is_some), "missing size bounds");
-    Ok(limits)
+    ensure!(result.iter().any(Option::is_some), "missing size bounds");
+    ensure!(
+        result.into_iter().flatten().is_sorted(),
+        "contradictory size bounds"
+    );
+    Ok(result)
 }
 fn quoted(s: &str) -> Result<&str> {
     let text = s
@@ -246,6 +238,7 @@ fn timing(n: &Node, pcb: &mut Pcb, names: &BTreeMap<String, Id>) -> Result<()> {
         && path.min_um.is_none()
         && path.max_um.is_none()
     {
+        path.length_rule = Some(n.atom(1)?.into());
         path.min_um = lo;
         path.max_um = hi
     }
@@ -279,6 +272,7 @@ fn header(n: &Node) -> Result<()> {
             && name.len() <= 110,
         "invalid or long name"
     );
+    let mut seen = BTreeSet::new();
     for field in n.items().iter().skip(2) {
         let key = field.atom(0)?;
         match key {
@@ -287,7 +281,18 @@ fn header(n: &Node) -> Result<()> {
             }
             "severity" => ensure!(n.scalar(key)? == "error", "unsupported severity"),
             "constraint" => {
-                field.atom(1)?;
+                let kind = field.atom(1)?;
+                ensure!(seen.insert(kind), "repeated {kind} constraint");
+                if matches!(
+                    kind,
+                    "length" | "track_width" | "via_diameter" | "hole_size"
+                ) {
+                    limits(field)?;
+                }
+                if kind == "clearance" {
+                    ensure!(field.items().len() == 3, "expected one clearance minimum");
+                    exact(field.scalar("min")?, true)?;
+                }
             }
             _ => bail!("unsupported rule property {key}"),
         }
@@ -457,8 +462,7 @@ fn custom(
                 raw.ends_with("mm") || raw.ends_with("mil"),
                 "unsupported dimension {raw}"
             );
-            let floor = eda_model::routing::pair_microns(raw, "")
-                .with_context(|| format!("pair minimum {raw} requires whole µm in 1–100000"))?;
+            let floor = exact(raw, true)?;
             if let Some(key) = pair {
                 row.pair_um.insert(key.into(), floor);
             } else {
@@ -475,19 +479,7 @@ fn custom(
             "hole_size" if via_only => row.drill = Some(limits(c)?),
             "clearance" if !via_only => {
                 let raw = c.scalar("min")?;
-                let (value, scale) = ratio(raw)?;
-                let minimum = value.div_ceil(scale);
-                ensure!(
-                    (1..=100000).contains(&minimum),
-                    "clearance {raw} outside native range"
-                );
-                if !value.is_multiple_of(scale) {
-                    notes.insert(format!(
-                        "Review custom rule {} · clearance {raw} rounded up to {minimum} µm.",
-                        row.name
-                    ));
-                }
-                row.clearance = Some(minimum as u32);
+                row.clearance = Some(exact(raw, true)?);
             }
             _ => {
                 notes.insert(format!(
@@ -585,6 +577,7 @@ pub(super) fn read(
     for c in classes {
         let name = c["name"].as_str().context("Unnamed class")?;
         let mut row = Rule {
+            class_default: true,
             name: format!("KiCad · {name}"),
             ..Default::default()
         };
@@ -661,7 +654,7 @@ pub(super) fn read(
                     notes.insert(format!("Review custom rule {} · internal pad clearance {} takes precedence inside {name}. Verify any shared pad pairs manually.",later.name,n.atom(1)?));
                 }
                 notes.insert(format!(
-                    "{}: internal pad clearance {gap} mm on {name} only.",
+                    "{}: internal pad clearance {gap} µm on {name} only.",
                     n.atom(1)?
                 ));
                 continue;
@@ -711,6 +704,9 @@ pub(super) fn read(
     let clearance = value(minima, "min_clearance")?;
     let drill = value(minima, "min_through_hole_diameter")?;
     let ring = value(minima, "min_via_annular_width")?;
+    if width.is_some() || clearance.is_some() {
+        notes.insert("Board width and clearance minima remain independent manufacturing guards. Copperfold can flag violations KiCad accepts under a weaker custom rule or clearance tolerance. Coordinates use a 2.54 nm grid.".into());
+    }
     p.via_ring_um = ring;
     if let Some(ring) = ring {
         notes.insert(format!("Minimum via annular ring: {ring} µm."));
@@ -749,6 +745,7 @@ pub(super) fn read(
     if let Some(diameter) = diameter {
         p.rules.push(Rule {
             name: "KiCad minimum via diameter".into(),
+            manufacturing: true,
             laser: Some(false),
             diameter: Some([Some(diameter), None, None]),
             ..Default::default()
@@ -757,6 +754,7 @@ pub(super) fn read(
     if let Some(drill) = drill {
         p.rules.push(Rule {
             name: "KiCad minimum through drill".into(),
+            manufacturing: true,
             laser: Some(false),
             drill: Some([Some(drill), None, None]),
             ..Default::default()
@@ -770,6 +768,7 @@ pub(super) fn read(
             let range = [Some(limit), None, None];
             p.rules.push(Rule {
                 name: format!("KiCad {}", key.replace('_', " ")),
+                manufacturing: true,
                 laser: Some(true),
                 diameter: (!drill).then_some(range),
                 drill: drill.then_some(range),

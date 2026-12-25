@@ -466,6 +466,7 @@ pub(crate) fn plot(s: &ProjectState, id: Id) -> Vec<crate::export::Item> {
             items.push(Item::Region(o.path().into_iter().map(Into::into).collect()));
         }
         items.extend(marks(o).into_iter().map(|l| Item::Draw {
+            exact: false,
             from: l.from,
             to: l.to,
             width: l.width,

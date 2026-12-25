@@ -41,13 +41,13 @@ fn scopes_and_order_are_per_property_and_survive_reopen() {
                 net: Some(net),
                 component: Some(component),
                 layer: Some(layer),
-                width: Some([1200, 1300, 1400].map(Some)),
+                width: Some([1200, 1300, 1400].map(|x| Some(eda_model::Microns::whole(x)))),
                 ..Rule::default()
             },
             Rule {
                 name: "General".into(),
-                width: Some([100, 200, 300].map(Some)),
-                clearance: Some(1100),
+                width: Some([100, 200, 300].map(|x| Some(eda_model::Microns::whole(x)))),
+                clearance: Some(eda_model::Microns::whole(1100)),
                 ..Rule::default()
             },
         ],
@@ -105,7 +105,7 @@ fn scopes_and_order_are_per_property_and_survive_reopen() {
         Some(native_um(1300))
     );
     let before = e.revision();
-    p.rules[0].width = Some([300, 100, 200].map(Some));
+    p.rules[0].width = Some([300, 100, 200].map(|x| Some(eda_model::Microns::whole(x))));
     assert!(e.execute(before, set(&p)).is_err());
     p.rules[0].width = None;
     p.classes[0].nets.push(net);
@@ -128,10 +128,10 @@ fn profile_rejects_blind() {
         profiles: vec![Profile {
             mechanical_drill_only: false,
             name: "Basic".into(),
-            width: 820,
-            clearance: 150,
-            drill: 390,
-            ring: 290,
+            width: eda_model::Microns::whole(820),
+            clearance: eda_model::Microns::whole(150),
+            drill: eda_model::Microns::whole(390),
+            ring: eda_model::Microns::whole(290),
             build: Build::ThroughOnly,
         }],
         ..Default::default()
@@ -172,14 +172,18 @@ fn excluded_nets_inherit_the_next_matching_rule_across_reopen() {
             Rule {
                 name: "Exceptions".into(),
                 exclude_nets: vec![a],
-                width: Some([Some(333), None, None]),
-                clearance: Some(444),
+                width: Some([Some(eda_model::Microns::whole(333)), None, None]),
+                clearance: Some(eda_model::Microns::whole(444)),
                 ..Default::default()
             },
             Rule {
                 name: "Default".into(),
-                width: Some([Some(222), Some(500), None]),
-                clearance: Some(300),
+                width: Some([
+                    Some(eda_model::Microns::whole(222)),
+                    Some(eda_model::Microns::whole(500)),
+                    None,
+                ]),
+                clearance: Some(eda_model::Microns::whole(300)),
                 ..Default::default()
             },
         ],
@@ -520,24 +524,24 @@ fn scoped_power() -> Policy {
             Rule {
                 name: "Connector".into(),
                 layer: Some(Layer::TopCopper),
-                width: Some([None, Some(250), None]),
+                width: Some([None, Some(eda_model::Microns::whole(250)), None]),
                 ..Default::default()
             },
             Rule {
                 name: "Power Class".into(),
-                width: Some([150, 292, 500].map(Some)),
-                diameter: Some([500, 650, 900].map(Some)),
-                drill: Some([200, 300, 400].map(Some)),
-                clearance: Some(250),
+                width: Some([150, 292, 500].map(|x| Some(eda_model::Microns::whole(x)))),
+                diameter: Some([500, 650, 900].map(|x| Some(eda_model::Microns::whole(x)))),
+                drill: Some([200, 300, 400].map(|x| Some(eda_model::Microns::whole(x)))),
+                clearance: Some(eda_model::Microns::whole(250)),
                 ..Default::default()
             },
         ],
         profiles: vec![Profile {
             name: "Fab".into(),
-            width: 300,
-            drill: 350,
-            ring: 100,
-            clearance: 150,
+            width: eda_model::Microns::whole(300),
+            drill: eda_model::Microns::whole(350),
+            ring: eda_model::Microns::whole(100),
+            clearance: eda_model::Microns::whole(150),
             ..Default::default()
         }],
         ..Default::default()
@@ -555,7 +559,7 @@ fn legacy_admission_checks_composition_before_floors_and_keeps_repairable_prefer
     let mut p = scoped_power();
     p.active = Some("Fab".into());
     for pref in [75, 750] {
-        p.rules[0].width = Some([None, Some(pref), None]);
+        p.rules[0].width = Some([None, Some(eda_model::Microns::whole(pref)), None]);
         let reason = e.execute(rev, set(&p)).unwrap_err().to_string();
         assert!(
             reason.contains("Connector") && reason.contains("Power Class"),
@@ -566,18 +570,22 @@ fn legacy_admission_checks_composition_before_floors_and_keeps_repairable_prefer
     p.rules[0].disabled = true;
     e.execute(rev, set(&p)).unwrap();
     p.rules[0].disabled = false;
-    p.rules[0].width = Some([None, Some(250), None]);
+    p.rules[0].width = Some([None, Some(eda_model::Microns::whole(250)), None]);
     let rev = e.revision();
     for (width, drill, ring) in [(550, 350, 100), (300, 450, 100), (300, 300, 350)] {
         let mut bad = p.clone();
         let f = &mut bad.profiles[0];
-        (f.width, f.drill, f.ring) = (width, drill, ring);
+        (f.width, f.drill, f.ring) = (
+            eda_model::Microns::whole(width),
+            eda_model::Microns::whole(drill),
+            eda_model::Microns::whole(ring),
+        );
         assert!(e.execute(rev, set(&bad)).is_err());
         assert_eq!(e.revision(), rev);
     }
     for (drill, ring, land) in [(350, 100, 650), (400, 250, 900)] {
-        p.profiles[0].drill = drill;
-        p.profiles[0].ring = ring;
+        p.profiles[0].drill = eda_model::Microns::whole(drill);
+        p.profiles[0].ring = eda_model::Microns::whole(ring);
         e.execute(e.revision(), set(&p)).unwrap();
         let r = settings(e.snapshot(), net, 1);
         assert_eq!(r.preferred_track_width, Some(native_um(300)));
@@ -600,7 +608,7 @@ fn legacy_admission_checks_composition_before_floors_and_keeps_repairable_prefer
         Some(114961)
     );
     let mut old = e.snapshot().clone();
-    old.pcb.board.routing.rules[0].width = Some([None, Some(75), None]);
+    old.pcb.board.routing.rules[0].width = Some([None, Some(eda_model::Microns::whole(75)), None]);
     assert!(
         checks::drc(&old)
             .iter()
@@ -615,8 +623,8 @@ fn through_span_composes_opposite_foils_but_track_width_is_per_foil() {
     let mut e = board();
     let mut p = scoped_power();
     p.rules[1].layer = Some(Layer::BottomCopper);
-    p.rules[0].width = Some([100, 200, 300].map(Some));
-    p.rules[0].drill = Some([None, Some(450), None]);
+    p.rules[0].width = Some([100, 200, 300].map(|x| Some(eda_model::Microns::whole(x))));
+    p.rules[0].drill = Some([None, Some(eda_model::Microns::whole(450)), None]);
     let rev = e.revision();
     let set = |policy: &Policy| Command::SetRoutingPolicy {
         policy: policy.clone(),
@@ -642,7 +650,7 @@ fn scoped_gap_reverses_sides_and_ignores_disjoint_foils() {
     s.pcb.board.routing.rules.push(Rule {
         name: "Power Class".into(),
         net: Some(net),
-        clearance: Some(250),
+        clearance: Some(eda_model::Microns::whole(250)),
         ..Default::default()
     });
     let f = checks::drc(&s)
@@ -772,7 +780,7 @@ fn no_net_composition_and_joined_lines_obey_the_same_policy() {
     let mut e = board();
     let mut p = scoped_power();
     p.rules[0].exclude_nets = e.snapshot().pcb.nets.iter().map(|n| n.id).collect();
-    p.rules[0].width = Some([None, Some(75), None]);
+    p.rules[0].width = Some([None, Some(eda_model::Microns::whole(75)), None]);
     let set = |p: &Policy| Command::SetRoutingPolicy { policy: p.clone() };
     e.execute(e.revision(), set(&p)).unwrap();
     let line = |a, b| Primitive {
@@ -828,7 +836,7 @@ fn free_copper_checks_profile_spacing_and_holes_and_reports_later_via_floor() {
     let mut p = scoped_power();
     p.rules.clear();
     p.active = Some("Fab".into());
-    p.profiles[0].drill = 200;
+    p.profiles[0].drill = eda_model::Microns::whole(200);
     let set = |p: &Policy| Command::SetRoutingPolicy { policy: p.clone() };
     let add = |item| Command::EditPrimitive {
         object_id: None,
@@ -879,7 +887,7 @@ fn free_copper_checks_profile_spacing_and_holes_and_reports_later_via_floor() {
     let id = e.snapshot().pcb.board.primitives.last().unwrap().id;
     p.rules.push(Rule {
         name: "All".into(),
-        drill: Some([Some(300), None, None]),
+        drill: Some([Some(eda_model::Microns::whole(300)), None, None]),
         ..Default::default()
     });
     e.execute(e.revision(), set(&p)).unwrap();
@@ -905,7 +913,7 @@ fn drc_checks_inner_via_lands_and_identifies_a_via_only_policy_conflict() {
     e.execute(e.revision(), Command::SetStack { stack })
         .unwrap();
     let mut p = scoped_power();
-    p.rules[1].diameter = Some([600, 650, 900].map(Some));
+    p.rules[1].diameter = Some([600, 650, 900].map(|x| Some(eda_model::Microns::whole(x))));
     e.execute(e.revision(), Command::SetRoutingPolicy { policy: p })
         .unwrap();
     let mut s = e.snapshot().clone();
@@ -919,7 +927,7 @@ fn drc_checks_inner_via_lands_and_identifies_a_via_only_policy_conflict() {
                 && f.required == Some(native_um(600)))
     );
     s.pcb.board.routing.active = Some("Fab".into());
-    s.pcb.board.routing.profiles[0].drill = 450;
+    s.pcb.board.routing.profiles[0].drill = eda_model::Microns::whole(450);
     assert!(
         checks::drc(&s)
             .iter()
@@ -941,7 +949,7 @@ fn local_layer_minimum_raises_only_an_inherited_target() {
     });
     p.rules[1].class = Some("Power".into());
     p.rules[0].net = Some(net);
-    p.rules[0].width = Some([Some(360), None, None]);
+    p.rules[0].width = Some([Some(eda_model::Microns::whole(360)), None, None]);
     let set = |p: &Policy| Command::SetRoutingPolicy { policy: p.clone() };
     e.execute(e.revision(), set(&p)).unwrap();
     let s = e.snapshot();
@@ -961,11 +969,11 @@ fn local_layer_minimum_raises_only_an_inherited_target() {
     let rev = e.revision();
     for cells in [[Some(550), None, None], [Some(360), Some(292), None]] {
         let mut bad = p.clone();
-        bad.rules[0].width = Some(cells);
+        bad.rules[0].width = Some(cells.map(|c| c.map(eda_model::Microns::whole)));
         assert!(e.execute(rev, set(&bad)).is_err());
         assert_eq!(e.revision(), rev);
     }
-    p.rules[1].width = Some([150, 380, 500].map(Some));
+    p.rules[1].width = Some([150, 380, 500].map(|x| Some(eda_model::Microns::whole(x))));
     e.execute(rev, set(&p)).unwrap();
     assert_eq!(
         settings(e.snapshot(), net, 1).preferred_track_width,

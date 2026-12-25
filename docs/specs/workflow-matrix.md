@@ -3180,3 +3180,12 @@ DC-373–376 retain table editing, generated schedules, controlled templates and
 | --- | --- |
 | Design | Six KiCad demo projects, both loose documents, CM5 IO and independent synthetic controls. Compare source net membership, film and drill witnesses and reopened state. Five stock project refusals and an unsafe width-rule pass. See DC-420–433, DC-116, DC-203 and DC-412 for correction and retest. |
 | Interaction | [KiCad migration](https://www.altium.com/documentation/altium-designer/design-tools-interfacing/kicad-import). Reader audit uses prior wizard gestures and records entry filters, recovery and untested paths. No new desktop behavior or parity credit. Replay after corrections and in M12. |
+
+## M8E imported rule precision
+
+2026-12-24 · IO-001/002 · DC-420 · [Contract](013-m08e.md) · [Review](../verification/013-m08e.md) · [Plan](../plans/0.13.0.md)
+
+| Check | Observation |
+| --- | --- |
+| Design | Width bounds and adjacent nm, scopes and ties, class and pair checks, clearance, drills and independent Gerber and NC sizes. Native board minima can be stricter than observed source checks. Inspect diagnostics for exact values when coarse native units coincide. |
+| Interaction | [Routing rules](https://www.altium.com/documentation/altium-designer/pcb/design-rule-types/routing). X11 and native Wayland wizard, Design → Rules and Physical, Tools → Design Rule Check, Messages, Edit Rule, layer override, history and restart. Ctrl+W and 3, route at maximum and read back. See review for limits. |

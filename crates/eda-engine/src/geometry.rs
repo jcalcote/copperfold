@@ -66,6 +66,7 @@ impl Gap {
     }
     pub(crate) fn touches_other_net(
         self,
+        pcb: &eda_model::Pcb,
         a: Copper,
         b: Copper,
         clearance: i64,
@@ -77,12 +78,23 @@ impl Gap {
         {
             return false;
         }
-        self.violates(
-            separation(a.shape, b.shape),
+        use crate::checks::physical;
+        let limit = physical::exact_gap(
+            pcb,
+            a.net_id,
+            b.net_id,
+            a.layers & b.layers,
             clearance.max(a.clearance).max(b.clearance),
-        ) || a
-            .drill
-            .is_some_and(|(p, r)| separation(Shape::Circle(p, r), b.shape) < drill_gap as f64)
+            || [physical::kind(pcb, &a), physical::kind(pcb, &b)],
+        );
+        let distance = separation(measured_copper(pcb, &a), measured_copper(pcb, &b));
+        let blocked = match self {
+            Self::Native => physical::violates_limit(pcb, distance, limit),
+            Self::Exact => distance <= 0. || distance < physical::gap_ticks(pcb, limit),
+        };
+        blocked
+            || a.drill
+                .is_some_and(|(p, r)| separation(Shape::Circle(p, r), b.shape) < drill_gap as f64)
             || b.drill
                 .is_some_and(|(p, r)| separation(Shape::Circle(p, r), a.shape) < drill_gap as f64)
     }
@@ -230,7 +242,11 @@ pub fn copper(state: &ProjectState) -> Vec<Copper> {
                 net_id: o.net_id,
                 layers: o.layers(),
                 clearance: 0,
-                shape: Shape::Capsule(w[0].into(), w[1].into(), o.width as f64 / 2.),
+                shape: Shape::Capsule(
+                    w[0].into(),
+                    w[1].into(),
+                    eda_model::dimension::physical_ticks(o.width, o.width_nm) / 2.,
+                ),
                 drill: None,
             });
         }
@@ -363,7 +379,7 @@ fn build_copper(state: &ProjectState, tracks: &[eda_model::Track]) -> Vec<Copper
                 shape: Shape::Capsule(
                     segment[0].into(),
                     segment[1].into(),
-                    track.width as f64 / 2.0,
+                    eda_model::dimension::physical_ticks(track.width, track.width_nm) / 2.0,
                 ),
                 drill: None,
             });
@@ -376,8 +392,14 @@ fn build_copper(state: &ProjectState, tracks: &[eda_model::Track]) -> Vec<Copper
             object_id: via.id,
             net_id: Some(via.net_id),
             layers: board.expand(via.layer_mask),
-            shape: Shape::Circle(center, via.diameter as f64 / 2.),
-            drill: Some((center, via.drill as f64 / 2.)),
+            shape: Shape::Circle(
+                center,
+                eda_model::dimension::physical_ticks(via.diameter, via.diameter_nm) / 2.,
+            ),
+            drill: Some((
+                center,
+                eda_model::dimension::physical_ticks(via.drill, via.drill_nm) / 2.,
+            )),
         };
         stack_land(
             &mut shapes,
@@ -771,6 +793,70 @@ pub fn connected_copper(state: &ProjectState, seed: Id) -> Vec<Id> {
     let mut ids: Vec<_> = reached.into_iter().collect();
     ids.sort_unstable();
     ids
+}
+
+/// Reconstruct source centerlines only for measurement. Moving an endpoint
+/// invalidates the affected offsets without changing the connectivity grid.
+pub(crate) fn metric_point(p: &eda_model::Pcb, id: Id, point: Point, end: usize) -> P {
+    let mut at = P::from(point);
+    if let Some(d) = crate::checks::physical::board_minima(p).and_then(|m| m.residuals.get(&id)) {
+        at.x += d[end].x as f64 / 127.;
+        at.y += d[end].y as f64 / 127.;
+    }
+    at
+}
+pub(crate) fn measured_copper(p: &eda_model::Pcb, c: &Copper) -> Shape {
+    let Some(offset) =
+        crate::checks::physical::board_minima(p).and_then(|m| m.residuals.get(&c.object_id))
+    else {
+        return c.shape;
+    };
+    let shift = |v: P, i: usize| P {
+        x: v.x + offset[i].x as f64 / 127.,
+        y: v.y + offset[i].y as f64 / 127.,
+    };
+    let dimension =
+        |value: f64| eda_model::dimension::scalar(value.round() as i64, None).nm() as f64 / 2.54;
+    let corners = |a: P, b: P| {
+        let at = shift(
+            P {
+                x: (a.x + b.x) * 0.5,
+                y: (a.y + b.y) * 0.5,
+            },
+            0,
+        );
+        let w = dimension(b.x - a.x) * 0.5;
+        let h = dimension(b.y - a.y) * 0.5;
+        (
+            P {
+                x: at.x - w,
+                y: at.y - h,
+            },
+            P {
+                x: at.x + w,
+                y: at.y + h,
+            },
+        )
+    };
+    match c.shape {
+        Shape::Circle(a, r) => Shape::Circle(
+            shift(a, 0),
+            if c.drill.is_some() {
+                r
+            } else {
+                dimension(2. * r) / 2.
+            },
+        ),
+        Shape::Capsule(a, b, r) => Shape::Capsule(shift(a, 0), shift(b, 1), r),
+        Shape::Rect(a, b) => {
+            let (a, b) = corners(a, b);
+            Shape::Rect(a, b)
+        }
+        Shape::RoundedRect(a, b, r) => {
+            let (a, b) = corners(a, b);
+            Shape::RoundedRect(a, b, r)
+        }
+    }
 }
 
 #[cfg(test)]

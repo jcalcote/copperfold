@@ -245,8 +245,8 @@ fn known_fields(kind: u8, stream: &str, tag: u16) -> Option<&'static [u16]> {
         }
         (2, "Pads/Data", 42) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]),
         (2, "Nets/Data", 43) => Some(&[1, 2, 3, 4]),
-        (2, "Tracks/Data", 44) => Some(&[1, 2, 3, 4, 5]),
-        (2, "Vias/Data", 45) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]),
+        (2, "Tracks/Data", 44) => Some(&[1, 2, 3, 4, 5, 6]),
+        (2, "Vias/Data", 45) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]),
         (2, "Rules/Data", 47) => Some(&[1, 2, 3, 4, 5]),
         (3, "Symbols/Data", 23..=25) => Some(&[1]),
         (3, "Symbols/Data", 20) => Some(&[
@@ -1994,6 +1994,9 @@ pub fn encode_pcb(model: &Pcb) -> Result<NativeDocument, FormatError> {
             number(3, track.width),
             points(4, &track.vertices)?,
         ];
+        if let Some(n) = track.width_nm {
+            fields.push(number(6, n));
+        }
         if track.locked {
             fields.push(boolean(5, true));
         }
@@ -2020,6 +2023,12 @@ pub fn encode_pcb(model: &Pcb) -> Result<NativeDocument, FormatError> {
         }
         if let Some(micro) = via.micro {
             fields.push(boolean(14, micro));
+        }
+        if let Some(n) = via.diameter_nm {
+            fields.push(number(15, n));
+        }
+        if let Some(n) = via.drill_nm {
+            fields.push(number(16, n));
         }
         if via.locked {
             fields.push(boolean(13, true));
@@ -2338,6 +2347,7 @@ pub fn decode_pcb(doc: &NativeDocument) -> Result<Pcb, FormatError> {
             continue;
         }
         tracks.push(Track {
+            width_nm: read_optional_number(row, 6)?,
             locked: read_optional_bool(row, 5)?.unwrap_or(false),
             id: row.id,
             net_id: read_uuid(row, 1)?,
@@ -2361,6 +2371,8 @@ pub fn decode_pcb(doc: &NativeDocument) -> Result<Pcb, FormatError> {
             ));
         }
         vias.push(Via {
+            diameter_nm: read_optional_number(row, 15)?,
+            drill_nm: read_optional_number(row, 16)?,
             micro: read_optional_bool(row, 14)?,
             locked: read_optional_bool(row, 13)?.unwrap_or(false),
             testpoints: [

@@ -711,6 +711,7 @@ fn polish_removes_obsolete_layer_changes() {
     }
     for x in [4000, 45000] {
         base.pcb.tracks.push(Track {
+            width_nm: None,
             id: Id::new_v4(),
             net_id: net,
             locked: true,

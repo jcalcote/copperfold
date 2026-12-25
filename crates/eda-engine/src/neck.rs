@@ -24,15 +24,10 @@ impl Corridor<'_> {
         !self.obstacles.iter().any(|o| {
             o.layers & edge.layers != 0
                 && Gap::Exact.touches_other_net(
+                    &self.state.pcb,
                     edge,
                     *o,
-                    checks::physical::between(
-                        &self.state.pcb,
-                        &edge,
-                        o,
-                        self.rules.copper_clearance,
-                    )
-                    .max(1),
+                    self.rules.copper_clearance.max(1),
                     self.rules.drill_copper_clearance,
                 )
         }) && !crate::fixed_copper::obstructs_with(self.state, edge, &self.rules, Gap::Exact)

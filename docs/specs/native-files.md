@@ -450,3 +450,9 @@ Board/Data field 12 stores optional booleans `locked` and `members_locked` in ea
 ### Reusing a saved native version
 
 [U1](011-undo.md) and [ADR 0151](../adr/0151-native-undo-save.md) apply to project schematic and PCB documents. The owner keeps the first file bytes per edited member and records compact revision and digest information for subsequent saved versions. After updating dependent data, a content lookup suggests a candidate. Require a digest match and complete decoded document equality at the candidate revision before reusing it. Preserve exact original storage dates if present. Use existing publication, backup and recovery controls. The saved snapshot adopts the persisted version. Live stamps continue advancing.
+
+## Imported physical dimensions
+
+2026-12-24 · [M8E](013-m08e.md). Physical policy and pair and timing limits retain their numeric µm units with 1 nm resolution. Whole values retain integer encoding. Optional board minima include measurement offsets for imported centerlines and pad locations in 1/50 nm steps. Connectivity and coordinates remain on the 2.54 nm grid.
+
+Tracks/Data field 6 holds the optional original width in nm. Vias/Data fields 15 and 16 hold the optional diameter and drill in nm. Routed arc records use width_nm. Each scalar applies while its projection agrees with the native dimension. Older records use their native dimensions. Gerber apertures and NC tools can carry additional decimal places for these sizes independently of coordinate precision.

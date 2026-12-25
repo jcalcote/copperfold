@@ -101,14 +101,15 @@ impl Board {
                     fill,
                 );
             }
-            Item::Draw { width, from, to } => {
-                p.line(self.point(from), self.point(to), color, width * MM)
-            }
+            Item::Draw {
+                width, from, to, ..
+            } => p.line(self.point(from), self.point(to), color, width * MM),
             Item::Flash {
                 shape,
                 width,
                 height,
                 at,
+                ..
             } => self.flash(
                 p,
                 at,
@@ -121,6 +122,7 @@ impl Board {
                 height,
                 radius,
                 at,
+                ..
             } => self.flash(p, at, [width, height], radius, paint),
         }
     }
@@ -168,7 +170,9 @@ impl Board {
                 }
             }
             Item::Clear(_) => (),
-            Item::Draw { from, to, width } => {
+            Item::Draw {
+                from, to, width, ..
+            } => {
                 for q in [from, to] {
                     self.include(size, q, [width * MM; 2]);
                 }

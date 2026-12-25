@@ -218,7 +218,7 @@ fn section(p: &mut Page, s: &ProjectState, o: &Object) -> Result<()> {
         for (d, pts) in tools {
             for pt in pts {
                 let [cx, cy] = project(pt);
-                let t = (d as f64 / 2000.).powi(2) - (cut - cy).powi(2);
+                let t = (d as f64 / 2e6).powi(2) - (cut - cy).powi(2);
                 if t > 0. {
                     let r = t.sqrt();
                     p.rect([x + (cx - r) * z, y], [2. * r * z, height], "none", "white");

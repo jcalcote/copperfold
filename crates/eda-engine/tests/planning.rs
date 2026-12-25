@@ -87,6 +87,7 @@ fn planning_constraints() {
     let n = &s.pcb.nets[0];
     let c = Graph::build(&s, n).connections.remove(0);
     let t = Track {
+        width_nm: None,
         id: Id::new_v4(),
         locked: false,
         net_id: n.id,
@@ -189,6 +190,8 @@ fn smd_exit_and_drills() {
     esc.first_bend_um = 500;
     esc.axial = true;
     s.pcb.vias.push(Via {
+        diameter_nm: None,
+        drill_nm: None,
         micro: None,
         id: Id::new_v4(),
         net_id: n.id,
@@ -201,6 +204,7 @@ fn smd_exit_and_drills() {
         testpoints: [false; 4],
     });
     s.pcb.tracks.push(Track {
+        width_nm: None,
         id: Id::new_v4(),
         net_id: n.id,
         layer: Layer::TopCopper,
@@ -245,6 +249,7 @@ fn tagged(s: &ProjectState, key: &str) -> Vec<Finding> {
 
 fn test_track(net_id: Id, vertices: Vec<Point>) -> Track {
     Track {
+        width_nm: None,
         id: Id::new_v4(),
         net_id,
         layer: Layer::TopCopper,
@@ -382,6 +387,8 @@ fn plane_reach_counts_bends_and_requires_actual_contact() {
     s.pcb.board.routing.planning.max_plane_um = Some(5080);
     assert!(bad(&s).unwrap().measured.is_none());
     s.pcb.vias.push(Via {
+        diameter_nm: None,
+        drill_nm: None,
         id: Id::new_v4(),
         micro: None,
         locked: false,
@@ -450,7 +457,7 @@ fn scoped_pair_floor_is_symmetric_and_agrees_with_preview() {
         name: "Pair".into(),
         net: Some(b),
         opposing_net: Some(a),
-        pair_um: [("track_track".into(), 501)].into(),
+        pair_um: [("track_track".into(), eda_model::Microns::whole(501))].into(),
         ..Default::default()
     });
     let preview = |s: &ProjectState| {
@@ -486,7 +493,8 @@ fn scoped_pair_floor_is_symmetric_and_agrees_with_preview() {
     assert_eq!(hits(&s), 0);
     let r = &mut s.pcb.board.routing.rules[0];
     r.opposing_net = Some(a);
-    r.pair_um.insert("track_track".into(), 500);
+    r.pair_um
+        .insert("track_track".into(), eda_model::Microns::whole(500));
     assert_eq!(hits(&s), 0);
     s.pcb.tracks.remove(0);
     assert_eq!(preview(&s), None);
@@ -518,8 +526,8 @@ fn region_pair_broad_phase_and_preview_use_scoped_reach() {
     s.pcb.board.routing.rules.push(eda_model::routing::Rule {
         name: "Regions".into(),
         pair_um: [
-            ("region_region".into(), 1001),
-            ("track_region".into(), 1001),
+            ("region_region".into(), eda_model::Microns::whole(1001)),
+            ("track_region".into(), eda_model::Microns::whole(1001)),
         ]
         .into(),
         ..Default::default()
@@ -533,7 +541,7 @@ fn region_pair_broad_phase_and_preview_use_scoped_reach() {
     assert_eq!(hits(&s), 1);
     s.pcb.board.routing.rules[0]
         .pair_um
-        .insert("region_region".into(), 1000);
+        .insert("region_region".into(), eda_model::Microns::whole(1000));
     assert_eq!(hits(&s), 0);
     let preview = |x| {
         checks::route_preview_warning(
@@ -710,7 +718,7 @@ fn matrix_region_clearance_matches_commit_in_both_directions() {
         net: Some(a),
         opposing_net: Some(b),
         layer: Some(Layer::TopCopper),
-        pair_um: [("track_region".into(), 500)].into(),
+        pair_um: [("track_region".into(), eda_model::Microns::whole(500))].into(),
         ..Default::default()
     });
     let width = u(250);
@@ -804,7 +812,11 @@ fn route_shading_respects_scoped_region_and_open_notch() {
         net: Some(a),
         opposing_net: Some(b),
         layer: Some(Layer::TopCopper),
-        pair_um: [("track_region".into(), 501), ("via_region".into(), 701)].into(),
+        pair_um: [
+            ("track_region".into(), eda_model::Microns::whole(501)),
+            ("via_region".into(), eda_model::Microns::whole(701)),
+        ]
+        .into(),
         ..Default::default()
     });
     let boundaries = |net, side, via, gap| {
@@ -869,6 +881,8 @@ fn daisy_via_transition_excludes_barrel_and_respects_ordered_ends() {
     s.pcb.tracks[2].layer = Layer::BottomCopper;
     let via = Id::new_v4();
     s.pcb.vias.push(Via {
+        diameter_nm: None,
+        drill_nm: None,
         id: via,
         micro: None,
         locked: false,

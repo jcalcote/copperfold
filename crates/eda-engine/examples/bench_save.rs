@@ -22,6 +22,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let x = i64::try_from(index % 1000)? * 20_000;
         let y = i64::try_from(index / 1000)? * 20_000;
         state.pcb.tracks.push(Track {
+            width_nm: None,
             locked: false,
             id: Id::new_v4(),
             net_id,

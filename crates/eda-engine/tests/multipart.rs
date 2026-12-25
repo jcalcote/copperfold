@@ -898,6 +898,7 @@ fn board_gate_swap_reassigns_attached_copper_and_survives_reopen_before_back_ann
         .preserve_loops = true;
     let out_b = s.pcb.nets.iter().find(|p| p.name == "OUT_B").unwrap().id;
     s.pcb.tracks.push(eda_model::Track {
+        width_nm: None,
         locked: false,
         id: eda_model::Id::new_v4(),
         net_id: out_a,
@@ -1259,6 +1260,7 @@ fn manual_swapping_requires_configuration_and_unrouted_sibling_pins() {
         .shape
         .center();
     routed.pcb.tracks.push(eda_model::Track {
+        width_nm: None,
         id: eda_model::Id::new_v4(),
         net_id: routed.pcb.nets[0].id,
         layer: eda_model::Layer::TopCopper,

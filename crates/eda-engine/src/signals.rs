@@ -115,8 +115,14 @@ fn text(s: &str) -> bool {
 pub fn effective(p: &Pcb, plan: &Plan, pair: &Pair, layer: Layer) -> Rule {
     applicable(p, plan, pair, layer).0
 }
-fn applicable(p: &Pcb, plan: &Plan, pair: &Pair, layer: Layer) -> (Rule, Option<usize>) {
-    let mut owner = None;
+#[derive(Default)]
+struct Owners {
+    width: [Option<usize>; 2],
+    gap: [Option<usize>; 2],
+    uncoupled: Option<usize>,
+}
+fn applicable(p: &Pcb, plan: &Plan, pair: &Pair, layer: Layer) -> (Rule, Owners) {
+    let mut owner = Owners::default();
     let mut window = false;
     let mut out = Rule::default();
     for (i, r) in plan.rules.iter().enumerate() {
@@ -130,10 +136,20 @@ fn applicable(p: &Pcb, plan: &Plan, pair: &Pair, layer: Layer) -> (Rule, Option<
         {
             continue;
         }
+        for (slot, cell) in owner.width.iter_mut().zip([r.min_width_um, r.max_width_um]) {
+            if cell.is_some() {
+                slot.get_or_insert(i);
+            }
+        }
         out.min_width_um = out.min_width_um.or(r.min_width_um);
         out.max_width_um = out.max_width_um.or(r.max_width_um);
         out.width_um = out.width_um.or(r.width_um);
         if !window {
+            for (slot, cell) in owner.gap.iter_mut().zip([r.min_gap_um, r.max_gap_um]) {
+                if cell.is_some() {
+                    slot.get_or_insert(i);
+                }
+            }
             window = r.kicad_window
                 && [r.gap_um, r.min_gap_um, r.max_gap_um]
                     .iter()
@@ -144,7 +160,7 @@ fn applicable(p: &Pcb, plan: &Plan, pair: &Pair, layer: Layer) -> (Rule, Option<
             out.max_gap_um = out.max_gap_um.or(r.max_gap_um);
         }
         if out.uncoupled_um.is_none() && r.uncoupled_um.is_some() {
-            owner = Some(i);
+            owner.uncoupled = Some(i);
             out.uncoupled_um = r.uncoupled_um;
         }
         out.skew_um = out.skew_um.or(r.skew_um);
@@ -192,7 +208,7 @@ pub(crate) fn validate(p: &Pcb, plan: &Plan) -> Result<()> {
             ]
             .into_iter()
             .flatten()
-            .any(|x| x == 0 || x > 100000)
+            .any(|x| x == eda_model::Microns::whole(0) || x > eda_model::Microns::whole(100000))
         {
             return Err(invalid(
                 "Check pair rule name, net class, signal layer and dimensions",
@@ -202,13 +218,13 @@ pub(crate) fn validate(p: &Pcb, plan: &Plan) -> Result<()> {
     for pair in &plan.pairs {
         for l in p.board.layers() {
             let r = effective(p, plan, pair, l);
-            let low = r.min_width_um.unwrap_or(0);
-            let high = r.max_width_um.unwrap_or(u32::MAX);
+            let low = r.min_width_um.unwrap_or(eda_model::Microns::whole(0));
+            let high = r.max_width_um.unwrap_or(eda_model::Microns::MAX);
             if low > high || r.width_um.is_some_and(|w| w < low || w > high) {
                 return Err(invalid("Preferred width is outside the effective bounds"));
             }
-            let lo = r.min_gap_um.unwrap_or(0);
-            let hi = r.max_gap_um.unwrap_or(u32::MAX);
+            let lo = r.min_gap_um.unwrap_or(eda_model::Microns::whole(0));
+            let hi = r.max_gap_um.unwrap_or(eda_model::Microns::MAX);
             if lo > hi || r.gap_um.is_some_and(|g| g < lo || g > hi) {
                 return Err(invalid(
                     "Pair gap must be within the effective minimum and maximum",
@@ -356,11 +372,24 @@ pub(crate) fn propose(s: &ProjectState, proposal: &mut EcoProposal, id: Id) {
         operation: EcoOperation::DifferentialPairs { pairs },
     });
 }
-pub(crate) fn issues(s: &ProjectState) -> Vec<(Vec<Id>, String)> {
+pub(crate) struct Issue {
+    pub objects: Vec<Id>,
+    pub message: String,
+    pub dimensions: Option<[i64; 2]>,
+}
+pub(crate) fn issues(s: &ProjectState) -> Vec<Issue> {
     reports(s)
         .into_iter()
         .flat_map(|r| {
             r.problems.into_iter().map(move |msg| {
+                let message = format!("{} · {msg}", r.name);
+                if let Some((objects, dimensions)) = r.details.get(&msg) {
+                    return Issue {
+                        objects: objects.clone(),
+                        message,
+                        dimensions: Some(*dimensions),
+                    };
+                }
                 let mut ids = Vec::new();
                 if matches!(msg.as_str(), measure::VIA_SPAN | measure::VIA_COUNT) {
                     // Locate opens the first object. Keep the lane tracks
@@ -374,7 +403,11 @@ pub(crate) fn issues(s: &ProjectState) -> Vec<(Vec<Id>, String)> {
                     );
                 }
                 ids.extend_from_slice(&r.tracks);
-                (ids, format!("{} · {msg}", r.name))
+                Issue {
+                    objects: ids,
+                    message,
+                    dimensions: None,
+                }
             })
         })
         .collect()

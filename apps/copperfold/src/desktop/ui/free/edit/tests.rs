@@ -29,6 +29,7 @@ fn fixture() -> ProjectState {
         member_pad_ids: vec![],
     });
     s.pcb.tracks.push(Track {
+        width_nm: None,
         locked: false,
         id: Id::new_v4(),
         net_id: net,

@@ -122,8 +122,8 @@ impl DesktopApp {
             Some((
                 target,
                 eda_engine::RouteVia {
-                    diameter: selection::width_mm(d),
-                    drill: selection::width_mm(h),
+                    diameter: d.mm().to_string(),
+                    drill: h.mm().to_string(),
                     unit: Unit::Millimeter,
                 },
                 self.gesture.mask,
@@ -403,7 +403,7 @@ impl DesktopApp {
 impl DesktopApp {
     pub(super) fn capture_contour(&mut self, s: &ProjectState, v: &View, at: Pos2) {
         let rules = eda_engine::checks::constraints(s);
-        let Ok(width) = eda_model::units::parse_length(&self.width, Unit::Millimeter) else {
+        let Ok(width) = eda_model::dimension::parse_size(&self.width, Unit::Millimeter) else {
             return;
         };
         let mut best = 100.;

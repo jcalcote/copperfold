@@ -80,7 +80,10 @@ impl Format {
             }
             None => (s, ""),
         };
-        ensure!(b.len() <= 6, "excess dimension precision");
+        ensure!(
+            b.len() <= if self.unit_pm == MM { 6 } else { 8 },
+            "excess dimension precision"
+        );
         let n = i64::from(number(a)?);
         ensure!(n < 1000, "dimension out of range");
         let size = n * self.unit_pm

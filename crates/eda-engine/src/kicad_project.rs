@@ -427,6 +427,7 @@ fn board(pcb: &Node) -> Result<Board> {
     })
 }
 
+mod settings;
 mod standalone;
 pub use kicad::selection::{convert_selection, library_kind};
 pub use standalone::Input;
@@ -468,7 +469,7 @@ impl Source {
             "Source link changes KiCad format"
         );
         if kind == Input::Project {
-            let settings: serde_json::Value = serde_json::from_slice(&fs::read(&project)?)?;
+            let settings: serde_json::Value = settings::read(&project)?;
             ensure!(settings.is_object(), "invalid KiCad project settings");
         }
         let mut reader = Reader {
@@ -859,7 +860,7 @@ pub fn import_pours_with_notices(
     let pcb = document(&path.with_extension("kicad_pcb"), "kicad_pcb")?;
     read_pours(state, path, &pcb, None)
 }
-fn internal_gap(rule: &Node) -> Option<(&str, f64)> {
+fn internal_gap(rule: &Node) -> Option<(&str, eda_model::Microns)> {
     if rule.items().len() != 4 {
         return None;
     }
@@ -875,8 +876,9 @@ fn internal_gap(rule: &Node) -> Option<(&str, f64)> {
     if c.items().len() != 3 || c.atom(1).ok()? != "clearance" {
         return None;
     }
-    let gap: f64 = c.scalar("min").ok()?.strip_suffix("mm")?.parse().ok()?;
-    (gap.is_finite() && gap >= 0.).then_some((name, gap))
+    let raw = c.scalar("min").ok()?;
+    let gap = eda_model::Microns::parse(raw, "")?;
+    (gap <= eda_model::Microns::MAX).then_some((name, gap))
 }
 
 fn read_pours(
@@ -893,19 +895,27 @@ fn read_pours(
     let project: serde_json::Value = if loose {
         serde_json::Value::Null
     } else {
-        serde_json::from_slice(&fs::read(path)?)?
+        settings::read(path)?
     };
-    let mm = |v: f64| (v / 0.00000254).round() as i64;
     let (left, bottom) = board_origin(state, pcb)?;
     ensure!(
         state.pcb.board.pours.polygons.is_empty(),
         "Destination already contains polygons"
     );
     let rules = &project["board"]["design_settings"]["rules"];
-    let value = |v: &serde_json::Value| -> Result<i64> {
-        let n = v.as_f64().context("missing KiCad design rule")?;
-        ensure!(!overlay || n >= 0., "Negative KiCad design rule");
-        Ok(mm(n))
+    let read_limit = |key: &str| -> Result<Option<eda_model::Microns>> {
+        if !overlay && rules[key].is_null() {
+            Ok(None)
+        } else {
+            policy::json_dimension(&rules[key]).map(Some)
+        }
+    };
+    let mut minima = eda_model::pcb::Minima {
+        width: read_limit("min_track_width")?,
+        clearance: read_limit("min_clearance")?,
+        edge: read_limit("min_copper_edge_clearance")?,
+        hole: read_limit("min_hole_clearance")?,
+        ..Default::default()
     };
     let default = if loose {
         None
@@ -953,14 +963,9 @@ fn read_pours(
                     "Ambiguous footprint rule for {name}"
                 );
             }
-            internal.insert(
-                part.id,
-                if overlay {
-                    mm(gap).max(value(&rules["min_clearance"])?)
-                } else {
-                    mm(gap)
-                },
-            );
+            let floor = gap.max(minima.clearance.unwrap_or_default());
+            minima.internal.insert(part.id, floor);
+            internal.insert(part.id, floor.native());
         } else if overlay {
             bail!(
                 "Unsupported or unmatched custom rule {}. Use full project import and review constraints",
@@ -972,19 +977,18 @@ fn read_pours(
         imported_rules: if loose {
             None
         } else {
+            if overlay {
+                let class =
+                    policy::json_dimension(&default.context("no Default net class")?["clearance"])?;
+                minima.clearance = minima.clearance.max(Some(class));
+            }
             Some(BoardRules {
                 internal,
-                // The full importer creates an editable Default fallback row. The
-                // pour-only command retains the old project-wide default.
-                clearance: if source.is_some() {
-                    value(&rules["min_clearance"])?
-                } else {
-                    value(&default.context("no Default net class")?["clearance"])?
-                        .max(value(&rules["min_clearance"])?)
-                },
-                edge: value(&rules["min_copper_edge_clearance"])?,
-                hole: value(&rules["min_hole_clearance"])?,
-                min_track: value(&rules["min_track_width"])?,
+                clearance: minima.clearance.unwrap_or_default().native(),
+                edge: minima.edge.unwrap_or_default().native(),
+                hole: minima.hole.unwrap_or_default().native(),
+                min_track: minima.width.unwrap_or_default().native(),
+                minima: Some(minima),
             })
         },
         polygons: vec![],
@@ -1066,8 +1070,9 @@ fn read_pours(
     }
     if let Some((_, report)) = source {
         if let Some(spacing) = rules.get("min_hole_to_hole").filter(|v| !v.is_null()) {
-            let gap = spacing.as_f64().context("Invalid minimum hole spacing")?;
-            ensure!((0.0..=100.0).contains(&gap), "Invalid minimum hole spacing");
+            let gap = policy::json_dimension(spacing)
+                .context("Invalid minimum hole spacing")?
+                .mm();
             // Replace the empty-project default in both copies so the next ECO is empty.
             for constraints in [
                 &mut state.manifest.constraints,

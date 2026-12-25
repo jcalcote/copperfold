@@ -150,7 +150,7 @@ fn binary_scope_priority_and_recovery() {
                 .any(|(_, d)| *d == u(3000))
         );
     }
-    assert_eq!(physical::pair_limits(&s, a.id, c.id)[0].required, u(305));
+    assert_eq!(physical::pair_limits(&s, a.id, c.id)[0].required, 120_000);
     assert_eq!(physical::pair_limits(&s, b.id, c.id)[0].required, u(200));
     let drc = checks::drc(&s);
     assert!(
@@ -172,7 +172,9 @@ fn binary_scope_priority_and_recovery() {
     assert_eq!(required(&s), u(140));
     assert!(checks::drc(&s).is_empty());
     let row = &mut s.pcb.board.routing.rules[0];
-    row.pair_um.values_mut().for_each(|d| *d = 100);
+    row.pair_um
+        .values_mut()
+        .for_each(|d| *d = eda_model::Microns::whole(100));
     assert_eq!(required(&s), u(120));
     s.pcb.board.routing.rules[0].disabled = true;
     assert_eq!(required(&s), u(3000));
@@ -205,7 +207,12 @@ fn imported_pair_has_separate_gap_and_length_checks() {
             rule.max_gap_um,
             rule.uncoupled_um
         ),
-        (Some(1600), Some(1800), Some(2000), Some(1000))
+        (
+            Some(eda_model::Microns::whole(1600)),
+            Some(eda_model::Microns::whole(1800)),
+            Some(eda_model::Microns::whole(2000)),
+            Some(eda_model::Microns::whole(1000))
+        )
     );
     assert!(checks::drc(&s).is_empty());
     assert_eq!(signals::reports(&s)[0].uncoupled_mm, [0.; 2]);
@@ -394,7 +401,7 @@ fn effective_pair_limit_tracks_route_preview_drc_and_repour() {
         s.pcb.board.routing.rules[0]
             .pair_um
             .values_mut()
-            .for_each(|v| *v = gap);
+            .for_each(|v| *v = eda_model::Microns::whole(gap));
         let p = &physical::pair_limits(&s, id, second.id)[0];
         assert_eq!(p.required, u(gap));
         assert!((p.gap - p.required).abs() < u(10), "{}", p.gap);
@@ -425,19 +432,24 @@ fn exact_decimal_limits_never_silently_relax_a_connected_dogleg() {
             ),
         )
         .unwrap();
-        let (s, r) = convert_project(&path).unwrap();
-        assert!(s.pcb.board.signals.empty());
-        assert!(
-            r.notices
-                .iter()
-                .any(|n| n.contains("exact") && n.contains(raw) && n.contains("whole µm"))
-        );
-        assert!(
-            r.notices
-                .iter()
-                .any(|n| n.contains("round") && n.contains("201 µm"))
-        );
-        assert_eq!(s.pcb.board.routing.rules[0].clearance, Some(201));
+        let s = reopen(&convert_project(&path).unwrap().0);
+        let rule = &s.pcb.board.signals.rules[0];
+        let cell = match (kind, bound) {
+            ("diff_pair_uncoupled", _) => rule.uncoupled_um,
+            (_, "min") => rule.min_gap_um,
+            (_, "max") => rule.max_gap_um,
+            _ => rule.gap_um,
+        };
+        assert_eq!(cell, eda_model::Microns::parse(raw, ""));
+        assert_eq!(s.pcb.board.routing.rules[0].clearance.unwrap().nm(), 200010);
+        if kind == "diff_pair_uncoupled" {
+            assert!(
+                signals::reports(&s)[0]
+                    .problems
+                    .iter()
+                    .any(|p| p.contains("Uncoupled length"))
+            );
+        }
     }
     for (raw, expected) in [
         ("0mm", 0),
@@ -449,7 +461,10 @@ fn exact_decimal_limits_never_silently_relax_a_connected_dogleg() {
         fs::write(&rules,format!(r#"(version 1)
 (rule "exact" (condition "A.inDiffPair('CLK')")(layer F.Cu)(constraint diff_pair_uncoupled(max {raw})))"#)).unwrap();
         let s = reopen(&convert_project(&path).unwrap().0);
-        assert_eq!(s.pcb.board.signals.rules[0].uncoupled_um, Some(expected));
+        assert_eq!(
+            s.pcb.board.signals.rules[0].uncoupled_um,
+            Some(eda_model::Microns::whole(expected))
+        );
         let report = &signals::reports(&s)[0];
         assert!((report.uncoupled_mm[1] - 10.0499).abs() < 0.0001);
         assert!(
@@ -522,6 +537,169 @@ fn default_membership_is_the_source_class_fallback_on_existing_nets_only() {
                 .count();
             assert_eq!(hits == 0, complete);
             assert!(physical::floor(&s.pcb, Some(eda_model::Id::new_v4()), 1).0 < u(3000));
+        }
+    }
+}
+
+#[test]
+fn adjacent_clearance_pair_gap_and_length_limits_survive_reload() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = dual(temp.path(), true);
+    for (gap, length, fail) in [
+        ("1.799999", "9.999999", false),
+        ("1.800000", "10", false),
+        ("1.800001", "10.000001", true),
+    ] {
+        fs::write(path.with_extension("kicad_dru"),format!(r#"(version 1)
+(rule "binary" (layer F.Cu)(condition "A.NetName == 'CLK_P' && B.NetName == 'CLK_N'")(constraint clearance(min {gap}mm)))
+(rule "pair" (layer F.Cu)(condition "A.inDiffPair('CLK')")(constraint diff_pair_gap(min {gap}mm)))
+(rule "length" (condition "A.NetName == 'CLK_P'")(constraint length(min {length}mm)))
+(rule "other layer" (layer B.Cu)(condition "A.NetName == 'CLK_P'")(constraint clearance(min 4mm)))"#)).unwrap();
+        let s = reopen(&convert_project(&path).unwrap().0);
+        let hits = checks::drc(&s);
+        let ids = [s.pcb.tracks[0].id, s.pcb.tracks[1].id];
+        assert_eq!(
+            hits.iter()
+                .any(|f| f.rule_id == "DRC_CLEARANCE"
+                    && ids.iter().all(|id| f.object_ids.contains(id))),
+            fail,
+            "{gap} {hits:?}"
+        );
+        assert!(!hits.iter().any(|f|f.rule_id=="DRC_CLEARANCE" && f.object_ids.contains(&s.pcb.tracks[2].id)));
+        let timing = &signals::timing::reports(&s)[0];
+        assert_eq!(
+            timing.issues.iter().any(|p| p.contains("Signal length")),
+            fail,
+            "{length} {timing:?}"
+        );
+        assert_eq!(
+            !signals::reports(&s)[0].problems.is_empty(),
+            fail,
+            "{gap} {:?}",
+            signals::reports(&s)
+        );
+    }
+}
+
+#[test]
+fn rejected_limits_do_not_install_partial_overrides() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = dual(temp.path(), false);
+    for bad in [
+        "(min 0.2mm)(min 0.1mm)",
+        "(min 0.200401mm)(max 0.2004mm)",
+        "(min -0.001mm)",
+        "(min 101mm)",
+        "(min 0.1mm))(constraint track_width(max 0.3mm)",
+        "(min 0.1mm junk)",
+    ] {
+        fs::write(path.with_extension("kicad_dru"),format!(r#"(version 1)
+(rule "window" (condition "A.NetName == 'VCC'")(constraint track_width(min 0.2004mm)(max 0.200401mm)))
+(rule "rejected" (condition "A.NetName == 'VCC'")(constraint clearance(min 3mm))(constraint track_width{bad}))"#)).unwrap();
+        let (s, report) = convert_project(&path).unwrap();
+        assert!(
+            report.notices.iter().any(|n| n.contains("rejected")),
+            "{bad}"
+        );
+        assert!(
+            !s.pcb
+                .board
+                .routing
+                .rules
+                .iter()
+                .any(|r| r.name.contains("rejected"))
+        );
+        let sizes = physical::resolve(&s, s.pcb.tracks[0].net_id, 1, &checks::constraints(&s));
+        assert!(sizes.conflict.is_none(), "{:?}", sizes.conflict);
+        assert_eq!(
+            sizes.sizes[0].map(|x| x.unwrap().nm()),
+            [200400, 200401, 200401]
+        );
+    }
+}
+
+#[test]
+fn isolated_clearance_guard_survives_a_weaker_custom_rule() {
+    let temp = tempfile::tempdir().unwrap();
+    let file = dual(temp.path(), false);
+    let mut settings: serde_json::Value =
+        serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    for weaker in [false, true] {
+        if weaker {
+            fs::write(
+                file.with_extension("kicad_dru"),
+                r#"(version 1)
+(rule "weak" (condition "A.NetName == 'VCC'")(constraint clearance(min 0.18mm)))"#,
+            )
+            .unwrap();
+        }
+        for nm in [1799999, 1800000, 1800001] {
+            settings["board"]["design_settings"]["rules"] =
+                serde_json::json!({"min_clearance":nm as f64/1e6});
+            fs::write(&file, settings.to_string()).unwrap();
+            let (s, report) = convert_project(&file).unwrap();
+            assert!(
+                report
+                    .notices
+                    .iter()
+                    .any(|n| n.contains("manufacturing guards"))
+            );
+            let (a, b) = (s.pcb.tracks[0].id, s.pcb.tracks[1].id);
+            let pair = &physical::pair_limits(&s, a, b)[0];
+            assert_eq!(pair.limit.nm(), nm);
+            let hits = checks::drc(&s);
+            assert_eq!(
+                hits.iter().any(|f| f.rule_id == "DRC_CLEARANCE"
+                    && f.object_ids.contains(&a)
+                    && f.object_ids.contains(&b)),
+                nm > 1800000,
+                "{nm} {hits:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn pair_and_timing_findings_show_measured_limit_owner_and_offending_tracks() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = dual(temp.path(), true);
+    for (bound, gap) in [("min", "1.800001"), ("max", "1.799999")] {
+        fs::write(path.with_extension("kicad_dru"),format!(r#"(version 1)
+(rule "Pair guard" (layer F.Cu)(condition "A.inDiffPair('CLK')")(constraint diff_pair_gap({bound} {gap}mm)))
+(rule "Path guard" (condition "A.NetName == 'CLK_P'")(constraint length(max 9.999999mm)))"#)).unwrap();
+        let mut s = convert_project(&path).unwrap().0;
+        s.pcb.board.signals.rules[0].min_width_um = eda_model::Microns::from_nm(200001);
+        let s = reopen(&s);
+        let hits = checks::drc(&s);
+        for (rule, name, actual, required) in [
+            ("DRC_HIGH_SPEED", "Path guard", "10.000000", "9.999999"),
+            ("DRC_DIFFERENTIAL_PAIR", "Pair guard", "1.800000", gap),
+            (
+                "DRC_DIFFERENTIAL_PAIR",
+                "Pair guard",
+                "0.200000",
+                "0.200001",
+            ),
+        ] {
+            let hit = hits
+                .iter()
+                .find(|f| {
+                    f.rule_id == rule
+                        && [name, actual, required]
+                            .iter()
+                            .all(|a| f.explanation.contains(a))
+                })
+                .unwrap_or_else(|| panic!("{hits:?}"));
+            assert!(hit.measured.is_some() && hit.required.is_some() && hit.position.is_some());
+            assert_eq!(
+                hit.dimensions_pm,
+                Some(
+                    [actual, required]
+                        .map(|v| eda_model::Microns::parse(v, "mm").unwrap().nm() as i64 * 1000)
+                )
+            );
+            assert!(hit.object_ids.contains(&s.pcb.tracks[0].id));
+            assert!(!hit.object_ids.contains(&s.pcb.tracks[2].id));
         }
     }
 }

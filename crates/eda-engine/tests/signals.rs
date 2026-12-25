@@ -104,15 +104,15 @@ fn limits_and_skew() {
     let r = Rule {
         name: "USB".into(),
         class: "USB".into(),
-        gap_um: Some(350),
-        min_gap_um: Some(300),
-        max_gap_um: Some(400),
+        gap_um: Some(eda_model::Microns::whole(350)),
+        min_gap_um: Some(eda_model::Microns::whole(300)),
+        max_gap_um: Some(eda_model::Microns::whole(400)),
         skew_um: Some(50),
         ..Default::default()
     };
     s.pcb.board.signals.rules = vec![r];
     let mut route = bundle(&s);
-    route.gap_um = Some(50);
+    route.gap_um = Some(eda_model::Microns::whole(50));
     assert!(
         preview(
             &s,
@@ -182,7 +182,11 @@ fn imported_rules() {
     let r = &plan.rules[0];
     assert_eq!(
         (&*r.net_class, r.width_um, r.gap_um),
-        ("Supplies", Some(265), Some(338))
+        (
+            "Supplies",
+            Some(eda_model::Microns::whole(265)),
+            Some(eda_model::Microns::whole(338))
+        )
     );
 }
 #[test]
@@ -191,6 +195,7 @@ fn walk_and_lock() {
     let mut b = bundle(&s);
     let foreign = s.pcb.board.signals.pairs[1].positive;
     s.pcb.tracks.push(Track {
+        width_nm: None,
         id: Id::new_v4(),
         net_id: foreign,
         locked: true,
@@ -358,9 +363,9 @@ fn ordered_bounds() {
             name: "Upper".into(),
             layer: Some(Layer::TopCopper),
             pair: "USB0".into(),
-            min_width_um: Some(220),
-            max_width_um: Some(310),
-            width_um: Some(275),
+            min_width_um: Some(eda_model::Microns::whole(220)),
+            max_width_um: Some(eda_model::Microns::whole(310)),
+            width_um: Some(eda_model::Microns::whole(275)),
             ..Default::default()
         },
     );
@@ -369,9 +374,9 @@ fn ordered_bounds() {
     let s2 = preview(&s, &Action::Route { bundle: b.clone() }).unwrap();
     assert_eq!(s2.pcb.tracks[0].width, u(275));
     assert_eq!(s2.pcb.tracks[1].width, u(250));
-    b.width_um = Some(330);
+    b.width_um = Some(eda_model::Microns::whole(330));
     assert!(preview(&s, &Action::Route { bundle: b }).is_err());
-    s.pcb.board.signals.rules[0].uncoupled_um = Some(5);
+    s.pcb.board.signals.rules[0].uncoupled_um = Some(eda_model::Microns::whole(5));
     assert!(preview(&s, &Action::Route { bundle: bundle(&s) }).is_err());
 }
 #[test]
@@ -393,9 +398,10 @@ fn shove_neighbor() {
             .unwrap()
         })
         .collect();
-    b.gap_um = Some(350);
+    b.gap_um = Some(eda_model::Microns::whole(350));
     let foreign = s.pcb.nets.iter().find(|n| n.name == "D2").unwrap().id;
     s.pcb.tracks.push(Track {
+        width_nm: None,
         id: Id::new_v4(),
         net_id: foreign,
         locked: false,
@@ -607,11 +613,12 @@ fn partial_pair_gap_excess_is_not_masked_by_a_good_run() {
     let nets = s.pcb.board.signals.pairs[0].nets();
     s.pcb.board.signals.rules.push(Rule {
         name: "gap".into(),
-        uncoupled_um: Some(1000),
-        max_gap_um: Some(400),
+        uncoupled_um: Some(eda_model::Microns::whole(1000)),
+        max_gap_um: Some(eda_model::Microns::whole(400)),
         ..Default::default()
     });
     let track = |net_id, x, length, y| Track {
+        width_nm: None,
         id: Id::new_v4(),
         net_id,
         width: u(250),
@@ -639,9 +646,9 @@ fn preferred_gap_respects_clearance_and_via_modes_keep_full_banks() {
     let mut s = build(2, true);
     let mut b = bundle(&s);
     b.gap_um = None;
-    s.pcb.board.signals.rules[0].gap_um = Some(5);
+    s.pcb.board.signals.rules[0].gap_um = Some(eda_model::Microns::whole(5));
     assert!(dimensions(&s, &b).is_err());
-    s.pcb.board.signals.rules[0].gap_um = Some(350);
+    s.pcb.board.signals.rules[0].gap_um = Some(eda_model::Microns::whole(350));
     let d = dimensions(&s, &b).unwrap();
     assert_eq!(d.pitch - d.width, u(350));
     b.exit = Some(Layer::Inner(1));
@@ -688,7 +695,9 @@ fn bus_clearance_and_reversed_lane() {
     let s = build(8, false);
     let mut b = bundle(&s);
     let d = dimensions(&s, &b).unwrap();
-    b.gap_um = Some((d.minimum as f64 * 0.00254).round() as u32);
+    b.gap_um = Some(eda_model::Microns::whole(
+        (d.minimum as f64 * 0.00254).round() as u32,
+    ));
     b.offset_um = -1500;
     let next = preview(&s, &Action::Route { bundle: b.clone() }).unwrap();
     assert!(checks::drc(&next).is_empty());
@@ -730,6 +739,7 @@ fn pair_planning_follows_bindings_after_review_but_contact_vetoes_both_legs() {
         .shape
         .center();
     blocked.pcb.tracks.push(Track {
+        width_nm: None,
         id: Id::new_v4(),
         net_id: net,
         locked: false,
@@ -765,13 +775,14 @@ fn pair_coupling_unions_near_runs_per_lane_and_checks_short_escapes() {
     let [a, b] = s.pcb.board.signals.pairs[0].nets();
     s.pcb.board.signals.rules[0] = Rule {
         name: "window".into(),
-        min_gap_um: Some(200),
-        gap_um: Some(300),
-        max_gap_um: Some(400),
-        uncoupled_um: Some(2000),
+        min_gap_um: Some(eda_model::Microns::whole(200)),
+        gap_um: Some(eda_model::Microns::whole(300)),
+        max_gap_um: Some(eda_model::Microns::whole(400)),
+        uncoupled_um: Some(eda_model::Microns::whole(2000)),
         ..Default::default()
     };
     let track = |net_id, start, end, y| Track {
+        width_nm: None,
         id: Id::new_v4(),
         net_id,
         width: u(250),
@@ -795,7 +806,7 @@ fn pair_coupling_unions_near_runs_per_lane_and_checks_short_escapes() {
         );
     };
     check(&s, [2., 2.], false);
-    s.pcb.board.signals.rules[0].uncoupled_um = Some(1999);
+    s.pcb.board.signals.rules[0].uncoupled_um = Some(eda_model::Microns::whole(1999));
     check(&s, [2., 2.], true);
     s.pcb.tracks.push(track(b, 10000, 7000, 9400));
     check(&s, [0., 2.], true);

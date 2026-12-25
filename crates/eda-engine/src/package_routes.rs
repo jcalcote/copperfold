@@ -26,6 +26,7 @@ fn track(s: &mut ProjectState, n: Id, l: Layer, a: Point, b: Point) -> Result<Id
     }
     let id = Id::new_v4();
     s.pcb.tracks.push(Track {
+        width_nm: None,
         locked: false,
         id,
         net_id: n,
@@ -38,14 +39,18 @@ fn track(s: &mut ProjectState, n: Id, l: Layer, a: Point, b: Point) -> Result<Id
 fn hole(s: &mut ProjectState, n: Id, p: Point, l: Layer, dest: Layer) -> Result<Id> {
     let b = &s.pcb.board;
     let layer_mask = b.transition(l, dest);
-    let r = physical::via_settings(s, n, layer_mask);
-    let (diameter, drill) = via::size(&r, width(s, n, l), via::SizeMode::Preferred)?;
+    let source = physical::via_effective(s, n, layer_mask);
+    let (d, h) = via::precise_size(&source, width(s, n, l), via::SizeMode::Preferred)?;
+    let (diameter, drill) = (d.native(), h.native());
+    let r = source.settings;
     via::validate_span(s, layer_mask, &r, diameter, drill)?;
     if s.pcb.vias.iter().any(|v| v.position == p) {
         return Err(fail("Via already present"));
     }
     let id = Id::new_v4();
     s.pcb.vias.push(Via {
+        diameter_nm: Some(d.nm() as i64),
+        drill_nm: Some(h.nm() as i64),
         micro: None,
         locked: false,
         id,

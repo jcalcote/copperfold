@@ -31,3 +31,6 @@ pub use units::{Point, Unit, UnitError};
 pub mod drawings;
 pub mod footprint_view;
 pub mod symbol_view;
+
+pub mod dimension;
+pub use dimension::Microns;

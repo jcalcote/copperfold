@@ -21,6 +21,10 @@ pub struct FindingTarget {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Finding {
+    /// Exact measured and required dimensions in picometres (half-nm annuli
+    /// included). The existing measured/required fields remain native ticks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dimensions_pm: Option<[i64; 2]>,
     /// Shared foil at the diagnostic position, when the objects span several.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub foil: Option<crate::Layer>,

@@ -84,6 +84,10 @@ pub(super) fn retain_present(ids: &mut Vec<Id>, state: &ProjectState, tab: Tab) 
     ids.retain(|id| found.contains(id));
 }
 
+pub(super) fn scalar_mm(value: i64, nm: Option<i64>) -> String {
+    eda_model::dimension::retained_nm(value, nm)
+        .map_or_else(|| width_mm(value), |n| (n as f64 / 1e6).to_string())
+}
 pub(super) fn width_mm(width: i64) -> String {
     let mm = width as f64 * 0.00000254;
     for precision in 0..8 {
@@ -908,7 +912,10 @@ impl DesktopApp {
             let (label, values): (_, Vec<_>) = if track_width {
                 (
                     "Track width (mm)",
-                    tracks.iter().map(|t| width_mm(t.width)).collect(),
+                    tracks
+                        .iter()
+                        .map(|t| scalar_mm(t.width, t.width_nm))
+                        .collect(),
                 )
             } else if legend_width {
                 (

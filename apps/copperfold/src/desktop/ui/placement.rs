@@ -105,8 +105,8 @@ pub(super) struct ViaDraft {
 }
 impl ViaDraft {
     pub(super) fn pending_edit(&self) -> bool {
-        self.diameter != selection::width_mm(self.original.diameter)
-            || self.drill != selection::width_mm(self.original.drill)
+        self.diameter != selection::scalar_mm(self.original.diameter, self.original.diameter_nm)
+            || self.drill != selection::scalar_mm(self.original.drill, self.original.drill_nm)
     }
 }
 impl DesktopApp {
@@ -114,8 +114,8 @@ impl DesktopApp {
         if self.via_draft.as_ref().is_none_or(|d| d.original != *via) {
             self.via_draft = Some(ViaDraft {
                 original: via.clone(),
-                diameter: selection::width_mm(via.diameter),
-                drill: selection::width_mm(via.drill),
+                diameter: selection::scalar_mm(via.diameter, via.diameter_nm),
+                drill: selection::scalar_mm(via.drill, via.drill_nm),
             });
         }
         let d = self.via_draft.as_mut().expect("selected via");
@@ -169,8 +169,8 @@ impl DesktopApp {
                             "{net} · ({}, {}) mm · Ø {} / {} mm",
                             selection::width_mm(v.position.x),
                             selection::width_mm(v.position.y),
-                            selection::width_mm(v.diameter),
-                            selection::width_mm(v.drill)
+                            selection::scalar_mm(v.diameter, v.diameter_nm),
+                            selection::scalar_mm(v.drill, v.drill_nm)
                         ));
                     }
                 });

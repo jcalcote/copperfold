@@ -133,7 +133,7 @@ fn pcb_rows(s: &ProjectState) -> Vec<Row> {
                     [
                         pcb.board.title(t.layer),
                         net_name(Some(t.net_id)),
-                        selection::width_mm(t.width),
+                        selection::scalar_mm(t.width, t.width_nm),
                     ],
                 )
                 .references([None, Some(t.net_id), None]),
@@ -151,8 +151,8 @@ fn pcb_rows(s: &ProjectState) -> Vec<Row> {
                 ["Net", "Diameter (mm)", "Hole (mm)"],
                 [
                     net_name(Some(v.net_id)),
-                    selection::width_mm(v.diameter),
-                    selection::width_mm(v.drill),
+                    selection::scalar_mm(v.diameter, v.diameter_nm),
+                    selection::scalar_mm(v.drill, v.drill_nm),
                 ],
             )
             .references([Some(v.net_id), None, None]),

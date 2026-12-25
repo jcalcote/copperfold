@@ -1,6 +1,7 @@
 //! Applied routing-via limits, shared by placement, previews and batch DRC.
 use super::*;
 use crate::EngineError;
+use eda_model::{Microns, dimension::scalar};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -85,6 +86,40 @@ pub fn size(rules: &RuleSettings, width: i64, mode: SizeMode) -> Result<(i64, i6
     Ok((diameter, drill))
 }
 
+/// Choose physical drill and diameter before projecting onto the routing grid.
+/// A one-tick tolerance used by legacy native lands must not undersize a
+/// nanometre-defined ring.
+pub fn precise_size(
+    r: &physical::Effective,
+    width: i64,
+    mode: SizeMode,
+) -> Result<(Microns, Microns), EngineError> {
+    let (d, h) = size(&r.settings, width, mode)?;
+    let index = match mode {
+        SizeMode::Minimum => 0,
+        SizeMode::Preferred => 1,
+        SizeMode::Maximum => 2,
+    };
+    let select = |row: usize, n: i64| {
+        let limits = r.sizes[row];
+        let v = limits[index]
+            .or(limits[1])
+            .filter(|v| v.native() == n)
+            .unwrap_or_else(|| scalar(n, None));
+        v.max(limits[0].unwrap_or_default())
+            .min(limits[2].unwrap_or(v.max(limits[0].unwrap_or_default())))
+    };
+    let mut hole = select(2, h);
+    let mut land = select(1, d);
+    let diff = (2 * r.ring.unwrap_or_default().nm()).max(1);
+    if let Some(max) = r.sizes[1][2] {
+        hole = hole.min(Microns::from_nm(max.nm().saturating_sub(diff)).unwrap());
+    }
+    land = land.max(Microns::from_nm(hole.nm() + diff).ok_or(EngineError::InvalidGeometry)?);
+    validate_exact(r, land, hole)?;
+    Ok((land, hole))
+}
+
 fn violation(rules: &RuleSettings, diameter: i64, drill: i64) -> Option<(i64, i64, &'static str)> {
     for (value, limits, description) in [
         (
@@ -159,6 +194,42 @@ pub(crate) fn placed_settings(state: &ProjectState, v: &eda_model::Via) -> RuleS
     .settings
 }
 
+fn exact_violation(
+    r: &physical::Effective,
+    diameter: Microns,
+    drill: Microns,
+) -> Option<(Microns, Microns, &'static str)> {
+    for (value, limits, message) in [
+        (diameter, r.sizes[1], "Via diameter outside routing limits"),
+        (drill, r.sizes[2], "Via drill outside routing limits"),
+    ] {
+        if let Some(limit) = limits[0]
+            .filter(|&v| value < v)
+            .or_else(|| limits[2].filter(|&v| value > v))
+        {
+            return Some((value, limit, message));
+        }
+    }
+    None
+}
+pub fn validate_exact(
+    r: &physical::Effective,
+    diameter: Microns,
+    drill: Microns,
+) -> Result<(), EngineError> {
+    if let Some((_, _, msg)) = exact_violation(r, diameter, drill) {
+        return Err(EngineError::SlideBlocked(msg));
+    }
+    if diameter <= drill
+        || drill.nm() == 0
+        || r.ring
+            .is_some_and(|v| diameter.nm() - drill.nm() < 2 * v.nm())
+    {
+        return Err(EngineError::SlideBlocked("Via annular ring is too small"));
+    }
+    Ok(())
+}
+
 pub(super) fn inspect(state: &ProjectState, rules: &RuleSettings, findings: &mut Vec<Finding>) {
     let board = &state.pcb.board;
     let free = board
@@ -170,8 +241,8 @@ pub(super) fn inspect(state: &ProjectState, rules: &RuleSettings, findings: &mut
                 o.id,
                 o.points[0],
                 Id::nil(),
-                o.width,
-                o.drill,
+                scalar(o.width, None),
+                scalar(o.drill, None),
                 3,
                 false,
                 None,
@@ -182,8 +253,8 @@ pub(super) fn inspect(state: &ProjectState, rules: &RuleSettings, findings: &mut
             v.id,
             v.position,
             v.net_id,
-            v.diameter,
-            v.drill,
+            scalar(v.diameter, v.diameter_nm),
+            scalar(v.drill, v.drill_nm),
             v.layer_mask,
             board.laser(v),
             board.via_type(v.layer_mask),
@@ -194,24 +265,30 @@ pub(super) fn inspect(state: &ProjectState, rules: &RuleSettings, findings: &mut
         let mut lands = std::iter::once(diameter).chain(
             ty.into_iter()
                 .flat_map(|t| &t.lands_um)
-                .map(|(_, d)| eda_model::stack::native_um(*d)),
+                .map(|(_, d)| Microns::whole(*d)),
         );
         if let Some((actual, required, why)) =
-            lands.find_map(|d| violation(&effective.settings, d, drill))
+            lands.find_map(|d| exact_violation(&effective, d, drill))
         {
             let mut hit = measured_finding(
                 "DRC_ROUTING_VIA_STYLE",
                 state.pcb.id,
                 vec![id],
-                actual as f64,
-                required,
-                why,
+                actual.native() as f64,
+                required.native(),
+                &format!(
+                    "{why} · {} mm {} {} mm",
+                    actual.mm(),
+                    if actual < required { "<" } else { ">" },
+                    required.mm()
+                ),
             );
+            hit.dimensions_pm = Some([actual, required].map(|v| v.nm() as i64 * 1000));
             let mut source = effective.sources[if why.contains("drill") { 2 } else { 1 }]
                 [if actual < required { 0 } else { 2 }];
             if why.contains("drill")
                 && actual < required
-                && effective.settings.minimum_hole == Some(required)
+                && effective.settings.minimum_hole == Some(required.native())
             {
                 source = None;
             }
@@ -240,30 +317,25 @@ pub(crate) fn guard_resize(
             s.pcb.board.expand(v.layer_mask),
             base,
             s.pcb.board.laser(v),
-        )
-        .settings;
-        let low =
-            |value: i64, bound: Option<i64>| bound.map_or(0, |n| n.saturating_sub(value).max(0));
-        let high =
-            |value: i64, bound: Option<i64>| bound.map_or(0, |n| value.saturating_sub(n).max(0));
+        );
+        let diameter = scalar(v.diameter, v.diameter_nm).nm();
+        let drill = scalar(v.drill, v.drill_nm).nm();
         let (small, large) = s
             .pcb
             .board
             .via_type(v.layer_mask)
             .into_iter()
             .flat_map(|t| &t.lands_um)
-            .map(|(_, d)| eda_model::stack::native_um(*d))
-            .fold((v.diameter, v.diameter), |(lo, hi), x| {
-                (lo.min(x), hi.max(x))
-            });
+            .map(|(_, n)| Microns::whole(*n).nm())
+            .fold((diameter, diameter), |(lo, hi), x| (lo.min(x), hi.max(x)));
+        let low = |v: u64, m: Option<Microns>| m.map_or(0, |n| n.nm().saturating_sub(v));
+        let high = |v: u64, m: Option<Microns>| m.map_or(0, |n| v.saturating_sub(n.nm()));
         [
-            low(small, r.via_diameter[0]),
-            high(large, r.via_diameter[2]),
-            low(v.drill, r.via_drill[0]),
-            high(v.drill, r.via_drill[2]),
-            low(v.drill, r.minimum_hole),
-            high(v.drill, r.maximum_hole),
-            low((small - v.drill) / 2 + 1, r.annular_ring),
+            low(small, r.sizes[1][0]),
+            high(large, r.sizes[1][2]),
+            low(drill, r.sizes[2][0]),
+            high(drill, r.sizes[2][2]),
+            (drill + 2 * r.ring.unwrap_or_default().nm()).saturating_sub(small),
         ]
     };
     for v in after.pcb.vias.iter().filter(|v| ids.contains(&v.id)) {
@@ -290,7 +362,13 @@ pub(crate) fn guard_resize(
             && (f.rule_id != "DRC_VIA_LAMINATION" || f.severity == eda_model::Severity::Error)
             && f.object_ids.iter().any(|id| ids.contains(id))
     };
-    let deficit = |f: &Finding| f.measured.zip(f.required).map(|(x, y)| x.abs_diff(y));
+    let deficit = |f: &Finding| {
+        f.dimensions_pm.map(|[a, b]| a.abs_diff(b)).or_else(|| {
+            f.measured
+                .zip(f.required)
+                .map(|(x, y)| x.abs_diff(y).saturating_mul(2540))
+        })
+    };
     let mut existing: Vec<_> = drc(before).into_iter().filter(affected).collect();
     for hit in drc(after).into_iter().filter(affected) {
         let Some((i, _)) = existing

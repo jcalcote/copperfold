@@ -525,3 +525,48 @@ fn subgrid_copper_joins_need_exact_source_and_physical_witnesses() {
         assert!(import(&bad).is_err(), "unexpectedly accepted {bad}");
     }
 }
+
+#[test]
+fn offline_board_keeps_adjacent_sizes_without_loading_neighbor_rules() {
+    let src = isolated();
+    let path = src.path().join("Dual.kicad_pcb");
+    fs::write(
+        path.with_extension("kicad_dru"),
+        "invalid neighboring rules",
+    )
+    .unwrap();
+    let board = BOARD
+        .replacen("(width 0.2)", "(width 0.200400)", 1)
+        .replace("(width 0.2)", "(width 0.200401)")
+        .replace("(size 0.7)(drill 0.3)", "(size 0.700401)(drill 0.300399)");
+    let s = loose(&path, &board);
+    drop(src);
+    let edited = offline_edit(
+        &s,
+        Command::MovePcbComponent {
+            component_id: s.pcb.components[1].id,
+            position: position(),
+            rotation: 180,
+            bottom: true,
+        },
+        "schematic",
+    );
+    assert_eq!(edited.pcb.tracks[0].width_nm, Some(200400));
+    assert_eq!(edited.pcb.tracks[1].width_nm, Some(200401));
+    assert_eq!(
+        edited
+            .pcb
+            .board
+            .primitives
+            .iter()
+            .find(|p| p.routed)
+            .unwrap()
+            .width_nm,
+        Some(200401)
+    );
+    let via = &edited.pcb.vias[0];
+    assert_eq!(
+        (via.diameter_nm, via.drill_nm),
+        (Some(700401), Some(300399))
+    );
+}

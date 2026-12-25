@@ -33,6 +33,8 @@ fn board() -> ProjectState {
     pcb.vias = [(5, net), (25, net), (15, pcb.nets[1].id)]
         .into_iter()
         .map(|(x, net_id)| Via {
+            diameter_nm: None,
+            drill_nm: None,
             micro: None,
             locked: false,
             layer_mask: 3,
@@ -432,6 +434,7 @@ fn round_pad_uses_diagonal_thermal_unless_an_explicit_angle_is_present() {
 fn net_antennae_follow_actual_pour_contacts_on_the_other_layer() {
     let mut s = board();
     s.pcb.tracks.push(eda_model::Track {
+        width_nm: None,
         id: Id::new_v4(),
         locked: false,
         net_id: s.pcb.nets[0].id,
@@ -910,6 +913,7 @@ fn dead_area_is_strict_and_a_track_alone_is_a_contact() {
     }
     s.pcb.board.pours.polygons[0].remove_dead = true;
     s.pcb.tracks.push(eda_model::Track {
+        width_nm: None,
         id: Id::new_v4(),
         locked: false,
         net_id: s.pcb.nets[0].id,
@@ -1171,6 +1175,7 @@ fn track_identity_cannot_alias_a_polygon() {
     let mut s = board();
     let id = Id::new_v4();
     s.pcb.tracks.push(eda_model::Track {
+        width_nm: None,
         id,
         locked: false,
         net_id: s.pcb.nets[0].id,
@@ -1209,6 +1214,7 @@ fn zero_clearance_distinguishes_touch_from_positive_gap_on_tracks_and_pours() {
     let polygon = z.id;
     let [a, b] = [s.pcb.nets[0].id, s.pcb.nets[1].id];
     let track = |x, net_id, layer| Track {
+        width_nm: None,
         id: Id::new_v4(),
         net_id,
         layer,
@@ -1325,6 +1331,7 @@ fn tilted_pour_track_tangency_survives_overlay_rounding() {
                     point(0, 80000),
                 ];
                 s.pcb.tracks.push(Track {
+                    width_nm: None,
                     id: Id::new_v4(),
                     net_id: s.pcb.nets[1].id,
                     layer: Layer::BottomCopper,
@@ -1516,6 +1523,7 @@ fn same_net_overlap_samples_on_lower_priority_pour() {
     let net = s.pcb.nets[0].id;
     let layer = Layer::BottomCopper;
     s.pcb.tracks.push(eda_model::Track {
+        width_nm: None,
         id: Id::new_v4(),
         locked: false,
         net_id: net,
@@ -1593,6 +1601,7 @@ fn floating_via_reaches_remote_pad_until_pad_removed() {
     z.min_area = 1_600_000_i64.pow(2);
     s.pcb.board.pours.polygons = vec![z];
     s.pcb.tracks.push(eda_model::Track {
+        width_nm: None,
         id: Id::new_v4(),
         locked: false,
         net_id: net,
@@ -1780,7 +1789,7 @@ fn scoped_region_matrix_uses_current_polygon_copper_and_holes() {
         name: "Region moat".into(),
         net: Some(b),
         opposing_net: Some(a),
-        pair_um: [("region_polygon".into(), 750)].into(),
+        pair_um: [("region_polygon".into(), eda_model::Microns::whole(750))].into(),
         ..Default::default()
     });
     for (x, y) in [(poly, id), (id, poly)] {
@@ -1819,7 +1828,7 @@ fn oblique_region_matrix_keeps_clearance_on_micron_plot_grid() {
         name: "Oblique".into(),
         net: Some(polygon),
         opposing_net: Some(region),
-        pair_um: [("region_polygon".into(), 500)].into(),
+        pair_um: [("region_polygon".into(), eda_model::Microns::whole(500))].into(),
         ..Default::default()
     });
     for rise in [0, 110, 150, 190, -150] {
@@ -2170,6 +2179,7 @@ fn incomplete_connections_test_centers_on_common_foil_without_splitting_the_net(
     }
     s.pcb.board.primitives[0].points[0] = offset(1000000, 0);
     let mut track = eda_model::Track {
+        width_nm: None,
         id: Id::new_v4(),
         net_id: net,
         layer: Layer::TopCopper,
@@ -2244,6 +2254,7 @@ fn incomplete_connections_exclude_empty_slot_but_accept_centered_termination() {
     assert_eq!(poor(&s), 1);
     s.pcb.board.pours.polygons.clear();
     s.pcb.tracks.push(eda_model::Track {
+        width_nm: None,
         id: Id::new_v4(),
         net_id: net,
         layer: Layer::TopCopper,
@@ -2295,6 +2306,7 @@ fn incomplete_connections_use_true_arc_tangents_and_deduplicate_chords() {
     let anchor = s.pcb.board.primitives[0].points[2];
     // Exact 3:4:5 tangent at (13,14). A chord-only test misses it.
     s.pcb.tracks.push(eda_model::Track {
+        width_nm: None,
         id: Id::new_v4(),
         net_id: net,
         layer: Layer::TopCopper,
@@ -2338,6 +2350,7 @@ fn stroke_fixture() -> ProjectState {
 fn leg(s: &mut ProjectState, vertices: &[(i64, i64)]) -> Id {
     let id = Id::new_v4();
     s.pcb.tracks.push(eda_model::Track {
+        width_nm: None,
         id,
         layer: Layer::TopCopper,
         net_id: s.pcb.nets[0].id,

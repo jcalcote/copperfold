@@ -1183,7 +1183,13 @@ fn usage_net(s: &ProjectState, stage: Stage, f: &Finding) -> Option<Id> {
     eda_engine::probe_rules::specified(&s.pcb.applied_constraints, stage, net).map(|_| net)
 }
 pub(super) fn measurements(ui: &mut egui::Ui, f: &Finding) {
-    if let (Some(m), Some(r)) = (f.measured, f.required) {
+    if let Some([m, r]) = f.dimensions_pm {
+        ui.label(format!(
+            "Measured {} mm · required {} mm",
+            m as f64 / 1e9,
+            r as f64 / 1e9
+        ));
+    } else if let (Some(m), Some(r)) = (f.measured, f.required) {
         ui.label(format!(
             "Measured {} mm · required {} mm",
             selection::width_mm(m),

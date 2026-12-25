@@ -42,6 +42,8 @@
 
 [M8d import loss audit](../verification/013-m08d.md) · [Acceptance](../specs/workflow-matrix.md#m8d-import-loss-audit) · 2026-12-24. IO-001/002/004/005. Release-blocking migration findings and controls, no new parity credit.
 
+[M8e imported rule precision](../verification/013-m08e.md) · [Acceptance](../specs/workflow-matrix.md#m8e-imported-rule-precision) · 2026-12-24. IO-001/002. Exact scalar checks, scoped rules and reviewed manufacturing bounds.
+
 ## Tasks
 
 | ID and user task | Altium source and date | Required for 1.0 | Status | Counterpart | Design evidence | Interaction evidence | Gap, next release or deferral reason |

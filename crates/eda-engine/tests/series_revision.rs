@@ -179,6 +179,7 @@ fn inserted_resistor_splits_only_the_connector_and_undo_restores_wire() {
 
 fn track(net: Id, layer: Layer, points: &[(f64, f64)]) -> Track {
     Track {
+        width_nm: None,
         locked: false,
         id: Id::new_v4(),
         net_id: net,
@@ -231,6 +232,8 @@ fn through_via_follows_both_layers_until_a_branch_appears() {
     s.pcb.pads.clear();
     let net = s.pcb.nets[0].id;
     let v = Via {
+        diameter_nm: None,
+        drill_nm: None,
         micro: None,
         locked: false,
         id: Id::new_v4(),
@@ -281,6 +284,7 @@ fn unroute_from_plated_pad_prefers_active_layer() {
         .shape
         .center();
     let bottom = Track {
+        width_nm: None,
         locked: false,
         id: Id::new_v4(),
         net_id: pad.net_id.unwrap(),

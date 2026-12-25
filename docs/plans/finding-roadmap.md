@@ -285,7 +285,6 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-119 | Configure import reporting | Project | Usability | Desirable | Medium | M21 · Migration | - |
 | DC-175 | Translate custom power symbols | Schematic | Specialized | Post-1.0 | Large | M21 · Migration | - |
 | DC-412 | Explain mismatched source connectivity before writing | Project | Fundamental | Required | Medium | M21 · Migration | - |
-| DC-420 | Retain sub-micrometre limits | Rules | Fundamental | Required | Large | M21 · Migration | - |
 | DC-421 | Keep rotated and eccentric pads | PCB | Fundamental | Required | Large | M21 · Migration | - |
 | DC-422 | Resolve nested and renamed designs | Project | Fundamental | Required | Large | M21 · Migration | - |
 | DC-423 | Preserve exact scalar names | Schematic | Fundamental | Required | Large | M21 · Migration | - |

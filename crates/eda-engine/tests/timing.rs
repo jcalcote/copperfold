@@ -52,7 +52,7 @@ fn timing_and_tuning() {
     let mut s = routed(false);
     let old = reports(&s);
     assert!(old.iter().all(|r| r.issues.is_empty()), "{old:?}");
-    s.pcb.board.timing.paths[1].min_um = Some(42580);
+    s.pcb.board.timing.paths[1].min_um = Some(eda_model::Microns::whole(42580));
     assert!(tuning_targets(&s, s.pcb.tracks[0].id).is_empty());
     assert!(
         checks::drc(&s)
@@ -186,7 +186,11 @@ fn import_path_limits() {
     assert_eq!(paths.len(), 1);
     assert_eq!(
         (paths[0].min_um, paths[0].max_um, paths[0].max_vias),
-        (Some(10000), Some(30000), Some(2))
+        (
+            Some(eda_model::Microns::whole(10000)),
+            Some(eda_model::Microns::whole(30000)),
+            Some(2)
+        )
     );
 }
 #[test]
@@ -346,7 +350,7 @@ fn automatic_match_intersects_limits_and_requires_rates() {
     let mut s = routed(false);
     let id = s.pcb.tracks[0].id;
     assert!(automatic_target(&s, id, false).is_err());
-    s.pcb.board.timing.paths[1].min_um = Some(42580);
+    s.pcb.board.timing.paths[1].min_um = Some(eda_model::Microns::whole(42580));
     assert_eq!(automatic_target(&s, id, true).unwrap().added_um, 2001);
     assert!(
         automatic_target(&s, id, false).is_err(),
@@ -362,7 +366,7 @@ fn automatic_match_intersects_limits_and_requires_rates() {
     );
     assert!(automatic_target(&s, id, true).is_ok());
     s.pcb.board.signals.rules[0].skew_um = None;
-    s.pcb.board.timing.paths[0].max_um = Some(42000);
+    s.pcb.board.timing.paths[0].max_um = Some(eda_model::Microns::whole(42000));
     assert!(automatic_target(&s, id, true).is_err());
     assert!(automatic_target(&s, id, false).is_ok());
     s.pcb.board.timing.paths[1].max_ps = Some(250);
@@ -381,7 +385,7 @@ fn automatic_match_intersects_limits_and_requires_rates() {
     assert!(automatic_target(&s, id, false).is_err());
     s.pcb.board.timing.paths[1].max_ps = Some(260);
     assert!(automatic_target(&s, id, false).is_ok());
-    s.pcb.board.timing.paths[1].max_um = Some(42580);
+    s.pcb.board.timing.paths[1].max_um = Some(eda_model::Microns::whole(42580));
     assert!(
         automatic_target(&s, id, false).is_err(),
         "rounding up exceeds the exact maximum"
@@ -459,7 +463,7 @@ fn paired_match_projects_each_layer_rate_before_accepting_delay_skew() {
         p.skew_um = None;
         p.skew_ps = Some(1);
         p.profile = format!("P{i}");
-        p.min_um = Some(42580);
+        p.min_um = Some(eda_model::Microns::whole(42580));
         plan.profiles.push(Profile {
             name: p.profile.clone(),
             layer: Layer::TopCopper,
@@ -524,6 +528,7 @@ fn parallel_exposure_unions_offsets_and_separates_opponents_and_series_legs() {
             end: points[1].1,
         });
         s.pcb.tracks.push(Track {
+            width_nm: None,
             id: Id::new_v4(),
             net_id: net,
             layer: Layer::TopCopper,
@@ -536,6 +541,7 @@ fn parallel_exposure_unions_offsets_and_separates_opponents_and_series_legs() {
     let run = |net_id, lane: usize, from, to, dy| {
         let p = starts[lane];
         Track {
+            width_nm: None,
             id: Id::new_v4(),
             net_id,
             layer: Layer::TopCopper,

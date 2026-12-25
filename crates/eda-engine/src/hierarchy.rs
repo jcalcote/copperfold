@@ -493,6 +493,7 @@ pub fn interface_findings(s: &ProjectState) -> Vec<Finding> {
                         };
                         result.push(Finding {
                             foil: None,
+                            dimensions_pm: None,
                             probe_rule: None,
                             targets: vec![],
                             rule_id: "ERC_SHEET_INTERFACE".into(),

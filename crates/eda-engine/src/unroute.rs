@@ -53,6 +53,7 @@ pub(crate) fn routed_arcs(pcb: &eda_model::Pcb) -> impl Iterator<Item = eda_mode
         .filter(|p| p.routed)
         .filter_map(|p| {
             Some(eda_model::Track {
+                width_nm: p.width_nm,
                 id: p.id,
                 net_id: p.net_id?,
                 width: p.width,

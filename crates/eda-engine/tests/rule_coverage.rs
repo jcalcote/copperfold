@@ -370,6 +370,7 @@ fn put(s: &mut ProjectState, kind: Primitive, x: i64) -> Id {
     };
     match kind {
         Primitive::Track => s.pcb.tracks.push(eda_model::Track {
+            width_nm: None,
             locked: false,
             id,
             net_id,
@@ -378,6 +379,8 @@ fn put(s: &mut ProjectState, kind: Primitive, x: i64) -> Id {
             vertices: vec![at, Point::new(x + 100_000, at.y)],
         }),
         Primitive::Via => s.pcb.vias.push(eda_model::Via {
+            diameter_nm: None,
+            drill_nm: None,
             micro: None,
             locked: false,
             layer_mask: 3,
@@ -1394,6 +1397,7 @@ fn outline_and_cutout_distinguish_outside_crossing_touch_and_positive_gaps() {
     for cut in [false, true] {
         let mut s = fixture::empty_project("Clearance");
         s.pcb.board.pours.imported_rules = Some(BoardRules {
+            minima: None,
             internal: Default::default(),
             clearance: 0,
             hole: 0,
@@ -1481,6 +1485,7 @@ fn zero_and_half_native_unit_clearances_agree_on_route_and_batch() {
     let mut t = s.pcb.tracks.remove(0);
     t.width = 200_001;
     s.pcb.board.pours.imported_rules = Some(eda_model::pcb::BoardRules {
+        minima: None,
         internal: Default::default(),
         clearance: 0,
         hole: 0,
@@ -1531,6 +1536,7 @@ fn pad_extension_containment_uses_filled_area_at_zero_and_positive_gaps() {
     for cut in [false, true] {
         let mut s = fixture::empty_project("Extended land");
         s.pcb.board.pours.imported_rules = Some(BoardRules {
+            minima: None,
             internal: Default::default(),
             edge: 0,
             clearance: 0,
@@ -1588,6 +1594,73 @@ fn pad_extension_containment_uses_filled_area_at_zero_and_positive_gaps() {
                 assert_eq!(f.measured, (gap >= 0).then_some(gap));
                 assert_eq!(f.explanation.contains("crosses"), gap < 0);
             }
+        }
+    }
+}
+
+#[test]
+fn half_tick_clearance_uses_only_the_winning_rules_precision() {
+    use eda_model::{Layer, Microns, pcb::BoardRules, routing::Rule};
+    let mut s = fixture::empty_project("Clearance precision");
+    let id = put(&mut s, Primitive::Track, 4_000_000);
+    put(&mut s, Primitive::Track, 4_000_000);
+    let mut t = s.pcb.tracks.remove(0);
+    t.width = 200001;
+    for v in &mut t.vertices {
+        v.y += 150100;
+    }
+    // Real gap 99.5 native ticks = 252.73 nm. A native 100-tick
+    // floor and an explicit 254 nm rule project to the same grid mark.
+    s.pcb.board.pours.imported_rules = Some(BoardRules {
+        minima: None,
+        internal: Default::default(),
+        clearance: 100,
+        hole: 0,
+        min_track: 0,
+        edge: 0,
+    });
+    for (floor, limit, layer, disabled, blocked) in [
+        (100, 254, Layer::BottomCopper, false, false),
+        (100, 254, Layer::TopCopper, true, false),
+        (100, 254, Layer::TopCopper, false, true),
+        (0, 253, Layer::TopCopper, false, false),
+        (0, 254, Layer::TopCopper, false, true),
+    ] {
+        s.pcb.board.pours.imported_rules.as_mut().unwrap().clearance = floor;
+        s.pcb.board.routing.rules = vec![Rule {
+            name: "Exact".into(),
+            layer: Some(layer),
+            disabled,
+            net: Some(t.net_id),
+            clearance: Microns::from_nm(limit),
+            ..Default::default()
+        }];
+        let preview = checks::route_preview_warning(
+            &s,
+            t.net_id,
+            t.layer,
+            t.width,
+            t.vertices[0],
+            &t.vertices[1..],
+        );
+        assert_eq!(
+            preview.is_some(),
+            blocked,
+            "preview {layer:?} {limit} {disabled}"
+        );
+        let mut trial = s.clone();
+        trial.pcb.tracks.push(t.clone());
+        assert_eq!(
+            eda_engine::route_nodes::validate(&s, &trial, &[id]).is_err(),
+            blocked,
+            "commit {layer:?} {limit} {disabled}"
+        );
+        let hits = checks::drc(&trial);
+        let hit = hits.iter().find(|f| f.rule_id == "DRC_CLEARANCE");
+        assert_eq!(hit.is_some(), blocked, "batch {layer:?} {limit} {disabled}");
+        if let Some(f) = hit {
+            assert_eq!(f.dimensions_pm, Some([252730, 254000]));
+            assert!(f.explanation.contains("Exact"));
         }
     }
 }

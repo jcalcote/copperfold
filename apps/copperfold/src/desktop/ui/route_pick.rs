@@ -225,18 +225,18 @@ impl DesktopApp {
                     .tracks
                     .iter()
                     .find(|t| t.id == target.object)
-                    .map(|t| t.width)
+                    .map(|t| selection::scalar_mm(t.width, t.width_nm))
                     .or_else(|| {
                         s.pcb
                             .board
                             .primitives
                             .iter()
                             .find(|o| o.id == target.object && o.stroke())
-                            .map(|o| o.width)
+                            .map(|o| selection::scalar_mm(o.width, o.width_nm))
                     })
             })
         {
-            self.width = selection::width_mm(width);
+            self.width = width;
             self.picked_width = true;
             self.status = format!(
                 "Picked up {} mm from track · 3 changes width source",
@@ -420,29 +420,29 @@ impl DesktopApp {
         if mode == WidthMode::User {
             self.width.clone_from(&self.user_width);
         } else if let Some(state) = &self.state {
-            let rules = eda_engine::checks::physical::settings(
+            let r = eda_engine::checks::physical::resolve(
                 state,
                 self.net.unwrap_or_default(),
                 self.layer.bit(),
+                &eda_engine::checks::constraints(state),
             );
-            let min = rules.default_track_width;
-            let max = rules.maximum_track_width;
+            let [min, pref, max] = r.sizes[0];
+            let min = min.unwrap();
             if max.is_some_and(|upper| upper < min) {
-                self.width = selection::width_mm(min);
+                self.width = min.mm().to_string();
                 self.status =
                     "Routing width rules conflict: net minimum exceeds the project maximum".into();
                 return;
             }
-            let preferred = rules
-                .preferred_track_width
+            let preferred = pref
                 .unwrap_or(min)
-                .clamp(min, max.unwrap_or(i64::MAX));
+                .clamp(min, max.unwrap_or(eda_model::Microns::MAX.max(min)));
             let width = match mode {
                 WidthMode::Minimum => min,
                 WidthMode::Maximum => max.unwrap_or(preferred),
                 _ => preferred,
             };
-            self.width = selection::width_mm(width);
+            self.width = width.mm().to_string();
         }
 
         self.status = format!("{} · {} mm", mode.label(), self.width);
@@ -772,6 +772,7 @@ mod tests {
         let tail = Point::new(18_000_000, 9_000_000);
         let mut partial = state.clone();
         partial.pcb.tracks.push(eda_model::Track {
+            width_nm: None,
             id: Id::new_v4(),
             net_id: net,
             layer: Layer::BottomCopper,

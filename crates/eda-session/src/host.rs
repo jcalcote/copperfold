@@ -1528,7 +1528,7 @@ fn dispatch_editor(
                 Response::ok(
                     request.request_id,
                     revision,
-                    serde_json::json!({"source_widths":eda_engine::requirements::scoped(&s.pcb.applied_constraints,net_id),"settings":r.settings,"profile":policy.profile(),"size_sources":{"width":r.sources[0].map(name),"diameter":r.sources[1].map(name),"drill":r.sources[2].map(name)},"overrides":{"width":name(r.width),"clearance":name(r.clearance),"diameter":name(r.diameter),"drill":name(r.drill)}}),
+                    serde_json::json!({"source_widths":eda_engine::requirements::scoped(&s.pcb.applied_constraints,net_id),"settings":r.settings,"dimensions_um":{"width":r.sizes[0],"diameter":r.sizes[1],"drill":r.sizes[2],"clearance":r.gap,"ring":r.ring},"profile":policy.profile(),"size_sources":{"width":r.sources[0].map(name),"diameter":r.sources[1].map(name),"drill":r.sources[2].map(name)},"overrides":{"width":name(r.width),"clearance":name(r.clearance),"diameter":name(r.diameter),"drill":name(r.drill)}}),
                 )
             }
         }

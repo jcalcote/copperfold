@@ -29,6 +29,7 @@ fn board() -> ProjectState {
         name: "GND".into(),
     }];
     b.tracks = vec![Track {
+        width_nm: None,
         id: Id::new_v4(),
         locked: false,
         net_id,
@@ -37,6 +38,8 @@ fn board() -> ProjectState {
         vertices: vec![mm(2, 7), mm(27, 7)],
     }];
     b.vias = vec![Via {
+        diameter_nm: None,
+        drill_nm: None,
         id: Id::new_v4(),
         net_id,
         layer_mask: 5,

@@ -28,7 +28,7 @@ pub(super) fn groups(s: &ProjectState) -> Result<Vec<Group>> {
                 let length = if let Some((a, b)) = slot {
                     let dx = (to_um(a.x)? - to_um(b.x)?) as f64;
                     let dy = (to_um(a.y)? - to_um(b.y)?) as f64;
-                    Some(tool + dx.hypot(dy).round() as i64)
+                    Some(tool + dx.hypot(dy).round() as i64 * 1000)
                 } else {
                     None
                 };
@@ -38,8 +38,8 @@ pub(super) fn groups(s: &ProjectState) -> Result<Vec<Group>> {
                 groups.push(Group {
                     layers: spans[&program],
                     program: program.clone(),
-                    width: tool as f64 / 1000.,
-                    length: length.map(|l| l as f64 / 1000.),
+                    width: tool as f64 / 1e6,
+                    length: length.map(|l| l as f64 / 1e6),
                     hits,
                 });
             }

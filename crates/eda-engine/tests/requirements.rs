@@ -121,7 +121,7 @@ fn tutorial_and_reassignment() {
     let mut policy = e.snapshot().pcb.board.routing.clone();
     policy.rules.push(Rule {
         name: "Local".into(),
-        clearance: Some(300),
+        clearance: Some(eda_model::Microns::whole(300)),
         ..Default::default()
     });
     e.execute(
@@ -368,7 +368,7 @@ fn rules_migration_preserves_disabled_partial_class_and_checks_disk() {
             name: format!("rule {value}"),
             class: Some("Local".into()),
             disabled,
-            width: Some([None, Some(value), None]),
+            width: Some([None, Some(eda_model::Microns::whole(value)), None]),
             ..Default::default()
         });
     }
@@ -472,7 +472,7 @@ fn source_first_board_default_and_conflicting_local_rule() {
         name: "Top".into(),
         layer: Some(Layer::TopCopper),
         net: Some(vin),
-        width: Some([None, Some(450), None]),
+        width: Some([None, Some(eda_model::Microns::whole(450)), None]),
         ..Default::default()
     });
     e.execute(e.revision(), Command::SetRoutingPolicy { policy: p })
@@ -594,7 +594,7 @@ fn implicit_bounds_and_via_preference_are_checked_before_commit() {
     let mut policy = before.pcb.board.routing.clone();
     policy.rules.push(Rule {
         name: "Via".into(),
-        diameter: Some([None, Some(500), None]),
+        diameter: Some([None, Some(eda_model::Microns::whole(500)), None]),
         ..Default::default()
     });
     assert!(

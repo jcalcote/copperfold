@@ -11,6 +11,7 @@ fn point(x: i64, y: i64) -> Point {
 }
 fn track(s: &ProjectState, layer: Layer, from: i64, to: i64) -> Track {
     Track {
+        width_nm: None,
         locked: false,
         id: Id::new_v4(),
         net_id: s.pcb.nets[0].id,
@@ -123,6 +124,8 @@ fn remove_old_layer_transitions_only_with_permission_and_never_testpoints() {
     ];
     for x in [12, 18] {
         s.pcb.vias.push(Via {
+            diameter_nm: None,
+            drill_nm: None,
             micro: None,
             locked: false,
             id: Id::new_v4(),
@@ -257,6 +260,8 @@ fn trim_one_ended_rejoin_but_keep_via_branch_lock_and_possible_pour_contact() {
     s.pcb.tracks[0].vertices[1] = point(12, 10);
     s.pcb.tracks.push(track(&s, TopCopper, 12, 15));
     s.pcb.vias.push(Via {
+        diameter_nm: None,
+        drill_nm: None,
         micro: None,
         id: Id::new_v4(),
         locked: false,
@@ -384,6 +389,8 @@ fn prior_walk_requires_both_vias_for_a_layer_change_and_return() {
     for position in [b, c] {
         let id = Id::new_v4();
         s.pcb.vias.push(Via {
+            diameter_nm: None,
+            drill_nm: None,
             id,
             position,
             net_id: s.pcb.nets[0].id,
@@ -701,6 +708,8 @@ fn optional_centering_stays_between_vias_and_respects_the_gap() {
     let clearance = checks::constraints(&s).copper_clearance;
     for y in [4300000, 3550000] {
         s.pcb.vias.push(Via {
+            diameter_nm: None,
+            drill_nm: None,
             id: Id::new_v4(),
             net_id: other,
             position: Point::new(6000000, y),
@@ -751,6 +760,8 @@ fn via_drop_survives_lock_and_failed_edit_then_retires_on_resize() {
     let t = s.pcb.tracks[0].clone();
     let via_id = Id::new_v4();
     s.pcb.vias.push(Via {
+        diameter_nm: None,
+        drill_nm: None,
         id: via_id,
         net_id: t.net_id,
         position: t.vertices[0],
@@ -831,6 +842,8 @@ fn centering_ratio_two_adds_two_clearances_without_shoving() {
         member_pad_ids: vec![],
     });
     s.pcb.vias.push(Via {
+        diameter_nm: None,
+        drill_nm: None,
         id: Id::new_v4(),
         net_id: other,
         position: Point::new(6000000, 4270000),
@@ -968,6 +981,8 @@ fn interior_crossing_trims_only_the_new_dead_side_of_a_tee() {
                 .primitives
                 .push(locked_line(stub.net_id, point(15, 16))),
             _ => protected.pcb.vias.push(Via {
+                diameter_nm: None,
+                drill_nm: None,
                 id: Id::new_v4(),
                 net_id: stub.net_id,
                 position: point(15, 16),

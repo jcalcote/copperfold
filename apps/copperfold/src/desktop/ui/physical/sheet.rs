@@ -1,7 +1,7 @@
 //! PCB Physical spreadsheet. Addresses survive ordering, filtering and scrolling.
 //! A pending entry belongs to one address, never to a visual row number.
 use super::*;
-use eda_model::{RuleSettings, stack::native_um};
+use eda_model::RuleSettings;
 
 const HEADINGS: [&str; 4] = ["Min width", "Preferred", "Max width", "Clearance"];
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -22,7 +22,7 @@ pub(super) struct Cells {
     active: Option<Address>,
     edit: Option<Entry>,
     custom: bool,
-    copied: Option<u32>,
+    copied: Option<Microns>,
     drag: Option<(Address, f32)>,
 }
 
@@ -33,31 +33,12 @@ pub(super) fn units(mm: Option<bool>) -> &'static str {
         None => "µm",
     }
 }
-fn parse(text: &str, mm: Option<bool>) -> Option<u32> {
-    let t = text.trim().to_ascii_lowercase();
-    let (number, unit) = ["mm", "mil", "µm", "um", "μm"]
-        .into_iter()
-        .find_map(|unit| t.strip_suffix(unit).map(|n| (n.trim(), unit)))
-        .unwrap_or((&t, units(mm)));
-    if !number.bytes().all(|c| c.is_ascii_digit() || c == b'.') {
-        return None;
-    }
-    let scale = match unit {
-        "mm" => 1000.,
-        "mil" => 25.4,
-        _ => 1.,
-    };
-    let n = number.parse::<f64>().ok()? * scale;
-    // Four displayed decimal mil places round-trip whole µm values. Reject
-    // values outside the storage interval even when rounding would fit.
-    let rounded = n.round();
-    let display_roundtrip = unit == "mil" && number == display(rounded as u32, Some(false));
-    ((1.0..=100000.).contains(&rounded) && (display_roundtrip || (1.0..=100000.).contains(&n)))
-        .then_some(rounded as u32)
+pub(super) fn parse(text: &str, mm: Option<bool>) -> Option<Microns> {
+    Microns::parse(text, units(mm)).filter(|v| v.valid())
 }
 
 struct Value {
-    native: Option<i64>,
+    exact: Option<Microns>,
     source: Option<usize>,
     local: bool,
     default: bool,
@@ -66,19 +47,11 @@ struct Value {
     owner: String,
 }
 impl Value {
-    fn um(&self) -> Option<u32> {
-        self.native.map(|v| (v as f64 * 0.00254).round() as u32)
+    fn um(&self) -> Option<Microns> {
+        self.exact
     }
     fn text(&self, mm: Option<bool>) -> String {
-        self.native.map_or_else(
-            || "+".into(),
-            |v| {
-                mm.map_or_else(
-                    || self.um().unwrap().to_string(),
-                    |metric| super::super::requirements::length(v, metric),
-                )
-            },
-        )
+        self.um().map_or_else(|| "+".into(), |v| display(v, mm))
     }
 }
 struct Row {
@@ -130,7 +103,7 @@ impl Row {
                 (
                     format!("{kind} #{}", i + 1),
                     format!("{kind} #{} {}", i + 1, rule.name),
-                    raw.map(native_um),
+                    raw.map(Microns::native),
                 )
             } else if let Some(Some((n, name))) = applied.get(col) {
                 custom = s.pcb.applied_constraints.iter().any(|c| {
@@ -153,8 +126,8 @@ impl Row {
             };
             if let Some(n) = native {
                 let profile = p.profile().filter(|f| match col {
-                    0 | 1 => native_um(f.width) == n,
-                    3 => native_um(f.clearance) == n,
+                    0 | 1 => f.width.native() == n,
+                    3 => f.clearance.native() == n,
                     _ => false,
                 });
                 if stored.is_some_and(|v| v < n)
@@ -181,7 +154,11 @@ impl Row {
                 }
             }
             Value {
-                native,
+                exact: if col == 3 {
+                    Some(r.gap)
+                } else {
+                    r.sizes[0][col]
+                },
                 source,
                 local,
                 default,
@@ -273,7 +250,7 @@ impl Editor {
             if let Some(n) = parsed {
                 ui.small(format!("Stores {n} µm · this layer only"));
             } else {
-                ui.colored_label(Color32::ORANGE, "Enter 1–100000 µm, mm or mil");
+                ui.colored_label(Color32::ORANGE, "Enter 0.001–100000 µm, mm or mil");
             }
         });
         if cancel {
@@ -299,17 +276,17 @@ impl Editor {
         let selected = self.cells.active == Some(a);
         let hidden =
             !detail && ((self.hide_defaults && v.default) || (self.cells.custom && !v.custom));
-        let um = v.um().filter(|n| (1..=100000).contains(n));
+        let um = v.um().filter(|n| n.valid());
         let primary = egui::PointerButton::Primary;
         let text = if let Some((at, delta)) = self.cells.drag
             && at == a
             && let Some(n) = um
         {
-            let next = i64::from(n) + delta.round() as i64;
-            if (1..=100000).contains(&next) {
-                display(next as u32, self.mm)
+            let next = n.nm() as i64 + delta.round() as i64 * 1000;
+            if (1..=100000000).contains(&next) {
+                display(Microns::from_nm(next as u64).unwrap(), self.mm)
             } else {
-                format!("{next} µm")
+                format!("{} µm", next as f64 / 1000.)
             }
         } else if hidden {
             "+".to_owned()
@@ -357,12 +334,12 @@ impl Editor {
                     }
                 }
                 if r.drag_stopped_by(primary) {
-                    let next = i64::from(n) + delta.round() as i64;
-                    if next != i64::from(n) {
-                        if (1..=100000).contains(&next) {
-                            edit = Some(Some(next as u32));
+                    let next = n.nm() as i64 + delta.round() as i64 * 1000;
+                    if next != n.nm() as i64 {
+                        if (1..=100000000).contains(&next) {
+                            edit = Some(Some(Microns::from_nm(next as u64).unwrap()));
                         } else {
-                            start = Some(format!("{next} µm"));
+                            start = Some(format!("{} µm", next as f64 / 1000.));
                         }
                     }
                     self.cells.drag = None;
@@ -393,7 +370,7 @@ impl Editor {
             r.context_menu(|ui| {
                 ui.label(&v.owner);
                 copy |= ui
-                    .add_enabled(um.is_some(), egui::Button::new("Copy (whole µm)"))
+                    .add_enabled(um.is_some(), egui::Button::new("Copy (µm)"))
                     .clicked();
                 if let Some(value) = self.cells.copied
                     && ui.button("Paste copied cell").clicked()
@@ -716,7 +693,7 @@ mod tests {
             "NaN",
             "1.2.3",
             "1mm!",
-            "0.9",
+            "0.0001",
             "100000.1",
             "100.001mm",
             "3e5",
@@ -725,13 +702,14 @@ mod tests {
             assert_eq!(parse(bad, None), None, "{bad}");
         }
         for um in [1, 150, 250, 292, 360, 500, 99999, 100000] {
+            let um = Microns::whole(um);
             for mm in [None, Some(false), Some(true)] {
                 assert_eq!(parse(&display(um, mm), mm), Some(um));
                 assert_eq!(parse(&format!("{um} µm"), mm), Some(um));
             }
         }
-        assert_eq!(parse("0.36 MM", Some(false)), Some(360));
-        assert_eq!(parse("10mil", Some(true)), Some(254));
+        assert_eq!(parse("0.36 MM", Some(false)), Some(Microns::whole(360)));
+        assert_eq!(parse("10mil", Some(true)), Some(Microns::whole(254)));
     }
     #[test]
     fn physical_clearance_reset_preserves_sibling_and_shared_floor() {
@@ -740,19 +718,26 @@ mod tests {
         let layer = Layer::TopCopper;
         let shared = Rule {
             name: "Board".into(),
-            clearance: Some(350),
+            clearance: Some(eda_model::Microns::whole(350)),
             ..Default::default()
         };
         let local = Rule {
             name: "IO".into(),
             net: Some(net),
             layer: Some(layer),
-            width: Some([Some(360), None, None]),
+            width: Some([Some(eda_model::Microns::whole(360)), None, None]),
             ..Default::default()
         };
         let p = &mut s.pcb.board.routing;
         p.rules = vec![local.clone(), shared.clone()];
-        scoped_cell(p, net, layer, 3, Some(0), Some(1));
+        scoped_cell(
+            p,
+            net,
+            layer,
+            3,
+            Some(0),
+            Some(eda_model::Microns::whole(1)),
+        );
         let read = |s: &ProjectState| Row::new(s, &eda_engine::checks::constraints(s), net, layer);
         let row = read(&s);
         assert!(row.values[3].local && row.values[3].owner.contains("project minimum"));
@@ -766,7 +751,7 @@ mod tests {
         );
         assert_eq!(s.pcb.board.routing.rules, [local, shared]);
         let row = read(&s);
-        assert_eq!(row.values[3].um(), Some(350));
+        assert_eq!(row.values[3].um(), Some(Microns::whole(350)));
         assert!(!row.values[3].local && !row.values[3].default);
     }
     #[test]
@@ -884,7 +869,7 @@ mod tests {
                 col: 0,
             };
             let value = Value {
-                native: Some(native_um(360)),
+                exact: Some(Microns::whole(360)),
                 source: None,
                 local: false,
                 default: true,
@@ -940,7 +925,10 @@ mod tests {
             }
             frame(vec![mouse(end, false)]);
             if button == Primary && !cancel {
-                assert_eq!(p.rules[0].width, Some([Some(396), None, None]));
+                assert_eq!(
+                    p.rules[0].width,
+                    Some([Some(Microns::whole(396)), None, None])
+                );
             } else {
                 assert!(p.rules.is_empty());
             }

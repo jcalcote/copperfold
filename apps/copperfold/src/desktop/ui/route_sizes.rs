@@ -2,7 +2,7 @@
 use super::*;
 use crate::desktop::surface;
 use eda_engine::checks::via;
-use eda_model::units::parse_length;
+use eda_model::{Microns, dimension::parse_size};
 use route_pick::WidthMode;
 
 #[derive(Clone)]
@@ -12,7 +12,7 @@ pub(super) enum Picker {
 }
 
 fn mm(v: &str) -> Result<i64, String> {
-    parse_length(v, Unit::Millimeter)
+    parse_size(v, Unit::Millimeter)
         .ok()
         .filter(|&v| v > 0)
         .ok_or_else(|| "Enter a positive size in mm".into())
@@ -20,6 +20,7 @@ fn mm(v: &str) -> Result<i64, String> {
 
 // Sizes derived from twice a quantized track width can be a native tick
 // off the nominal metric value. Keep commands and editable fields exact.
+#[cfg(test)]
 fn display_mm(value: i64) -> String {
     let nearest = (value as f64 * 0.00254).round() as u32;
     if nearest > 0 && value.abs_diff(eda_model::stack::native_um(nearest)) <= 1 {
@@ -33,10 +34,13 @@ fn dimensions(
     mask: u64,
     diameter: &str,
     drill: &str,
-    rules: &eda_model::RuleSettings,
-) -> Result<(i64, i64), String> {
+    rules: &eda_engine::checks::physical::Effective,
+) -> Result<(Microns, Microns), String> {
     let (d, h) = (mm(diameter)?, mm(drill)?);
-    via::validate_span(state, mask, rules, d, h).map_err(|e| e.to_string())?;
+    via::validate_span(state, mask, &rules.settings, d, h).map_err(|e| e.to_string())?;
+    let parse = |text| Microns::parse(text, "mm").ok_or_else(|| "Invalid size".to_string());
+    let (d, h) = (parse(diameter)?, parse(drill)?);
+    via::validate_exact(rules, d, h).map_err(|e| e.to_string())?;
     Ok((d, h))
 }
 
@@ -71,23 +75,24 @@ fn size_field(
 
 impl DesktopApp {
     pub(super) fn width_field(&mut self, ui: &mut egui::Ui, state: &ProjectState) {
-        let rules = eda_engine::checks::physical::settings(
+        let [min, _, max] = eda_engine::checks::physical::resolve(
             state,
             self.net.unwrap_or_default(),
             self.layer.bit(),
-        );
+            &eda_engine::checks::constraints(state),
+        )
+        .sizes[0];
         if let Some(width) = size_field(ui, "routing width", &self.width, |text| {
-            mm(text).is_ok_and(|w| {
-                w >= rules.default_track_width
-                    && rules.maximum_track_width.is_none_or(|max| w <= max)
-            })
+            mm(text).is_ok()
+                && eda_model::Microns::parse(text, "mm")
+                    .is_some_and(|w| Some(w) >= min && max.is_none_or(|m| w <= m))
         }) {
             self.user_width = width;
             self.set_width_mode(WidthMode::User);
         }
     }
 
-    pub(super) fn routing_via(&self, state: &ProjectState) -> Result<(i64, i64), String> {
+    pub(super) fn routing_via(&self, state: &ProjectState) -> Result<(Microns, Microns), String> {
         self.via_on(
             state,
             if self.gesture.transition.is_some() {
@@ -97,9 +102,13 @@ impl DesktopApp {
             },
         )
     }
-    pub(super) fn via_on(&self, state: &ProjectState, mask: u64) -> Result<(i64, i64), String> {
+    pub(super) fn via_on(
+        &self,
+        state: &ProjectState,
+        mask: u64,
+    ) -> Result<(Microns, Microns), String> {
         let rules =
-            eda_engine::checks::physical::via_settings(state, self.net.unwrap_or_default(), mask);
+            eda_engine::checks::physical::via_effective(state, self.net.unwrap_or_default(), mask);
         let source = match self.via_mode {
             WidthMode::Minimum => via::SizeMode::Minimum,
             WidthMode::Preferred => via::SizeMode::Preferred,
@@ -108,19 +117,16 @@ impl DesktopApp {
                 return dimensions(state, mask, &self.via_diameter, &self.via_drill, &rules);
             }
         };
-        let (d, h) = via::size(&rules, mm(&self.width)?, source).map_err(|e| e.to_string())?;
-        via::validate_span(state, mask, &rules, d, h).map_err(|e| e.to_string())?;
+        let (d, h) =
+            via::precise_size(&rules, mm(&self.width)?, source).map_err(|e| e.to_string())?;
+        via::validate_span(state, mask, &rules.settings, d.native(), h.native())
+            .map_err(|e| e.to_string())?;
         Ok((d, h))
     }
 
     pub(super) fn via_summary(&self, state: &ProjectState) -> String {
         match self.routing_via(state) {
-            Ok((d, h)) => format!(
-                "Via {} / {} mm · {}",
-                display_mm(d),
-                display_mm(h),
-                self.via_mode.label()
-            ),
+            Ok((d, h)) => format!("Via {} / {} mm · {}", d.mm(), h.mm(), self.via_mode.label()),
             Err(reason) => reason,
         }
     }
@@ -140,7 +146,7 @@ impl DesktopApp {
             .state
             .as_ref()
             .and_then(|s| self.routing_via(s).ok())
-            .map(|(d, h)| (selection::width_mm(d), selection::width_mm(h)))
+            .map(|(d, h)| (d.mm().to_string(), h.mm().to_string()))
             .unwrap_or_else(|| (self.via_diameter.clone(), self.via_drill.clone()));
         self.size_picker = Some(Picker::Via(d, h));
     }
@@ -152,8 +158,8 @@ impl DesktopApp {
             );
         ui.collapsing("Routing favorites", |ui| {
             let mut favorites = self.preferences.route_favorites.clone();
-            if let (Ok(w), Ok((d, h))) = (mm(&self.width), self.routing_via(state)) {
-                let fav = [w, d, h].map(selection::width_mm);
+            if let (Ok(_), Ok((d, h))) = (mm(&self.width), self.routing_via(state)) {
+                let fav = [self.width.clone(), d.mm().to_string(), h.mm().to_string()];
                 if ui
                     .add_enabled(
                         !self.preferences.route_favorites.contains(&fav),
@@ -164,12 +170,14 @@ impl DesktopApp {
                     favorites.push(fav);
                 }
             }
-            let rules = eda_engine::checks::physical::settings(
+            let [min, _, max] = eda_engine::checks::physical::resolve(
                 state,
                 self.net.unwrap_or_default(),
                 self.layer.bit(),
-            );
-            let via_rules = eda_engine::checks::physical::via_settings(
+                &eda_engine::checks::constraints(state),
+            )
+            .sizes[0];
+            let via_rules = eda_engine::checks::physical::via_effective(
                 state,
                 self.net.unwrap_or_default(),
                 if self.gesture.transition.is_some() {
@@ -180,19 +188,18 @@ impl DesktopApp {
             );
             for [w, d, h] in favorites.clone() {
                 ui.horizontal(|ui| {
-                    let valid = mm(&w).is_ok_and(|v| {
-                        v >= rules.default_track_width
-                            && rules.maximum_track_width.is_none_or(|max| v <= max)
-                    }) && dimensions(
-                        state,
-                        self.gesture
-                            .transition
-                            .map_or(self.layer.bit(), |_| self.gesture.mask),
-                        &d,
-                        &h,
-                        &via_rules,
-                    )
-                    .is_ok();
+                    let valid = Microns::parse(&w, "mm")
+                        .is_some_and(|v| Some(v) >= min && max.is_none_or(|m| v <= m))
+                        && dimensions(
+                            state,
+                            self.gesture
+                                .transition
+                                .map_or(self.layer.bit(), |_| self.gesture.mask),
+                            &d,
+                            &h,
+                            &via_rules,
+                        )
+                        .is_ok();
                     if ui
                         .add_enabled(valid, egui::Button::new(format!("{w} · Ø{d} / {h} mm")))
                         .on_disabled_hover_text("Outside the applicable routing limits")
@@ -242,7 +249,7 @@ impl DesktopApp {
             } else {
                 self.layer.bit()
             };
-            let rules = eda_engine::checks::physical::via_settings(
+            let rules = eda_engine::checks::physical::via_effective(
                 state,
                 self.net.unwrap_or_default(),
                 mask,
@@ -266,11 +273,7 @@ impl DesktopApp {
         }
         match self.routing_via(state) {
             Ok((d, h)) => {
-                ui.label(format!(
-                    "Next via Ø {} · drill {} mm",
-                    display_mm(d),
-                    display_mm(h)
-                ));
+                ui.label(format!("Next via Ø {} · drill {} mm", d.mm(), h.mm()));
             }
             Err(reason) => {
                 ui.colored_label(Color32::LIGHT_RED, reason);
@@ -318,7 +321,7 @@ impl DesktopApp {
             self.layer.bit()
         };
         let rules =
-            eda_engine::checks::physical::via_settings(s, self.net.unwrap_or_default(), mask);
+            eda_engine::checks::physical::via_effective(s, self.net.unwrap_or_default(), mask);
         let mut apply = false;
         let mut cancel = false;
         let dialog = surface::dialog(ctx, "routing size").show(ctx, |ui| {
@@ -326,12 +329,19 @@ impl DesktopApp {
             let result = match &mut picker {
                 Picker::Width(value) => {
                     ui.heading("Choose Width");
-                    let min = rules.default_track_width;
-                    let max = rules.maximum_track_width;
+                    let [min, preferred, max] = eda_engine::checks::physical::resolve(
+                        s,
+                        self.net.unwrap_or_default(),
+                        mask,
+                        &eda_engine::checks::constraints(s),
+                    )
+                    .sizes[0];
+                    let min = min.unwrap();
+                    let parse = |w: &str| eda_model::Microns::parse(w, "mm");
                     ui.label(format!(
                         "Minimum {} mm{}",
-                        selection::width_mm(min),
-                        max.map(|x| format!(" · maximum {} mm", selection::width_mm(x)))
+                        min.mm(),
+                        max.map(|x| format!(" · maximum {} mm", x.mm()))
                             .unwrap_or_default()
                     ));
                     ui.label(format!(
@@ -347,17 +357,22 @@ impl DesktopApp {
                         self.preferences
                             .route_favorites
                             .iter()
-                            .filter_map(|[w, _, _]| mm(w).ok()),
+                            .filter_map(|[w, _, _]| parse(w)),
                     );
-                    widths.extend(rules.preferred_track_width);
+                    widths.extend(preferred);
                     widths.extend(max);
                     widths.extend(
                         [
                             "0.1", "0.15", "0.2", "0.25", "0.3", "0.5", "0.75", "1", "1.5", "2",
                         ]
-                        .map(|w| mm(w).unwrap()),
+                        .map(|w| parse(w).unwrap()),
                     );
-                    widths.extend(s.pcb.tracks.iter().map(|t| t.width));
+                    widths.extend(
+                        s.pcb
+                            .tracks
+                            .iter()
+                            .map(|t| eda_model::dimension::scalar(t.width, t.width_nm)),
+                    );
                     widths.sort();
                     widths.dedup();
                     egui::ScrollArea::vertical()
@@ -365,7 +380,7 @@ impl DesktopApp {
                         .show(ui, |ui| {
                             ui.horizontal_wrapped(|ui| {
                                 for w in widths {
-                                    let text = selection::width_mm(w);
+                                    let text = w.mm().to_string();
                                     if ui
                                         .add_enabled(
                                             w >= min && max.is_none_or(|m| w <= m),
@@ -382,13 +397,15 @@ impl DesktopApp {
                         ui.label("Width (mm)");
                         ui.text_edit_singleline(value);
                     });
-                    mm(value).and_then(|w| {
-                        if w < min || max.is_some_and(|m| w > m) {
-                            Err("Outside the routing width limits".to_string())
-                        } else {
-                            Ok(())
-                        }
-                    })
+                    mm(value)
+                        .and_then(|_| parse(value).ok_or_else(|| "Invalid width".to_string()))
+                        .and_then(|w| {
+                            if w < min || max.is_some_and(|m| w > m) {
+                                Err("Outside the routing width limits".to_string())
+                            } else {
+                                Ok(())
+                            }
+                        })
                 }
                 Picker::Via(d, h) => {
                     ui.heading("Choose Via Size");
@@ -398,12 +415,9 @@ impl DesktopApp {
                     ui.label("Via diameter / drill (mm)");
                     ui.label(format!("Source · {}", self.via_mode.label()));
                     let mut sizes = vec![];
-                    sizes.extend(
-                        self.preferences
-                            .route_favorites
-                            .iter()
-                            .filter_map(|[_, d, h]| Some((mm(d).ok()?, mm(h).ok()?))),
-                    );
+                    sizes.extend(self.preferences.route_favorites.iter().filter_map(
+                        |[_, d, h]| Some((Microns::parse(d, "mm")?, Microns::parse(h, "mm")?)),
+                    ));
                     for (a, b) in [
                         ("0.45", "0.2"),
                         ("0.6", "0.3"),
@@ -411,9 +425,17 @@ impl DesktopApp {
                         ("0.8", "0.4"),
                         ("1", "0.5"),
                     ] {
-                        sizes.push((mm(a).unwrap(), mm(b).unwrap()));
+                        sizes.push((
+                            Microns::parse(a, "mm").unwrap(),
+                            Microns::parse(b, "mm").unwrap(),
+                        ));
                     }
-                    sizes.extend(s.pcb.vias.iter().map(|v| (v.diameter, v.drill)));
+                    sizes.extend(s.pcb.vias.iter().map(|v| {
+                        (
+                            eda_model::dimension::scalar(v.diameter, v.diameter_nm),
+                            eda_model::dimension::scalar(v.drill, v.drill_nm),
+                        )
+                    }));
                     if let Ok(width) = mm(&self.width) {
                         sizes.extend(
                             [
@@ -422,7 +444,7 @@ impl DesktopApp {
                                 via::SizeMode::Maximum,
                             ]
                             .into_iter()
-                            .filter_map(|mode| via::size(&rules, width, mode).ok()),
+                            .filter_map(|mode| via::precise_size(&rules, width, mode).ok()),
                         );
                     }
                     sizes.sort();
@@ -432,13 +454,12 @@ impl DesktopApp {
                         .show(ui, |ui| {
                             ui.horizontal_wrapped(|ui| {
                                 for (outer, inner) in sizes {
-                                    let (a, b) =
-                                        (selection::width_mm(outer), selection::width_mm(inner));
-                                    let valid = via::validate_span(s, mask, &rules, outer, inner);
+                                    let (a, b) = (outer.mm().to_string(), inner.mm().to_string());
+                                    let valid = dimensions(s, mask, &a, &b, &rules);
                                     let button = egui::Button::new(format!(
                                         "{} / {}",
-                                        display_mm(outer),
-                                        display_mm(inner)
+                                        outer.mm(),
+                                        inner.mm()
                                     ))
                                     .selected(*d == a && *h == b);
                                     let response = ui.add_enabled(valid.is_ok(), button);

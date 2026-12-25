@@ -76,6 +76,7 @@ fn target(s: &ProjectState, track: Id, scope: Scope) -> Result<Target> {
     let plan = &pcb.board.timing;
     let mut required = 0_f64;
     let mut ceiling = f64::INFINITY;
+    let mut length_precision = 0.00001;
     // Pair skew uses planar trace totals, independently of xSignal groups.
     if let Some(pair) = pcb
         .board
@@ -132,7 +133,18 @@ fn target(s: &ProjectState, track: Id, scope: Scope) -> Result<Target> {
                 "Automatic match requires one unbranched lane per path",
             ));
         }
-        let length = r.signal_mm.ok_or(invalid("Missing path length"))?;
+        let mut length = r.signal_mm.ok_or(invalid("Missing path length"))?;
+        if p.length_rule.is_some()
+            || [p.min_um, p.max_um]
+                .into_iter()
+                .flatten()
+                .any(|n| !n.nm().is_multiple_of(1000))
+        {
+            // The tuning tool still steps in µm, but a single nm of
+            // overrun or shortfall must affect its feasibility decision.
+            length = (length * 1e6).round() / 1e6;
+            length_precision = 0.0000005;
+        }
         if r.objects.contains(&track) {
             primary = Some((p.name.clone(), length));
         }
@@ -146,7 +158,7 @@ fn target(s: &ProjectState, track: Id, scope: Scope) -> Result<Target> {
         let match_mm = length_limit.is_some();
         let match_ps = delay_limit.is_some();
 
-        let mut goal = p.min_um.unwrap_or_default() as f64 / 1000.;
+        let mut goal = p.min_um.unwrap_or_default().mm();
         let mut time = p.min_ps.unwrap_or_default() as f64;
         if match_mm || match_ps {
             if group().count() < 2 {
@@ -185,7 +197,7 @@ fn target(s: &ProjectState, track: Id, scope: Scope) -> Result<Target> {
         }
         required = required.max(goal - length);
         if let Some(max) = p.max_um {
-            ceiling = ceiling.min(max as f64 / 1000. - length)
+            ceiling = ceiling.min(max.mm() - length)
         }
         if p.min_ps.is_some() || p.max_ps.is_some() || match_ps {
             let ps = r.delay_ps.ok_or(invalid("Missing propagation data"))?;
@@ -210,16 +222,16 @@ fn target(s: &ProjectState, track: Id, scope: Scope) -> Result<Target> {
         }
     }
     let (path, length_mm) = primary.ok_or(invalid("No measured xSignal on this track"))?;
-    if ceiling < -0.00001 {
+    if ceiling < -length_precision {
         return Err(invalid("Already over maximum length, delay or skew"));
     }
-    if required <= 0.00001 {
+    if required <= length_precision {
         return Err(invalid(
             "Target already met or exceeded, or no minimum specified",
         ));
     }
-    let addition = (required * 1000.).ceil();
-    if addition > u32::MAX as f64 || addition / 1000. > ceiling + 0.00001 {
+    let addition = (required * 1000. - 1e-8).ceil();
+    if addition > u32::MAX as f64 || addition / 1000. > ceiling + length_precision {
         return Err(invalid(
             "No feasible addition within length, delay and skew limits",
         ));

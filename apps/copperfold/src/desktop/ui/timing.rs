@@ -32,7 +32,7 @@ fn option(ui: &mut egui::Ui, label: &str, v: &mut Option<u32>, default: u32, uni
     }
 }
 fn number(x: Option<f64>) -> String {
-    x.map_or("—".into(), |a| format!("{a:.3}"))
+    x.map_or("—".into(), |a| format!("{a:.6}"))
 }
 fn readout(m: &Measurement) -> String {
     format!(
@@ -108,8 +108,8 @@ fn gauge(s: &ProjectState, next: &ProjectState, t: &Tune, automatic: bool) -> St
             ("manual target", before + t.added_um as f64 / 1000.)
         };
     let mut text = format!(
-        "{kind} actual {actual:.3} · {label} {target:.3} · {} {:.3} mm",
-        if actual > target + 0.00001 {
+        "{kind} actual {actual:.6} · {label} {target:.6} · {} {:.6} mm",
+        if (actual * 1e6).round() > (target * 1e6).round() {
             "overrun"
         } else {
             "remaining"
@@ -129,16 +129,15 @@ fn gauge(s: &ProjectState, next: &ProjectState, t: &Tune, automatic: bool) -> St
             continue;
         }
         if let Some((mm, max)) = row.signal_mm.zip(path.max_um) {
-            let limit = max as f64 / 1000.;
-            let delta = limit - mm;
+            let limit = max.mm();
+            let delta = limit - (mm * 1e6).round() / 1e6;
             text.push_str(&format!(
-                "\n{} maximum {limit:.3} mm · budget {} {:.3} mm",
+                "\n{}{} maximum {limit:.6} mm · budget {} {:.6} mm",
                 row.name,
-                if delta < -0.00001 {
-                    "overrun"
-                } else {
-                    "remaining"
-                },
+                path.length_rule
+                    .as_ref()
+                    .map_or_else(String::new, |name| format!(" · {name} ·")),
+                if delta < 0. { "overrun" } else { "remaining" },
                 delta.abs()
             ));
         }
@@ -156,7 +155,7 @@ fn gauge(s: &ProjectState, next: &ProjectState, t: &Tune, automatic: bool) -> St
         .iter()
         .find(|p| p.tracks.contains(&t.track))
     {
-        text.push_str(&format!(" · pair skew {:.3} mm", pair.skew_mm));
+        text.push_str(&format!(" · pair skew {:.6} mm", pair.skew_mm));
     }
     text
 }
@@ -361,8 +360,8 @@ impl Editor {
             }
         });
         ui.horizontal_wrapped(|ui| {
-            dimension(ui, "Min length", &mut p.min_um, 40000);
-            dimension(ui, "Max length", &mut p.max_um, 50000);
+            super::signal_tools::precise(ui, "Min length", &mut p.min_um, 40000);
+            super::signal_tools::precise(ui, "Max length", &mut p.max_um, 50000);
             dimension(ui, "Group skew", &mut p.skew_um, 100);
         });
         ui.horizontal_wrapped(|ui| {
@@ -398,7 +397,7 @@ impl Editor {
                     Ok(goal) => {
                         if ui
                             .button(format!(
-                                "Automatic match {} · {:.3} → {:.3} mm",
+                                "Automatic match {} · {:.6} → {:.6} mm",
                                 goal.path, goal.length_mm, goal.target_mm
                             ))
                             .clicked()
@@ -554,7 +553,7 @@ impl DesktopApp {
  for (index,r) in rows.iter().enumerate(){
  if !tuning && index==selected {ui.colored_label(ui.visuals().selection.stroke.color,format!("Selected · {}",r.name));}
  ui.horizontal_wrapped(|ui|{if ui.add_enabled(allow_highlight,egui::Button::new("Highlight")).on_disabled_hover_text("Apply the path settings before highlighting").clicked(){highlight=Some(r.objects.clone())}ui.strong(readout(r));});
- ui.small(format!("Planar tracks {:.3}   Path {:.3}   Via {:.3}   Package {:.3}   Branches {}",r.routed_mm,r.path_mm,r.via_mm,r.package_mm,r.branches));
+ ui.small(format!("Planar tracks {:.6}   Path {:.6}   Via {:.6}   Package {:.6}   Branches {}",r.routed_mm,r.path_mm,r.via_mm,r.package_mm,r.branches));
  ui.label(parallel_readout(next,r));
  for msg in &r.issues{ui.colored_label(Color32::YELLOW,msg);}
  }
@@ -705,7 +704,7 @@ impl DesktopApp {
                                         * 0.00000254
                                 })
                                 .sum::<f64>();
-                            fallback.push_str(&format!("\n{}    {:.3} mm of tracks", n.name, mm));
+                            fallback.push_str(&format!("\n{}    {:.6} mm of tracks", n.name, mm));
                         }
                         p.add(egui::Shape::line(
                             a.vertices.iter().map(|q| v.screen(*q)).collect(),

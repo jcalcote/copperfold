@@ -202,6 +202,8 @@ pub struct Net {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Track {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width_nm: Option<i64>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub locked: bool,
     pub id: Id,
@@ -213,6 +215,10 @@ pub struct Track {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Via {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diameter_nm: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drill_nm: Option<i64>,
     /// Explicit process for mixed drill spans. None follows the stack definition.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub micro: Option<bool>,
@@ -250,11 +256,25 @@ pub struct PourPlan {
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BoardRules {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub minima: Option<Minima>,
     pub internal: std::collections::BTreeMap<Id, i64>,
     pub clearance: i64,
     pub edge: i64,
     pub hole: i64,
     pub min_track: i64,
+}
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Minima {
+    /// Coordinate residuals (1/50 nm) for measuring the original copper.
+    /// All native editing and topology continue to use the 2.54 nm grid.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub residuals: std::collections::BTreeMap<Id, [Point; 2]>,
+    pub width: Option<crate::Microns>,
+    pub clearance: Option<crate::Microns>,
+    pub edge: Option<crate::Microns>,
+    pub hole: Option<crate::Microns>,
+    pub internal: std::collections::BTreeMap<Id, crate::Microns>,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Connect {

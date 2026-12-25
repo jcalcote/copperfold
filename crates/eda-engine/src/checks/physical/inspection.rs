@@ -80,7 +80,7 @@ fn pieces(s: &ProjectState, copper: &[Copper], id: Id) -> Vec<Piece> {
             layers: c.layers,
             kind: kind(p, c),
             clearance: c.clearance,
-            edges: vec![c.shape],
+            edges: vec![crate::geometry::measured_copper(p, c)],
             contours: vec![],
         })
         .collect()
@@ -89,6 +89,8 @@ fn pieces(s: &ProjectState, copper: &[Copper], id: Id) -> Vec<Piece> {
 /// Inspect the closest separation on each shared foil using the same
 /// scoped and package-specific floors as batch DRC.
 pub struct PairLimit {
+    pub gap_mm: f64,
+    pub limit: Microns,
     pub layer: eda_model::Layer,
     pub gap: i64,
     pub required: i64,
@@ -133,11 +135,15 @@ pub fn pair_limits(s: &ProjectState, first: Id, second: Id) -> Vec<PairLimit> {
                     right
                         .iter()
                         .filter(move |b| b.layers & bit != 0)
-                        .map(move |b| (a.distance(b).round() as i64, a, b))
+                        .map(move |b| (a.distance(b), a, b))
                 })
-                .min_by_key(|t| t.0)?;
+                .min_by(|a, b| a.0.total_cmp(&b.0))?;
+            let gap_mm = gap * 0.00000254;
+            let gap = gap.round() as i64;
             if joined || (a.net_id.is_some() && a.net_id == b.net_id) {
                 return Some(PairLimit {
+                    gap_mm,
+                    limit: Microns::default(),
                     layer,
                     gap,
                     required: 0,
@@ -160,22 +166,28 @@ pub fn pair_limits(s: &ProjectState, first: Id, second: Id) -> Vec<PairLimit> {
             }
             .to_string();
             if let Some(f) = profile
-                && native_um(f.clearance) >= required
+                && (f.clearance).native() >= required
             {
-                required = native_um(f.clearance);
+                required = (f.clearance).native();
                 owner = format!("Profile · {}", f.name);
             }
+            let mut exact = internal
+                .and_then(|_| board_minima(p)?.internal.get(&component(first)?).copied())
+                .filter(|v| v.native() == required)
+                .unwrap_or_else(|| base_gap(p, required));
             let mut matrix = None;
             if internal.is_none() {
                 let key = eda_model::routing::pair_name(a.kind, b.kind);
 
                 let (limit, row) =
-                    object_gap(p, a.net_id, b.net_id, bit, required, || [a.kind, b.kind]);
+                    exact_gap(p, a.net_id, b.net_id, bit, required, || [a.kind, b.kind]);
+                exact = limit;
+                let limit = limit.native();
                 if let Some(i) = row {
                     let is_matrix = p.board.routing.rules[i]
                         .pair_um
                         .get(key)
-                        .is_some_and(|&v| native_um(v) == limit);
+                        .is_some_and(|&v| (v).native() == limit);
                     let mut sides = vec![];
                     for (side, id, other) in [
                         ("First", a.net_id, b.net_id),
@@ -206,6 +218,8 @@ pub fn pair_limits(s: &ProjectState, first: Id, second: Id) -> Vec<PairLimit> {
                 }
             }
             Some(PairLimit {
+                gap_mm,
+                limit: exact,
                 layer,
                 gap,
                 required,

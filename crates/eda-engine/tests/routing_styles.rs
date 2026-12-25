@@ -236,6 +236,8 @@ fn net_antennae_measure_an_open_branch_through_bends_and_a_terminal_via() {
     let length = mm("1.5") + mm("1");
     assert_eq!(first[0].measured, Some(length));
     let via = Via {
+        diameter_nm: None,
+        drill_nm: None,
         micro: None,
         id: Id::new_v4(),
         locked: false,
@@ -349,10 +351,10 @@ fn blind_and_buried_route_is_drilled_by_physical_span() {
         .push(eda_model::routing::Profile {
             mechanical_drill_only: false,
             name: "Mechanical".into(),
-            width: 100,
-            clearance: 100,
-            drill: 200,
-            ring: 100,
+            width: eda_model::Microns::whole(100),
+            clearance: eda_model::Microns::whole(100),
+            drill: eda_model::Microns::whole(200),
+            ring: eda_model::Microns::whole(100),
             build: eda_model::routing::Build::ThroughOnly,
         });
     let mut blocked = Engine::new(restricted);
@@ -463,9 +465,9 @@ fn scoped_route_limits_control_preview_and_via_defaults_atomically() {
         name: "Bottom".into(),
         net: Some(n),
         layer: Some(Layer::BottomCopper),
-        width: Some([550, 600, 750].map(Some)),
-        diameter: Some([600, 800, 900].map(Some)),
-        drill: Some([200, 350, 400].map(Some)),
+        width: Some([550, 600, 750].map(|x| Some(eda_model::Microns::whole(x)))),
+        diameter: Some([600, 800, 900].map(|x| Some(eda_model::Microns::whole(x)))),
+        drill: Some([200, 350, 400].map(|x| Some(eda_model::Microns::whole(x)))),
         ..Default::default()
     });
     assert!(preview_route_tracks(&s, cmd.clone()).is_err());
@@ -474,7 +476,8 @@ fn scoped_route_limits_control_preview_and_via_defaults_atomically() {
     assert!(e.execute(rev, cmd.clone()).is_err());
     assert_eq!(rev, e.revision());
     assert!(e.snapshot().pcb.tracks.is_empty());
-    s.pcb.board.routing.rules[0].width = Some([300, 400, 500].map(Some));
+    s.pcb.board.routing.rules[0].width =
+        Some([300, 400, 500].map(|x| Some(eda_model::Microns::whole(x))));
     let mut e = Engine::new(s);
     e.execute(e.revision(), cmd).unwrap();
     assert_eq!(e.snapshot().pcb.vias.len(), 2);

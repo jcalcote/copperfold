@@ -608,15 +608,22 @@ fn build_pass(
                 || owner.is_some_and(|i| pcb.board.routing.rules[i].opposing_net.is_some())
         };
         let spacing = |other, kind| {
-            phys::object_gap(
+            let limit = phys::exact_gap(
                 pcb,
                 Some(net),
                 other,
                 bit,
                 rules.copper_clearance.max(z.clearance),
                 || [phys::POLYGON, kind],
-            )
-            .0 as f64
+            );
+            // Offset in physical units. Reserve one coordinate tick for
+            // contour quantization on fractional-micrometre clearances.
+            phys::gap_ticks(pcb, limit)
+                + if !phys::precise_limit(pcb, limit) || limit.0.nm().is_multiple_of(1000) {
+                    0.
+                } else {
+                    1.
+                }
         };
         let clearance = phys::gap(
             pcb,
@@ -729,7 +736,7 @@ fn build_pass(
             )
             .max(c.clearance as f64);
             if c.net_id != Some(net) {
-                cuts.push(vec![envelope(c.shape, gap)]);
+                cuts.push(vec![envelope(geometry::measured_copper(pcb, c), gap)]);
                 if let Some((p, r)) = c.drill {
                     cuts.push(vec![envelope(
                         art.bore(c.object_id, p, r),
@@ -1193,23 +1200,30 @@ pub(crate) fn clearance_errors(
             .iter()
             .filter(|c| c.layers & z.bit() != 0 && c.net_id != Some(net))
             .map(|c| {
+                use crate::checks::physical;
+                let limit = physical::exact_gap(
+                    &s.pcb,
+                    Some(net),
+                    c.net_id,
+                    z.bit(),
+                    rules.copper_clearance.max(z.clearance).max(c.clearance),
+                    || {
+                        [
+                            crate::checks::physical::POLYGON,
+                            crate::checks::physical::kind(&s.pcb, c),
+                        ]
+                    },
+                );
+                let slack = if !physical::precise_limit(&s.pcb, limit)
+                    || limit.0.nm().is_multiple_of(1000)
+                {
+                    1.
+                } else {
+                    0.5 / 2.54
+                };
                 envelope(
-                    c.shape,
-                    (crate::checks::physical::object_gap(
-                        &s.pcb,
-                        Some(net),
-                        c.net_id,
-                        z.bit(),
-                        rules.copper_clearance.max(z.clearance).max(c.clearance),
-                        || {
-                            [
-                                crate::checks::physical::POLYGON,
-                                crate::checks::physical::kind(&s.pcb, c),
-                            ]
-                        },
-                    )
-                    .0 - 1)
-                        .max(0) as f64,
+                    geometry::measured_copper(&s.pcb, c),
+                    (physical::gap_ticks(&s.pcb, limit) - slack).max(0.),
                 )
             })
             .collect();
@@ -1254,6 +1268,7 @@ fn stale_pour_catches_foreign_track_and_repour_recovers() {
     let stale = fill(&s);
     assert!(!stale.is_empty());
     s.pcb.tracks.push(eda_model::Track {
+        width_nm: None,
         id: Id::new_v4(),
         net_id: Id::new_v4(),
         layer: Layer::TopCopper,

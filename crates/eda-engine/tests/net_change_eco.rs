@@ -649,6 +649,7 @@ fn merge_moves_only_attached_routed_corners_with_their_tracks() {
     };
     for vertices in [vec![start, a], vec![b, Point::new(b.x, b.y + 1_000_000)]] {
         s.pcb.tracks.push(eda_model::Track {
+            width_nm: None,
             id: Id::new_v4(),
             net_id: sense,
             layer: eda_model::Layer::TopCopper,

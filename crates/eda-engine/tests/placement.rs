@@ -165,6 +165,7 @@ fn shield_pair_and_collision() {
     let id = Id::new_v4();
     let n = s.pcb.nets[1].id;
     s.pcb.tracks.push(Track {
+        width_nm: None,
         locked: false,
         id,
         net_id: s.pcb.nets[0].id,
@@ -276,6 +277,8 @@ fn replicate_remaps_local_net_and_via() {
     s.pcb.nets.push(local.clone());
     let t = &s.pcb.tracks[0];
     s.pcb.vias.push(Via {
+        diameter_nm: None,
+        drill_nm: None,
         micro: None,
         locked: false,
         id: Id::new_v4(),
@@ -487,6 +490,7 @@ fn unused_land_requests_retain_contacts_and_planes() {
     s.pcb.board.placement.inner.insert(id, vec![(layer, 0)]);
     assert_eq!(eda_engine::export::omitted_lands(&s), vec![(id, layer)]);
     s.pcb.tracks.push(Track {
+        width_nm: None,
         locked: false,
         id: Id::new_v4(),
         net_id,
@@ -598,6 +602,7 @@ fn stacked_barrel_and_foil_land_are_one_contact_for_preview_and_fanout() {
     };
     assert!(placement::preview(&s, &fanout).is_err());
     s.pcb.tracks.push(Track {
+        width_nm: None,
         id: Id::new_v4(),
         locked: false,
         layer: Layer::Inner(2),

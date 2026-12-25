@@ -204,6 +204,8 @@ fn dragging_either_way_past_a_fixed_via_restores_the_line_in_all_eight_orientati
             track.vertices = vec![point(-2_000_000, 0), point(2_000_000, 0)];
             state.pcb.tracks = vec![track.clone()];
             state.pcb.vias = vec![eda_model::Via {
+                diameter_nm: None,
+                drill_nm: None,
                 micro: None,
                 locked: false,
                 id: eda_model::Id::new_v4(),
@@ -433,6 +435,7 @@ fn via_push_respects_a_bottom_layer_obstacle_and_leaves_no_partial_motion() {
         hug_at: None,
     };
     s.pcb.tracks.push(Track {
+        width_nm: None,
         locked: false,
         id: eda_model::Id::new_v4(),
         net_id: led.net_id,
@@ -472,14 +475,14 @@ fn led_shove_uses_scoped_clearance_and_rolls_back_an_impossible_move() {
         name: "Extra margin".into(),
         class: Some("LED".into()),
         layer: Some(led.layer),
-        clearance: Some(250),
+        clearance: Some(eda_model::Microns::whole(250)),
         ..Default::default()
     });
     let mut engine = Engine::new(s.clone());
     engine.execute(engine.revision(), cmd.clone()).unwrap();
     assert_ne!(engine.snapshot().pcb.tracks, baseline.snapshot().pcb.tracks);
     assert!(checks::drc(engine.snapshot()).is_empty());
-    s.pcb.board.routing.rules[0].clearance = Some(5000);
+    s.pcb.board.routing.rules[0].clearance = Some(eda_model::Microns::whole(5000));
     let mut engine = Engine::new(s.clone());
     assert!(engine.execute(engine.revision(), cmd).is_err());
     assert_eq!(engine.snapshot().pcb.tracks, s.pcb.tracks);
@@ -498,6 +501,8 @@ fn corridor(count: usize) -> (ProjectState, Track) {
     let net = state.pcb.nets.iter().find(|n| n.id != t.net_id).unwrap().id;
     for i in 0..count {
         state.pcb.vias.push(eda_model::Via {
+            diameter_nm: None,
+            drill_nm: None,
             micro: None,
             locked: false,
             id: eda_model::Id::new_v4(),
@@ -711,7 +716,11 @@ fn retrace_finds_widest_clear_size_and_rejects_impossible_minimum() {
     s.pcb.board.routing.rules.push(eda_model::routing::Rule {
         name: "Resize".into(),
         net: Some(t.net_id),
-        width: Some([Some(250), Some(950), Some(1100)]),
+        width: Some([
+            Some(eda_model::Microns::whole(250)),
+            Some(eda_model::Microns::whole(950)),
+            Some(eda_model::Microns::whole(1100)),
+        ]),
         ..Default::default()
     });
     let cmd = Command::ReviseRouting {
@@ -727,7 +736,11 @@ fn retrace_finds_widest_clear_size_and_rejects_impossible_minimum() {
     );
     assert_eq!(e.snapshot().pcb.tracks[0].vertices, t.vertices);
     assert_eq!(e.snapshot().pcb.vias, s.pcb.vias);
-    s.pcb.board.routing.rules[0].width = Some([Some(800), Some(950), Some(1100)]);
+    s.pcb.board.routing.rules[0].width = Some([
+        Some(eda_model::Microns::whole(800)),
+        Some(eda_model::Microns::whole(950)),
+        Some(eda_model::Microns::whole(1100)),
+    ]);
     let mut e = Engine::new(s.clone());
     assert!(e.execute(e.revision(), cmd).is_err());
     assert_eq!(e.snapshot().pcb, s.pcb);
@@ -761,7 +774,11 @@ fn width_search_fits_exact_gaps_even_when_manual_rounding_allows_one_more_unit()
         s.pcb.board.routing.rules.push(eda_model::routing::Rule {
             name: "Resize".into(),
             net: Some(t.net_id),
-            width: Some([Some(250), Some(950), Some(1100)]),
+            width: Some([
+                Some(eda_model::Microns::whole(250)),
+                Some(eda_model::Microns::whole(950)),
+                Some(eda_model::Microns::whole(1100)),
+            ]),
             ..Default::default()
         });
         for extra in [1, 2] {

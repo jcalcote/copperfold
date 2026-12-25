@@ -1,16 +1,16 @@
 use super::*;
-use eda_model::routing::{OBJECTS, pair_microns, pair_name};
+use eda_model::routing::{OBJECTS, pair_name};
 
 pub(super) struct Entry {
     key: &'static str,
     text: String,
-    original: Option<u32>,
+    original: Option<Microns>,
     mm: Option<bool>,
     focus: bool,
 }
 
 impl Entry {
-    fn new(key: &'static str, original: Option<u32>, mm: Option<bool>) -> Self {
+    fn new(key: &'static str, original: Option<Microns>, mm: Option<bool>) -> Self {
         Self {
             key,
             text: original.map_or_else(String::new, |v| display(v, mm)),
@@ -19,7 +19,7 @@ impl Entry {
             focus: true,
         }
     }
-    fn value(&self) -> Option<u32> {
+    fn value(&self) -> Option<Microns> {
         // Rendered mil values can repeat. Preserve an untouched original,
         // but require exact precision when entering a replacement.
         if let Some(n) = self.original
@@ -27,7 +27,7 @@ impl Entry {
         {
             return Some(n);
         }
-        pair_microns(&self.text, sheet::units(self.mm))
+        sheet::parse(&self.text, self.mm)
     }
 }
 
@@ -64,10 +64,7 @@ impl Editor {
                         sheet::units(e.mm)
                     );
                     if e.value().is_none() {
-                        ui.colored_label(
-                            Color32::ORANGE,
-                            format!("{msg} · Requires whole µm from 1 to 100000"),
-                        );
+                        ui.colored_label(Color32::ORANGE, format!("{msg} · Use 0.001–100000 µm"));
                     } else {
                         ui.strong(msg);
                     }
@@ -183,8 +180,7 @@ fn matrix_edit_preserves_precision_and_inheritance() {
         "1e-3",
         "100.001",
         "100001um",
-        "0.2002mm",
-        "9.843mil",
+        "0.0000001mm",
         "0.250.0",
         "99999999999999999999999999999999",
     ] {
@@ -198,11 +194,12 @@ fn matrix_edit_preserves_precision_and_inheritance() {
         ("100000 um", 100000),
     ] {
         e.text = text.into();
-        assert_eq!(e.value(), Some(n));
+        assert_eq!(e.value(), Some(Microns::whole(n)));
     }
-    let e = Entry::new("track_region", Some(501), Some(false));
-    assert_eq!(e.value(), Some(501));
-    r.pair_um.insert(e.key.into(), 501);
+    let e = Entry::new("track_region", Some(Microns::whole(501)), Some(false));
+    assert_eq!(e.value(), Some(Microns::whole(501)));
+    r.pair_um
+        .insert(e.key.into(), eda_model::Microns::whole(501));
     r.opposing_net = Some(Id::new_v4());
     reset(&mut r, e.key);
     assert!(r.pair_um.is_empty() && r.opposing_net.is_none());
@@ -238,10 +235,10 @@ fn matrix_rejects_invalid_enter_and_escape_never_sets_an_inherited_cell() {
     frame(
         &mut editor,
         &mut rule,
-        vec![egui::Event::Text("0.2002".into()), press(egui::Key::Enter)],
+        vec![egui::Event::Text("-0.2002".into()), press(egui::Key::Enter)],
     );
     assert!(editor.pending_cell());
-    assert_eq!(editor.pair.as_ref().unwrap().text, "0.2002");
+    assert_eq!(editor.pair.as_ref().unwrap().text, "-0.2002");
     frame(&mut editor, &mut rule, vec![press(egui::Key::Escape)]);
     assert!(!editor.pending_cell() && rule.pair_um.is_empty());
     editor.pair = Some(Entry::new(key, None, Some(true)));
@@ -252,5 +249,5 @@ fn matrix_rejects_invalid_enter_and_escape_never_sets_an_inherited_cell() {
         vec![egui::Event::Text("0.501".into()), press(egui::Key::Enter)],
     );
     assert!(!editor.pending_cell());
-    assert_eq!(rule.pair_um[key], 501);
+    assert_eq!(rule.pair_um[key], eda_model::Microns::whole(501));
 }

@@ -26,8 +26,8 @@ pub struct Bundle {
     pub pair: Option<String>,
     pub layer: Layer,
     pub exit: Option<Layer>,
-    pub width_um: Option<u32>,
-    pub gap_um: Option<u32>,
+    pub width_um: Option<eda_model::Microns>,
+    pub gap_um: Option<eda_model::Microns>,
     pub offset_um: i32,
     pub via_offset_um: i32,
     pub via_size: via::SizeMode,
@@ -123,6 +123,7 @@ pub fn pair_lanes(s: &ProjectState, pair: &Pair, start: Option<Id>) -> Option<Ve
     Some(lanes)
 }
 pub struct Section {
+    pub width_nm: Option<i64>,
     pub width: i64,
     pub pitch: i64,
     pub minimum: i64,
@@ -141,10 +142,20 @@ fn section(
         .map(|pair| effective(&s.pcb, &s.pcb.board.signals, pair, l))
         .unwrap_or_default();
     let mut width = 0;
-    let mut gap = checks::constraints(s).copper_clearance;
+    let rules = checks::constraints(s);
+    let mut inherited = None;
+    let mut gap = rules.copper_clearance;
     for path in paths {
-        let base = physical::settings(s, path.net, l.bit());
-        width = width.max(crate::planning::route_width(&base));
+        let base = physical::resolve(s, path.net, l.bit(), &rules);
+        let target = crate::planning::route_width(&base.settings);
+        if target >= width {
+            if target > width {
+                inherited = None;
+            }
+            width = target;
+            let cells = base.sizes[0];
+            inherited = inherited.max(cells[1].or(cells[0]).filter(|v| v.native() == target));
+        }
         for other in paths.iter().filter(|p| p.net != path.net) {
             gap = physical::object_gap(
                 &s.pcb,
@@ -158,35 +169,75 @@ fn section(
         }
     }
     if let Some(v) = b.width_um.or(r.width_um) {
-        width = native_um(v)
+        width = v.native()
     } else {
         width = width
-            .max(native_um(r.min_width_um.unwrap_or(0)))
-            .min(native_um(r.max_width_um.unwrap_or(100000)))
+            .max(
+                r.min_width_um
+                    .unwrap_or(eda_model::Microns::whole(0))
+                    .native(),
+            )
+            .min(
+                r.max_width_um
+                    .unwrap_or(eda_model::Microns::whole(100000))
+                    .native(),
+            )
     }
-    let minimum = gap.max(native_um(r.min_gap_um.unwrap_or(0)));
+    let minimum = gap.max(
+        r.min_gap_um
+            .unwrap_or(eda_model::Microns::whole(0))
+            .native(),
+    );
     // Give diagonal breakouts room for roundoff and denser multi-lane banks.
     if paths.len() > 2 {
         gap = gap.max(native_um(350));
     }
-    let space = b.gap_um.or(r.gap_um).map(native_um).unwrap_or(
-        (gap + 4)
-            .max(native_um(r.min_gap_um.unwrap_or(0)))
-            .min(native_um(r.max_gap_um.unwrap_or(100000))),
-    );
+    let space = b
+        .gap_um
+        .or(r.gap_um)
+        .map(eda_model::Microns::native)
+        .unwrap_or(
+            (gap + 4)
+                .max(
+                    r.min_gap_um
+                        .unwrap_or(eda_model::Microns::whole(0))
+                        .native(),
+                )
+                .min(
+                    r.max_gap_um
+                        .unwrap_or(eda_model::Microns::whole(100000))
+                        .native(),
+                ),
+        );
+    let selected_width = b.width_um.or(r.width_um);
+    let selected_gap = b.gap_um.or(r.gap_um);
+    let outside = |actual: Option<eda_model::Microns>,
+                   min: Option<eda_model::Microns>,
+                   max: Option<eda_model::Microns>| {
+        actual.is_some_and(|v| Some(v) < min || max.is_some_and(|m| v > m))
+    };
     if width <= 0
+        || outside(selected_width, r.min_width_um, r.max_width_um)
+        || outside(selected_gap, r.min_gap_um, r.max_gap_um)
         || space <= 0
         || space < minimum
-        || r.min_width_um.is_some_and(|w| native_um(w) > width)
-        || r.max_width_um.is_some_and(|w| native_um(w) < width)
-        || r.min_gap_um.is_some_and(|x| native_um(x) > space)
-        || r.max_gap_um.is_some_and(|x| native_um(x) < space)
+        || r.min_width_um.is_some_and(|w| w.native() > width)
+        || r.max_width_um.is_some_and(|w| w.native() < width)
+        || r.min_gap_um.is_some_and(|x| x.native() > space)
+        || r.max_gap_um.is_some_and(|x| x.native() < space)
     {
         return Err(invalid(
             "Requested width or gap conflicts with pair rules or clearance",
         ));
     }
     Ok(Section {
+        width_nm: b
+            .width_um
+            .or(r.width_um)
+            .or(r.min_width_um.filter(|n| n.native() == width))
+            .or(r.max_width_um.filter(|n| n.native() == width))
+            .or(inherited.filter(|n| n.native() == width))
+            .map(|v| v.nm() as i64),
         width,
         pitch: width
             + space
@@ -395,12 +446,16 @@ fn attempt(s: &mut ProjectState, b: &Bundle, shift: i64) -> Result<Vec<Id>> {
     if let Some(l) = exit {
         let mask = s.pcb.board.transition(b.layer, l);
         for p in &paths {
-            let r = physical::settings(s, p.net, s.pcb.board.expand(mask));
-            let (diameter, drill) = via::size(&r, initial.width.max(last.width), b.via_size)?;
+            let source = physical::via_effective(s, p.net, mask);
+            let (d, h) = via::precise_size(&source, initial.width.max(last.width), b.via_size)?;
+            let (diameter, drill) = (d.native(), h.native());
+            let r = source.settings;
             via_pitch = via_pitch
                 .max(diameter + r.copper_clearance + 2)
                 .max(drill + r.hole_clearance.unwrap_or(0) + 2);
             holes.push(Via {
+                diameter_nm: Some(d.nm() as i64),
+                drill_nm: Some(h.nm() as i64),
                 micro: None,
                 id: Id::new_v4(),
                 net_id: p.net,
@@ -455,6 +510,7 @@ fn attempt(s: &mut ProjectState, b: &Bundle, shift: i64) -> Result<Vec<Id>> {
             let id = Id::new_v4();
             ids.push(id);
             s.pcb.tracks.push(Track {
+                width_nm: sec.width_nm,
                 id,
                 layer,
                 width: sec.width,

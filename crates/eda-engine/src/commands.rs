@@ -149,8 +149,17 @@ pub struct RouteVia {
     pub unit: Unit,
 }
 impl RouteVia {
+    fn nanometres(&self) -> (Option<i64>, Option<i64>) {
+        use eda_model::dimension::entered_nm;
+        (
+            entered_nm(&self.diameter, self.unit),
+            entered_nm(&self.drill, self.unit),
+        )
+    }
     pub fn dimensions(&self) -> Result<(i64, i64), EngineError> {
-        let parse = |v| parse_length(v, self.unit).map_err(|_| EngineError::InvalidGeometry);
+        let parse = |v| {
+            eda_model::dimension::parse_size(v, self.unit).map_err(|_| EngineError::InvalidGeometry)
+        };
         Ok((parse(&self.diameter)?, parse(&self.drill)?))
     }
 }
@@ -1958,6 +1967,73 @@ impl Engine {
         if next.manifest.constraints != self.state.manifest.constraints {
             crate::requirements::validate_source(&next).map_err(EngineError::Signal)?;
         }
+        if let Some(m) = next
+            .pcb
+            .board
+            .pours
+            .imported_rules
+            .as_mut()
+            .and_then(|r| r.minima.as_mut())
+            && !m.residuals.is_empty()
+        {
+            let before = &self.state.pcb;
+            let mut preserve = std::collections::HashSet::new();
+            // Match by object identity. An unrelated deletion or reorder must
+            // not change the measured positions of surviving objects.
+            let tracks: std::collections::HashMap<_, _> =
+                before.tracks.iter().map(|t| (t.id, &t.vertices)).collect();
+            for t in &next.pcb.tracks {
+                if tracks.get(&t.id).copied() == Some(&t.vertices) {
+                    preserve.insert(t.id);
+                }
+            }
+            let vias: std::collections::HashMap<_, _> =
+                before.vias.iter().map(|v| (v.id, v.position)).collect();
+            for via in &next.pcb.vias {
+                if vias.get(&via.id) == Some(&via.position) {
+                    preserve.insert(via.id);
+                }
+            }
+            let mut same = std::collections::HashSet::new();
+            let parts: std::collections::HashMap<_, _> =
+                before.components.iter().map(|c| (c.id, c)).collect();
+            for b in &next.pcb.components {
+                if let Some(a) = parts.get(&b.id)
+                    && a.position == b.position
+                    && a.rotation == b.rotation
+                    && a.bottom == b.bottom
+                    && a.footprint_id == b.footprint_id
+                {
+                    same.insert(a.id);
+                }
+            }
+            preserve.extend(
+                next.pcb
+                    .pads
+                    .iter()
+                    .filter(|p| same.contains(&p.component_id))
+                    .map(|p| p.id),
+            );
+            m.residuals.retain(|id, _| preserve.contains(id));
+        }
+        // Drop obsolete source precision after a native edit, so restoring
+        // the old grid size later cannot resurrect stale scalar metadata.
+        if next.pcb.tracks != self.state.pcb.tracks {
+            for t in &mut next.pcb.tracks {
+                t.width_nm = eda_model::dimension::retained_nm(t.width, t.width_nm);
+            }
+        }
+        if next.pcb.vias != self.state.pcb.vias {
+            for v in &mut next.pcb.vias {
+                v.diameter_nm = eda_model::dimension::retained_nm(v.diameter, v.diameter_nm);
+                v.drill_nm = eda_model::dimension::retained_nm(v.drill, v.drill_nm);
+            }
+        }
+        if next.pcb.board.primitives != self.state.pcb.board.primitives {
+            for o in &mut next.pcb.board.primitives {
+                o.width_nm = eda_model::dimension::retained_nm(o.width, o.width_nm);
+            }
+        }
         if next.pcb.applied_constraints != self.state.pcb.applied_constraints
             || next.pcb.nets != self.state.pcb.nets
             || next.pcb.board.routing != self.state.pcb.board.routing
@@ -3079,6 +3155,7 @@ pub fn preview_route_copper(
             .find(|l| l.bit() == arc.layers())
             .ok_or(EngineError::InvalidGeometry)?;
         new.push(Track {
+            width_nm: arc.width_nm,
             id: arc.id,
             net_id: arc.net_id.unwrap_or_default(),
             width: arc.width,
@@ -3694,7 +3771,11 @@ fn apply_reporting(
             drill,
             unit,
         } => {
-            let length = |s: &str| parse_length(s, unit).map_err(|_| EngineError::InvalidGeometry);
+            let length = |s: &str| {
+                eda_model::dimension::parse_size(s, unit).map_err(|_| EngineError::InvalidGeometry)
+            };
+            let diameter_nm = eda_model::dimension::entered_nm(&diameter, unit);
+            let drill_nm = eda_model::dimension::entered_nm(&drill, unit);
             let (diameter, drill) = (length(&diameter)?, length(&drill)?);
             if drill <= 0 || diameter <= drill {
                 return Err(EngineError::InvalidGeometry);
@@ -3706,8 +3787,17 @@ fn apply_reporting(
                 .iter_mut()
                 .find(|v| v.id == via_id)
                 .ok_or(EngineError::UnknownId)?;
-            if (via.diameter, via.drill) == (diameter, drill) {
+            if (via.diameter, via.drill) == (diameter, drill)
+                && diameter_nm.is_none_or(|n| Some(n) == via.diameter_nm)
+                && drill_nm.is_none_or(|n| Some(n) == via.drill_nm)
+            {
                 return Ok((vec![], vec![], vec![]));
+            }
+            if via.diameter != diameter || diameter_nm.is_some() {
+                via.diameter_nm = diameter_nm;
+            }
+            if via.drill != drill || drill_nm.is_some() {
+                via.drill_nm = drill_nm;
             }
             via.diameter = diameter;
             via.drill = drill;
@@ -4489,7 +4579,9 @@ fn apply_reporting(
             drill,
             unit,
         } => {
-            let drill = parse_length(&drill, unit).map_err(|_| EngineError::InvalidGeometry)?;
+            let drill_nm = eda_model::dimension::entered_nm(&drill, unit);
+            let drill = eda_model::dimension::parse_size(&drill, unit)
+                .map_err(|_| EngineError::InvalidGeometry)?;
             let wanted: std::collections::HashSet<_> = via_ids.iter().copied().collect();
             if wanted.is_empty() || wanted.len() != via_ids.len() {
                 return Err(EngineError::InvalidGeometry);
@@ -4500,7 +4592,10 @@ fn apply_reporting(
                 if drill <= 0 || drill >= via.diameter {
                     return Err(EngineError::InvalidGeometry);
                 }
-                via.drill = drill;
+                if via.drill != drill || drill_nm.is_some() {
+                    via.drill_nm = drill_nm;
+                    via.drill = drill;
+                }
                 count += 1;
             }
             if count != wanted.len() {
@@ -4618,7 +4713,9 @@ fn apply_reporting(
             width,
             unit,
         } => {
-            let width = parse_length(&width, unit).map_err(|_| EngineError::InvalidGeometry)?;
+            let width_nm = eda_model::dimension::entered_nm(&width, unit);
+            let width = eda_model::dimension::parse_size(&width, unit)
+                .map_err(|_| EngineError::InvalidGeometry)?;
             if width <= 0 {
                 return Err(EngineError::InvalidGeometry);
             }
@@ -4626,7 +4723,12 @@ fn apply_reporting(
                 &mut state.pcb.tracks,
                 track_ids,
                 |t| t.id,
-                |t| t.width = width,
+                |t| {
+                    if t.width != width || width_nm.is_some() {
+                        t.width = width;
+                        t.width_nm = width_nm;
+                    }
+                },
             )?;
             Ok((ids, vec![state.pcb.id], vec![]))
         }
@@ -6574,8 +6676,9 @@ fn apply_reporting(
             if !state.pcb.board.signal(layer) {
                 return Err(EngineError::InvalidGeometry);
             }
-            let width =
-                parse_length(&width, width_unit).map_err(|_| EngineError::InvalidGeometry)?;
+            let width_nm = eda_model::dimension::entered_nm(&width, width_unit);
+            let width = eda_model::dimension::parse_size(&width, width_unit)
+                .map_err(|_| EngineError::InvalidGeometry)?;
             let points = vertices
                 .iter()
                 .map(Coordinate::to_native)
@@ -6593,6 +6696,7 @@ fn apply_reporting(
             );
             let id = Id::new_v4();
             state.pcb.tracks.push(Track {
+                width_nm,
                 locked: false,
                 id,
                 net_id,
@@ -6639,8 +6743,9 @@ fn apply_reporting(
             if !state.pcb.nets.iter().any(|net| net.id == net_id) {
                 return Err(EngineError::UnknownId);
             }
-            let width =
-                parse_length(&width, width_unit).map_err(|_| EngineError::InvalidGeometry)?;
+            let width_nm = eda_model::dimension::entered_nm(&width, width_unit);
+            let width = eda_model::dimension::parse_size(&width, width_unit)
+                .map_err(|_| EngineError::InvalidGeometry)?;
             if width <= 0 || legs.len() < 2 {
                 return Err(EngineError::InvalidGeometry);
             }
@@ -6661,7 +6766,7 @@ fn apply_reporting(
                     let w = leg
                         .width
                         .as_deref()
-                        .map(|v| parse_length(v, width_unit))
+                        .map(|v| eda_model::dimension::parse_size(v, width_unit))
                         .transpose()
                         .map_err(|_| EngineError::InvalidGeometry)?
                         .unwrap_or(width);
@@ -6706,6 +6811,9 @@ fn apply_reporting(
             for (index, (layer, vertices, leg_width)) in parsed.iter().enumerate() {
                 let id = Id::new_v4();
                 state.pcb.tracks.push(Track {
+                    width_nm: legs[index].width.as_ref().map_or(width_nm, |w| {
+                        eda_model::dimension::entered_nm(w, width_unit)
+                    }),
                     locked: false,
                     id,
                     net_id,
@@ -6734,25 +6842,36 @@ fn apply_reporting(
                             "Existing via does not connect both layers on this net",
                         ));
                     }
-                    let rules =
-                        crate::checks::physical::via_settings(state, net_id, transition_mask);
-                    let (diameter, drill) = match &legs[index].via {
-                        Some(via) => via.dimensions()?,
-                        None => crate::checks::via::size(
-                            &rules,
-                            *leg_width,
-                            crate::checks::via::SizeMode::Preferred,
-                        )?,
-                    };
+                    let r = crate::checks::physical::via_effective(state, net_id, transition_mask);
+                    let (diameter, drill, diameter_nm, drill_nm) =
+                        if let Some(via) = &legs[index].via {
+                            let (d, h) = via.dimensions()?;
+                            let (dn, hn) = via.nanometres();
+                            (d, h, dn, hn)
+                        } else {
+                            let (d, h) = crate::checks::via::precise_size(
+                                &r,
+                                *leg_width,
+                                crate::checks::via::SizeMode::Preferred,
+                            )?;
+                            (
+                                d.native(),
+                                h.native(),
+                                Some(d.nm() as i64),
+                                Some(h.nm() as i64),
+                            )
+                        };
                     crate::checks::via::validate_span(
                         state,
                         transition_mask,
-                        &rules,
+                        &r.settings,
                         diameter,
                         drill,
                     )?;
                     let id = Id::new_v4();
                     state.pcb.vias.push(Via {
+                        diameter_nm,
+                        drill_nm,
                         micro: None,
                         locked: false,
                         testpoints: [false; 4],

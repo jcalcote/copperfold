@@ -228,7 +228,7 @@ impl Step {
                 "Kept existing copper · no unique safe span. Check grazing contacts, branches and locks.",
             );
         };
-        let width = parse_length(&self.width, Unit::Millimeter).ok()?;
+        let width = eda_model::dimension::parse_size(&self.width, Unit::Millimeter).ok()?;
         let narrowest = s
             .pcb
             .tracks
@@ -245,7 +245,7 @@ impl Step {
 
     pub(super) fn commit(self, s: &mut ProjectState) -> Result<ApplyEffects, EngineError> {
         let bad = EngineError::InvalidGeometry;
-        let width = parse_length(&self.width, Unit::Millimeter)
+        let width = eda_model::dimension::parse_size(&self.width, Unit::Millimeter)
             .map_err(|_| EngineError::InvalidGeometry)?;
         let points = self
             .vertices
@@ -291,6 +291,7 @@ impl Step {
                     points: pair.to_vec(),
                     kind: Kind::Line,
                     width,
+                    width_nm: eda_model::dimension::entered_nm(&self.width, Unit::Millimeter),
                     face,
                     ..Default::default()
                 };
@@ -326,6 +327,7 @@ impl Step {
         if points.len() > 1 {
             let id = Id::new_v4();
             s.pcb.tracks.push(Track {
+                width_nm: eda_model::dimension::entered_nm(&self.width, Unit::Millimeter),
                 id,
                 net_id: net,
                 layer,
@@ -358,7 +360,10 @@ impl Step {
                 ));
             }
             let id = Id::new_v4();
+            let (diameter_nm, drill_nm) = via.nanometres();
             s.pcb.vias.push(Via {
+                diameter_nm,
+                drill_nm,
                 id,
                 position: end,
                 net_id: net,
@@ -477,23 +482,43 @@ pub(crate) fn revise(
                 if via.locked {
                     return Err(crate::copper_lock::LOCKED);
                 }
-                let rules = crate::checks::via::placed_settings(s, via);
-                let (d, h) = crate::checks::via::size(
-                    &rules,
+                let effective = crate::checks::physical::object_rules(
+                    s,
+                    id,
+                    via.net_id,
+                    s.pcb.board.expand(via.layer_mask),
+                );
+                let rules = &effective.settings;
+                let (land, drill) = crate::checks::via::precise_size(
+                    &effective,
                     rules
                         .preferred_track_width
                         .unwrap_or(rules.default_track_width),
                     crate::checks::via::SizeMode::Preferred,
                 )?;
-                crate::checks::via::validate_span(s, via.layer_mask, &rules, d, h)?;
-                if (d, h) != (via.diameter, via.drill) {
+                let (d, h) = (land.native(), drill.native());
+                crate::checks::via::validate_span(s, via.layer_mask, rules, d, h)?;
+                if (land, drill)
+                    != (
+                        eda_model::dimension::scalar(via.diameter, via.diameter_nm),
+                        eda_model::dimension::scalar(via.drill, via.drill_nm),
+                    )
+                {
                     (via.diameter, via.drill) = (d, h);
+                    via.diameter_nm = Some(land.nm() as i64);
+                    via.drill_nm = Some(drill.nm() as i64);
                     changed.push(id)
                 }
             } else {
-                let (net, layer, width, locked) =
+                let (net, layer, width, nm, locked) =
                     if let Some(t) = trial.pcb.tracks.iter_mut().find(|t| t.id == id) {
-                        (t.net_id, t.layer.bit(), &mut t.width, t.locked)
+                        (
+                            t.net_id,
+                            t.layer.bit(),
+                            &mut t.width,
+                            &mut t.width_nm,
+                            t.locked,
+                        )
                     } else if let Some(o) = trial
                         .pcb
                         .board
@@ -505,6 +530,7 @@ pub(crate) fn revise(
                             o.net_id.ok_or(EngineError::UnknownId)?,
                             o.layers(),
                             &mut o.width,
+                            &mut o.width_nm,
                             o.locked,
                         )
                     } else {
@@ -513,9 +539,12 @@ pub(crate) fn revise(
                 if locked {
                     return Err(crate::copper_lock::LOCKED);
                 }
-                let w = retrace_width(s, id, net, layer)?;
-                if w != *width {
+                let (w, exact) = retrace_width(s, id, net, layer)?;
+                if eda_model::dimension::scalar(w, exact)
+                    != eda_model::dimension::scalar(*width, *nm)
+                {
                     *width = w;
+                    *nm = exact;
                     changed.push(id)
                 }
             }
@@ -782,8 +811,10 @@ pub(crate) fn retrace_width(
     id: Id,
     net: Id,
     mask: u64,
-) -> Result<i64, EngineError> {
-    let settings = crate::checks::physical::settings(s, net, mask);
+) -> Result<(i64, Option<i64>), EngineError> {
+    let effective = crate::checks::physical::object_rules(s, id, net, mask);
+    let settings = effective.settings;
+    let limits = effective.sizes[0];
     let min = settings.default_track_width;
     let target = settings
         .preferred_track_width
@@ -796,9 +827,19 @@ pub(crate) fn retrace_width(
         ));
     }
     let mut trial = s.clone();
+    let size = |w| {
+        let n = if w == target {
+            limits[1].or(limits[0])
+        } else if w == min {
+            limits[0]
+        } else {
+            None
+        };
+        (w, n.filter(|n| n.native() == w).map(|n| n.nm() as i64))
+    };
     let mut fits = |w| {
         if let Some(t) = trial.pcb.tracks.iter_mut().find(|t| t.id == id) {
-            t.width = w
+            (t.width, t.width_nm) = size(w)
         } else if let Some(a) = trial
             .pcb
             .board
@@ -806,7 +847,7 @@ pub(crate) fn retrace_width(
             .iter_mut()
             .find(|o| o.id == id && o.arc() && o.routed)
         {
-            a.width = w;
+            (a.width, a.width_nm) = size(w);
             if !a.valid() {
                 return false;
             }
@@ -818,12 +859,12 @@ pub(crate) fn retrace_width(
                 .is_ok()
     };
     if fits(target) {
-        return Ok(target);
+        return Ok(size(target));
     }
     if !fits(min) {
         return Err(EngineError::RouteEdit(
             "Retrace blocked even at the minimum rule width".into(),
         ));
     }
-    Ok(crate::neck::widest(min, target - 1, fits))
+    Ok(size(crate::neck::widest(min, target - 1, fits)))
 }

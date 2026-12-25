@@ -73,7 +73,10 @@ fn four_layer_copper_and_priority_survive_import_and_native_roundtrip() {
     let net = s.pcb.nets[0].id;
     assert_eq!(b.routing.classes.len(), 2);
     assert!(b.routing.classes.iter().all(|c| c.nets == [net]));
-    assert_eq!(b.routing.profile().unwrap().ring, 100);
+    assert_eq!(
+        b.routing.profile().unwrap().ring,
+        eda_model::Microns::whole(100)
+    );
     assert!(
         report
             .notices
@@ -83,7 +86,7 @@ fn four_layer_copper_and_priority_survive_import_and_native_roundtrip() {
     assert!(!b.routing.rules.iter().any(|r| r.name == "Unsupported pair"));
     let r = checks::physical::resolve(&s, net, 1, &checks::constraints(&s));
     let v = r.settings;
-    assert_eq!(v.copper_clearance, native_um(305));
+    assert_eq!(v.copper_clearance, 120_000);
     assert_eq!(v.default_track_width, native_um(150));
     assert_eq!(v.preferred_track_width, Some(native_um(400)));
     assert_eq!(v.maximum_track_width, Some(native_um(650)));
@@ -414,7 +417,7 @@ fn exact_pair_clearance_import_preserves_scope_and_reports_unsupported_pairs() {
     let mut reopened = load_project(&path).unwrap();
     let policy = &reopened.pcb.board.routing;
     let rule = policy.rules.iter().find(|r| r.name == "PV").unwrap();
-    assert_eq!(rule.pair_um["pad_via"], 420);
+    assert_eq!(rule.pair_um["pad_via"], eda_model::Microns::whole(420));
     assert!(rule.clearance.is_none());
     assert_eq!(rule.layer, None);
     let pairs = policy
@@ -422,15 +425,16 @@ fn exact_pair_clearance_import_preserves_scope_and_reports_unsupported_pairs() {
         .iter()
         .filter(|r| !r.pair_um.is_empty())
         .collect::<Vec<_>>();
-    assert_eq!(pairs.len(), 2);
-    assert_eq!(pairs[0].layer, Some(Layer::TopCopper));
-    assert_eq!(pairs[0].pair_um["pad_via"], 380);
-    assert_eq!(pairs[1], rule);
-    for name in ["Mixed", "Fraction", "Unmapped"] {
+    assert_eq!(pairs.len(), 3);
+    assert_eq!(pairs[0].pair_um["via_via"].nm(), 200200);
+    assert_eq!(pairs[1].layer, Some(Layer::TopCopper));
+    assert_eq!(pairs[1].pair_um["pad_via"], eda_model::Microns::whole(380));
+    assert_eq!(pairs[2], rule);
+    for name in ["Mixed", "Unmapped"] {
         assert!(!policy.rules.iter().any(|r| r.name == name));
         assert!(report.notices.iter().any(|n| n.contains(name)));
     }
-    assert!(report.notices.iter().any(|n| n.contains("0.2002mm")));
+
     let pad = eda_model::Id::new_v4();
     let via = reopened.pcb.vias[0].id;
     reopened.pcb.vias[0].layer_mask = 3;
@@ -453,7 +457,7 @@ fn exact_pair_clearance_import_preserves_scope_and_reports_unsupported_pairs() {
             0,
             eda_model::routing::Rule {
                 name: format!("Floor {scalar}"),
-                clearance: Some(scalar),
+                clearance: Some(eda_model::Microns::whole(scalar)),
                 ..Default::default()
             },
         );
@@ -2837,4 +2841,272 @@ fn ambiguous_or_unknown_optional_drawing_tokens_are_rejected() -> anyhow::Result
         assert!(convert_project(&pro).is_err(), "accepted {b}");
     }
     Ok(())
+}
+
+#[test]
+fn nanometre_width_window_survives_source_retirement_and_same_tick_resize() {
+    use eda_engine::{Command, Engine};
+    let temp = tempfile::tempdir().unwrap();
+    let file = copy(temp.path());
+    let pcb = file.with_extension("kicad_pcb");
+    let original = fs::read_to_string(&pcb).unwrap();
+    fs::write(file.with_extension("kicad_dru"),r#"(version 1)
+(rule "Earlier" (condition "A.NetName == 'VCC'")(constraint track_width(min 0.25mm)))
+(rule "Window" (condition "A.NetName == 'VCC'")(layer F.Cu)(constraint track_width(min 0.2004002mm)(opt 0.200401mm)(max 0.200402mm)))"#).unwrap();
+    for nm in 200399..=200403 {
+        fs::write(
+            &pcb,
+            original.replace("(width 0.2)", &format!("(width 0.{nm})")),
+        )
+        .unwrap();
+        let (s, _) = convert_project(&file).unwrap();
+        let t = &s.pcb.tracks[0];
+        let limits = checks::physical::resolve(&s, t.net_id, 1, &checks::constraints(&s));
+        assert_eq!(
+            limits.sizes[0].map(|n| n.unwrap().nm()),
+            [200400, 200401, 200402]
+        );
+        let ids = [
+            t.id,
+            s.pcb.board.primitives.iter().find(|p| p.routed).unwrap().id,
+        ];
+        let hits = checks::drc(&s);
+        for id in ids {
+            let hit = hits
+                .iter()
+                .find(|f| f.rule_id.starts_with("DRC_TRACK_WIDTH") && f.object_ids == [id]);
+            assert_eq!(
+                hit.is_some(),
+                !(200400..=200402).contains(&nm),
+                "{nm} {hits:?}"
+            );
+            if let Some(f) = hit {
+                assert!(f.explanation.contains("Window"));
+            }
+        }
+    }
+    fs::write(&pcb, original.replace("(width 0.2)", "(width 0.200400)")).unwrap();
+    let (s, _) = convert_project(&file).unwrap();
+    let output = tempfile::tempdir().unwrap();
+    let native = output.path().join("test.cfproj");
+    save_all(&native, &s).unwrap();
+    drop(temp);
+    let mut engine = Engine::new(load_project(&native).unwrap());
+    let id = s.pcb.tracks[0].id;
+    let resize = |v: &str| Command::SetTrackWidths {
+        track_ids: vec![id],
+        width: v.into(),
+        unit: eda_model::Unit::Millimeter,
+    };
+    assert!(
+        engine
+            .execute(engine.revision(), resize("0.200399"))
+            .is_err()
+    );
+    engine
+        .execute(engine.revision(), resize("0.200401"))
+        .unwrap();
+    assert_eq!(engine.snapshot().pcb.tracks[0].width_nm, Some(200401));
+    engine
+        .execute(
+            engine.revision(),
+            Command::Undo {
+                transaction_id: engine.undo_tip().unwrap(),
+            },
+        )
+        .unwrap();
+    assert_eq!(engine.snapshot().pcb.tracks[0].width_nm, Some(200400));
+    engine
+        .execute(
+            engine.revision(),
+            Command::Redo {
+                transaction_id: engine.redo_tip().unwrap(),
+            },
+        )
+        .unwrap();
+    assert_eq!(engine.snapshot().pcb.tracks[0].width_nm, Some(200401));
+    engine
+        .execute(engine.revision(), resize("0.2003995"))
+        .unwrap();
+    let track = &engine.snapshot().pcb.tracks[0];
+    assert_eq!(track.width_nm, Some(200400));
+    assert_eq!(
+        track.width,
+        eda_model::Microns::from_nm(200400).unwrap().native()
+    );
+    assert!(
+        engine
+            .execute(engine.revision(), resize("0.2003994"))
+            .is_err()
+    );
+}
+
+#[test]
+fn isolated_board_limits_are_manufacturing_guards() {
+    let temp = tempfile::tempdir().unwrap();
+    let file = copy(temp.path());
+    let mut json: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    fs::write(file.with_extension("kicad_dru"),r#"(version 1)
+(rule "weaker" (condition "A.NetName == 'VCC'")(constraint track_width(min 0.18mm)))
+(rule "hole" (condition "A.Type == 'Via'")(constraint hole_size(min 0.2mm))(constraint via_diameter(min 0.5mm)))"#).unwrap();
+    for (key, actual, rule) in [
+        ("min_track_width", 200000, "DRC_TRACK_WIDTH"),
+        ("min_via_diameter", 700000, "DRC_ROUTING_VIA_STYLE"),
+        ("min_through_hole_diameter", 300000, "DRC_ROUTING_VIA_STYLE"),
+        ("min_via_annular_width", 200000, "DRC_ANNULAR_RING"),
+    ] {
+        for delta in [-1, 0, 1] {
+            json["board"]["design_settings"]["rules"] =
+                serde_json::json!({(key):(actual+delta) as f64/1e6});
+            fs::write(&file, json.to_string()).unwrap();
+            let (s, _) = convert_project(&file).unwrap();
+            let hits = checks::drc(&s);
+            assert_eq!(
+                hits.iter().any(|f| f.rule_id == rule),
+                delta > 0,
+                "{key} {delta} {hits:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn exported_apertures_keep_source_dimensions() {
+    use eda_engine::{Engine, cam, export};
+    let temp = tempfile::tempdir().unwrap();
+    let file = copy(temp.path());
+    let pcb = file.with_extension("kicad_pcb");
+    let board = fs::read_to_string(&pcb)
+        .unwrap()
+        .replace("(width 0.2)", "(width 0.2004005)")
+        .replace("(size 0.7)(drill 0.3)", "(size 0.700401)(drill 0.300399)");
+    fs::write(pcb, board).unwrap();
+    let (s, _) = convert_project(&file).unwrap();
+    let out = temp.path().join("plots");
+    export::generate(&s, Engine::new(s.clone()).revision(), &out).unwrap();
+    let films = cam::Snapshot::load(
+        &cam::plan(&out).unwrap(),
+        cam::Input::Folder {
+            gerber: true,
+            drill: true,
+        },
+        None,
+    )
+    .unwrap();
+    let tools = films
+        .layers
+        .iter()
+        .flat_map(|l| l.tools.values().map(|t| t.width))
+        .collect::<Vec<_>>();
+    for nm in [200401, 700401, 300399] {
+        assert!(tools.contains(&(nm * 1000)), "{nm} {tools:?}");
+    }
+}
+
+#[test]
+fn adjacent_drilled_hole_spacing() {
+    let temp = tempfile::tempdir().unwrap();
+    let file = copy(temp.path());
+    let pcb = file.with_extension("kicad_pcb");
+    let src = fs::read_to_string(&pcb).unwrap();
+    fs::write(&pcb,src.replace("(via blind (at 58 51)", "(via blind (at 59 51)(size 0.7)(drill 0.3)(layers F.Cu In1.Cu)(net 1)) (via blind (at 58 51)")).unwrap();
+    let mut pro: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    for nm in [699999, 700000, 700001] {
+        pro["board"]["design_settings"]["rules"]["min_hole_to_hole"] =
+            serde_json::json!(nm as f64 / 1e6);
+        fs::write(&file, pro.to_string()).unwrap();
+        let (s, _) = convert_project(&file).unwrap();
+        let hits = checks::drc(&s);
+        let gap = hits.iter().find(|h| h.rule_id == "DRC_HOLE_CLEARANCE");
+        assert_eq!(gap.is_some(), nm > 700000, "{nm} {hits:?}");
+        if let Some(hit) = gap {
+            assert_eq!(hit.dimensions_pm, Some([700000000, 700001000]));
+        }
+    }
+}
+
+#[test]
+fn duplicate_project_settings_fail_before_weaker_values_replace_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = copy(dir.path());
+    let source = fs::read_to_string(&file).unwrap();
+    for key in ["track_width", "min_track_width", "clearance"] {
+        let anchor = format!("\"{key}\":");
+        assert!(source.contains(&anchor));
+        fs::write(
+            &file,
+            source.replacen(&anchor, &format!("{anchor}0.2504, {anchor}"), 1),
+        )
+        .unwrap();
+        let err = convert_project(&file).err().unwrap();
+        assert!(
+            format!("{err:#}").contains(&format!("Duplicate KiCad project setting {key}")),
+            "{err:#}"
+        );
+    }
+}
+
+#[test]
+fn entered_sizes_round_once_before_projecting_track_and_via_commands() {
+    use eda_engine::{Command, Coordinate, Engine};
+    use eda_model::{Microns, Unit};
+    let temp = tempfile::tempdir().unwrap();
+    let file = copy(temp.path());
+    fs::write(
+        file.with_extension("kicad_dru"),
+        r#"(version 1)
+(rule "Guard" (condition "A.NetName == 'VCC'")(constraint track_width(min 0.200400mm)))"#,
+    )
+    .unwrap();
+    let (s, _) = convert_project(&file).unwrap();
+    let net_id = s.pcb.tracks[0].net_id;
+    let via_id = s.pcb.vias[0].id;
+    let mut engine = Engine::new(s);
+    let at = |x: &str| Coordinate {
+        x: x.into(),
+        y: "15".into(),
+        unit: Unit::Millimeter,
+    };
+    let route = |size: &str| Command::CommitRoute {
+        net_id,
+        vertices: vec![at("12"), at("16")],
+        layer: Layer::TopCopper,
+        width: size.into(),
+        width_unit: Unit::Millimeter,
+        push_obstacles: false,
+        push_vias: false,
+        loop_removal: Default::default(),
+        radius_um: None,
+        auto_neck: false,
+        remove_antennas: false,
+        walkaround: false,
+    };
+    assert!(
+        engine
+            .execute(engine.revision(), route("0.2003994"))
+            .is_err()
+    );
+    engine
+        .execute(engine.revision(), route("0.2003995"))
+        .unwrap();
+    let width = &engine.snapshot().pcb.tracks.last().unwrap();
+    let tick = |nm| Microns::from_nm(nm).unwrap().native();
+    assert_eq!((width.width, width.width_nm), (tick(200400), Some(200400)));
+    engine
+        .execute(
+            engine.revision(),
+            Command::SetViaDimensions {
+                via_id,
+                diameter: "0.7003995".into(),
+                drill: "0.3003995".into(),
+                unit: Unit::Millimeter,
+            },
+        )
+        .unwrap();
+    let via = &engine.snapshot().pcb.vias[0];
+    assert_eq!(
+        (via.diameter, via.diameter_nm),
+        (tick(700400), Some(700400))
+    );
+    assert_eq!((via.drill, via.drill_nm), (tick(300400), Some(300400)));
 }

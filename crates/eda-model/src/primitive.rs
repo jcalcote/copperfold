@@ -63,6 +63,8 @@ fn default_value<T: Default + PartialEq>(value: &T) -> bool {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Primitive {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub width_nm: Option<i64>,
     #[serde(skip_serializing_if = "crate::drawings::Ink::empty")]
     pub ink: crate::drawings::Ink,
     #[serde(skip_serializing_if = "default_value")]

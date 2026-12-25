@@ -314,13 +314,14 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
     if tool == "eda.pcb_set_routing_policy" {
         let text = json!({"type":"string","minLength":1,"maxLength":128});
         let id = json!({"type":"string","format":"uuid"});
-        let dim = json!({"type":"integer","minimum":1,"maximum":100000});
+        let dim = json!({"type":"number","minimum":0.001,"maximum":100000,"multipleOf":0.001,"description":"Micrometres"});
+        let clearance = json!({"type":"number","minimum":0,"maximum":100000,"multipleOf":0.001,"description":"Micrometres"});
         let triple = json!({"type":["array","null"],"minItems":3,"maxItems":3,"items":{"anyOf":[dim,{"type":"null"}]}});
         let class = json!({"type":"object","additionalProperties":false,"required":["name","nets"],"properties":{"name":text,"nets":{"type":"array","uniqueItems":true,"items":id}}});
         let rule = json!({"type":"object","additionalProperties":false,"required":["name"],"properties":{
-            "ordered_clearance":{"type":"boolean"},"pair_um":{"type":"object","propertyNames":{"enum":eda_model::routing::PAIRS},"additionalProperties":dim},"opposing_net":{"type":["string","null"],"format":"uuid"},
+            "class_default":{"type":"boolean"},"manufacturing":{"type":"boolean"},"ordered_clearance":{"type":"boolean"},"pair_um":{"type":"object","propertyNames":{"enum":eda_model::routing::PAIRS},"additionalProperties":clearance},"opposing_net":{"type":["string","null"],"format":"uuid"},
             "name":text,"exclude_nets":{"type":"array","uniqueItems":true,"items":id},"laser":{"type":["boolean","null"]},"disabled":{"type":"boolean"},"class":{"type":["string","null"]},"net":{"type":["string","null"],"format":"uuid"},"component":{"type":["string","null"],"format":"uuid"},
-            "layer":{"anyOf":[layer,{"type":"null"}]},"width":triple,"diameter":triple,"drill":triple,"clearance":{"anyOf":[dim,{"type":"null"}]}
+            "layer":{"anyOf":[layer,{"type":"null"}]},"width":triple,"diameter":triple,"drill":triple,"clearance":{"anyOf":[clearance,{"type":"null"}]}
         }});
         let profile = json!({"type":"object","additionalProperties":false,"required":["name","width","clearance","drill","ring","build"],"properties":{
             "mechanical_drill_only":{"type":"boolean"},"name":text,"width":dim,"clearance":dim,"drill":dim,"ring":dim,"build":{"enum":["review","standard","reversed","through_only"]}
@@ -947,8 +948,8 @@ fn definitions() -> Vec<Tool> {
 ("eda.signal_report","Read pair rules, candidates, schematic anchors and routed geometry in mm.",vec![]),
  ("eda.signal_tools","Configure swap groups, enable PCB swapping, stage approved gates, replace pair plan or sheet directives, route pad lanes, swap reviewed pins, replace timing plan or tune routed tracks. Dimensions in µm. See docs/specs/pcb-signals.md.",vec!["expected_revision","spec"]),
  ("eda.package_preview","List footprint wizard presets or generate a custom library part by supplying a preset as spec.",vec![]),("eda.pcb_board_tools","Placement and package routing. spec uses action tag, UUID members, native x/y coordinates and µm dimensions. See docs/specs/pcb-placement.md.",vec!["expected_revision","spec"]),
-        ("eda.pcb_set_routing_policy","Replace board.routing from document_get. Whole µm, ranges [min,preferred,max]. First matching row per cell, null inherits. Omitted collections cleared.",vec!["expected_revision","policy"]),
-        ("eda.pcb_resolve_rules","Read effective constraints in native units, matching rule names and profile for one PCB net and layer.",vec!["net_id","layer"]),
+        ("eda.pcb_set_routing_policy","Replace board.routing from document_get. Micrometres at 1 nm precision, ranges [min,preferred,max]. First matching row per cell, null inherits. Omitted collections cleared.",vec!["expected_revision","policy"]),
+        ("eda.pcb_resolve_rules","Read effective constraints in native units with exact values in dimensions_um, matching rule names and profile for one PCB net and layer.",vec!["net_id","layer"]),
         ("eda.pcb_set_stack","Set ordered stack from top to bottom. Rows: layer (top_copper, inner_1 through inner_62, bottom_copper), name, copper_um, dielectric_um (below, zero on bottom), material, dk_milli, optional plane net UUID.",vec!["expected_revision","stack"]),
         ("eda.pcb_set_polygons","Replace all polygon definitions in board.pours.polygons using native units. Optional same_net uses none/all/polygons_only. Omission retains prior intent or defaults to polygons_only on creation. Optional pattern uses mode solid/hatched/outline, hatch grid45/grid90/horizontal/vertical, track_width, grid_size and min_length. Derived copper rebuilds automatically.",vec!["expected_revision","polygons"]),
         ("eda.pcb_set_board_outline","Replace the perimeter with one simple straight-edged polygon.",vec!["expected_revision","vertices"]),

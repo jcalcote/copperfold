@@ -24,6 +24,7 @@ fn shrinking_corners_are_invariant_under_rotation_reflection_and_terminal_placem
     // Local X follows the selected segment. Local Y points toward the common corner.
     let mut state = fixture::empty_project("Slide geometry");
     let mut track = Track {
+        width_nm: None,
         locked: false,
         id: Id::new_v4(),
         net_id: Id::new_v4(),
@@ -150,6 +151,7 @@ fn a_slide_can_pass_an_anchor_before_its_span_starts_shrinking() {
     // The outgoing diagonal initially shrinks. Once its fixed end is crossed,
     // it reverses, and the horizontal segment then shrinks to the corner.
     let mut track = Track {
+        width_nm: None,
         locked: false,
         id: Id::new_v4(),
         net_id: Id::new_v4(),

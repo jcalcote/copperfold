@@ -683,11 +683,11 @@ pub(super) struct Edit {
     double: bool,
     reviewed: bool,
     gap_cycle: usize,
-    user_gap: Option<u32>,
+    user_gap: Option<eda_model::Microns>,
     reversed: bool,
     fixed_offset: Option<Pos2>,
     width_cycle: usize,
-    user_width: Option<u32>,
+    user_width: Option<eda_model::Microns>,
     live: bool,
     trial: Option<(Action, Result<ProjectState, String>)>,
 }
@@ -710,6 +710,21 @@ pub(super) fn choice(ui: &mut egui::Ui, label: &str, id: &mut Id, items: &[(Id, 
 pub(super) fn name(ui: &mut egui::Ui, label: &str, s: &mut String) {
     ui.label(label);
     ui.add(egui::TextEdit::singleline(s).desired_width(88.));
+}
+pub(super) fn precise(
+    ui: &mut egui::Ui,
+    label: &str,
+    n: &mut Option<eda_model::Microns>,
+    value: u32,
+) {
+    let mut enabled = n.is_some();
+    if ui.checkbox(&mut enabled, label).changed() {
+        *n = enabled.then_some(eda_model::Microns::whole(value));
+    }
+    if let Some(v) = n {
+        physical::field(ui, v, None, true);
+        ui.label("µm");
+    }
 }
 pub(super) fn dimension(ui: &mut egui::Ui, label: &str, n: &mut Option<u32>, value: u32) {
     let mut enabled = n.is_some();
@@ -770,12 +785,12 @@ fn pair_row(
 }
 fn stats(r: &signals::Report) -> String {
     format!(
-        "{}   Planar P {:.3} / N {:.3} mm   skew {:.3}   min gap {}   vias {} / {}",
+        "{}   Planar P {:.6} / N {:.6} mm   skew {:.6}   min gap {}   vias {} / {}",
         r.name,
         r.length_mm[0],
         r.length_mm[1],
         r.skew_mm,
-        r.minimum_gap_mm.map_or("—".into(), |v| format!("{v:.3}")),
+        r.minimum_gap_mm.map_or("—".into(), |v| format!("{v:.6}")),
         r.vias[0],
         r.vias[1]
     )
@@ -894,7 +909,7 @@ impl Edit {
                         }
                     });
                     ui.small(format!(
-                        "{} · Applied P / N   Coupled {:.3} / {:.3} mm   Uncoupled {:.6} / {:.6} mm",
+                        "{} · Applied P / N   Coupled {:.6} / {:.6} mm   Uncoupled {:.6} / {:.6} mm",
                         if d.schematic {
                             "Schematic directive"
                         } else {
@@ -936,8 +951,8 @@ impl Edit {
                 });
                 ui.horizontal(|ui| {
                     layer(ui, s, "Layer", &mut r.layer, "Any");
-                    dimension(ui, "Width", &mut r.width_um, 250);
-                    dimension(ui, "Gap", &mut r.gap_um, 350);
+                    precise(ui, "Width", &mut r.width_um, 250);
+                    precise(ui, "Gap", &mut r.gap_um, 350);
                     if j > 0 && ui.button("Raise").clicked() {
                         up = Some(j)
                     }
@@ -946,11 +961,11 @@ impl Edit {
                     }
                 });
                 ui.horizontal_wrapped(|ui| {
-                    dimension(ui, "Min width", &mut r.min_width_um, 200);
-                    dimension(ui, "Max width", &mut r.max_width_um, 350);
-                    dimension(ui, "Min gap", &mut r.min_gap_um, 250);
-                    dimension(ui, "Max gap", &mut r.max_gap_um, 450);
-                    dimension(ui, "Uncoupled", &mut r.uncoupled_um, 5000);
+                    precise(ui, "Min width", &mut r.min_width_um, 200);
+                    precise(ui, "Max width", &mut r.max_width_um, 350);
+                    precise(ui, "Min gap", &mut r.min_gap_um, 250);
+                    precise(ui, "Max gap", &mut r.max_gap_um, 450);
+                    precise(ui, "Uncoupled", &mut r.uncoupled_um, 5000);
                     dimension(ui, "Skew", &mut r.skew_um, 200);
                 });
                 ui.separator();
@@ -1110,8 +1125,8 @@ impl Edit {
             }
         });
         ui.horizontal(|ui| {
-            dimension(ui, "Width", &mut b.width_um, 250);
-            dimension(ui, "Gap", &mut b.gap_um, 350);
+            precise(ui, "Width", &mut b.width_um, 250);
+            precise(ui, "Gap", &mut b.gap_um, 350);
             ui.label("Offset");
             ui.add(egui::DragValue::new(&mut b.offset_um).suffix(" µm"));
         });
@@ -1638,12 +1653,13 @@ impl DesktopApp {
             let mut defaults = b.clone();
             defaults.gap_um = None;
             if let Ok(d) = signals::dimensions(s, &defaults) {
-                let min = (d.minimum as f64 * 0.00254).round().max(1.) as u32;
+                let min = eda_model::Microns::from_native(d.minimum).nm().max(1);
                 let current = b
                     .gap_um
-                    .unwrap_or(((d.pitch - d.width) as f64 * 0.00254).round() as u32);
-                let step = (self.grid * 1000.).round().max(1.) as u32;
-                b.gap_um = Some(if key(Key::C) {
+                    .unwrap_or_else(|| eda_model::Microns::from_native(d.pitch - d.width))
+                    .nm();
+                let step = (self.grid * 1e6).round().max(1.) as u64;
+                b.gap_um = eda_model::Microns::from_nm(if key(Key::C) {
                     min
                 } else if shift {
                     current.saturating_sub(step).max(min)
@@ -1776,9 +1792,9 @@ impl DesktopApp {
                         .map_or_else(|| caption.clone(), |r| format!("{}\n{caption}", stats(r)));
                     if let Some(via) = next.pcb.vias.iter().find(|v| !s.pcb.vias.contains(v)) {
                         msg.push_str(&format!(
-                            " · via Ø{:.0}/{:.0} µm",
-                            via.diameter as f64 * 0.00254,
-                            via.drill as f64 * 0.00254
+                            " · via Ø{}/{} µm",
+                            eda_model::dimension::scalar(via.diameter, via.diameter_nm),
+                            eda_model::dimension::scalar(via.drill, via.drill_nm)
                         ));
                     }
                     if click {
@@ -1904,9 +1920,9 @@ fn bank_summary(s: &ProjectState, b: &Bundle) -> String {
     );
     if let Ok(d) = signals::dimensions(s, b) {
         text.push_str(&format!(
-            "\nWidth {:.0} · edge gap {:.0} · pitch {:.0} µm",
-            d.width as f64 * 0.00254,
-            (d.pitch - d.width) as f64 * 0.00254,
+            "\nWidth {:.3} · edge gap {:.3} · pitch {:.3} µm",
+            eda_model::dimension::scalar(d.width, d.width_nm).um(),
+            d.pitch as f64 * 0.00254 - eda_model::dimension::scalar(d.width, d.width_nm).um(),
             d.pitch as f64 * 0.00254
         ));
     }
@@ -1919,7 +1935,7 @@ fn bank_summary(s: &ProjectState, b: &Bundle) -> String {
         .find(|p| Some(&p.name) == b.pair.as_ref())
     {
         let r = signals::effective(&s.pcb, &s.pcb.board.signals, pair, b.layer);
-        let value = |n: Option<u32>| n.map_or("default".into(), |v| v.to_string());
+        let value = |n: Option<eda_model::Microns>| n.map_or("default".into(), |v| v.to_string());
         text.push_str(&format!(
             "\n3 width {}/{}/{} · Shift+6 gap {}/{}/{} · then custom",
             value(r.min_width_um),

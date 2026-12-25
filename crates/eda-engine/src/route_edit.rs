@@ -34,6 +34,7 @@ fn bend(t: &Track, p: &[Point], radius: f64) -> Result<Option<Primitive>> {
         net_id: Some(t.net_id),
         face,
         width: t.width,
+        width_nm: t.width_nm,
         routed: true,
         ..Default::default()
     };
@@ -336,26 +337,30 @@ fn edit_native(
             let mut isolated = s.clone();
             let j = segment.ok_or(BAD)?;
             isolated.pcb.tracks[i].vertices = t.vertices[j..=j + 1].to_vec();
-            let width = crate::commands::interactive::retrace_width(
+            let (width, exact) = crate::commands::interactive::retrace_width(
                 &isolated,
                 t.id,
                 t.net_id,
                 t.layer.bit(),
             )?;
-            if action == Retrace && width == t.width {
+            if action == Retrace
+                && eda_model::dimension::scalar(width, exact)
+                    == eda_model::dimension::scalar(t.width, t.width_nm)
+            {
                 continue;
             }
             let mut runs = Vec::new();
-            for (points, w) in [
-                (&t.vertices[..=j], t.width),
-                (&t.vertices[j..=j + 1], width),
-                (&t.vertices[j + 1..], t.width),
+            for (points, w, width_nm) in [
+                (&t.vertices[..=j], t.width, t.width_nm),
+                (&t.vertices[j..=j + 1], width, exact),
+                (&t.vertices[j + 1..], t.width, t.width_nm),
             ] {
                 if points.len() > 1 {
                     runs.push(Track {
                         id: if runs.is_empty() { t.id } else { Id::new_v4() },
                         vertices: points.to_vec(),
                         width: w,
+                        width_nm,
                         ..*t
                     });
                 }

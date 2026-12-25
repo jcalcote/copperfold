@@ -35,16 +35,16 @@ pub struct Rule {
     pub class: String,
     pub net_class: String,
     pub layer: Option<Layer>,
-    pub width_um: Option<u32>,
-    pub min_width_um: Option<u32>,
-    pub max_width_um: Option<u32>,
+    pub width_um: Option<crate::Microns>,
+    pub min_width_um: Option<crate::Microns>,
+    pub max_width_um: Option<crate::Microns>,
     /// A KiCad gap rule replaces the entire window. Only an explicit maximum bounds coupling.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub kicad_window: bool,
-    pub gap_um: Option<u32>,
-    pub min_gap_um: Option<u32>,
-    pub max_gap_um: Option<u32>,
-    pub uncoupled_um: Option<u32>,
+    pub gap_um: Option<crate::Microns>,
+    pub min_gap_um: Option<crate::Microns>,
+    pub max_gap_um: Option<crate::Microns>,
+    pub uncoupled_um: Option<crate::Microns>,
     pub skew_um: Option<u32>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]

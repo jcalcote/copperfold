@@ -1026,7 +1026,7 @@ impl DesktopApp {
         self.open_requirement(1);
         self.flow.board.value.rules.push(eda_model::routing::Rule {
             name: "Board".into(),
-            clearance: Some(400),
+            clearance: Some(eda_model::Microns::whole(400)),
             ..Default::default()
         });
         self.sync_guard();
@@ -1674,7 +1674,7 @@ mod tests {
         app.open_requirement(1);
         let rule = eda_model::routing::Rule {
             name: "Board".into(),
-            clearance: Some(400),
+            clearance: Some(eda_model::Microns::whole(400)),
             ..Default::default()
         };
         app.flow.board.value.rules.push(rule.clone());
@@ -1704,7 +1704,7 @@ mod tests {
         let mut policy = Policy::default();
         policy.rules.push(eda_model::routing::Rule {
             name: "Other".into(),
-            clearance: Some(350),
+            clearance: Some(eda_model::Microns::whole(350)),
             ..Default::default()
         });
         let response = client

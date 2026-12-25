@@ -138,6 +138,7 @@ fn same_position_is_isolated_until_a_matching_drill_joins_the_layers() {
     let other = s.pcb.nets.iter().find(|net| net.id != v.net_id).unwrap().id;
     let p = v.position;
     let track = eda_model::Track {
+        width_nm: None,
         id: eda_model::Id::new_v4(),
         net_id: other,
         layer: Inner(2),
@@ -560,11 +561,11 @@ fn manual_and_interactive_checks_cover_every_land_and_net() {
         micro: true,
         lands_um: vec![(Inner(1), 320)],
     });
-    b.routing.via_ring_um = Some(100);
+    b.routing.via_ring_um = Some(eda_model::Microns::whole(100));
     b.routing.rules.push(eda_model::routing::Rule {
         name: "destination".into(),
         net: Some(net),
-        diameter: Some([Some(1500), None, None]),
+        diameter: Some([Some(eda_model::Microns::whole(1500)), None, None]),
         ..Default::default()
     });
     let p = Point::new(15000000, 1800000);
@@ -684,7 +685,7 @@ fn destination_checks_honor_explicit_imported_process() {
             name: "process".into(),
             laser: Some(laser),
             net: Some(net),
-            diameter: Some([Some(1500), None, None]),
+            diameter: Some([Some(eda_model::Microns::whole(1500)), None, None]),
             ..Default::default()
         });
         let item = Primitive {

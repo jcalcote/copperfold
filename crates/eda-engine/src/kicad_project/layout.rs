@@ -28,6 +28,26 @@ pub(super) fn mm(v: f64) -> Result<i64> {
     );
     Ok((v / 0.00000254).round() as i64)
 }
+fn residual(n: &Node) -> Result<Point> {
+    let native = xy(n)?;
+    let nm = |i| -> Result<i64> { Ok((n.atom(i)?.parse::<f64>()? * 1e6).round() as i64) };
+    Ok(Point::new(
+        50 * nm(1)? - 127 * native.x,
+        -50 * nm(2)? - 127 * native.y,
+    ))
+}
+fn scalar(n: &Node, tag: &str) -> Result<eda_model::Microns> {
+    let raw = n.scalar(tag)?;
+    ensure!(
+        raw.bytes().all(|c| c.is_ascii_digit() || c == b'.'),
+        "Invalid {tag} {raw}"
+    );
+    let v = eda_model::Microns::parse(raw, "mm")
+        .filter(|v| v.valid())
+        .with_context(|| format!("Invalid {tag} {raw}"))?;
+    ensure!(v.native() > 0, "Invalid {tag}");
+    Ok(v)
+}
 fn length(n: &Node, tag: &str) -> Result<i64> {
     let v = mm(n.value(tag)?.parse()?)?;
     ensure!(v > 0, "Invalid {tag}");
@@ -197,6 +217,7 @@ pub fn convert_project(path: &Path) -> Result<(ProjectState, Conversion)> {
         table.values().collect::<BTreeSet<_>>().len() == table.len(),
         "Ambiguous PCB net names"
     );
+    let mut residuals = BTreeMap::new();
     let mut assignments = BTreeMap::new();
     let mut isolated = BTreeSet::new();
     let world = |n: &Node| -> Result<Point> {
@@ -416,6 +437,10 @@ pub fn convert_project(path: &Path) -> Result<(ProjectState, Conversion)> {
                 })
                 .with_context(|| format!("Pad geometry mismatch {name}.{number}"))?;
             mapped.insert(p.id);
+            let local = rotate(residual(pad.one("at")?)?, c.rotation, false);
+            let part = residual(at)?;
+            let delta = Point::new(part.x + local.x, part.y + local.y);
+            residuals.insert(p.id, [delta; 2]);
             ensure!(
                 assignments
                     .insert((name, number), key)
@@ -499,7 +524,9 @@ pub fn convert_project(path: &Path) -> Result<(ProjectState, Conversion)> {
         );
         let ends = [world(n.one("start")?)?, world(n.one("end")?)?];
         let net_id = net(n)?;
-        let width = length(n, "width")?;
+        let size = scalar(n, "width")?;
+        let width_nm = Some(size.nm() as i64);
+        let width = size.native();
         if ends[0] == ends[1] {
             joins.add(n, ends[0], net_id, layer, width)?;
             continue;
@@ -509,7 +536,9 @@ pub fn convert_project(path: &Path) -> Result<(ProjectState, Conversion)> {
         if let Ok(uuid) = n.value("uuid") {
             objects.insert(uuid.to_owned(), vec![id]);
         }
+        residuals.insert(id, [residual(n.one("start")?)?, residual(n.one("end")?)?]);
         board.tracks.push(Track {
+            width_nm,
             locked: copper_locked(n)?,
             id,
             layer,
@@ -542,13 +571,15 @@ pub fn convert_project(path: &Path) -> Result<(ProjectState, Conversion)> {
         let cx = start.x as f64 + ((x * x + y * y) * b - (a * a + b * b) * y) / d;
         let cy = start.y as f64 + ((a * a + b * b) * x - (x * x + y * y) * a) / d;
         let center = Point::new(cx.round() as i64, cy.round() as i64);
+        let size = scalar(n, "width")?;
         let arc = eda_model::primitive::Primitive {
             id: Id::new_v4(),
             kind: eda_model::primitive::Kind::Arc,
             routed: true,
             face: zones::face(layer),
             points: vec![center, start, start, end],
-            width: length(n, "width")?,
+            width_nm: Some(size.nm() as i64),
+            width: size.native(),
             clockwise: cross < 0,
             net_id: Some(net(n)?),
             locked: copper_locked(n)?,
@@ -679,14 +710,19 @@ pub fn convert_project(path: &Path) -> Result<(ProjectState, Conversion)> {
         if let Ok(uuid) = n.value("uuid") {
             objects.insert(uuid.to_owned(), vec![id]);
         }
+        residuals.insert(id, [residual(n.one("at")?)?; 2]);
+        let size = scalar(n, "size")?;
+        let drill = scalar(n, "drill")?;
         board.vias.push(Via {
+            diameter_nm: Some(size.nm() as i64),
+            drill_nm: Some(drill.nm() as i64),
             micro: Some(micro),
             locked: copper_locked(n)?,
             id,
             net_id: net(n)?,
             position: world(n.one("at")?)?,
-            diameter: length(n, "size")?,
-            drill: length(n, "drill")?,
+            diameter: size.native(),
+            drill: drill.native(),
             layer_mask,
             tented: [false; 2],
             testpoints: [false; 4],
@@ -787,6 +823,16 @@ pub fn convert_project(path: &Path) -> Result<(ProjectState, Conversion)> {
             .insert(filename.with_extension("kicad_pcb"));
     }
     read_pours(&mut state, path, &doc, Some((&names, &mut report)))?;
+    if let Some(source) = state
+        .pcb
+        .board
+        .pours
+        .imported_rules
+        .as_mut()
+        .and_then(|r| r.minima.as_mut())
+    {
+        source.residuals = residuals;
+    }
     read_masks(&mut state, &doc)?;
     joins.check_contacts(&state)?;
     state.output_job.gerber_layers = [
@@ -1286,6 +1332,7 @@ pub fn suggested_link(s: &ProjectState) -> Option<(String, Track)> {
         let mut vertices = vec![start, mid, end];
         vertices.dedup();
         let t = Track {
+            width_nm: None,
             locked: false,
             id: Id::new_v4(),
             net_id,

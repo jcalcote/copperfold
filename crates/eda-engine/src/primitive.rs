@@ -160,6 +160,8 @@ pub(crate) fn edit(
 
 fn named_via(p: Primitive, mask: Option<u64>) -> eda_model::Via {
     eda_model::Via {
+        diameter_nm: None,
+        drill_nm: None,
         micro: None,
         id: p.id,
         net_id: p.net_id.unwrap(),

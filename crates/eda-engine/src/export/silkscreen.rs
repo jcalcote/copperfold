@@ -179,6 +179,7 @@ mod tests {
         });
         for x in [0., 2000.] {
             let mark = Item::Draw {
+                exact: false,
                 from: p(0., 5000.),
                 to: p(x, 5000.),
                 width: 8000. * UM,
@@ -208,6 +209,7 @@ mod tests {
         let result = clip(
             Cam::default(),
             vec![Item::Draw {
+                exact: false,
                 from: p(200., 200.),
                 to: p(800., 800.),
                 width: 127. * UM,
@@ -235,6 +237,7 @@ mod tests {
         let parts = clip(
             Cam::default(),
             vec![Item::Draw {
+                exact: false,
                 from: p(100., 500.),
                 to: p(900., 500.),
                 width: 100. * UM,
@@ -256,12 +259,14 @@ mod tests {
     #[test]
     fn clips_dots_fills_and_overhanging_width_without_changing_interior_strokes() {
         let dot = |x| Item::Flash {
+            exact: false,
             at: p(x, 100.),
             shape: "C",
             width: 100. * UM,
             height: 100. * UM,
         };
         let line = |y| Item::Draw {
+            exact: false,
             from: p(100., y),
             to: p(900., y),
             width: 100. * UM,

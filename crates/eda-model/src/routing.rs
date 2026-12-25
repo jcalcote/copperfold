@@ -1,4 +1,5 @@
-//! Board-owned physical rules. Distances in this API and on disk are whole micrometres.
+//! Board-owned physical rules. Distances in this API and on disk are micrometres, with nanometre precision.
+use crate::Microns;
 use crate::{Id, Layer, Pcb};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -24,14 +25,6 @@ pub const PAIRS: [&str; 15] = [
 pub fn pair_name(a: usize, b: usize) -> &'static str {
     let high = a.max(b);
     PAIRS[high * (high + 1) / 2 + a.min(b)]
-}
-
-/// Pair floors must be exactly representable. Parse decimal digits before
-/// converting units so a fractional minimum can never round down silently.
-pub fn pair_microns(text: &str, default_unit: &str) -> Option<u32> {
-    let (numerator, denominator) = micron_ratio(text, default_unit)?;
-    let um = numerator / denominator;
-    (numerator.is_multiple_of(denominator) && (1..=100000).contains(&um)).then_some(um as u32)
 }
 
 /// Exact decimal distance in micrometres, before applying a rule-specific
@@ -74,6 +67,12 @@ pub struct NetClass {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Rule {
+    /// Imported process floors still apply below a more specific rule.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub manufacturing: bool,
+    /// Imported class sizes are targets to fit into custom rule intervals.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub class_default: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub laser: Option<bool>,
     pub name: String,
@@ -84,17 +83,17 @@ pub struct Rule {
     pub exclude_nets: Vec<Id>,
     pub component: Option<Id>,
     pub layer: Option<Layer>,
-    pub width: Option<[Option<u32>; 3]>,
-    pub clearance: Option<u32>,
+    pub width: Option<[Option<Microns>; 3]>,
+    pub clearance: Option<Microns>,
     /// Stop at this row across both operands when its clearance matches.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub ordered_clearance: bool,
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
-    pub pair_um: std::collections::BTreeMap<String, u32>,
+    pub pair_um: std::collections::BTreeMap<String, Microns>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub opposing_net: Option<Id>,
-    pub diameter: Option<[Option<u32>; 3]>,
-    pub drill: Option<[Option<u32>; 3]>,
+    pub diameter: Option<[Option<Microns>; 3]>,
+    pub drill: Option<[Option<Microns>; 3]>,
 }
 impl Rule {
     /// Only this scope can be reset directly from the per-layer net sheet.
@@ -124,10 +123,10 @@ pub struct Profile {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub mechanical_drill_only: bool,
     pub name: String,
-    pub width: u32,
-    pub clearance: u32,
-    pub drill: u32,
-    pub ring: u32,
+    pub width: Microns,
+    pub clearance: Microns,
+    pub drill: Microns,
+    pub ring: Microns,
     pub build: Build,
 }
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -135,7 +134,7 @@ pub struct Profile {
 pub struct Policy {
     /// Applies to routed vias only, independently of a general fabrication profile.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub via_ring_um: Option<u32>,
+    pub via_ring_um: Option<Microns>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub import_notes: Vec<String>,
     #[serde(skip_serializing_if = "crate::planning::Plan::empty")]
@@ -157,7 +156,7 @@ impl Policy {
     }
     pub fn validate(&self, p: &Pcb) -> Result<(), &'static str> {
         self.planning.validate(p)?;
-        if self.via_ring_um.is_some_and(|v| !(1..=100000).contains(&v)) {
+        if self.via_ring_um.is_some_and(|v| !v.valid()) {
             return Err("Invalid minimum via annular ring");
         }
         let mut names = HashSet::new();
@@ -200,7 +199,7 @@ impl Policy {
             }
             if r.pair_um
                 .iter()
-                .any(|(k, v)| !PAIRS.contains(&k.as_str()) || !(1..=100000).contains(v))
+                .any(|(k, v)| !PAIRS.contains(&k.as_str()) || *v > Microns::MAX)
                 || r.opposing_net
                     .is_some_and(|n| !on_board(n) || r.net == Some(n) || r.pair_um.is_empty())
             {
@@ -212,13 +211,13 @@ impl Policy {
             {
                 return Err("Enable at least one physical constraint per rule");
             }
-            if r.clearance.is_some_and(|d| !(1..=100000).contains(&d))
+            if r.clearance.is_some_and(|d| d > Microns::MAX)
                 || [r.width, r.diameter, r.drill]
                     .into_iter()
                     .flatten()
                     .any(|range| {
                         range.iter().all(Option::is_none)
-                            || range.iter().flatten().any(|v| !(1..=100000).contains(v))
+                            || range.iter().flatten().any(|v| !v.valid())
                             || !range.into_iter().flatten().is_sorted()
                     })
             {
@@ -240,7 +239,7 @@ impl Policy {
                 || !names.insert(f.name.to_lowercase())
                 || [f.width, f.clearance, f.drill, f.ring]
                     .iter()
-                    .any(|n| !(1..=100000).contains(n))
+                    .any(|n| !n.valid())
             {
                 return Err(
                     "Use distinct profile names and positive manufacturing limits up to 100000 µm",

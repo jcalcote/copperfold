@@ -21,11 +21,14 @@ impl Plan {
 #[serde(default, deny_unknown_fields)]
 pub struct Path {
     pub name: String,
+    /// KiCad length owner, separate from the net-based xSignal name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub length_rule: Option<String>,
     pub legs: Vec<Leg>,
     pub group: String,
     pub profile: String,
-    pub min_um: Option<u32>,
-    pub max_um: Option<u32>,
+    pub min_um: Option<crate::Microns>,
+    pub max_um: Option<crate::Microns>,
     pub skew_um: Option<u32>,
     pub min_ps: Option<u32>,
     pub max_ps: Option<u32>,

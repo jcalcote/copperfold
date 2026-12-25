@@ -315,9 +315,10 @@ pub fn drag_component(
                 .all(|h| separation(s.shape, h.shape) >= h.required as f64)
             && !fixed.iter().any(|&f| {
                 Gap::Native.touches_other_net(
+                    &state.pcb,
                     s,
                     f,
-                    crate::checks::physical::between(&state.pcb, &s, &f, rules.copper_clearance),
+                    rules.copper_clearance,
                     rules.drill_copper_clearance,
                 )
             })
@@ -391,14 +392,10 @@ pub fn drag_component(
                 options[j][choice[j]].1.iter().all(|&a| {
                     current.iter().all(|&b| {
                         !Gap::Native.touches_other_net(
+                            &state.pcb,
                             a,
                             b,
-                            crate::checks::physical::between(
-                                &state.pcb,
-                                &a,
-                                &b,
-                                rules.copper_clearance,
-                            ),
+                            rules.copper_clearance,
                             rules.drill_copper_clearance,
                         )
                     })

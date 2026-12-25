@@ -97,6 +97,7 @@ fn existing_escape_and_obstacle() {
     let (net, a, b) = ratsnest(&s)[0];
     let exit = Point::new(a.x + (b.x - a.x) / 8, a.y);
     let stub = Track {
+        width_nm: None,
         id: Id::new_v4(),
         net_id: net,
         locked: true,
@@ -107,6 +108,8 @@ fn existing_escape_and_obstacle() {
     s.pcb.tracks.push(stub.clone());
     let other = s.pcb.nets.iter().find(|n| n.id != net).unwrap().id;
     s.pcb.vias.push(Via {
+        diameter_nm: None,
+        drill_nm: None,
         micro: None,
         id: Id::new_v4(),
         net_id: other,
@@ -173,6 +176,7 @@ fn guided_seed_width_and_reversed_corridor() {
     let id = Id::new_v4();
     let exit = Point::new(a.x + (b.x - a.x) / 8, a.y);
     s.pcb.tracks.push(Track {
+        width_nm: None,
         id,
         net_id: net,
         width: u(200),
@@ -183,7 +187,11 @@ fn guided_seed_width_and_reversed_corridor() {
     s.pcb.board.routing.rules.push(eda_model::routing::Rule {
         name: "Signal width".into(),
         net: Some(net),
-        width: Some([Some(200), Some(250), Some(300)]),
+        width: Some([
+            Some(eda_model::Microns::whole(200)),
+            Some(eda_model::Microns::whole(250)),
+            Some(eda_model::Microns::whole(300)),
+        ]),
         ..Default::default()
     });
     let mut spec = request(&s);

@@ -12,6 +12,7 @@ use std::collections::{HashMap, HashSet};
 fn finding(rule_id: &str, document_id: Id, object_ids: Vec<Id>, explanation: String) -> Finding {
     Finding {
         foil: None,
+        dimensions_pm: None,
         probe_rule: None,
         targets: vec![],
         rule_id: rule_id.into(),
@@ -812,6 +813,7 @@ pub fn route_preview_warning(
         && board_rules::preview(
             state,
             eda_model::Track {
+                width_nm: None,
                 id: Id::nil(),
                 locked: false,
                 net_id: net,
@@ -836,6 +838,7 @@ pub fn route_preview_warning(
         .collect();
     if plan.nets.get(&net).is_some_and(|i| i.max_stub_um.is_some()) {
         let candidate = eda_model::Track {
+            width_nm: None,
             id: Id::nil(),
             net_id: net,
             layer,
@@ -890,16 +893,19 @@ pub fn route_preview_warning(
             {
                 return true;
             }
-            let required = physical::object_gap(
+            let required = physical::exact_gap(
                 &state.pcb,
                 Some(net),
                 other.net_id,
                 mask,
                 rules.copper_clearance.max(other.clearance),
                 || [physical::TRACK, physical::kind(&state.pcb, other)],
+            );
+            physical::violates_limit(
+                &state.pcb,
+                separation(track, crate::geometry::measured_copper(&state.pcb, other)),
+                required,
             )
-            .0;
-            physical::violates_clearance(separation(track, other.shape), required)
         }) {
             return Some("Copper clearance");
         }
@@ -977,6 +983,24 @@ fn copper_edge_finding(
     located(issue, at)
 }
 
+fn explain_clearance(
+    finding: &mut Finding,
+    pcb: &eda_model::Pcb,
+    gap: f64,
+    limit: eda_model::Microns,
+    rule: Option<usize>,
+) {
+    if physical::precise_limit(pcb, (limit, rule)) {
+        finding.dimensions_pm = Some([(gap * 2540.).round() as i64, limit.nm() as i64 * 1000]);
+        finding.explanation.push_str(&format!(
+            " · {:.6} mm vs {} mm",
+            gap * 0.00000254,
+            limit.mm()
+        ));
+    }
+    physical::explain(finding, pcb, rule);
+}
+
 pub fn drc(state: &ProjectState) -> Vec<Finding> {
     if let Err(e) = state.manifest.require(&[eda_model::DocumentKind::Pcb]) {
         return vec![finding("MISSING_DOCUMENT", state.manifest.id, vec![], e)];
@@ -994,6 +1018,17 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
         .collect();
     let track_ids: HashSet<_> = state.pcb.tracks.iter().map(|track| track.id).collect();
     let via_ids: HashSet<_> = state.pcb.via_ids().collect();
+    let measured = shapes
+        .iter()
+        .map(|c| crate::geometry::measured_copper(&state.pcb, c))
+        .collect::<Vec<_>>();
+    let board = physical::board_minima(&state.pcb);
+    let edge_limit = board
+        .and_then(|b| b.edge)
+        .filter(|v| v.native() == rules.board_edge_clearance);
+    let drill_limit = board
+        .and_then(|b| b.hole)
+        .filter(|v| v.native() == rules.drill_copper_clearance);
     let largest_override = physical::max_gap(&state.pcb);
     let search_gap = rules.copper_clearance.max(largest_override);
     let mut findings = surface::findings(state, &rules, &shapes);
@@ -1014,23 +1049,61 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
         ));
     }
     board_rules::batch(state, &shapes, &mut findings);
+    let signal_finding =
+        |rule: &str, mut ids: Vec<Id>, message: String, dimensions: Option<[i64; 2]>| {
+            if dimensions.is_some() {
+                ids.sort_by_key(|id| !track_ids.contains(id));
+            }
+            let mut hit = finding(rule, document_id, ids, message);
+            if let Some([actual, required]) = dimensions {
+                hit.dimensions_pm = dimensions;
+                hit.measured = Some((actual + 1270) / 2540);
+                hit.required = Some((required + 1270) / 2540);
+                hit.position = state
+                    .pcb
+                    .tracks
+                    .iter()
+                    .find(|t| Some(&t.id) == hit.object_ids.first())
+                    .and_then(|t| t.vertices.first().copied());
+            }
+            hit
+        };
     for row in crate::signals::timing::reports(state) {
         for msg in row.issues {
-            findings.push(finding(
+            let dimensions = row
+                .length_problem
+                .as_ref()
+                .filter(|(m, _)| *m == msg)
+                .map(|(_, d)| *d);
+            findings.push(signal_finding(
                 "DRC_HIGH_SPEED",
-                document_id,
                 row.objects.clone(),
                 format!("{} · {msg}", row.name),
+                dimensions,
             ));
         }
     }
-    for (ids, msg) in crate::signals::issues(state) {
-        findings.push(finding("DRC_DIFFERENTIAL_PAIR", document_id, ids, msg));
+    for issue in crate::signals::issues(state) {
+        findings.push(signal_finding(
+            "DRC_DIFFERENTIAL_PAIR",
+            issue.objects,
+            issue.message,
+            issue.dimensions,
+        ));
     }
     for (ids, msg) in crate::placement::issues(state) {
         findings.push(finding("DRC_PLACEMENT", document_id, ids, msg));
     }
     let art = crate::artwork::placed(state);
+    let measured_bore = |object: &crate::geometry::Copper, center, radius| {
+        crate::geometry::measured_copper(
+            &state.pcb,
+            &crate::geometry::Copper {
+                shape: art.bore(object.object_id, center, radius),
+                ..*object
+            },
+        )
+    };
     for conflict in crate::pours::clearance_errors(state, &shapes, &rules, &art) {
         findings.push(located(
             finding(
@@ -1172,7 +1245,7 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
                 } else {
                     r.edges(&other).map(distance).fold(f64::INFINITY, f64::min)
                 };
-                let (required, source) = physical::object_gap(
+                let (required, source) = physical::exact_gap(
                     &state.pcb,
                     region.net,
                     r.net,
@@ -1180,7 +1253,7 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
                     rules.copper_clearance,
                     || [physical::REGION, physical::REGION],
                 );
-                if physical::violates_clearance(gap, required) {
+                if physical::violates_limit(&state.pcb, gap, (required, source)) {
                     reported.insert((region.id, r.id));
                     findings.push(located(
                         measured_finding(
@@ -1188,7 +1261,7 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
                             document_id,
                             vec![region.id, r.id],
                             gap,
-                            required,
+                            required.native(),
                             if gap == 0. && region.net.is_some() && r.net.is_some() {
                                 "Short between copper regions on different nets"
                             } else {
@@ -1197,7 +1270,13 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
                         ),
                         at,
                     ));
-                    physical::explain(findings.last_mut().unwrap(), &state.pcb, source);
+                    explain_clearance(
+                        findings.last_mut().unwrap(),
+                        &state.pcb,
+                        gap,
+                        required,
+                        source,
+                    );
                 }
             }
         }
@@ -1221,8 +1300,8 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
                     other.shape.center(),
                 ));
             }
-            let gap = distance(other.shape);
-            let (required, source) = physical::object_gap(
+            let gap = distance(crate::geometry::measured_copper(&state.pcb, other));
+            let (required, source) = physical::exact_gap(
                 &state.pcb,
                 region.net,
                 other.net_id,
@@ -1230,7 +1309,7 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
                 rules.copper_clearance.max(other.clearance),
                 || [physical::REGION, physical::kind(&state.pcb, other)],
             );
-            if (gap.round() < required as f64 || gap <= 0.)
+            if physical::violates_limit(&state.pcb, gap, (required, source))
                 && reported.insert((region.id, other.object_id))
             {
                 findings.push(located(
@@ -1239,7 +1318,7 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
                         document_id,
                         vec![region.id, other.object_id],
                         gap,
-                        required,
+                        required.native(),
                         if gap == 0. && region.net.is_some() && other.net_id.is_some() {
                             "Short between a copper region and a different net"
                         } else {
@@ -1248,7 +1327,13 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
                     ),
                     other.shape.center(),
                 ));
-                physical::explain(findings.last_mut().unwrap(), &state.pcb, source);
+                explain_clearance(
+                    findings.last_mut().unwrap(),
+                    &state.pcb,
+                    gap,
+                    required,
+                    source,
+                );
             }
         }
     }
@@ -1358,6 +1443,7 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
             t.net_id,
             t.layer.bit(),
             t.width,
+            t.width_nm,
             t.vertices.as_slice(),
         )
     });
@@ -1370,10 +1456,11 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
             net,
             z.bit(),
             z.pattern.track_width,
+            None,
             z.outline.as_slice(),
         ))
     });
-    for (id, net, mask, width, vertices) in widths.chain(patterns).chain(
+    for (id, net, mask, width, nm, vertices) in widths.chain(patterns).chain(
         state
             .pcb
             .board
@@ -1386,37 +1473,48 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
                     p.net_id.unwrap_or_default(),
                     p.layers(),
                     p.width,
+                    p.width_nm,
                     p.points.as_slice(),
                 )
             }),
     ) {
         let resolved = physical::resolve(state, net, mask, &rules);
-        let rules = &resolved.settings;
-        let required = rules.default_track_width;
-        if let Some(maximum) = rules.maximum_track_width
-            && width > maximum
+        let actual = eda_model::dimension::scalar(width, nm);
+        let required = resolved.sizes[0][0].unwrap();
+        if let Some(maximum) = resolved.sizes[0][2]
+            && actual > maximum
         {
             let mut hit = measured_finding(
                 "DRC_TRACK_WIDTH_MAX",
                 document_id,
                 vec![id],
                 width as f64,
-                maximum,
-                "track exceeds its maximum width",
+                maximum.native(),
+                &format!(
+                    "track exceeds its maximum width · {} mm > {} mm",
+                    actual.mm(),
+                    maximum.mm()
+                ),
             );
+            hit.dimensions_pm = Some([actual, maximum].map(|v| v.nm() as i64 * 1000));
             physical::explain(&mut hit, &state.pcb, resolved.sources[0][2]);
             hit.position = vertices.first().copied();
             findings.push(hit);
         }
-        if width < required {
+        if actual < required {
             let mut hit = measured_finding(
                 "DRC_TRACK_WIDTH",
                 document_id,
                 vec![id],
                 width as f64,
-                required,
-                "track is narrower than its effective rule",
+                required.native(),
+                &format!(
+                    "track is narrower than its effective rule · {} mm < {} mm",
+                    actual.mm(),
+                    required.mm()
+                ),
             );
+            hit.dimensions_pm = Some([actual, required].map(|v| v.nm() as i64 * 1000));
             physical::explain(
                 &mut hit,
                 &state.pcb,
@@ -1425,7 +1523,8 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
                     .board
                     .routing
                     .profile()
-                    .is_some_and(|p| eda_model::stack::native_um(p.width) == required)
+                    .is_some_and(|p| p.width == required)
+                    || physical::board_minima(&state.pcb).is_some_and(|b| b.width == Some(required))
                 {
                     None
                 } else {
@@ -1440,7 +1539,7 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
             findings.push(hit);
         }
     }
-    for shape in &shapes {
+    for (shape, &actual_shape) in shapes.iter().zip(&measured) {
         let ring = if via_ids.contains(&shape.object_id) {
             rules.annular_ring.max(
                 state
@@ -1448,7 +1547,7 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
                     .board
                     .routing
                     .via_ring_um
-                    .map(eda_model::stack::native_um),
+                    .map(eda_model::Microns::native),
             )
         } else {
             rules.annular_ring
@@ -1467,12 +1566,25 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
                 Shape::Capsule(_, _, r) => r,
             };
             let ring = land_radius - radius;
-            let tolerance = if via_ids.contains(&shape.object_id) {
-                1.
+            let is_via = via_ids.contains(&shape.object_id);
+            let exact = state
+                .pcb
+                .board
+                .routing
+                .profile()
+                .map(|p| p.ring)
+                .max(if is_via {
+                    state.pcb.board.routing.via_ring_um
+                } else {
+                    None
+                })
+                .filter(|v| v.native() == required);
+            let deficit = if let Some(limit) = exact {
+                (ring * 2.54 * 2.).round() < (2 * limit.nm()) as f64
             } else {
-                0.
+                ring + if is_via { 1. } else { 0. } < required as f64
             };
-            if ring + tolerance < required as f64 {
+            if deficit {
                 findings.push(located(
                     measured_finding(
                         "DRC_ANNULAR_RING",
@@ -1480,16 +1592,38 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
                         vec![shape.object_id],
                         ring,
                         required,
-                        "plated hole has insufficient annular ring",
+                        &format!(
+                            "plated hole has insufficient annular ring · {:.7} mm < {} mm",
+                            ring * 0.00000254,
+                            exact
+                                .unwrap_or_else(|| eda_model::dimension::scalar(required, None))
+                                .mm()
+                        ),
                     ),
                     eda_model::Point::new(center.x as i64, center.y as i64),
                 ));
-                physical::explain(findings.last_mut().unwrap(), &state.pcb, None);
+                let f = findings.last_mut().unwrap();
+                if let Some(limit) = exact {
+                    f.dimensions_pm =
+                        Some([(ring * 2540.).round() as i64, limit.nm() as i64 * 1000]);
+                }
+                physical::explain(f, &state.pcb, None);
             }
         }
         use crate::board_shape::Edge;
-        let edge = crate::board_shape::edge(state, &outline, shape.shape);
-        if edge.clears(rules.board_edge_clearance) {
+        let edge = crate::board_shape::edge(
+            state,
+            &outline,
+            if edge_limit.is_some() {
+                actual_shape
+            } else {
+                shape.shape
+            },
+        );
+        if match (&edge, edge_limit) {
+            (Edge::Inside(gap, _), Some(v)) => (gap * 2.54).round() >= v.nm() as f64,
+            _ => edge.clears(rules.board_edge_clearance),
+        } {
             continue;
         }
         let id = shape.object_id;
@@ -1510,13 +1644,15 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
             }
             at
         };
-        findings.push(copper_edge_finding(
-            document_id,
-            id,
-            edge,
-            rules.board_edge_clearance,
-            at,
-        ));
+        let metric = match (&edge, edge_limit) {
+            (Edge::Inside(gap, _), Some(v)) => {
+                Some([(*gap * 2540.).round() as i64, v.nm() as i64 * 1000])
+            }
+            _ => None,
+        };
+        let mut issue = copper_edge_finding(document_id, id, edge, rules.board_edge_clearance, at);
+        issue.dimensions_pm = metric;
+        findings.push(issue);
     }
     if rules.minimum_hole.is_some() || rules.maximum_hole.is_some() {
         let plated = shapes.iter().filter_map(|s| {
@@ -1585,11 +1721,21 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
         }
     }
     if let Some(clearance) = rules.hole_clearance {
+        let exact = board
+            .and_then(|_| {
+                state
+                    .pcb
+                    .applied_constraints
+                    .iter()
+                    .find(|c| c.scope_kind == "project" && c.rule_id == "DRC_HOLE_CLEARANCE")
+            })
+            .and_then(|c| eda_model::Microns::parse(&c.value, &c.unit))
+            .filter(|v| v.native() == clearance);
         let mut bores: Vec<_> = shapes
             .iter()
             .filter_map(|s| {
                 s.drill
-                    .map(|(p, r)| (s.object_id, art.bore(s.object_id, p, r), s.layers))
+                    .map(|(p, r)| (s.object_id, measured_bore(s, p, r), s.layers))
             })
             .collect();
         bores.extend(
@@ -1609,7 +1755,11 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
                     continue;
                 }
                 let gap = separation(a, b);
-                if a_id != b_id && gap < clearance as f64 {
+                if a_id != b_id
+                    && exact.map_or(gap < clearance as f64, |limit| {
+                        (gap * 2.54).round() < limit.nm() as f64
+                    })
+                {
                     findings.push(located(
                         measured_finding(
                             "DRC_HOLE_CLEARANCE",
@@ -1621,6 +1771,10 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
                         ),
                         gap_position(a, b),
                     ));
+                    if let Some(v) = exact {
+                        findings.last_mut().unwrap().dimensions_pm =
+                            Some([(gap * 2540.).round() as i64, v.nm() as i64 * 1000]);
+                    }
                 }
             }
         }
@@ -1667,11 +1821,9 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
     let joints = line_joints(state);
     // Avoid executing component and class scope predicates on every distant copper pair.
     let routing = &state.pcb.board.routing;
-    let fab_gap = routing
-        .profile()
-        .map_or(0, |p| eda_model::stack::native_um(p.clearance));
+    let fab_gap = routing.profile().map_or(0, |p| (p.clearance).native());
     for (i, a) in shapes.iter().enumerate() {
-        for b in shapes.iter().skip(i + 1) {
+        for (j, b) in shapes.iter().enumerate().skip(i + 1) {
             if a.layers & b.layers == 0
                 || a.object_id == b.object_id
                 || (a.net_id.is_none()
@@ -1681,7 +1833,7 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
             {
                 continue;
             }
-            let gap = separation(a.shape, b.shape);
+            let gap = separation(measured[i], measured[j]);
             let internal = owners
                 .get(&a.object_id)
                 .filter(|id| Some(*id) == owners.get(&b.object_id))
@@ -1702,10 +1854,10 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
                 .max(b.clearance);
             let clearance = clearance.max(fab_gap);
             let (clearance, rule) = if internal.is_none()
-                && largest_override > clearance
-                && gap.round() < largest_override as f64
+                && largest_override >= clearance
+                && gap < largest_override as f64 + 1.
             {
-                physical::object_gap(
+                physical::exact_gap(
                     &state.pcb,
                     a.net_id,
                     b.net_id,
@@ -1714,16 +1866,22 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
                     || [physical::kind(&state.pcb, a), physical::kind(&state.pcb, b)],
                 )
             } else {
-                (clearance, None)
+                (
+                    internal
+                        .and_then(|_| board?.internal.get(owners.get(&a.object_id)?).copied())
+                        .filter(|v| v.native() == clearance)
+                        .unwrap_or_else(|| physical::base_gap(&state.pcb, clearance)),
+                    None,
+                )
             };
-            if physical::violates_clearance(gap, clearance) {
+            if physical::violates_limit(&state.pcb, gap, (clearance, rule)) {
                 findings.push(located(
                     measured_finding(
                         "DRC_CLEARANCE",
                         document_id,
                         vec![a.object_id, b.object_id],
                         gap,
-                        clearance,
+                        clearance.native(),
                         if gap == 0. && a.net_id.is_some() && b.net_id.is_some() {
                             "Short between copper objects on different nets"
                         } else {
@@ -1732,7 +1890,13 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
                     ),
                     gap_position(a.shape, b.shape),
                 ));
-                physical::explain(findings.last_mut().unwrap(), &state.pcb, rule);
+                explain_clearance(
+                    findings.last_mut().unwrap(),
+                    &state.pcb,
+                    gap,
+                    clearance,
+                    rule,
+                );
             }
         }
         if let Some((center, radius)) = a.drill {
@@ -1744,9 +1908,11 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
                 {
                     continue;
                 }
-                let bore = art.bore(a.object_id, center, radius);
-                let gap = separation(bore, other.shape);
-                if gap < rules.drill_copper_clearance as f64 {
+                let bore = measured_bore(a, center, radius);
+                let gap = separation(bore, measured[j]);
+                if drill_limit.map_or(gap < rules.drill_copper_clearance as f64, |v| {
+                    (gap * 2.54).round() < v.nm() as f64
+                }) {
                     findings.push(located(
                         measured_finding(
                             "DRC_DRILL_COPPER",
@@ -1758,6 +1924,10 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
                         ),
                         gap_position(Shape::Circle(center, radius), other.shape),
                     ));
+                    if let Some(v) = drill_limit {
+                        findings.last_mut().unwrap().dimensions_pm =
+                            Some([(gap * 2540.).round() as i64, v.nm() as i64 * 1000]);
+                    }
                 }
             }
         }

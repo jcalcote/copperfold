@@ -2046,6 +2046,7 @@ fn gloss_collapses_a_staircase_and_preserves_a_branch_and_undo() {
     let net = Id::new_v4();
     let point = |x: i64, y: i64| Point::new(x * 100_000, y * 100_000);
     let track = |vertices| eda_model::pcb::Track {
+        width_nm: None,
         locked: false,
         id: Id::new_v4(),
         net_id: net,

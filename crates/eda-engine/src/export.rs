@@ -168,6 +168,7 @@ pub(crate) enum Item {
     Region(Vec<P>),
     Clear(Vec<P>),
     Flash {
+        exact: bool,
         shape: &'static str,
         width: f64,
         height: f64,
@@ -180,6 +181,7 @@ pub(crate) enum Item {
         at: P,
     },
     Draw {
+        exact: bool,
         width: f64,
         from: P,
         to: P,
@@ -224,8 +226,13 @@ impl Item {
                 height,
                 ..
             } => Ok(format!("R,{}X{}", size_text(*width)?, size_text(*height)?)),
-            Self::Flash { width, .. } | Self::Draw { width, .. } => {
-                Ok(format!("C,{}", size_text(*width)?))
+            Self::Flash { width, exact, .. } | Self::Draw { width, exact, .. } => {
+                let nominal = if *exact {
+                    cam.tool_decimal((width * 2.54).round() as i64)
+                } else {
+                    size_text(*width)?
+                };
+                Ok(format!("C,{nominal}"))
             }
         }
     }
@@ -383,11 +390,36 @@ fn items_for_layer(
     if paste && let Some(cam) = grid {
         crate::checks::check_plotted_paste(cam, layer, bit, &shapes, &paths)?;
     }
+    let precise: std::collections::HashSet<_> = state
+        .pcb
+        .tracks
+        .iter()
+        .filter(|t| t.width_nm.is_some())
+        .map(|t| t.id)
+        .chain(
+            state
+                .pcb
+                .vias
+                .iter()
+                .filter(|v| v.diameter_nm.is_some())
+                .map(|v| v.id),
+        )
+        .chain(
+            state
+                .pcb
+                .board
+                .primitives
+                .iter()
+                .filter(|o| o.width_nm.is_some())
+                .map(|o| o.id),
+        )
+        .collect();
     let mut items: Vec<_> = shapes
         .into_iter()
         .filter(|s| s.layers & bit != 0)
         .map(|shape| match shape.shape {
             Shape::Circle(at, radius) => Item::Flash {
+                exact: precise.contains(&shape.object_id),
                 shape: "C",
                 width: 2.0 * radius,
                 height: 2.0 * radius,
@@ -403,6 +435,7 @@ fn items_for_layer(
                 },
             },
             Shape::Rect(min, max) => Item::Flash {
+                exact: false,
                 shape: "R",
                 width: max.x - min.x,
                 height: max.y - min.y,
@@ -412,6 +445,7 @@ fn items_for_layer(
                 },
             },
             Shape::Capsule(from, to, radius) => Item::Draw {
+                exact: precise.contains(&shape.object_id),
                 width: 2.0 * radius,
                 from,
                 to,
@@ -426,6 +460,7 @@ fn items_for_layer(
         }
         if path.width > 0 {
             items.extend(points.windows(2).map(|p| Item::Draw {
+                exact: false,
                 width: path.width as f64,
                 from: p[0],
                 to: p[1],
@@ -449,6 +484,7 @@ fn outline_items(state: &ProjectState) -> Vec<Item> {
     }
     let mut items: Vec<_> = (0..outline.len())
         .map(|i| Item::Draw {
+            exact: false,
             width: 39_370.0,
             from: outline[i],
             to: outline[(i + 1) % outline.len()],
@@ -458,6 +494,7 @@ fn outline_items(state: &ProjectState) -> Vec<Item> {
         let path = cut.path();
         for (&a, &b) in path.iter().zip(path.iter().cycle().skip(1)) {
             items.push(Item::Draw {
+                exact: false,
                 width: 39370.,
                 from: a.into(),
                 to: b.into(),
@@ -569,15 +606,18 @@ fn gerber(
 
 fn drill_tools(
     cam: Cam,
-    bores: impl Iterator<Item = (P, f64)>,
+    bores: impl Iterator<Item = (P, f64, Option<i64>)>,
 ) -> Result<BTreeMap<i64, Vec<P>>, ExportError> {
     let mut holes = BTreeMap::<i64, Vec<P>>::new();
-    for (center, diameter) in bores {
-        let microns = cam.size(diameter)?;
-        if microns <= 0 {
+    for (center, diameter, exact) in bores {
+        let nm = match exact {
+            Some(v) => v,
+            None => cam.size(diameter)? * cam.nm(),
+        };
+        if nm <= 0 {
             return Err(ExportError::DrillDiameter);
         }
-        holes.entry(microns).or_default().push(center);
+        holes.entry(nm).or_default().push(center);
     }
     Ok(holes)
 }
@@ -591,6 +631,18 @@ pub(crate) fn slot_paths(
 ) -> Result<SlotPaths, ExportError> {
     slot_paths_for(Cam::default(), state, art)
 }
+fn exact_drills(s: &ProjectState) -> std::collections::HashMap<Id, i64> {
+    s.pcb
+        .vias
+        .iter()
+        .filter_map(|v| {
+            Some((
+                v.id,
+                eda_model::dimension::retained_nm(v.drill, v.drill_nm)?,
+            ))
+        })
+        .collect()
+}
 fn slot_paths_for(
     cam: Cam,
     state: &ProjectState,
@@ -600,12 +652,16 @@ fn slot_paths_for(
     if art.slots.is_empty() {
         return Ok(slots);
     }
+    let drills = exact_drills(state);
     let mut ordinals = BTreeMap::<i64, usize>::new();
     for land in crate::geometry::lands(state) {
         if land.layers & 3 == 3
             && let Some((_, r)) = land.drill
         {
-            let tool = cam.size(r * 2.)?;
+            let tool = drills
+                .get(&land.object_id)
+                .copied()
+                .unwrap_or(cam.size(r * 2.)? * cam.nm());
             let index = ordinals.entry(tool).or_default();
             if let Some((_, Shape::Capsule(a, b, _))) =
                 art.slots.iter().find(|s| s.0 == land.object_id)
@@ -637,7 +693,11 @@ fn drill(
     };
     let coord = |p| cam.coord(p, false);
     for (index, diameter) in holes.keys().enumerate() {
-        output.push_str(&format!("T{:02}C{}\n", index + 1, cam.decimal(*diameter)));
+        output.push_str(&format!(
+            "T{:02}C{}\n",
+            index + 1,
+            cam.tool_decimal(*diameter)
+        ));
     }
     output.push_str("%\n");
     for (index, (tool, points)) in holes.iter().enumerate() {
@@ -678,6 +738,7 @@ fn programs(
         .filter(|v| board.laser(v))
         .map(|v| v.id)
         .collect();
+    let drills = exact_drills(state);
     for c in crate::geometry::lands(state) {
         let Some((p, r)) = c.drill else { continue };
         let mask = if c.layers & 3 == 3 { 3 } else { c.layers };
@@ -702,7 +763,10 @@ fn programs(
             name.clone(),
             if mask == 3 { board.mask() } else { c.layers },
         );
-        plated.entry(name).or_default().push((p, 2. * r));
+        plated
+            .entry(name)
+            .or_default()
+            .push((p, 2. * r, drills.get(&c.object_id).copied()));
     }
     let mut files = DrillFiles::new();
     for (name, holes) in plated {
@@ -710,7 +774,7 @@ fn programs(
     }
     let nonplated = crate::geometry::nonplated_holes(state)
         .into_iter()
-        .map(|h| (P::from(h.position), h.diameter as f64));
+        .map(|h| (P::from(h.position), h.diameter as f64, None));
     files.push(("nonplated".into(), drill_tools(cam, nonplated)?));
     Ok((files, spans))
 }
@@ -738,7 +802,7 @@ fn centers(cam: Cam, files: &DrillFiles, slots: &SlotPaths) -> Result<HitList, E
                 };
                 hits.push(center);
             }
-            table.insert(tool * cam.nm(), hits);
+            table.insert(tool, hits);
         }
         out.push((name.clone(), table));
     }
@@ -752,7 +816,15 @@ pub(crate) fn hits(state: &ProjectState) -> Result<HitList, ExportError> {
 }
 fn tool_report(files: &HitList, configured: bool) -> String {
     let mut out = String::from("Program,Tool,Diameter (mm),Hits,Travel between hits (mm)\r\n");
-    let d = if configured { 6 } else { 3 };
+    let d = if configured
+        || files
+            .iter()
+            .any(|(_, tools)| tools.keys().any(|n| n % 1000 != 0))
+    {
+        6
+    } else {
+        3
+    };
     for (name, tools) in files {
         for (i, (&diameter, hits)) in tools.iter().enumerate() {
             let travel = hits
@@ -816,6 +888,7 @@ fn plot_for(
         crate::legend::drawing(state, eda_model::primitive::Face::Mechanical)
             .into_iter()
             .map(|s| Item::Draw {
+                exact: false,
                 width: s.width,
                 from: s.from,
                 to: s.to,
@@ -829,6 +902,7 @@ fn plot_for(
             .map(|s| {
                 if s.from.x == s.to.x && s.from.y == s.to.y {
                     Item::Flash {
+                        exact: false,
                         shape: "C",
                         width: s.width,
                         height: s.width,
@@ -836,6 +910,7 @@ fn plot_for(
                     }
                 } else {
                     Item::Draw {
+                        exact: false,
                         width: s.width,
                         from: s.from,
                         to: s.to,
@@ -864,6 +939,7 @@ fn plot_for(
             }
             if r.width > 0 {
                 items.extend(path.windows(2).map(|p| Item::Draw {
+                    exact: false,
                     width: r.width as f64,
                     from: p[0],
                     to: p[1],
@@ -1441,7 +1517,7 @@ fn stage_set(
                                         .enumerate()
                                         .map(|(i, (d, h))| Tool {
                                             number: i + 1,
-                                            diameter_nm: d * cam.nm(),
+                                            diameter_nm: *d,
                                             hits: h.len(),
                                         })
                                         .collect(),

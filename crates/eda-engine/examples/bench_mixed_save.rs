@@ -104,6 +104,7 @@ fn populate(state: &mut ProjectState, count: usize) -> Vec<Record> {
         for j in 0..6 {
             let x = position.x + j * 50_000;
             state.pcb.tracks.push(Track {
+                width_nm: None,
                 locked: false,
                 id: Id::new_v4(),
                 net_id: net.id,
@@ -120,6 +121,8 @@ fn populate(state: &mut ProjectState, count: usize) -> Vec<Record> {
             });
         }
         state.pcb.vias.push(Via {
+            diameter_nm: None,
+            drill_nm: None,
             micro: None,
             locked: false,
             testpoints: [false; 4],

@@ -170,7 +170,7 @@ Use [eda.pcb_edit_primitive](pcb-primitives.md#shared-commands-and-storage) to c
 
 ### PCB physical rules · 2026-12-17
 
-See the [physical rules contract](physical-rules.md#shared-interface-and-limits) for eda.pcb_set_routing_policy and eda.pcb_resolve_rules. Policy dimensions are whole µm. Resolved RuleSettings use native units.
+See the [physical rules contract](physical-rules.md#shared-interface-and-limits) for eda.pcb_set_routing_policy and eda.pcb_resolve_rules. Policy dimensions use numeric µm with up to three decimal places. Resolved RuleSettings use native units. Use dimensions_um for the resolved size triples and clearances before projection. Where present, dimensions_pm in a finding gives the measured and required values in picometres. See [M8E](013-m08e.md).
 
 2026-12-22 · Preserve `mechanical_drill_only` on profile replacement. Omission applies that profile drill minimum to both mechanical and laser vias. Size triples use null for inheritance. Read the effective result again after changing class membership, order or fabrication profile.
 

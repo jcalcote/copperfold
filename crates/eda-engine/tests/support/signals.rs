@@ -154,7 +154,7 @@ pub fn grid(spec: packages::Package, pairs: bool) -> ProjectState {
         plan.rules.push(eda_model::signals::Rule {
             name: "USB gap".into(),
             class: "USB".into(),
-            gap_um: Some(350),
+            gap_um: Some(eda_model::Microns::whole(350)),
             ..Default::default()
         });
         run(&mut e, Action::Configure { plan });
@@ -170,7 +170,7 @@ pub fn bundle(s: &ProjectState) -> Bundle {
         Bundle {
             pair: Some(p.name.clone()),
             lanes: pair_lanes(s, p, None).unwrap(),
-            gap_um: Some(350),
+            gap_um: Some(eda_model::Microns::whole(350)),
             ..Default::default()
         }
     } else {
@@ -181,7 +181,7 @@ pub fn bundle(s: &ProjectState) -> Bundle {
                 .iter()
                 .map(|n| terminals(s, n.id, None).unwrap())
                 .collect(),
-            gap_um: Some(550),
+            gap_um: Some(eda_model::Microns::whole(550)),
             ..Default::default()
         }
     }

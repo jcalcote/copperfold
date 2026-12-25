@@ -328,8 +328,12 @@ fn automatic_length_match_and_impedance() {
             profile: "fab".into(),
             group: "Data".into(),
             skew_um: Some(10),
-            min_um: Some(if i == 0 { 42000 } else { 40000 }),
-            max_um: Some(42100),
+            min_um: Some(if i == 0 {
+                eda_model::Microns::whole(42000)
+            } else {
+                eda_model::Microns::whole(40000)
+            }),
+            max_um: Some(eda_model::Microns::whole(42100)),
             max_vias: Some(0),
             ..Default::default()
         });
@@ -357,7 +361,7 @@ fn automatic_length_match_and_impedance() {
     }
     // D0 needs 42 mm, but D1 cannot reach it within the 10 µm group limit.
     let mut impossible = s.clone();
-    impossible.pcb.board.timing.paths[1].max_um = Some(41000);
+    impossible.pcb.board.timing.paths[1].max_um = Some(eda_model::Microns::whole(41000));
     let rejected = review(&impossible, &global(), || true, |_| {}).unwrap();
     assert_eq!((rejected.completed, rejected.timed), (0, 0));
     assert!(rejected.proposals.is_empty());
@@ -494,6 +498,7 @@ fn explicit_retry_width_only_for_missing_rules() {
         p.position = Point::new(0, if i == 0 { -u(200) } else { u(200) });
     }
     s.pcb.board.pours.imported_rules = Some(eda_model::pcb::BoardRules {
+        minima: None,
         internal: Default::default(),
         clearance: u(200),
         edge: u(250),
@@ -1006,8 +1011,8 @@ fn staged_progress_counts_the_entire_validated_group() {
                         start: lane.start,
                         end: lane.end,
                     }],
-                    min_um: Some(42000),
-                    max_um: Some(42100),
+                    min_um: Some(eda_model::Microns::whole(42000)),
+                    max_um: Some(eda_model::Microns::whole(42100)),
                     group: "test".into(),
                     skew_um: Some(10),
                     ..Default::default()

@@ -176,44 +176,42 @@ impl DesktopApp {
         self.show_constraints = open;
     }
 }
-fn display(v: u32, mm: Option<bool>) -> String {
+use eda_model::Microns;
+fn display(v: Microns, mm: Option<bool>) -> String {
     match mm {
         None => v.to_string(),
-        Some(true) => format!("{:.3}", f64::from(v) / 1000.),
-        Some(false) => format!("{:.4}", f64::from(v) / 25.4),
+        Some(true) => {
+            if v.nm().is_multiple_of(1000) {
+                format!("{:.3}", v.mm())
+            } else {
+                format!("{:.6}", v.mm())
+            }
+        }
+        Some(false) => format!("{:.6}", v.um() / 25.4),
     }
 }
-fn field(ui: &mut egui::Ui, v: &mut u32, mm: Option<bool>, native: Option<i64>) -> egui::Response {
-    let mut drag = egui::DragValue::new(v)
-        .range(1..=100000)
-        .update_while_editing(false);
-    if let Some(metric) = mm {
-        drag = drag.custom_formatter(move |x, _| {
-            native
-                .filter(|n| (*n as f64 * 0.00254).round() == x)
-                .map_or_else(
-                    || display(x as u32, mm),
-                    |n| super::requirements::length(n, metric),
-                )
+pub(super) fn field(
+    ui: &mut egui::Ui,
+    v: &mut Microns,
+    mm: Option<bool>,
+    zero: bool,
+) -> egui::Response {
+    let mut nm = v.nm();
+    let drag = egui::DragValue::new(&mut nm)
+        .speed(1000.)
+        .range(u64::from(!zero)..=100_000_000)
+        .update_while_editing(false)
+        .custom_formatter(move |x, _| display(Microns::from_nm(x as u64).unwrap_or_default(), mm))
+        .custom_parser(move |text| {
+            Microns::parse(text, sheet::units(mm))
+                .filter(|x| *x <= Microns::MAX && (zero || x.valid()))
+                .map(|v| v.nm() as f64)
         });
+    let response = ui.add_sized([96., 21.], drag);
+    if response.changed() {
+        *v = Microns::from_nm(nm).unwrap();
     }
-    drag = drag.custom_parser(move |text| {
-        let t = text.trim().to_ascii_lowercase();
-        let (number, factor) = [("mm", 1000.), ("mil", 25.4), ("µm", 1.), ("um", 1.)]
-            .into_iter()
-            .find_map(|(suffix, scale)| t.strip_suffix(suffix).map(|n| (n, scale)))
-            .unwrap_or((
-                &t,
-                match mm {
-                    Some(true) => 1000.,
-                    Some(false) => 25.4,
-                    None => 1.,
-                },
-            ));
-        let value = (number.trim().parse::<f64>().ok()? * factor).round();
-        (1.0..=100000.).contains(&value).then_some(value)
-    });
-    ui.add(drag)
+    response
 }
 pub(super) fn pick<T: PartialEq + Clone>(
     ui: &mut egui::Ui,
@@ -330,7 +328,7 @@ impl Editor {
                             if clearance { "Clearance" } else { "Rule" },
                             p.rules.iter().map(|r| r.name.clone()),
                         ),
-                        width: add.then_some([150, 250, 500].map(Some)),
+                        width: add.then_some([150, 250, 500].map(|n| Some(Microns::whole(n)))),
                         ..Default::default()
                     },
                 );
@@ -364,7 +362,7 @@ impl Editor {
                 if ui.selectable_label(self.row == i, &r.name).clicked() {
                     self.row = i
                 }
-                let range = |v: Option<[Option<u32>; 3]>| {
+                let range = |v: Option<[Option<Microns>; 3]>| {
                     v.map_or("—".into(), |r| {
                         r.map(|v| v.map_or("—".into(), |n| display(n, self.mm)))
                             .join(" / ")
@@ -494,7 +492,7 @@ impl Editor {
             ] {
                 let mut enabled = limits.is_some();
                 if ui.checkbox(&mut enabled, label).changed() {
-                    *limits = enabled.then_some(init.map(Some));
+                    *limits = enabled.then_some(init.map(|n| Some(Microns::whole(n))));
                 }
                 if let Some(values) = limits {
                     for (v, start) in values.iter_mut().zip(init) {
@@ -505,10 +503,10 @@ impl Editor {
                                 .on_hover_text("Unchecked values inherit from lower priority rows")
                                 .changed()
                             {
-                                *v = set.then_some(start);
+                                *v = set.then_some(Microns::whole(start));
                             }
                             if let Some(n) = v {
-                                field(ui, n, self.mm, None);
+                                field(ui, n, self.mm, false);
                             }
                         });
                     }
@@ -517,10 +515,10 @@ impl Editor {
             }
             let mut enabled = r.clearance.is_some();
             if ui.checkbox(&mut enabled, "Clearance").changed() {
-                r.clearance = enabled.then_some(250);
+                r.clearance = enabled.then_some(eda_model::Microns::whole(250));
             }
             if let Some(v) = &mut r.clearance {
-                field(ui, v, self.mm, None);
+                field(ui, v, self.mm, true);
             }
             ui.end_row();
         });
@@ -611,31 +609,23 @@ impl Editor {
             }
             ui.end_row();
             for (label, values, sources) in [
-                (
-                    "Width",
-                    [
-                        Some(v.default_track_width),
-                        v.preferred_track_width,
-                        v.maximum_track_width,
-                    ],
-                    r.sources[0],
-                ),
+                ("Width", r.sizes[0], r.sources[0]),
                 (
                     "Clearance",
-                    [Some(v.copper_clearance), None, None],
+                    [Some(r.gap), None, None],
                     [r.clearance, None, None],
                 ),
-                ("Via diameter", v.via_diameter, r.sources[1]),
-                ("Drill", v.via_drill, r.sources[2]),
+                ("Via diameter", r.sizes[1], r.sources[1]),
+                ("Drill", r.sizes[2], r.sources[2]),
             ] {
                 ui.label(label);
                 let mut seen = vec![];
                 for (x, source) in values.into_iter().zip(sources) {
                     let mut display = x.map_or("—".into(), |n| {
                         if self.mm == Some(false) {
-                            format!("{} mil", super::requirements::length(n, false))
+                            format!("{} mil", display(n, Some(false)))
                         } else {
-                            format!("{} mm", super::requirements::length(n, true))
+                            format!("{} mm", display(n, Some(true)))
                         }
                     });
                     if let Some(i) = source {
@@ -684,10 +674,10 @@ fn profiles(ui: &mut egui::Ui, p: &mut Policy, mm: Option<bool>) {
             p.profiles.push(Profile {
                 mechanical_drill_only: false,
                 name: unique("Profile", p.profiles.iter().map(|f| f.name.clone())),
-                width: 150,
-                clearance: 150,
-                drill: 300,
-                ring: 125,
+                width: eda_model::Microns::whole(150),
+                clearance: eda_model::Microns::whole(150),
+                drill: eda_model::Microns::whole(300),
+                ring: eda_model::Microns::whole(125),
                 build: Build::Review,
             });
         }
@@ -725,7 +715,7 @@ fn profiles(ui: &mut egui::Ui, p: &mut Policy, mm: Option<bool>) {
                 p.active = Some(f.name.clone())
             }
             for v in [&mut f.width, &mut f.clearance, &mut f.drill, &mut f.ring] {
-                field(ui, v, mm, None);
+                field(ui, v, mm, false);
             }
             let builds = [
                 (Build::Review, "Review only"),
@@ -762,7 +752,7 @@ fn scoped_cell(
     layer: Layer,
     column: usize,
     source: Option<usize>,
-    value: Option<u32>,
+    value: Option<Microns>,
 ) {
     let local = source.filter(|&i| p.rules[i].local_cell(net, layer));
     let i = if let Some(i) = local {
@@ -828,7 +818,7 @@ impl Editor {
         ui.horizontal_wrapped(|ui|{
  if self.mm.is_some(){self.view_options(ui);}
  ui.strong(match self.mm{None=>"µm",Some(true)=>"mm",Some(false)=>"mil"});
- ui.small("PCB overrides · Whole µm precision. First enabled match per cell. Save PCB separately.");
+ ui.small("PCB overrides · 1 nm precision. First enabled match per cell. Save PCB separately.");
  });
         let mut candidate = s.clone();
         candidate.pcb.board.routing = p.clone();
@@ -1067,8 +1057,8 @@ impl DesktopApp {
                         ui.label(format!(
                             "{} · Gap {} mm · Required {} mm",
                             s.pcb.board.title(pair.layer),
-                            selection::width_mm(pair.gap),
-                            selection::width_mm(pair.required)
+                            format_args!("{:.6}", pair.gap_mm),
+                            pair.limit.mm()
                         ));
                         ui.label(pair.owner);
                     }
@@ -1109,7 +1099,7 @@ fn unary(ui: &mut egui::Ui, s: &ProjectState, id: Id, active: Layer) {
         net,
         if via { mask } else { layer.bit() },
     );
-    let v = &rule.settings;
+
     if let Some(f) = b.routing.profile() {
         ui.label(format!(
             "Profile · {} · width {} · gap {} · drill {}{} · ring {} µm",
@@ -1133,17 +1123,9 @@ fn unary(ui: &mut egui::Ui, s: &ProjectState, id: Id, active: Layer) {
     });
     ui.label("Minimum / Preferred / Maximum · mm");
     for (name, cells, sources) in [
-        (
-            "Width",
-            [
-                Some(v.default_track_width),
-                v.preferred_track_width,
-                v.maximum_track_width,
-            ],
-            rule.sources[0],
-        ),
-        ("Via diameter", v.via_diameter, rule.sources[1]),
-        ("Drill", v.via_drill, rule.sources[2]),
+        ("Width", rule.sizes[0], rule.sources[0]),
+        ("Via diameter", rule.sizes[1], rule.sources[1]),
+        ("Drill", rule.sizes[2], rule.sources[2]),
     ] {
         if via && name == "Width" {
             continue;
@@ -1151,7 +1133,7 @@ fn unary(ui: &mut egui::Ui, s: &ProjectState, id: Id, active: Layer) {
         ui.label(format!(
             "{name} · {}",
             cells
-                .map(|n| n.map_or("—".to_owned(), selection::width_mm))
+                .map(|n| n.map_or("—".to_owned(), |n| n.mm().to_string()))
                 .join(" / ")
         ));
         ui.small(sources.map(source).join(" / "));
@@ -1166,7 +1148,7 @@ fn unary(ui: &mut egui::Ui, s: &ProjectState, id: Id, active: Layer) {
         ui.label(format!(
             "{} clearance · {} mm · {}",
             b.title(l),
-            selection::width_mm(r.settings.copper_clearance),
+            r.gap.mm(),
             source(r.clearance)
         ));
     }
@@ -1181,14 +1163,21 @@ mod tests {
         let layer = Layer::TopCopper;
         let general = Rule {
             name: "Board".into(),
-            width: Some([Some(125), None, None]),
+            width: Some([Some(eda_model::Microns::whole(125)), None, None]),
             ..Default::default()
         };
         let mut p = Policy {
             rules: vec![general.clone()],
             ..Default::default()
         };
-        scoped_cell(&mut p, net, layer, 0, Some(0), Some(333));
+        scoped_cell(
+            &mut p,
+            net,
+            layer,
+            0,
+            Some(0),
+            Some(eda_model::Microns::whole(333)),
+        );
         assert_eq!(p.rules[1], general);
         assert_eq!(p.rules[0].net, Some(net));
         assert_eq!(p.rules[0].layer, Some(layer));

@@ -89,6 +89,7 @@ fn shape() -> Board {
     pour.zone = Zone::Pour(net);
     b.pours.polygons.push(pour);
     b.pours.imported_rules = Some(eda_model::pcb::BoardRules {
+        minima: None,
         internal: Default::default(),
         clearance: 500_000,
         edge: 200_000,

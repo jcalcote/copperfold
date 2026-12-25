@@ -172,25 +172,29 @@ pub(crate) fn obstructs_with(
             return false;
         }
         let ring = outline(item);
-        precision.violates(
-            gap(&ring, c.shape),
-            crate::checks::physical::object_gap(
-                &s.pcb,
-                c.net_id,
-                item.net_id,
-                item.bit(),
-                rules.copper_clearance.max(c.clearance),
-                || {
-                    [
-                        crate::checks::physical::kind(&s.pcb, &c),
-                        crate::checks::physical::REGION,
-                    ]
-                },
-            )
-            .0,
-        ) || c.drill.is_some_and(|(p, r)| {
-            gap(&ring, Shape::Circle(p, r)) < rules.drill_copper_clearance as f64
-        })
+        use crate::checks::physical;
+        let limit = physical::exact_gap(
+            &s.pcb,
+            c.net_id,
+            item.net_id,
+            item.bit(),
+            rules.copper_clearance.max(c.clearance),
+            || {
+                [
+                    crate::checks::physical::kind(&s.pcb, &c),
+                    crate::checks::physical::REGION,
+                ]
+            },
+        );
+        let distance = gap(&ring, geometry::measured_copper(&s.pcb, &c));
+        let blocked = match precision {
+            geometry::Gap::Native => physical::violates_limit(&s.pcb, distance, limit),
+            geometry::Gap::Exact => distance <= 0. || distance < physical::gap_ticks(&s.pcb, limit),
+        };
+        blocked
+            || c.drill.is_some_and(|(p, r)| {
+                gap(&ring, Shape::Circle(p, r)) < rules.drill_copper_clearance as f64
+            })
     })
 }
 pub(crate) fn attached(s: &ProjectState, shapes: &[Copper]) -> HashSet<(Id, Id)> {

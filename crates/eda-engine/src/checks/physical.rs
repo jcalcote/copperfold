@@ -7,7 +7,12 @@ use eda_model::{
     stack::native_um,
 };
 
+use eda_model::{Microns, dimension::scalar};
 pub struct Effective {
+    /// Exact rule cells before projection onto the coordinate grid.
+    pub sizes: [[Option<Microns>; 3]; 3],
+    pub gap: Microns,
+    pub ring: Option<Microns>,
     /// Conflicts are recorded before manufacturing floors adjust preferences.
     pub conflict: Option<(&'static str, String)>,
     pub sources: [[Option<usize>; 3]; 3],
@@ -38,18 +43,30 @@ fn matches(p: &Pcb, r: &Rule, net: Option<Id>, mask: u64) -> bool {
                     .any(|pad| pad.component_id == id && pad.net_id == net)
         })
 }
+pub fn board_minima(p: &Pcb) -> Option<&eda_model::pcb::Minima> {
+    p.board.pours.imported_rules.as_ref()?.minima.as_ref()
+}
+pub(super) fn base_gap(p: &Pcb, n: i64) -> Microns {
+    let profile = p.board.routing.profile().map(|v| v.clearance);
+    let board = board_minima(p).and_then(|v| v.clearance);
+    profile
+        .max(board)
+        .filter(|v| v.native() == n)
+        .unwrap_or_else(|| scalar(n, None))
+}
 pub fn floor(p: &Pcb, net: Option<Id>, mask: u64) -> (i64, Option<usize>) {
     for (i, r) in p.board.routing.rules.iter().enumerate() {
         if let Some(c) = r.clearance
             && matches(p, r, net, mask)
         {
-            return (native_um(c), Some(i));
+            return ((c).native(), Some(i));
         }
     }
     (0, None)
 }
 pub fn gap(p: &Pcb, a: Option<Id>, b: Option<Id>, mask: u64, base: i64) -> (i64, Option<usize>) {
-    scoped_gap(p, a, b, mask, base, None)
+    let (v, i) = scoped_gap(p, a, b, mask, base, None);
+    (v.native(), i)
 }
 /// Native scalar and matrix floors combine by maximum. An ordered custom
 /// clearance shadows lower priority rows on *both* operands for this foil.
@@ -61,8 +78,8 @@ fn scoped_gap(
     mut bits: u64,
     base: i64,
     key: Option<&str>,
-) -> (i64, Option<usize>) {
-    let mut best = (base, None);
+) -> (Microns, Option<usize>) {
+    let mut best = (base_gap(p, base), None);
     if p.board.routing.rules.is_empty() {
         return best;
     }
@@ -88,10 +105,15 @@ fn scoped_gap(
                 if !matches(p, r, net, bit) {
                     continue;
                 }
-                let mut record = |value, seen: &mut bool| {
+                let mut record = |value: eda_model::Microns, seen: &mut bool| {
                     hit = true;
-                    if !*seen && native_um(value) > best.0 {
-                        best = (native_um(value), Some(i));
+                    if !*seen
+                        && (value > best.0
+                            || (value == best.0
+                                && !precise_limit(p, best)
+                                && !value.nm().is_multiple_of(1000)))
+                    {
+                        best = (value, Some(i));
                     }
                     *seen = true;
                 };
@@ -147,7 +169,7 @@ pub(crate) fn max_gap(p: &Pcb) -> i64 {
         .filter(|r| !r.disabled)
         .flat_map(|r| r.clearance.into_iter().chain(r.pair_um.values().copied()))
         .max()
-        .map_or(0, native_um)
+        .map_or(0, eda_model::Microns::native)
 }
 fn matrix_floor(
     p: &Pcb,
@@ -164,7 +186,7 @@ fn matrix_floor(
         .find_map(|(i, row)| {
             let value = row.pair_um.get(key)?;
             (row.opposing_net.is_none_or(|n| Some(n) == opposite) && matches(p, row, net, bit))
-                .then(|| (native_um(*value), i))
+                .then(|| ((*value).native(), i))
         })
 }
 pub(crate) fn object_gap(
@@ -175,6 +197,17 @@ pub(crate) fn object_gap(
     base: i64,
     kinds: impl FnOnce() -> [usize; 2],
 ) -> (i64, Option<usize>) {
+    let (v, i) = exact_gap(p, a, b, mask, base, kinds);
+    (v.native(), i)
+}
+pub(crate) fn exact_gap(
+    p: &Pcb,
+    a: Option<Id>,
+    b: Option<Id>,
+    mask: u64,
+    base: i64,
+    kinds: impl FnOnce() -> [usize; 2],
+) -> (Microns, Option<usize>) {
     let key = p
         .board
         .routing
@@ -188,10 +221,13 @@ pub(crate) fn object_gap(
     scoped_gap(p, a, b, mask, base, key)
 }
 pub fn apply_profile(p: &Pcb, r: &mut RuleSettings) {
+    if let Some(min) = board_minima(p).and_then(|b| b.clearance) {
+        r.copper_clearance = r.copper_clearance.max(min.native());
+    }
     if let Some(profile) = p.board.routing.profile() {
-        r.copper_clearance = r.copper_clearance.max(native_um(profile.clearance));
-        r.minimum_hole = Some(r.minimum_hole.unwrap_or(0).max(native_um(profile.drill)));
-        r.annular_ring = Some(r.annular_ring.unwrap_or(0).max(native_um(profile.ring)));
+        r.copper_clearance = r.copper_clearance.max((profile.clearance).native());
+        r.minimum_hole = Some(r.minimum_hole.unwrap_or(0).max((profile.drill).native()));
+        r.annular_ring = Some(r.annular_ring.unwrap_or(0).max((profile.ring).native()));
     }
 }
 pub fn resolve(s: &ProjectState, net: Id, mask: u64, base: &RuleSettings) -> Effective {
@@ -216,9 +252,19 @@ pub(crate) fn resolve_process(
     }
     r.annular_ring = r
         .annular_ring
-        .max(p.board.routing.via_ring_um.map(native_um));
+        .max(p.board.routing.via_ring_um.map(eda_model::Microns::native));
     let widths = super::applied_widths(s, net, base);
-    let mut sizes = [widths, r.via_diameter, r.via_drill];
+    let mut sizes =
+        [widths, r.via_diameter, r.via_drill].map(|row| row.map(|v| v.map(|n| scalar(n, None))));
+    let board = board_minima(p);
+    let profile = p.board.routing.profile();
+    let board_width = board.and_then(|b| b.width).filter(|v| v.valid());
+    if let Some(w) = board_width
+        && widths[0] == Some(w.native())
+    {
+        sizes[0][0] = Some(w);
+    }
+    let mut floors = [None; 3];
     let mut sources = [[None; 3]; 3];
     for (i, row) in
         p.board.routing.rules.iter().enumerate().filter(|(_, row)| {
@@ -227,15 +273,41 @@ pub(crate) fn resolve_process(
     {
         for (property, range) in [row.width, row.diameter, row.drill].into_iter().enumerate() {
             if let Some(range) = range {
+                if row.manufacturing
+                    && let Some(n) = range[0]
+                    && floors[property].is_none_or(|(v, _)| v < n)
+                {
+                    floors[property] = Some((n, i));
+                }
                 for (cell, value) in range.into_iter().enumerate() {
                     if let Some(value) = value
                         && sources[property][cell].is_none()
                     {
-                        sizes[property][cell] = Some(native_um(value));
+                        sizes[property][cell] = Some(value);
                         sources[property][cell] = Some(i);
                     }
                 }
             }
+        }
+    }
+    for (i, guard) in floors.into_iter().enumerate() {
+        if let Some((minimum, owner)) = guard
+            && sizes[i][0] < Some(minimum)
+        {
+            sizes[i][0] = Some(minimum);
+            sources[i][0] = Some(owner);
+        }
+    }
+    // Imported class preferences are choices, never additional bounds.
+    for (cells, owners) in sizes.iter_mut().zip(sources) {
+        if owners[1].is_some_and(|i| p.board.routing.rules[i].class_default)
+            && let [min, Some(value), max] = *cells
+        {
+            cells[1] = Some(
+                value
+                    .max(min.unwrap_or(value))
+                    .min(max.unwrap_or(Microns::MAX)),
+            );
         }
     }
     // A local minimum constrains the inherited routing target. Keep the
@@ -259,7 +331,7 @@ pub(crate) fn resolve_process(
                 n.map(|n| {
                     let owner =
                         source.map_or("inherited", |j| p.board.routing.rules[j].name.as_str());
-                    format!("{label} {} ({owner})", dimension(n))
+                    format!("{label} {} mm ({owner})", n.mm())
                 })
             })
             .collect::<Vec<_>>()
@@ -294,38 +366,55 @@ pub(crate) fn resolve_process(
         });
     }
     let [width, diameter, drill] = sources.map(|s| s.into_iter().flatten().min());
-    r.default_track_width = sizes[0][0].unwrap();
-    r.preferred_track_width = sizes[0][1];
-    r.maximum_track_width = sizes[0][2];
-    r.via_diameter = sizes[1];
-    r.via_drill = sizes[2];
-    let (clear, clearance) = floor(p, Some(net), mask);
-    r.copper_clearance = r.copper_clearance.max(clear);
-    if let Some(profile) = p.board.routing.profile() {
-        r.default_track_width = r.default_track_width.max(native_um(profile.width));
-        if mask.count_ones() == 1
-            && r.maximum_track_width
-                .is_some_and(|max| max < r.default_track_width)
-        {
+    let mut actual = sizes;
+    let (_, clearance) = floor(p, Some(net), mask);
+    let gap = base_gap(p, r.copper_clearance).max(
+        clearance
+            .and_then(|i| p.board.routing.rules[i].clearance)
+            .unwrap_or_default(),
+    );
+    r.copper_clearance = gap.native();
+    let width_floor = profile.map(|f| f.width).max(board_width);
+    if let Some(min) = width_floor {
+        actual[0][0] = actual[0][0].max(Some(min));
+        let minimum = actual[0][0].unwrap();
+        if mask.count_ones() == 1 && actual[0][2].is_some_and(|max| max < minimum) {
             conflict.get_or_insert_with(|| {
                 (
                     "DRC_TRACK_WIDTH",
                     format!(
-                        "Profile minimum {} exceeds maximum · {}",
-                        dimension(r.default_track_width),
+                        "Profile minimum {} mm exceeds maximum · {}",
+                        minimum.mm(),
                         describe(0)
                     ),
                 )
             });
         }
-        r.preferred_track_width = r
-            .preferred_track_width
-            .map(|w| w.max(r.default_track_width));
+        actual[0][1] = actual[0][1].map(|v| v.max(minimum));
     }
-    r.via_drill[0] = r.via_drill[0].max(r.minimum_hole);
+    let hole = profile
+        .filter(|f| !laser || !f.mechanical_drill_only)
+        .map(|f| f.drill);
+    let ring = p.board.routing.via_ring_um.max(profile.map(|f| f.ring));
+    let refine = |native: Option<i64>, exact: Option<Microns>| {
+        native.map(|n| {
+            exact
+                .filter(|v| v.native() == n)
+                .unwrap_or_else(|| scalar(n, None))
+        })
+    };
+    let ring = refine(r.annular_ring, ring);
+    actual[2][0] = actual[2][0].max(refine(r.minimum_hole, hole));
     if let Some(max) = r.maximum_hole {
-        r.via_drill[2] = Some(max.min(r.via_drill[2].unwrap_or(max)));
+        let max = scalar(max, None);
+        actual[2][2] = Some(actual[2][2].unwrap_or(max).min(max));
     }
+    let [widths, diameters, drills] = actual.map(|cells| cells.map(|v| v.map(Microns::native)));
+    r.default_track_width = widths[0].unwrap();
+    r.preferred_track_width = widths[1];
+    r.maximum_track_width = widths[2];
+    r.via_diameter = diameters;
+    r.via_drill = drills;
     if conflict.is_none()
         && let Err(reason) = super::via::fit_limits(&mut r)
     {
@@ -340,7 +429,13 @@ pub(crate) fn resolve_process(
             ),
         ));
     }
+    for (i, values) in [(1, r.via_diameter), (2, r.via_drill)] {
+        actual[i][1] = refine(values[1], actual[i][1]);
+    }
     Effective {
+        sizes: actual,
+        ring,
+        gap,
         conflict,
         sources,
         settings: r,
@@ -353,10 +448,13 @@ pub(crate) fn resolve_process(
 /// Resolve the process for a newly requested drill. Callers may pass either
 /// the through marker or its expanded physical mask.
 pub fn via_settings(s: &ProjectState, net: Id, mask: u64) -> RuleSettings {
+    via_effective(s, net, mask).settings
+}
+pub fn via_effective(s: &ProjectState, net: Id, mask: u64) -> Effective {
     let board = &s.pcb.board;
     let span = if mask == board.mask() { 3 } else { mask };
     let laser = board.via_type(span).is_some_and(|ty| ty.micro);
-    resolve_process(s, net, board.expand(span), &constraints(s), laser).settings
+    resolve_process(s, net, board.expand(span), &constraints(s), laser)
 }
 
 pub fn settings(s: &ProjectState, net: Id, mask: u64) -> RuleSettings {
@@ -382,18 +480,29 @@ pub(super) fn explain(f: &mut Finding, p: &Pcb, index: Option<usize>) {
     } else if let Some(profile) = p.board.routing.profile()
         && match f.rule_id.as_str() {
             "DRC_FABRICATION_SPAN" => true,
-            "DRC_TRACK_WIDTH" => f.required == Some(native_um(profile.width)),
+            "DRC_TRACK_WIDTH" => f.required == Some((profile.width).native()),
             "DRC_ROUTING_VIA_STYLE" if f.explanation.contains("drill") => {
-                f.required == Some(native_um(profile.drill))
+                f.required == Some((profile.drill).native())
             }
-            "DRC_MIN_HOLE_SIZE" => f.required == Some(native_um(profile.drill)),
-            "DRC_ANNULAR_RING" => f.required == Some(native_um(profile.ring)),
-            "DRC_CLEARANCE" => f.required == Some(native_um(profile.clearance)),
+            "DRC_MIN_HOLE_SIZE" => f.required == Some((profile.drill).native()),
+            "DRC_ANNULAR_RING" => f.required == Some((profile.ring).native()),
+            "DRC_CLEARANCE" => f.required == Some((profile.clearance).native()),
             _ => false,
         }
     {
         f.explanation
             .push_str(&format!(" · Profile · {}", profile.name));
+    } else if let Some(board) = board_minima(p)
+        && match f.rule_id.as_str() {
+            "DRC_TRACK_WIDTH" => board.width,
+            "DRC_CLEARANCE" => board.clearance,
+            "DRC_ANNULAR_RING" => p.board.routing.via_ring_um,
+            _ => None,
+        }
+        .is_some_and(|v| Some(v.native()) == f.required)
+    {
+        f.explanation
+            .push_str(" · KiCad board minimum (manufacturing guard)");
     }
 }
 
@@ -441,6 +550,7 @@ fn guard_width(
     net: Id,
     mask: u64,
     width: i64,
+    nm: Option<i64>,
 ) -> Result<(), crate::EngineError> {
     let r = resolve(s, net, mask, base);
     let rows = &s.pcb.applied_constraints;
@@ -448,11 +558,13 @@ fn guard_width(
         .iter()
         .any(|c| c.scope_kind == "project" && c.rule_id == "DRC_TRACK_WIDTH")
         || crate::requirements::scoped(rows, net).map_err(crate::EngineError::Signal)?[0].is_some();
-    if ((explicit_minimum || r.width.is_some() || s.pcb.board.routing.active.is_some())
-        && width < r.settings.default_track_width)
-        || r.settings
-            .maximum_track_width
-            .is_some_and(|max| width > max)
+    let width = scalar(width, nm);
+    if ((explicit_minimum
+        || r.width.is_some()
+        || s.pcb.board.routing.active.is_some()
+        || board_minima(&s.pcb).is_some())
+        && width < r.sizes[0][0].unwrap())
+        || r.sizes[0][2].is_some_and(|max| width > max)
     {
         return Err(crate::EngineError::SlideBlocked(
             "Track width outside effective routing limits",
@@ -462,13 +574,15 @@ fn guard_width(
 }
 
 pub(crate) fn has_source_bounds(p: &Pcb) -> bool {
-    p.applied_constraints.iter().any(|c| {
-        matches!(
-            c.rule_id.as_str(),
-            "DRC_TRACK_WIDTH" | "DRC_TRACK_WIDTH_MAX"
-        ) || crate::requirements::group(c)
-            .is_some_and(|g| g.width[0].is_some() || g.width[2].is_some())
-    })
+    p.board.routing.via_ring_um.is_some()
+        || board_minima(p).is_some_and(|b| b.width.is_some())
+        || p.applied_constraints.iter().any(|c| {
+            matches!(
+                c.rule_id.as_str(),
+                "DRC_TRACK_WIDTH" | "DRC_TRACK_WIDTH_MAX"
+            ) || crate::requirements::group(c)
+                .is_some_and(|g| g.width[0].is_some() || g.width[2].is_some())
+        })
 }
 
 pub(crate) fn guard(s: &ProjectState, ids: &[Id]) -> Result<(), crate::EngineError> {
@@ -495,9 +609,12 @@ pub(crate) fn guard(s: &ProjectState, ids: &[Id]) -> Result<(), crate::EngineErr
     }
     let base = constraints(s);
     for t in p.tracks.iter().filter(|t| ids.contains(&t.id)) {
-        guard_width(s, &base, t.net_id, t.layer.bit(), t.width)?;
+        guard_width(s, &base, t.net_id, t.layer.bit(), t.width, t.width_nm)?;
     }
-    if policy.rules.is_empty() && policy.active.is_none() {
+    if policy.rules.is_empty()
+        && policy.active.is_none()
+        && board_minima(p).and_then(|m| m.clearance).is_none()
+    {
         return Ok(());
     }
     if policy.active.is_some() && p.vias.iter().any(|v| ids.contains(&v.id)) {
@@ -525,11 +642,25 @@ pub(crate) fn guard(s: &ProjectState, ids: &[Id]) -> Result<(), crate::EngineErr
                 && (a.net_id.is_none() || a.net_id != b.net_id)
                 && !joints.contains(&(a.object_id, b.object_id))
         }) {
-            let space = between(p, a, b, base.copper_clearance);
-            if (policy.active.is_some() || space > base.copper_clearance)
-                && violates_clearance(
-                    separation(a.shape, b.shape),
-                    space.max(a.clearance).max(b.clearance),
+            let space = exact_gap(
+                p,
+                a.net_id,
+                b.net_id,
+                a.layers & b.layers,
+                base.copper_clearance.max(a.clearance).max(b.clearance),
+                || [kind(p, a), kind(p, b)],
+            );
+            if (policy.active.is_some()
+                || board_minima(p).is_some()
+                || space.0 > base_gap(p, base.copper_clearance)
+                || precise_limit(p, space))
+                && violates_limit(
+                    p,
+                    separation(
+                        crate::geometry::measured_copper(p, a),
+                        crate::geometry::measured_copper(p, b),
+                    ),
+                    space,
                 )
             {
                 return Err(SlideBlocked("Physical rule clearance"));
@@ -608,10 +739,9 @@ pub(super) fn blocked_by_art(p: &Pcb, c: Copper, art: &crate::artwork::Artwork, 
                 && (r.net.is_none() || r.net != c.net_id)
         })
         .any(|r| {
-            let floor = object_gap(p, c.net_id, r.net, r.bit, base.max(c.clearance), || {
+            let floor = exact_gap(p, c.net_id, r.net, r.bit, base.max(c.clearance), || {
                 [kind(p, &c), REGION]
-            })
-            .0;
+            });
             let poly: Vec<P> = r.points.iter().copied().map(Into::into).collect();
             r.filled && crate::geometry::inside_polygon(c.shape.center().into(), &poly)
                 || poly
@@ -619,12 +749,45 @@ pub(super) fn blocked_by_art(p: &Pcb, c: Copper, art: &crate::artwork::Artwork, 
                     .zip(poly.iter().cycle().skip(1))
                     .take(poly.len().saturating_sub(usize::from(!r.filled)))
                     .any(|(&a, &b)| {
-                        violates_clearance(
-                            separation(c.shape, Shape::Capsule(a, b, r.width as f64 / 2.)),
+                        violates_limit(
+                            p,
+                            separation(
+                                crate::geometry::measured_copper(p, &c),
+                                Shape::Capsule(a, b, r.width as f64 / 2.),
+                            ),
                             floor,
                         )
                     })
         })
+}
+
+// A native-tick floor can convert to a fractional µm value. Preserve its
+// original rounding unless the applicable rule actually supplies nm precision.
+type GapLimit = (Microns, Option<usize>);
+pub(crate) fn precise_limit(p: &Pcb, (limit, owner): GapLimit) -> bool {
+    board_minima(p).is_some()
+        || (!limit.nm().is_multiple_of(1000)
+            && (owner.is_some()
+                || p.board
+                    .routing
+                    .profile()
+                    .is_some_and(|f| f.clearance == limit)))
+}
+pub(crate) fn gap_ticks(p: &Pcb, resolved: GapLimit) -> f64 {
+    let limit = resolved.0;
+    if precise_limit(p, resolved) {
+        limit.nm() as f64 / 2.54
+    } else {
+        limit.native() as f64
+    }
+}
+pub(crate) fn violates_limit(p: &Pcb, gap: f64, resolved: GapLimit) -> bool {
+    let limit = resolved.0;
+    if precise_limit(p, resolved) {
+        gap <= 0. || (gap * 2.54).round() < limit.nm() as f64
+    } else {
+        violates_clearance(gap, limit.native())
+    }
 }
 
 pub(crate) fn violates_clearance(gap: f64, required: i64) -> bool {
@@ -650,13 +813,14 @@ pub(crate) fn guard_sizes(
         for t in &p.tracks {
             if previous.get(&t.id).is_some_and(|o| {
                 o.width == t.width
+                    && o.width_nm == t.width_nm
                     && o.net_id == t.net_id
                     && o.layer == t.layer
                     && o.vertices == t.vertices
             }) {
                 continue;
             }
-            guard_width(s, &base, t.net_id, t.layer.bit(), t.width)?;
+            guard_width(s, &base, t.net_id, t.layer.bit(), t.width, t.width_nm)?;
             if local
                 && p.board.routing.planning.min_angle_deg.is_some()
                 && previous.get(&t.id).is_none_or(|old| {
@@ -686,6 +850,7 @@ pub(crate) fn guard_sizes(
                     && a.rectangular == o.rectangular
                     && a.rotation == o.rotation
                     && a.width == o.width
+                    && a.width_nm == o.width_nm
                     && a.points == o.points
                     && a.layers() == o.layers()
                     && a.drill == o.drill
@@ -721,11 +886,18 @@ pub(crate) fn guard_sizes(
                 }
             }
             if o.stroke() && o.layers() != 0 {
-                guard_width(s, &base, o.net_id.unwrap_or_default(), o.layers(), o.width)?;
+                guard_width(
+                    s,
+                    &base,
+                    o.net_id.unwrap_or_default(),
+                    o.layers(),
+                    o.width,
+                    o.width_nm,
+                )?;
             }
         }
     }
-    if local && old.vias != p.vias {
+    if (local || p.board.routing.via_ring_um.is_some()) && old.vias != p.vias {
         let previous: std::collections::HashMap<_, _> =
             old.vias.iter().map(|v| (v.id, v)).collect();
         for v in &p.vias {
@@ -742,11 +914,29 @@ pub(crate) fn guard_sizes(
             if direct_copper {
                 placed.push(v.id);
             }
-            let r = super::via::placed_settings(s, v);
+            let effective = resolve_process(
+                s,
+                v.net_id,
+                p.board.expand(v.layer_mask),
+                &base,
+                p.board.laser(v),
+            );
+            let drill = scalar(v.drill, v.drill_nm);
+            super::via::validate_exact(&effective, scalar(v.diameter, v.diameter_nm), drill)?;
+            if let Some(ty) = p.board.via_type(v.layer_mask) {
+                for (_, n) in &ty.lands_um {
+                    super::via::validate_exact(&effective, Microns::whole(*n), drill)?;
+                }
+            }
+            let r = effective.settings;
             super::via::validate_span(s, v.layer_mask, &r, v.diameter, v.drill)?;
         }
     }
-    if !placed.is_empty() && (p.board.routing.active.is_some() || max_gap(p) > 0) {
+    if !placed.is_empty()
+        && (p.board.routing.active.is_some()
+            || max_gap(p) > 0
+            || board_minima(p).and_then(|b| b.clearance).is_some())
+    {
         guard(s, &placed)?;
     }
     Ok(())

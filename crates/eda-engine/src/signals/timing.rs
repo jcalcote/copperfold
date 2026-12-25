@@ -39,6 +39,8 @@ pub struct Measurement {
     pub parallel_excluded_nets: Vec<Id>,
     pub branches: usize,
     pub issues: Vec<String>,
+    #[serde(skip)]
+    pub(crate) length_problem: Option<(String, [i64; 2])>,
     pub notes: Vec<String>,
 }
 fn issue(out: &mut Measurement, msg: &str) {
@@ -175,16 +177,17 @@ fn walk(
     {
         return Err(invalid("Arc on measured net requires manual review"));
     }
+    let length = |id, w: &[Point]| {
+        let a = geometry::metric_point(p, id, w[0], 0);
+        let b = geometry::metric_point(p, id, w[1], 1);
+        (a.x - b.x).hypot(a.y - b.y) * MM
+    };
     let mut cuts = HashSet::new();
     for t in &tracks {
         for q in &t.vertices {
             cuts.insert(Node(*q, t.layer.bit()));
         }
-        out.routed_mm += t
-            .vertices
-            .windows(2)
-            .map(|w| dist(w[0], w[1]) * MM)
-            .sum::<f64>();
+        out.routed_mm += t.vertices.windows(2).map(|w| length(t.id, w)).sum::<f64>();
     }
     let mut edges = vec![];
     for v in p.vias.iter().filter(|v| v.net_id == net) {
@@ -240,7 +243,7 @@ fn walk(
                     id: t.id,
                     layer: Some(t.layer),
                     width: t.width,
-                    mm: dist(pair[0].0, pair[1].0) * MM,
+                    mm: dist(pair[0].0, pair[1].0) / dist(w[0], w[1]) * length(t.id, w),
                 })
             }
         }
@@ -415,7 +418,7 @@ fn measure(
                             .find(|d| d.nets().contains(&net));
                         if pair.is_none_or(|d| {
                             super::effective(&s.pcb, &s.pcb.board.signals, d, layer).gap_um
-                                != Some(gap)
+                                != Some(eda_model::Microns::whole(gap))
                         }) {
                             issue(out, "Preferred pair gap differs from profile")
                         }
@@ -529,10 +532,19 @@ fn measure(
             )
         }
     }
-    if p.min_um.is_some_and(|n| mm * 1000. + 0.01 < n as f64)
-        || p.max_um.is_some_and(|n| mm * 1000. > n as f64 + 0.01)
+    if let Some(limit) = p
+        .min_um
+        .filter(|n| (mm * 1e6).round() < n.nm() as f64)
+        .or_else(|| p.max_um.filter(|n| (mm * 1e6).round() > n.nm() as f64))
     {
-        issue(out, "Signal length outside limits")
+        let owner = p.length_rule.as_deref().unwrap_or(&p.name);
+        let msg = format!(
+            "Signal length outside limits · {owner} · {mm:.6} mm {} {:.6} mm",
+            if mm < limit.mm() { "<" } else { ">" },
+            limit.mm()
+        );
+        issue(out, &msg);
+        out.length_problem = Some((msg, [(mm * 1e9).round() as i64, limit.nm() as i64 * 1000]));
     }
     if let Some(ps) = delay {
         if p.min_ps.is_some_and(|n| ps < n as f64) || p.max_ps.is_some_and(|n| ps > n as f64) {
