@@ -555,6 +555,7 @@ pub(crate) fn islands(s: &ProjectState, bridges: &HashSet<Id>) -> PhysicalIsland
 
 fn anchors(state: &ProjectState, sch: &eda_model::Schematic, sheet: Id) -> Vec<(Point, Id)> {
     let mut points = Vec::new();
+    let mut supplies = Vec::new();
     for c in sch.components.iter().filter(|c| c.sheet_id == sheet) {
         if let Some(sym) = state
             .symbols
@@ -562,12 +563,21 @@ fn anchors(state: &ProjectState, sch: &eda_model::Schematic, sheet: Id) -> Vec<(
             .iter()
             .find(|sym| sym.id == c.symbol_id)
         {
-            for pin in sym.pins.iter().filter(|p| {
-                p.hidden_net.is_none()
-                    && !(p.hidden
-                        && p.electrical_type == eda_model::schematic::ElectricalType::NoConnect)
-            }) {
-                points.push((crate::connectivity::pin_position(c, pin.position), c.id));
+            for pin in &sym.pins {
+                if pin.hidden
+                    && sym.effective_type(pin, &c.part_options)
+                        == eda_model::ElectricalType::NoConnect
+                {
+                    continue;
+                }
+                let anchor = (crate::connectivity::pin_position(c, pin.position), c.id);
+                if sym.implicit_supply(pin, &c.part_options).is_some() {
+                    if state.manifest.exact_names() {
+                        supplies.push(anchor);
+                    }
+                } else {
+                    points.push(anchor);
+                }
             }
         }
     }
@@ -612,6 +622,19 @@ fn anchors(state: &ProjectState, sch: &eda_model::Schematic, sheet: Id) -> Vec<(
             .filter(|j| j.sheet_id == sheet)
             .map(|j| (j.position, j.id)),
     );
+    if !supplies.is_empty() {
+        // Hidden supplies move with explicit contacts only. A crossing
+        // without a node stays undisturbed, as in the net compiler.
+        let local = crate::connectivity::local_labels(state);
+        let mut contacts = points.iter().map(|&(p, _)| p).collect::<HashSet<_>>();
+        contacts.extend(
+            sch.wires
+                .iter()
+                .filter(|w| w.sheet_id == sheet)
+                .flat_map(|w| crate::connectivity::contacts(w, local)),
+        );
+        points.extend(supplies.into_iter().filter(|(p, _)| contacts.contains(p)));
+    }
     points
 }
 

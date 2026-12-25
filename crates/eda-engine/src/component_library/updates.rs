@@ -409,6 +409,12 @@ fn replace(
     next.value = value.trim().into();
     next.footprint_id = Some(fp.id);
     let options = &mut next.part_options;
+    for (number, a) in std::mem::take(&mut options.pin_assignments) {
+        let target = map.get(&number).context("Unmapped pin function")?;
+        new.validate_assignment(target, &a)
+            .map_err(anyhow::Error::msg)?;
+        options.pin_assignments.insert(target.clone(), a);
+    }
     options.library_revision = None;
     options.swap_groups = None;
     options.catalog_part = None;

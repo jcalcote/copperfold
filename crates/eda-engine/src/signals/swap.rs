@@ -252,8 +252,12 @@ pub(super) fn exchange(
     } else if comp.swap_enabled == Some(true) {
         return Err(invalid("Configure swap groups first"));
     }
+    let role = |p: &eda_model::Pin| {
+        sym.active_function(p, &logical.part_options)
+            .map_or(p.electrical_type, |f| f.electrical_type)
+    };
     for i in 0..a.len() {
-        if pins[i].electrical_type != pins[i + a.len()].electrical_type {
+        if role(pins[i]) != role(pins[i + a.len()]) {
             return Err(invalid("Pin electrical types differ"));
         }
     }

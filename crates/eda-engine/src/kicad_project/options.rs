@@ -65,6 +65,19 @@ impl SchematicReview {
         let mut pins = Vec::new();
         for symbol in &source.symbols.symbols {
             if self.definitions.contains(&symbol.id) {
+                for pin in symbol.pins.iter().filter(|p| !p.hidden) {
+                    for f in symbol.functions(pin).iter().filter(|f| {
+                        !matches!(
+                            f.electrical_type,
+                            ElectricalType::Passive | ElectricalType::NoConnect
+                        )
+                    }) {
+                        pins.push(format!(
+                            "{}.{} · {} ({:?})",
+                            symbol.name, pin.number, f.name, f.electrical_type
+                        ));
+                    }
+                }
                 for pin in symbol.pins.iter().filter(|p| eligible(p)) {
                     pins.push(format!(
                         "{}.{} ({:?})",
@@ -150,6 +163,15 @@ pub fn configure_schematic(
     if options.force_passive {
         for symbol in &mut state.symbols.symbols {
             if review.definitions.contains(&symbol.id) {
+                for pin in symbol.pins.iter().filter(|p| !p.hidden) {
+                    if let Some(defs) = symbol.display.pin_functions.get_mut(&pin.id) {
+                        for f in &mut defs.alternatives {
+                            if f.electrical_type != ElectricalType::NoConnect {
+                                f.electrical_type = ElectricalType::Passive;
+                            }
+                        }
+                    }
+                }
                 for pin in symbol.pins.iter_mut().filter(|p| eligible(p)) {
                     pin.electrical_type = ElectricalType::Passive;
                     pin.required = true;

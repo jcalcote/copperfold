@@ -456,3 +456,7 @@ Board/Data field 12 stores optional booleans `locked` and `members_locked` in ea
 2026-12-24 · [M8E](013-m08e.md). Physical policy and pair and timing limits retain their numeric µm units with 1 nm resolution. Whole values retain integer encoding. Optional board minima include measurement offsets for imported centerlines and pad locations in 1/50 nm steps. Connectivity and coordinates remain on the 2.54 nm grid.
 
 Tracks/Data field 6 holds the optional original width in nm. Vias/Data fields 15 and 16 hold the optional diameter and drill in nm. Routed arc records use width_nm. Each scalar applies while its projection agrees with the native dimension. Older records use their native dimensions. Gerber apertures and NC tools can carry additional decimal places for these sizes independently of coordinate precision.
+
+### Pin functions and displayed names
+
+[ADR 0165](../adr/0165-pin-functions.md) stores ordered alternatives and base graphics in the strict symbol display extension. For a nonempty `pin_assignments` map, schematic Main component record 2 carries the entire UTF-8 JSON options object in required field 14, including plain-pin names and visibility overrides. An earlier reader rejects this required field. With no assignments, retain the existing option encoding. At most one of fields 11 through 14 can appear, including duplicates of the same field.

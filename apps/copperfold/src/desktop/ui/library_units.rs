@@ -104,6 +104,7 @@ impl UnitEditor {
             u.number = n;
             u.style = 1;
             s.pins.clear();
+            s.display.pin_functions.clear();
             s.artwork.clear();
             s.annotations.clear();
         }
@@ -168,9 +169,10 @@ impl DesktopApp {
                 draft.choose_part(ui,next);
                 let current = &mut draft.units[draft.index];
                 symbol_fields::library(ui,current,None);
+                pin_functions::preview(ui,&state,current);
                 if current.import.is_none(){
                     graphical::preview(ui,&graphical::library_view(current));
-                    ui.weak("Unbound symbol · changes apply to inherited parameters and pin text.");
+                    ui.weak("Unbound symbol · changes apply to inherited parameters, pin text and pin functions.");
                     apply=ui.button("Apply library changes").clicked();
                     return;
                 }
@@ -247,6 +249,7 @@ impl DesktopApp {
                         });
                     }
                     if let Some(i) = remove {
+                        current.display.pin_functions.remove(&current.pins[i].id);
                         current.display.pin_text.remove(&current.pins.remove(i).id);
                     }
                     ui.horizontal(|ui| {

@@ -49,6 +49,7 @@ impl LibraryPart {
 
     pub fn validate(&self) -> Result<()> {
         for s in std::iter::once(&self.symbol).chain(&self.other_units) {
+            s.validate_functions().map_err(anyhow::Error::msg)?;
             if let Some(v) = s.view {
                 v.validate().map_err(anyhow::Error::msg)?;
             }

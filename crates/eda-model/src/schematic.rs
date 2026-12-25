@@ -1,4 +1,6 @@
+mod functions;
 use crate::{Id, Point};
+pub use functions::*;
 use serde::{Deserialize, Serialize};
 
 // Exact tenths of a millimeter, rounded once to native drawing units.
@@ -583,6 +585,8 @@ impl SymbolMode {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PartOptions {
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub pin_assignments: std::collections::BTreeMap<String, PinAssignment>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub lock_value: bool,
     /// Manual appearance and instance-only fields. Missing entries inherit live library defaults.
@@ -1162,6 +1166,8 @@ impl PinText {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
 pub struct SymbolDisplay {
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub pin_functions: std::collections::BTreeMap<Id, PinFunctions>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub fields: Vec<SymbolField>,
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
@@ -1261,6 +1267,7 @@ impl SymbolLibrary {
 impl Symbol {
     /// Duplicate a definition without retaining references to the original objects.
     pub fn renew_geometry_ids(&mut self) {
+        let mut functions = std::mem::take(&mut self.display.pin_functions);
         let mut text = std::mem::take(&mut self.display.pin_text);
         let strokes: std::collections::HashMap<_, _> = self
             .artwork
@@ -1269,6 +1276,14 @@ impl Symbol {
             .collect();
         for pin in &mut self.pins {
             let old = std::mem::replace(&mut pin.id, Id::new_v4());
+            if let Some(mut d) = functions.remove(&old) {
+                d.decorations = d
+                    .decorations
+                    .iter()
+                    .filter_map(|i| strokes.get(i).copied())
+                    .collect();
+                self.display.pin_functions.insert(pin.id, d);
+            }
             if let Some(mut style) = text.remove(&old) {
                 style.lead_stroke = style.lead_stroke.and_then(|id| strokes.get(&id).copied());
                 self.display.pin_text.insert(pin.id, style);

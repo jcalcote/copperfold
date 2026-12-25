@@ -335,14 +335,38 @@ impl Targets {
                 &normal.pins,
                 canonical.as_ref().or_else(|| bindings.get(&c.id)),
             ));
+            // Display aliases never participate in model matching or invalidate a link.
+            let active = sym
+                .pins
+                .iter()
+                .filter_map(|p| {
+                    sym.active_function(p, o)
+                        .map(|f| (&p.number, &f.name, f.electrical_type))
+                })
+                .collect::<Vec<_>>();
+            let (symbol, revision) = if active.is_empty() {
+                (
+                    shared
+                        .entry(sym.id)
+                        .or_insert_with(|| Arc::new(sym.clone()))
+                        .clone(),
+                    revision,
+                )
+            } else {
+                let mut electrical = sym.clone();
+                for pin in &mut electrical.pins {
+                    if let Some(f) = sym.active_function(pin, o) {
+                        pin.name.clone_from(&f.name);
+                        pin.electrical_type = f.electrical_type;
+                    }
+                }
+                (Arc::new(electrical), digest(&(revision, active)))
+            };
             pkg.sections.insert(
                 n,
                 Section {
                     component: c.id,
-                    symbol: shared
-                        .entry(sym.id)
-                        .or_insert_with(|| Arc::new(sym.clone()))
-                        .clone(),
+                    symbol,
                     sheet: sheets
                         .get(&c.sheet_id)
                         .map_or_else(String::new, |s| s.to_string()),

@@ -86,6 +86,19 @@ pub(crate) fn switch(
             ))
         })?;
     let ids = mode_pin_map(old, new)?;
+    for p in &old.pins {
+        let q = new
+            .pins
+            .iter()
+            .find(|q| q.id == ids[&p.id])
+            .ok_or(EngineError::MissingLibraryObject)?;
+        if old.active_function(p, &c.part_options) != new.active_function(q, &c.part_options) {
+            return Err(EngineError::LibraryImport(format!(
+                "{} pin {} · incompatible active function. Reset the pin or match definitions before switching.",
+                c.designator, p.number
+            )));
+        }
+    }
     let mut moved = HashMap::new();
     for p in old.pins.iter().filter(|p| !p.hidden) {
         let q = new

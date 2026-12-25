@@ -166,7 +166,6 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-075 | Match independent component comments | Project | Fundamental | Desirable | Medium | M09 · Revision and ECO | - |
 | DC-184 | Synchronize PCB color changes | Project | Usability | Desirable | Medium | M09 · Revision and ECO | - |
 | DC-049 | Reannotate from the board | Project | Fundamental | Desirable | Large | M09 · Revision and ECO | - |
-| DC-051 | Assign alternate pin functions | Schematic | Advanced | Desirable | Large | M10 · Pin and gate exchange | - |
 | DC-074 | Swap across packages in batches | Project | Advanced | Desirable | Large | M10 · Pin and gate exchange | - |
 | DC-246 | Confirm hardware and firmware permissions | PCB | Verification | Undecided | Large | M10 · Pin and gate exchange | - |
 | DC-247 | Configure swap groups in bulk | PCB | Advanced | Desirable | Medium | M10 · Pin and gate exchange | - |
@@ -297,10 +296,10 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-434 | Complete large migrated board output requests | Project | Fundamental | Required | Medium | M21 · Migration | - |
 | DC-435 | Preserve KiCad package unit membership | Library | Fundamental | Required | Medium | M21 · Migration | - |
 | DC-438 | Import per-pad tenting | PCB | Fundamental | Required | Medium | M21 · Migration | - |
-| DC-440 | Navigate and filter part properties | Schematic | Usability | Desirable | Medium | M14 · Schematic wiring | - |
 | DC-441 | Qualify transient recovery lock contention | Project | Fundamental | Required | Medium | M01 · Output and recovery checks | - |
 | DC-442 | Preserve power symbol graphics | Schematic | Fundamental | Required | Medium | M21 · Migration | - |
 | DC-443 | Respect position file exclusion | Manufacturing | Fundamental | Required | Medium | M21 · Migration | - |
+| DC-445 | Preserve schematic tables | Schematic | Fundamental | Required | Large | M21 · Migration | - |
 | DC-444 | Preserve directive labels and rule areas | Rules | Fundamental | Required | Large | M21 · Migration | - |
 | DC-410 | Verify secondary project first Save As ownership | Desktop | Verification | Required | Medium | M22 · Workspace and input | - |
 | DC-378 | Diagnose virtual Wayland replacement startup | Desktop | Verification | Undecided | Medium | M22 · Workspace and input | - |

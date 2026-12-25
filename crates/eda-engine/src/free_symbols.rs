@@ -38,6 +38,7 @@ impl Definition {
     }
     pub fn validate(&self) -> Result<()> {
         let s = &self.symbol;
+        s.validate_functions().map_err(anyhow::Error::msg)?;
         ensure!(
             !self.library.is_nil()
                 && !s.id.is_nil()
@@ -95,6 +96,7 @@ impl Definition {
 }
 
 fn validate(s: &ProjectState) -> Result<()> {
+    eda_format::project_io::validate_pin_functions(s)?;
     let mut ids = HashSet::from([s.schematic.id]);
     ensure!(
         !s.schematic.id.is_nil()

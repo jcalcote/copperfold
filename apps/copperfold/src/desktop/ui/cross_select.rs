@@ -261,7 +261,14 @@ impl DesktopApp {
                                 && (mapped.len() == 1 || p.number == *number)
                         })
                     });
-                    let label = format!("{}-{} · {}", component.designator, number, pin.name);
+                    let label = format!(
+                        "{}-{} · {}",
+                        component.designator,
+                        number,
+                        symbol
+                            .active_function(pin, &component.part_options)
+                            .map_or(&pin.name, |f| &f.name)
+                    );
                     if ui
                         .add_enabled(pad.is_some(), egui::Button::new(&label))
                         .clicked()
@@ -464,7 +471,14 @@ impl DesktopApp {
                             tab,
                             id,
                             at,
-                            format!("{}-{} · {}", designator, pin.number, pin.name),
+                            format!(
+                                "{}-{} · {}",
+                                designator,
+                                pin.number,
+                                symbol
+                                    .active_function(pin, &c.part_options)
+                                    .map_or(&pin.name, |f| &f.name)
+                            ),
                         ));
                     }
                 }

@@ -237,7 +237,12 @@ pub(super) fn complete(tool: &str, p: &mut Map<String, Value>) -> bool {
             fields["reference"]["format"] = json!("uuid");
         }
         "eda.schematic_set_part_options" => {
+            let checked = json!({"type":"object","required":["base","functions"],"properties":{"base":flag,"functions":{"type":"array","items":text}}});
+            let display = json!({"oneOf":[{"type":"null"},{"type":"object","required":["literal"],"properties":{"literal":text}},{"type":"object","required":["checked"],"properties":{"checked":checked}}]});
+            let assignment = json!({"type":"object","properties":{"active":{"type":["string","null"]},"display":display,
+                "show_number":{"type":["boolean","null"]},"show_name":{"type":["boolean","null"]},"unresolved":{"type":["string","null"]}}});
             p["options"] = json!({"type":"object","properties":{
+                "pin_assignments":{"type":"object","additionalProperties":assignment},
                 "locked":flag,"lock_part":flag,"lock_designator":flag,"lock_value":flag,"matching_id":text,
                 "hide_designator":flag,"hide_value":flag,"hide_comment":flag,"exclude_from_bom":flag,"dnp":flag,"exclude_from_sim":flag,"schematic_only":flag,
                 "comment":{"type":["string","null"]},"library_revision":{"type":["object","null"],"required":["family_id","number","digest"],"properties":{"family_id":id,"number":uint,"digest":text}},
@@ -261,15 +266,15 @@ pub(super) fn complete(tool: &str, p: &mut Map<String, Value>) -> bool {
             p["block"] = json!({"type":"object","description":"Block returned by schematic_copy_selection","required":["components","wires","junctions","labels","bindings"],"properties":{"project_id":id,"dependencies":obj,"components":objects,"wires":objects,"masks":masks,"buses":objects,"junctions":objects,"labels":objects,"bindings":objects}})
         }
         "eda.library_update_units" => {
-            let mut position = point;
+            let mut position = point.clone();
             position["type"] = json!("object");
             let pin = json!({"type":"object","required":["id","number","name","electrical_type","position","required"],"properties":{
                 "id":id,"number":text,"name":text,"electrical_type":{"enum":["bidirectional","input","output","passive","power_input","power_output","no_connect","open_collector","open_emitter","tri_state","free","unspecified"]},
-                "position":position,"required":flag,"additional_pad_numbers":{"type":"array","items":text},"shared":flag,"hidden_net":{"type":["string","null"]},"hidden":flag,
+                "position":position,"lead":point,"required":flag,"additional_pad_numbers":{"type":"array","items":text},"shared":flag,"hidden_net":{"type":["string","null"]},"hidden":flag,
                 "inversion":{"type":["object","null"],"required":["center","radius"],"properties":{"center":position,"radius":uint}}
             }});
             p["units"]["items"] = json!({"type":"object","description":"Symbol from the symbol library","required":["id","name","pins"],"properties":{
-                "id":id,"name":text,"pins":{"type":"array","items":pin},"import":opt,"artwork":objects,"annotations":objects,"pin_name_offset":{"type":["integer","null"]},"view":opt,
+                "id":id,"name":text,"display":obj,"pins":{"type":"array","items":pin},"import":opt,"artwork":objects,"annotations":objects,"pin_name_offset":{"type":["integer","null"]},"view":opt,
                 "unit":{"type":["object","null"],"required":["style","family","number"],"properties":{"style":uint,"family":id,"number":uint,"locked_by_default":flag}}
             }})
         }
@@ -299,6 +304,12 @@ fn close(schema: &mut Value) {
             close(child)
         }
         schema["additionalProperties"] = json!(false);
+    }
+    if let Some(item) = schema
+        .get_mut("additionalProperties")
+        .filter(|item| item.is_object())
+    {
+        close(item);
     }
     if let Some(items) = schema.get_mut("items") {
         close(items)
@@ -334,6 +345,11 @@ pub(super) fn object(spec: &Map<String, Value>, args: &Map<String, Value>) -> Re
             if !args.contains_key(field.as_str().unwrap()) {
                 return Err(format!("Missing {field}"));
             }
+        }
+    }
+    if let Some(rule) = spec.get("additionalProperties").filter(|v| v.is_object()) {
+        for (key, value) in args {
+            check(rule, value).map_err(|e| format!("{key}: {e}"))?;
         }
     }
     if let Some(props) = spec.get("properties") {
@@ -440,6 +456,14 @@ fn first_release_inputs_are_closed_and_guarded() {
     }
     let id = Id::new_v4();
     let rev = json!({"session_id":id,"sequence":1});
+    for invalid in [
+        json!({"show_nam":true}),
+        json!({"display":{"checked":{"base":true,"functions":"A"}}}),
+        json!([]),
+    ] {
+        let args = json!({"expected_revision":rev,"component_id":id,"options":{"pin_assignments":{"1":invalid}}});
+        assert!(validate("eda.schematic_set_part_options", args.as_object().unwrap()).is_err());
+    }
     let name = "eda.schematic_set_symbol_mode";
     for mode in ["inherit", "ansi", "iec"] {
         let mut args = json!({"component_id":id,"expected_revision":rev,"mode":mode});

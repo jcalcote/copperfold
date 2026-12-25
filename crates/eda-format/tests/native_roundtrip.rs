@@ -216,3 +216,52 @@ fn insight_order_survives_reorder_removal_and_readdition() {
     m.addition_order = vec![Id::new_v4()];
     assert!(write_project(&m).is_err());
 }
+
+#[test]
+fn j4_plain_pin_display_requires_a_unique_options_field() {
+    let mut model = Schematic {
+        id: Id::new_v4(),
+        ..Default::default()
+    };
+    model.components.push(eda_model::Component {
+        id: Id::new_v4(),
+        sheet_id: Id::new_v4(),
+        symbol_id: Id::new_v4(),
+        package_id: None,
+        position: eda_model::Point::new(0, 0),
+        rotation: 0,
+        mirrored: false,
+        designator: "J1".into(),
+        value: "IO".into(),
+        footprint_id: None,
+        part_options: Default::default(),
+    });
+    model.components[0].part_options.locked = true;
+    assert_eq!(
+        decode_schematic(&encode_schematic(&model).unwrap()).unwrap(),
+        model
+    );
+    model.components[0]
+        .part_options
+        .pin_assignments
+        .entry("1".into())
+        .or_default()
+        .show_number = Some(false);
+    let doc = encode_schematic(&model).unwrap();
+    assert_eq!(decode_schematic(&doc).unwrap(), model);
+    for id in 11..=14 {
+        let mut bad = doc.clone();
+        let fields = &mut bad
+            .streams
+            .get_mut("Main")
+            .unwrap()
+            .iter_mut()
+            .find(|r| r.tag == 2)
+            .unwrap()
+            .fields;
+        let options = fields.iter().find(|f| f.id == 14).unwrap().clone();
+        assert!(options.required && options.wire_type == 5);
+        fields.push(Field { id, ..options });
+        assert!(decode_schematic(&bad).is_err());
+    }
+}

@@ -1044,6 +1044,7 @@ fn j3_eyes_survive_placement_other_parameter_edits_and_refresh() -> anyhow::Resu
     e.execute(
         e.revision(),
         Command::PlaceWithCaptions {
+            pin_assignments: Default::default(),
             placement: Box::new(place("R3")),
             schematic_only: false,
             exclude_from_sim: false,
@@ -1141,4 +1142,524 @@ fn j3_labels_follow_pin_ids_and_current_leads() -> anyhow::Result<()> {
     assert_eq!(labels[1].1.offset.x, sym.pins[0].position.x - 400_000);
     assert_eq!(labels[0].1.offset.x, sym.pins[0].position.x - 1_000_000);
     Ok(())
+}
+
+fn function_pair(first: &str, second: &str) -> String {
+    PAIR.replace(
+        r#"(name "~")(number "1")"#,
+        r#"(name "A")(number "1")(alternate "CLK" input clock)(alternate "BUSY" output inverted)"#,
+    )
+    .replace(
+        r#"(name "~")(number "2")"#,
+        r#"(name "B")(number "2")(alternate "WRITE" output line)"#,
+    )
+    .replacen("(instances", &format!("{first}(instances"), 1)
+    .replace(
+        r#"(property "Reference" "R2")"#,
+        &format!(r#"(property "Reference" "R2"){second}"#),
+    )
+}
+
+#[test]
+fn j4_partial_optional_legacy_and_corrupt_records() -> anyhow::Result<()> {
+    let clock = r#"(pin "1"(alternate "CLK"))"#;
+    let uuid = r#"(uuid "a489f15d-a278-4c0b-9cac-a1a68f00ea62")"#;
+    let duplicate = format!(r#"(pin "1"{uuid}(alternate "CLK"))(pin "2"{uuid})"#);
+    for source in [
+        function_pair(clock, ""),
+        function_pair(&duplicate, "").replace("20250114", "20210125"),
+    ] {
+        let s = reopen(&pair(&source)?)?;
+        let c = &s.schematic.components[0];
+        let sym = s
+            .symbols
+            .symbols
+            .iter()
+            .find(|s| s.id == c.symbol_id)
+            .unwrap();
+        assert_eq!(sym.pins.len(), 2);
+        assert_eq!(
+            sym.functions(&sym.pins[0])
+                .iter()
+                .map(|f| f.name.as_str())
+                .collect::<Vec<_>>(),
+            ["CLK", "BUSY"]
+        );
+        assert_eq!(
+            c.part_options.pin_assignments["1"].active.as_deref(),
+            Some("CLK")
+        );
+        assert!(
+            s.schematic.components[1]
+                .part_options
+                .pin_assignments
+                .is_empty()
+        );
+        assert_eq!(contacts(&s, "LINK"), ["R1.2", "R2.1"]);
+    }
+    for bad in [
+        &duplicate,
+        r#"(pin "9")"#,
+        r#"(pin "1")(pin "1")"#,
+        r#"(pin "1"(alternate "CLK")(alternate "BUSY"))"#,
+    ] {
+        assert!(pair(&function_pair(bad, "")).is_err(), "{bad}");
+    }
+    assert!(pair(&function_pair(clock, "").replace("BUSY", "CLK")).is_err());
+    let broken = pair(&function_pair(
+        r#"(pin "1"(alternate "BROKEN"))"#,
+        r#"(pin "1"(alternate ""))"#,
+    ))?;
+    let a = &broken.schematic.components[0].part_options.pin_assignments["1"];
+    assert_eq!(a.unresolved.as_deref(), Some("BROKEN"));
+    assert!(
+        a.active.is_none()
+            && broken.schematic.components[1]
+                .part_options
+                .pin_assignments
+                .is_empty()
+    );
+    Ok(())
+}
+
+#[test]
+fn j4_assigned_type_graphic_and_display_have_distinct_lifetimes() -> anyhow::Result<()> {
+    use eda_model::{ElectricalType::*, schematic::PinDisplay};
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("Pair.kicad_pro");
+    fs::write(&file, PROJECT)?;
+    fs::write(file.with_extension("kicad_pcb"), BOARD)?;
+    let paired = function_pair(
+        r#"(pin "1"(alternate "CLK"))(pin "2"(alternate "WRITE"))"#,
+        r#"(pin "1"(alternate "CLK"))"#,
+    );
+    fs::write(file.with_extension("kicad_sch"), paired)?;
+    let state = reopen(&convert_project(&file)?.0)?;
+    drop(dir);
+    let c = &state.schematic.components[1];
+    let sym = state
+        .symbols
+        .symbols
+        .iter()
+        .find(|s| s.id == c.symbol_id)
+        .unwrap();
+    let check =
+        |s: &ProjectState, text: &str, role: eda_model::ElectricalType| -> anyhow::Result<()> {
+            let c = &s.schematic.components[1];
+            let placed = eda_engine::pin_functions::placed(sym, Some(&c.part_options));
+            assert_eq!(placed.pins[0].name, text);
+            assert_eq!(placed.pins[0].inversion.is_some(), role == Output);
+            assert_eq!(
+                placed.artwork.len(),
+                sym.artwork.len() + usize::from(role == Input)
+            );
+            let ty = |i: usize, n: &str| {
+                connectivity::compile(s)
+                    .iter()
+                    .flat_map(|n| &n.pins)
+                    .find(|p| p.component_id == s.schematic.components[i].id && p.number == n)
+                    .unwrap()
+                    .electrical_type
+            };
+            assert_eq!((ty(0, "1"), ty(0, "2"), ty(1, "1")), (Input, Output, role));
+            assert_eq!(
+                eda_engine::checks::erc(s)
+                    .iter()
+                    .any(|f| f.rule_id == "ERC_OUTPUT_CONFLICT"),
+                role == Output
+            );
+            assert_eq!(s.schematic.bindings, state.schematic.bindings);
+            assert_eq!(s.pcb, state.pcb);
+            assert_eq!(contacts(s, "LINK"), ["R1.2", "R2.1"]);
+            assert!(
+                eco::propose(s, eda_model::ProjectRevision::new_session())
+                    .rows
+                    .is_empty()
+            );
+            let svg = schematic_page(s, &Print::default(), 0)?.svg;
+            assert!(svg.contains(&format!(">{text}<")));
+            Ok(())
+        };
+    check(&state, "CLK", Input)?;
+    let mut e = Engine::new(state.clone());
+    let edit = |e: &mut Engine, active: Option<&str>, display: Option<PinDisplay>| {
+        let mut options = c.part_options.clone();
+        let a = options.pin_assignments.get_mut("1").unwrap();
+        a.active = active.map(String::from);
+        a.display = display;
+        e.execute(
+            e.revision(),
+            Command::SetPartOptions {
+                component_id: c.id,
+                options,
+            },
+        )
+    };
+    edit(
+        &mut e,
+        Some("CLK"),
+        Some(PinDisplay::Checked {
+            base: true,
+            functions: vec!["BUSY".into(), "CLK".into()],
+        }),
+    )?;
+    check(&reopen(e.snapshot())?, "A/CLK/BUSY", Input)?;
+    let mut updated = sym.clone();
+    updated
+        .display
+        .pin_functions
+        .get_mut(&sym.pins[0].id)
+        .unwrap()
+        .alternatives
+        .pop();
+    let update = |symbol: eda_model::Symbol| Command::UpdateLibraryUnits {
+        family_id: sym.id,
+        units: vec![symbol],
+    };
+    let err = e
+        .execute(e.revision(), update(updated.clone()))
+        .unwrap_err();
+    assert!(err.to_string().contains("BUSY"), "{err}");
+    edit(
+        &mut e,
+        Some("CLK"),
+        Some(PinDisplay::Literal("BUSY".into())),
+    )?;
+    check(&reopen(e.snapshot())?, "BUSY", Input)?;
+    edit(&mut e, Some("BUSY"), None)?;
+    check(&reopen(e.snapshot())?, "BUSY", Output)?;
+    assert!(e.execute(e.revision(), update(updated)).is_err());
+    let transaction_id = e.undo_tip().unwrap();
+    e.execute(e.revision(), Command::Undo { transaction_id })?;
+    check(e.snapshot(), "BUSY", Input)?;
+    e.execute(e.revision(), Command::Redo { transaction_id })?;
+    check(e.snapshot(), "BUSY", Output)?;
+    edit(&mut e, None, None)?;
+    check(e.snapshot(), "A", Passive)?;
+    Ok(())
+}
+
+#[test]
+fn j4_definition_edit_copy_retry_and_visibility() -> anyhow::Result<()> {
+    use eda_model::schematic::{PinDisplay, PinFunction, PinGraphic};
+    let s = pair(&function_pair(r#"(pin "1"(alternate "CLK"))"#, ""))?;
+    let c = &s.schematic.components[0];
+    let mut sym = s
+        .symbols
+        .symbols
+        .iter()
+        .find(|s| s.id == c.symbol_id)
+        .unwrap()
+        .clone();
+    let mut e = Engine::new(s.clone());
+    let update = |s: &eda_model::Symbol| Command::UpdateLibraryUnits {
+        family_id: s.id,
+        units: vec![s.clone()],
+    };
+    let defs = &mut sym
+        .display
+        .pin_functions
+        .get_mut(&sym.pins[0].id)
+        .unwrap()
+        .alternatives;
+    defs.push(PinFunction {
+        name: "2/A+".into(),
+        graphic: PinGraphic::Line,
+        electrical_type: eda_model::ElectricalType::Passive,
+    });
+    defs[0].name = "Renamed".into();
+    assert!(
+        e.execute(e.revision(), update(&sym))
+            .unwrap_err()
+            .to_string()
+            .contains("CLK")
+    );
+    let defs = &mut sym
+        .display
+        .pin_functions
+        .get_mut(&sym.pins[0].id)
+        .unwrap()
+        .alternatives;
+    defs[0].name = "CLK".into();
+    defs[0].graphic = PinGraphic::InvertedClock;
+    let mut options = c.part_options.clone();
+    let a = options.pin_assignments.get_mut("1").unwrap();
+    a.display = Some(PinDisplay::Literal("Drawing only".into()));
+    a.show_number = Some(false);
+    let edit = |options| Command::SetPartOptions {
+        component_id: c.id,
+        options,
+    };
+    e.execute(e.revision(), edit(options.clone()))?;
+    e.execute(e.revision(), update(&sym))?;
+    let saved = reopen(e.snapshot())?;
+    let placed =
+        eda_engine::pin_functions::placed(&sym, Some(&saved.schematic.components[0].part_options));
+    assert_eq!(placed.pins[0].name, "Drawing only");
+    assert!(placed.pins[0].inversion.is_some());
+    assert!(
+        eda_engine::parameters::pin_labels(&placed, &placed.pins[0], (0, false))
+            .unwrap()
+            .iter()
+            .all(|v| v.0)
+    );
+    let mut copy = sym.clone();
+    copy.renew_geometry_ids();
+    assert_eq!(copy.functions(&copy.pins[0])[2].name, "2/A+");
+    let transaction_id = e.undo_tip().unwrap();
+    e.execute(e.revision(), Command::Undo { transaction_id })?;
+    assert_eq!(
+        e.snapshot().schematic.components[0]
+            .part_options
+            .pin_assignments,
+        options.pin_assignments
+    );
+    e.execute(e.revision(), Command::Redo { transaction_id })?;
+    options.pin_assignments.get_mut("1").unwrap().display = Some(PinDisplay::Checked {
+        base: true,
+        functions: vec!["2/A+".into()],
+    });
+    options.locked = true;
+    e.execute(e.revision(), edit(options.clone()))?;
+    assert!(
+        e.execute(e.revision(), edit(c.part_options.clone()))
+            .is_err()
+    );
+    let placed = eda_engine::pin_functions::placed(&sym, Some(&options));
+    assert_eq!(placed.pins[0].name, "A/2/A+");
+    Ok(())
+}
+
+#[test]
+fn j4_optional_driver_check_follows_assignment() -> anyhow::Result<()> {
+    let mut e = Engine::new(pair(&function_pair(r#"(pin "1"(alternate "CLK"))"#, ""))?);
+    let c = e.snapshot().schematic.components[0].clone();
+    let undriven = |e: &Engine| {
+        eda_engine::checks::erc(e.snapshot()).iter().any(|f| {
+            f.rule_id == "ERC_UNDRIVEN_NET"
+                && f.position
+                    == Some(eda_engine::connectivity::pin_position(
+                        &c,
+                        e.snapshot().symbols.symbols[0].pins[0].position,
+                    ))
+        })
+    };
+    assert!(!undriven(&e));
+    e.execute(
+        e.revision(),
+        Command::SetErcMode {
+            rule_id: "ERC_UNDRIVEN_NET".into(),
+            mode: eda_engine::reporting::ReportMode::Warning,
+        },
+    )?;
+    assert!(undriven(&e));
+    let mut options = c.part_options.clone();
+    options.pin_assignments.get_mut("1").unwrap().active = Some("BUSY".into());
+    e.execute(
+        e.revision(),
+        Command::SetPartOptions {
+            component_id: c.id,
+            options,
+        },
+    )?;
+    assert!(!undriven(&e));
+    Ok(())
+}
+
+#[test]
+fn j4_zero_and_short_pins_preserve_inversion_on_reload_and_switch() -> anyhow::Result<()> {
+    for (mm, length) in [("0", 0), ("0.254", 100_000)] {
+        for base in [false, true] {
+            let first = if base {
+                ""
+            } else {
+                r#"(pin "1"(alternate "BUSY"))"#
+            };
+            let mut source = function_pair(first, "")
+                .replacen("(length 1.27)", &format!("(length {mm})"), 1)
+                .replace(
+                    r#"(number "1")"#,
+                    r#"(number "1"(effects(font(size 0.75 0.75))))"#,
+                );
+            if base {
+                source = source.replacen("pin passive line", "pin passive inverted", 1);
+            }
+            let state = reopen(&pair(&source)?)?;
+            let sym = &state.symbols.symbols[0];
+            let pin = &sym.pins[0];
+            let c = &state.schematic.components[0];
+            let mut engine = Engine::new(state.clone());
+            for active in [None, Some("CLK"), Some("BUSY")] {
+                if let Some(name) = active {
+                    let mut options = c.part_options.clone();
+                    options
+                        .pin_assignments
+                        .entry("1".into())
+                        .or_default()
+                        .active = Some(name.into());
+                    engine.execute(
+                        engine.revision(),
+                        Command::SetPartOptions {
+                            component_id: c.id,
+                            options,
+                        },
+                    )?;
+                }
+                let after = reopen(engine.snapshot())?;
+                let shown = eda_engine::pin_functions::placed(
+                    &after.symbols.symbols[0],
+                    Some(&after.schematic.components[0].part_options),
+                );
+                let p = &shown.pins[0];
+                assert_eq!(p.position, pin.position);
+                assert_eq!(shown.display.pin_text[&p.id].length, length);
+                let labels = eda_engine::parameters::pin_labels(&shown, p, (0, false)).unwrap();
+                let name = &labels.iter().find(|(name, _)| *name).unwrap().1;
+                assert_eq!(name.offset.x, p.position.x + length + 200_000);
+                if active == Some("CLK") {
+                    assert!(p.inversion.is_none());
+                } else {
+                    let q = p.inversion.as_ref().unwrap();
+                    assert_eq!(q.radius, 147638);
+                    assert_eq!(q.center.x, p.position.x + length - q.radius);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn j4_hidden_supply_contact_is_explicit_and_preserves_base_global() -> anyhow::Result<()> {
+    for first in ["", r#"(pin "1"(alternate "CLK"))"#] {
+        let endpoint = function_pair(first, "")
+            .replacen("pin passive line", "pin power_in line(hide yes)", 1)
+            .replace(r#""CLK" input"#, r#""CLK" power_in"#)
+            .replace(r#"(global_label "Data"(at 48.26 50.8 0))"#, "");
+        let stacked = endpoint
+            .replace(
+                "pin passive line(at 2.54",
+                "pin power_in line(hide yes)(at -2.54",
+            )
+            .replace(
+                r#"(wire(pts(xy 53.34 50.8)(xy 73.66 50.8)))(label "LINK"(at 53.34 50.8 0))"#,
+                "",
+            );
+        assert_eq!(
+            contacts(&pair(&stacked)?, "A"),
+            ["R1.1", "R1.2", "R2.1", "R2.2"]
+        );
+        assert!(
+            eda_engine::checks::erc(&pair(&stacked)?)
+                .iter()
+                .any(|f| f.rule_id == "ERC_MULTIPLE_NET_NAMES" && f.explanation.contains("A, B"))
+        );
+        let explicit = endpoint.replace(r#"(label "LINK""#, r#"(global_label "LINK""#);
+        assert_eq!(
+            contacts(&pair(&explicit)?, "LINK"),
+            ["R1.1", "R1.2", "R2.1"]
+        );
+        let crossing = endpoint.replace("(xy 73.66 50.8)", "(xy 74.66 50.8)");
+        let junction = crossing.replace("(wire", "(junction(at 73.66 50.8)(diameter 0))(wire");
+        for source in [endpoint, junction] {
+            let state = reopen(&pair(&source)?)?;
+            assert_eq!(contacts(&state, "A"), ["R1.1", "R1.2", "R2.1"]);
+        }
+        assert_eq!(contacts(&pair(&crossing)?, "A"), ["R1.1", "R2.1"]);
+    }
+    Ok(())
+}
+
+#[test]
+fn j4_hidden_nc_report_tracks_active_role_once() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("Pair.kicad_sch");
+    for base in ["power_in", "input", "no_connect"] {
+        for active in ["power_in", "input", "no_connect"] {
+            let source = function_pair(r#"(pin "1"(alternate "CLK"))"#, "")
+                .replacen("pin passive line", &format!("pin {base} line(hide yes)"), 1)
+                .replace(r#""CLK" input"#, &format!(r#""CLK" {active}"#))
+                .replace(r#"(global_label "Data"(at 48.26 50.8 0))"#, "");
+            fs::write(&file, source)?;
+            let (state, report) = convert_project(&file)?;
+            let pins = report.nets.iter().flatten().collect::<Vec<_>>();
+            assert_eq!(pins.len(), 4, "{base} -> {active}");
+            assert_eq!(
+                pins.into_iter()
+                    .collect::<std::collections::BTreeSet<_>>()
+                    .len(),
+                4
+            );
+            let compiled = connectivity::compile(&reopen(&state)?);
+            let c = &state.schematic.components[0];
+            assert_eq!(
+                compiled
+                    .iter()
+                    .flat_map(|n| &n.pins)
+                    .any(|p| p.component_id == c.id && p.number == "1"),
+                active != "no_connect"
+            );
+            let size = report
+                .nets
+                .iter()
+                .find(|net| net.contains(&("R1".into(), "1".into())))
+                .unwrap()
+                .len();
+            assert_eq!(
+                size,
+                if active == "power_in" && base == "power_in" {
+                    3
+                } else {
+                    1
+                }
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn j4_common_hidden_nc_report_has_one_physical_pad() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("Pair.kicad_sch");
+    let source=PAIR.replace(r#"(symbol "R_1_1""#,r#"(symbol "R_0_1"(pin no_connect line(at 0 0 0)(hide yes)(length 0)(name "NC")(number "3")))(symbol "R_1_1""#)
+        .replace("(pin passive line(at 2.54",r#")(symbol "R_2_1"(pin passive line(at 2.54"#);
+    let (first, second) = source.split_once("(at 76.2 50.8 0)").unwrap();
+    let second = second.replace("R2", "R1").replace("(unit 1)", "(unit 2)");
+    fs::write(&file, format!("{first}(at 76.2 50.8 0){second}"))?;
+    let (state, report) = convert_project(&file)?;
+    let units = &state.schematic.components;
+    assert_eq!(units.len(), 2);
+    assert_eq!(units[0].physical_id(), units[1].physical_id());
+    assert_eq!(
+        report.nets,
+        ["1", "2", "3"].map(|n| vec![("R1".into(), n.into())])
+    );
+    Ok(())
+}
+
+#[test]
+fn j4_only_overflowing_generated_names_shrink_with_a_floor() {
+    let state = eda_engine::fixture::power_io();
+    let c = &state.schematic.components[0];
+    let symbol = state
+        .symbols
+        .symbols
+        .iter()
+        .find(|s| s.id == c.symbol_id)
+        .unwrap();
+    let pin = &symbol.pins[0];
+    let letter_height = |name: &str| {
+        let mut options = c.part_options.clone();
+        options
+            .pin_assignments
+            .entry(pin.number.clone())
+            .or_default()
+            .display = Some(eda_model::schematic::PinDisplay::Literal(name.into()));
+        let display = eda_engine::pin_functions::placed(symbol, Some(&options));
+        display.display.pin_text[&pin.id].name.font.height
+    };
+    assert_eq!(letter_height("VIN"), 500_000);
+    assert_eq!(letter_height("SENSE"), 500_000);
+    assert_eq!(letter_height("A VERY LONG PIN ALIAS"), 350_000);
 }

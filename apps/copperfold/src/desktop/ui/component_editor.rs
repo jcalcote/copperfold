@@ -1401,6 +1401,7 @@ impl Editor {
                     });
                 if let Some(i) = remove {self.selected=usize::MAX;self.exact=false;
                     if sch {
+                        part.symbol.display.pin_functions.remove(&part.symbol.pins[i].id);
                         part.symbol.display.pin_text.remove(&part.symbol.pins.remove(i).id);
                     } else {
                         self.draft.pad_edits.discard(part.footprint.pads.remove(i).id);
@@ -2086,6 +2087,7 @@ impl DesktopApp {
             }
             ui.separator();
             if !e.message.is_empty(){ui.label(&e.message);}
+            if let Some(s)=&self.state{pin_functions::preview(ui,s,&e.draft.part.symbol);}
             if e.previous.is_some() && e.initial.part.symbol.pins.iter().zip(&e.draft.part.symbol.pins).any(|(a,b)|a.electrical_type!=b.electrical_type || a.required!=b.required){
                 ui.colored_label(Color32::ORANGE,"Saving updates electrical rules for every placed instance. Review ERC after saving.");
             }

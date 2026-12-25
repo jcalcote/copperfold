@@ -593,14 +593,15 @@ impl Page {
             .context("Missing symbol")?;
         let iec = c.part_options.symbol_mode.iec(false);
         let symbol = crate::generic::display_symbol(symbol, iec);
-        let sym = symbol.as_ref();
+        let placed = crate::pin_functions::placed(&symbol, Some(&c.part_options));
+        let sym = placed.as_ref();
         let local = c.part_options.local_colors;
         let ink = local.map(|v| rgb(v.lines)).unwrap_or_else(|| RED.into());
         let fill = local
             .map(|v| rgb(v.fill))
             .unwrap_or_else(|| "#ffffba".into());
         let at = |p| xy(crate::connectivity::pin_position(c, p));
-        let corners = crate::alignment::symbol_body_corners(sym);
+        let corners = crate::alignment::symbol_body_corners(&symbol);
         let points = corners.map(at);
         let bounds = |axis: usize| {
             points
@@ -611,7 +612,7 @@ impl Page {
                 })
         };
         let ((x, x1), (y, y1)) = (bounds(0), bounds(1));
-        let generated = sym.artwork.is_empty() && sym.annotations.is_empty();
+        let generated = symbol.artwork.is_empty() && symbol.annotations.is_empty();
         let resistor = generated
             && sym.pins.len() == 2
             && (crate::appearance::resistor(sym)
@@ -643,8 +644,11 @@ impl Page {
                 }
             }
             pts.push(map(0.75, 0.));
-            self.line(a, map(0.25, 0.), &pin_ink, 0.17);
-            self.line(b, map(0.75, 0.), &pin_ink, 0.17);
+            for (pin, start, t) in [(&sym.pins[0], a, 0.25), (&sym.pins[1], b, 0.75)] {
+                if !sym.artwork.iter().any(|g| g.id == pin.id) {
+                    self.line(start, map(t, 0.), &pin_ink, 0.17);
+                }
+            }
             self.path(&pts, &ink, 0.25, "none");
         } else if generated {
             self.rect([x, y], [x1 - x, y1 - y], &ink, &fill);
@@ -721,7 +725,7 @@ impl Page {
                     })
             });
             let [u, v] = lead.unwrap_or([a.clamp(x, x1), b.clamp(y, y1)]);
-            if !resistor && (generated || pin.lead.is_some()) {
+            if !resistor && ((generated && lead.is_none()) || pin.lead.is_some()) {
                 self.line([a, b], [u, v], &pin_ink, 0.17);
             }
             if let Some(labels) = crate::parameters::pin_labels(sym, pin, (c.rotation, c.mirrored))

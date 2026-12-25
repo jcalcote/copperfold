@@ -340,6 +340,7 @@ impl DesktopApp {
 
 pub(super) fn library(ui: &mut egui::Ui, s: &mut eda_model::Symbol, selected: Option<usize>) {
     use eda_model::schematic::PinText;
+    pin_functions::library(ui, s, selected);
     if !s.display.fields.is_empty() {
         ui.collapsing("Parameters", |ui| {
             for f in &mut s.display.fields {

@@ -58,6 +58,8 @@
 
 [M8j3 component lettering](../verification/013-m08j3.md) · [Acceptance](../specs/workflow-matrix.md#m8j3-component-lettering) · 2026-12-25. IO-001/002/005. Verified stock fields, pin labels and persisted edits with independent plot controls. Alternate functions remain M8J4.
 
+[M8j4 pin functions](../verification/013-m08j4.md) · [Acceptance](../specs/workflow-matrix.md#m8j4-pin-functions) · 2026-12-25. IO-001/002/005. Retain placed electrical and graphic assignments separately from displayed pin names. Paired XML, ERC, printed output, reviewed definition changes and native desktop edits exercised.
+
 ## Tasks
 
 | ID and user task | Altium source and date | Required for 1.0 | Status | Counterpart | Design evidence | Interaction evidence | Gap, next release or deferral reason |

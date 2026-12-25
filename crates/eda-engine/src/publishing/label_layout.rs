@@ -107,8 +107,10 @@ impl Ink {
             let Some(sym) = symbols.get(&c.symbol_id) else {
                 continue;
             };
-            let at = |p| xy(crate::connectivity::pin_position(c, p));
             let corners = crate::alignment::symbol_body_corners(sym);
+            let placed = crate::pin_functions::placed(sym, Some(&c.part_options));
+            let sym = placed.as_ref();
+            let at = |p| xy(crate::connectivity::pin_position(c, p));
             let body = bounds(at(corners[0]), at(corners[2]));
             ink.reserve(body, 2);
             let mut obstacles = Vec::new();

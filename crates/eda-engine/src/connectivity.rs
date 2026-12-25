@@ -15,6 +15,8 @@ pub struct CompiledPin {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CompiledNet {
     pub names: Vec<String>,
+    /// Imported global supply aliases, including those superseded by a label.
+    pub implicit_supplies: Vec<String>,
     pub pins: Vec<CompiledPin>,
     pub wired: bool,
     pub drawing_ids: Vec<Id>,
@@ -370,16 +372,24 @@ pub(crate) fn compile_islands(state: &ProjectState, join_labels: bool) -> Vec<Co
             .find(|s| s.id == component.symbol_id)
         {
             for pin in &symbol.pins {
+                let function = symbol.active_function(pin, &component.part_options);
+                let electrical_type = function.map_or(pin.electrical_type, |f| f.electrical_type);
+                let required = function.map_or(pin.required, |f| {
+                    !matches!(
+                        f.electrical_type,
+                        eda_model::ElectricalType::NoConnect | eda_model::ElectricalType::Free
+                    )
+                });
                 // A hidden NC still maps to a package pad, but cannot pick up
                 // a wire or another pin at its incidental drawing position.
-                if pin.hidden
-                    && pin.electrical_type == eda_model::schematic::ElectricalType::NoConnect
+                if pin.hidden && electrical_type == eda_model::schematic::ElectricalType::NoConnect
                 {
                     continue;
                 }
                 let point = pin_position(component, pin.position);
-                if let Some(net) = &pin.hidden_net {
-                    power_nodes.push((component, pin, net, point));
+                let supply = symbol.implicit_supply(pin, &component.part_options);
+                if let Some(net) = supply {
+                    power_nodes.push((component, pin, net, point, electrical_type, required));
                     continue;
                 }
                 let node = add(component.sheet_id, point);
@@ -395,8 +405,8 @@ pub(crate) fn compile_islands(state: &ProjectState, join_labels: bool) -> Vec<Co
                         symbol_pin_id: pin.id,
                         number: pin.number.clone(),
                         position: point,
-                        electrical_type: pin.electrical_type,
-                        required: pin.required,
+                        electrical_type,
+                        required,
                         hidden: pin.hidden,
                     },
                 ));
@@ -480,11 +490,17 @@ pub(crate) fn compile_islands(state: &ProjectState, join_labels: bool) -> Vec<Co
             }
         }
     }
-    // An implicit supply has no sheet hotspot. Keeping it out of the position
-    // index prevents a wire passing its invisible graphic from making contact.
+    // A migrated hidden supply can have an explicit connection in addition
+    // to its global name. Reuse endpoints, junctions and coincident pins,
+    // but keep new hidden nodes out of the segment-intersection scan.
     let mut hidden_names = Vec::new();
-    for (c, p, net, pos) in power_nodes {
-        let node = nodes.len() + hidden_names.len();
+    for (c, p, net, pos, electrical_type, required) in power_nodes {
+        let next = nodes.len() + hidden_names.len();
+        let node = if migrated {
+            *positions.entry((c.sheet_id, pos)).or_insert(next)
+        } else {
+            next
+        };
         hidden_names.push((node, net, c.sheet_id));
         if let Some(id) = c.package_id
             && let Some(previous) = common.insert((id, &p.number), node)
@@ -498,8 +514,8 @@ pub(crate) fn compile_islands(state: &ProjectState, join_labels: bool) -> Vec<Co
                 symbol_pin_id: p.id,
                 number: p.number.clone(),
                 position: pos,
-                electrical_type: p.electrical_type,
-                required: p.required,
+                electrical_type,
+                required,
                 hidden: true,
             },
         ));
@@ -597,10 +613,31 @@ pub(crate) fn compile_islands(state: &ProjectState, join_labels: bool) -> Vec<Co
         }
     }
     let mut by_root = HashMap::<usize, CompiledNet>::new();
+    let mut global_roots: std::collections::HashSet<_> = labels
+        .iter()
+        .filter(|(_, _, _, id)| globals.contains(id))
+        .map(|(node, _, _, _)| groups.root(*node))
+        .collect();
     for (node, name, _) in hidden_names {
-        let names = &mut by_root.entry(groups.root(node)).or_default().names;
+        let net = by_root.entry(groups.root(node)).or_default();
+        let names = if migrated {
+            &mut net.implicit_supplies
+        } else {
+            &mut net.names
+        };
         if !names.contains(name) {
             names.push(name.clone());
+        }
+    }
+    // All implicit aliases participated in global joins. On import an
+    // explicit global label takes precedence, then the first supply name
+    // in lexical order, then local aliases.
+    if migrated {
+        for (&root, net) in &mut by_root {
+            net.implicit_supplies.sort();
+            if global_roots.insert(root) {
+                net.names.push(net.implicit_supplies[0].clone());
+            }
         }
     }
     for (node, pin) in pins {
@@ -619,11 +656,6 @@ pub(crate) fn compile_islands(state: &ProjectState, join_labels: bool) -> Vec<Co
             }
         }
     }
-    let global_roots: std::collections::HashSet<_> = labels
-        .iter()
-        .filter(|(_, _, _, id)| globals.contains(id))
-        .map(|(node, _, _, _)| groups.root(*node))
-        .collect();
     let mut local = HashMap::<usize, HashMap<Id, Vec<String>>>::new();
     for (node, sheet, name, id) in labels {
         let root = groups.root(node);

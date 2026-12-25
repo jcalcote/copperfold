@@ -474,7 +474,11 @@ pub fn erc(state: &ProjectState) -> Vec<Finding> {
         }
         if !has_terminal
             && !driven.contains(&net_index)
-            && contacts.len() > 1
+            && (contacts.len() > 1
+                || matches!(contacts.as_slice(),[p] if
+                !p.hidden && (net.wired || !net.names.is_empty())
+                && matches!(p.electrical_type,ElectricalType::Input|ElectricalType::PowerInput)
+                && !intentional.contains(&(p.component_id,p.number.as_str()))))
             && contacts.iter().all(|p| {
                 matches!(
                     p.electrical_type,
@@ -499,6 +503,29 @@ pub fn erc(state: &ProjectState) -> Vec<Finding> {
             findings.push(undriven);
         }
 
+        if net.implicit_supplies.len() > 1 {
+            let supplies = contacts
+                .iter()
+                .copied()
+                .filter(|p| p.hidden && p.electrical_type == ElectricalType::PowerInput)
+                .collect::<Vec<_>>();
+            if let Some(p) = supplies.first() {
+                let mut conflict = located(
+                    finding(
+                        "ERC_MULTIPLE_NET_NAMES",
+                        document_id,
+                        supplies.iter().map(|p| p.component_id).collect(),
+                        format!(
+                            "Connected hidden supplies: {}",
+                            net.implicit_supplies.join(", ")
+                        ),
+                    ),
+                    p.position,
+                );
+                conflict.targets = supplies.iter().map(|p| owners.target(p)).collect();
+                findings.push(conflict);
+            }
+        }
         if net.names.len() > 1 {
             let mut members: Vec<_> = net
                 .drawing_ids

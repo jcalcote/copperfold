@@ -3254,3 +3254,12 @@ DC-373–376 retain table editing, generated schedules, controlled templates and
 | --- | --- |
 | Design | Three pin offsets, twelve rotation/mirror instances and two loose stock imports compared to KiCad CLI. XML membership matched all six files. PDF Q301, PIC Q1, diode and resistor lettering, visible footprint and Lot fields checked. Ubuntu Light substitutes for KiCad lettering. Logical sheet plots do not demonstrate printing every physical instance. Active functions M8J4, custom power artwork M8K. |
 | Interaction | [Altium parameters](https://www.altium.com/documentation/altium-designer/schematic/parameters) and [pin controls](https://www.altium.com/documentation/altium-designer/components-libraries/creating-schematic-symbol). X11 and Wayland Wizard, direct selection, drag, undo and redo, double-click owner, Parameters → Lot · Other, edit text, visibility, Autoposition, Save All, offline readback. Q201/Q301 switched on physical tabs. Edit Library Parts uses local millimeter dimensions and angle buttons. Non-Linux, mixed DPI and context-menu editing unverified here. |
+
+## M8J4 pin functions
+
+2026-12-25 · IO-001/002/005 · [Contract](013-m08j4.md) · [Evidence](../verification/013-m08j4.md) · [Storage](../adr/0165-pin-functions.md)
+
+| Check | Observation |
+| --- | --- |
+| Design result | Partial, complete, early, omitted IDs, default, unknown, reversed, opposite output and mixed role controls. Independent XML, ERC, PDF and native saved-state checks. CLK to BUSY changes ERC while temporary and checked names leave the assignment alone. Hidden supply connections distinguish explicit contacts from a passing wire. Field 14 protects old readers from silent override loss. Shared NC singletons counted once per physical terminal. |
+| Interaction | [Component Pins](https://www.altium.com/documentation/altium-designer/schematic/placed-components) and [library](https://www.altium.com/documentation/altium-designer/components-libraries/creating-schematic-symbol), REF-66. X11 and native Wayland, File → Import Wizard, name click, multiple checks, temporary name, locked grid, dropdown and confirmation, Enter and Escape, F11, eyes, search, mixed selection, definition conflict recovery and Save All. Lock and hidden controls above grid, local electrical confirmation. No claim of live comparison. Sorting, mixed DPI, channel and swap gestures with alternates unverified. |

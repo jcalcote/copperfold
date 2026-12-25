@@ -61,6 +61,13 @@ fn power_stock<'a>(
         part.sheet_file.display(),
         part.reference
     );
+    ensure!(
+        !placed
+            .children("pin")
+            .any(|p| p.children("alternate").next().is_some()),
+        "{} · power ports cannot select an alternate function. Use a component and rescan.",
+        part.reference
+    );
     let mut declared = placed.children("pin");
     let placed_pin = declared.next().map(|pin| pin.atom(1)).transpose()?;
     ensure!(
@@ -116,6 +123,11 @@ fn power_stock<'a>(
         .children("symbol")
         .flat_map(|body| body.children("pin").map(move |pin| (body, pin)));
     let (body, pin) = pins.next().context("Missing embedded power pin")?;
+    ensure!(
+        pin.children("alternate").next().is_none(),
+        "{} · power ports cannot retain alternate functions. Use a component and rescan.",
+        part.reference
+    );
     let (unit, style) = kicad::unit_style(body)?;
     ensure!(
         def.children("pin").next().is_none()
@@ -697,7 +709,7 @@ impl PinAnchors {
             let Some(native) = symbol
                 .pins
                 .iter()
-                .find(|p| !p.hidden && Some(p.number.as_str()) == pin.value("number").ok())
+                .find(|p| Some(p.number.as_str()) == pin.value("number").ok())
             else {
                 continue;
             };
@@ -765,27 +777,27 @@ fn placed_unit<'a>(
             })
         })
         .with_context(||format!("Unknown placed unit {} or empty body style {} for {}. Correct the selection and rescan.",part.unit,part.style,part.reference))?;
-    // KiCad can serialize all package pin UUIDs on each unit, even
-    // when only the current unit's pins are drawn on this sheet.
-    if node.children("pin").next().is_some() {
-        let mut declared = BTreeSet::new();
-        let mut ids = BTreeSet::new();
-        for pin in node.children("pin") {
-            let id = pin.scalar("uuid")?.parse::<Id>()?;
-            ensure!(
-                !id.is_nil() && ids.insert(id) && declared.insert(pin.atom(1)?),
-                "Invalid or duplicate placed pin"
-            );
-        }
-        let active: BTreeSet<_> = symbol.pins.iter().map(|pin| pin.number.as_str()).collect();
-        let package: BTreeSet<_> = symbols
-            .filter(|s| s.unit.is_none_or(|u| u.style == 1))
-            .flat_map(|s| &s.pins)
-            .map(|pin| pin.number.as_str())
-            .collect();
+    // Lists can include all package pins, only this unit or just overrides.
+    // Never use list order, UUID or an alternate name as a pad identity.
+    let mut declared = BTreeSet::new();
+    for pin in node.children("pin") {
+        let n = pin.atom(1)?;
         ensure!(
-            declared == active || declared == package,
-            "Placed pins disagree with symbol definition"
+            declared.insert(n),
+            "{} duplicate placed pin {n}. Remove the ambiguous record and rescan.",
+            part.reference
+        );
+        ensure!(
+            symbol.pins.iter().any(|p| p.number == n)
+                || symbols.clone().any(|s| s
+                    .unit
+                    .is_some_and(|u| u32::from(u.number) != part.unit
+                        && (u.style == part.style || u.style == 1))
+                    && s.pins.iter().any(|p| p.number == n)),
+            "{} unit {} style {} · unknown pin {n}. Correct the placed number and rescan.",
+            part.reference,
+            part.unit,
+            part.style
         );
     }
     Ok(symbol.id)
@@ -1120,6 +1132,52 @@ impl Source {
                 .iter()
                 .find(|s| s.id == c.symbol_id)
                 .context("missing symbol")?;
+            let old_ids = doc.children("version").next().is_some()
+                && doc.scalar("version")?.parse::<u32>()? < 20210126;
+            let mut ids = BTreeSet::new();
+            for record in node.children("pin") {
+                let number = record.atom(1)?;
+                let context = || {
+                    format!(
+                        "{} unit {} pin {number}. Correct the declaration and rescan.",
+                        part.reference, part.unit
+                    )
+                };
+                if record.children("uuid").next().is_some() {
+                    let id = record
+                        .scalar("uuid")
+                        .with_context(context)?
+                        .parse::<Id>()
+                        .with_context(context)?;
+                    ensure!(
+                        old_ids || !id.is_nil() && ids.insert(id),
+                        "Invalid or duplicate placed pin UUID · {}",
+                        context()
+                    );
+                }
+                if record.children("alternate").next().is_none() {
+                    continue;
+                }
+                let name = record.scalar("alternate").with_context(context)?;
+                if name.is_empty() {
+                    continue;
+                }
+                let Some(p) = symbol.pins.iter().find(|p| p.number == number) else {
+                    notices.insert(format!("{} unit {} pin {number} · {name:?} belongs to an inactive unit. Check the assignment on its own placement.",part.reference,part.unit));
+                    continue;
+                };
+                let a = opts.pin_assignments.entry(number.into()).or_default();
+                if symbol.functions(p).iter().any(|f| f.name == name) {
+                    a.active = Some(name.into());
+                } else {
+                    a.unresolved = Some(name.into());
+                    notices.insert(format!("{} unit {} pin {number} · unknown function {name:?}. Using default {} ({:?}). Restore the definition and rescan or select a valid function in Properties.",part.reference,part.unit,p.name,p.electrical_type));
+                }
+                symbol
+                    .validate_assignment(number, a)
+                    .map_err(anyhow::Error::msg)
+                    .with_context(context)?;
+            }
             opts.fields = crate::library::kicad::fields::read(
                 node,
                 &symbol.display.fields,
@@ -1816,6 +1874,13 @@ pub fn convert_schematic_with_prior(
         .collect();
     let mut groups = BTreeSet::new();
     for net in connectivity::compile(&physical) {
+        if net.implicit_supplies.len() > 1 {
+            notices.insert(format!(
+                "Review hidden supplies connected on {} ({}).",
+                net.names.join(", "),
+                net.implicit_supplies.join(", ")
+            ));
+        }
         let contacts: Vec<_> = net
             .pins
             .iter()
@@ -1850,7 +1915,9 @@ pub fn convert_schematic_with_prior(
             nets.push(pins);
         }
     }
-    // Hidden NC pins deliberately have no hotspot in the electrical compiler.
+    // Active hidden NC pins have no hotspot in the compiler. Account for
+    // each physical terminal once, including common pins on multiple units.
+    let mut hidden_nc = BTreeSet::new();
     for c in &physical.schematic.components {
         if let Some(symbol) = physical
             .symbols
@@ -1858,12 +1925,14 @@ pub fn convert_schematic_with_prior(
             .iter()
             .find(|s| s.id == c.symbol_id)
         {
-            for pin in symbol
-                .pins
-                .iter()
-                .filter(|p| p.hidden && p.electrical_type == eda_model::ElectricalType::NoConnect)
-            {
-                nets.push(vec![(c.designator.clone(), pin.number.clone())]);
+            for pin in symbol.pins.iter().filter(|p| {
+                p.hidden
+                    && symbol.effective_type(p, &c.part_options)
+                        == eda_model::ElectricalType::NoConnect
+            }) {
+                if hidden_nc.insert((c.physical_id(), &pin.number)) {
+                    nets.push(vec![(c.designator.clone(), pin.number.clone())]);
+                }
             }
         }
     }

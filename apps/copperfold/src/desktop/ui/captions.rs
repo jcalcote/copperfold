@@ -2,6 +2,7 @@ use super::*;
 pub(super) use eda_engine::commands::CaptionField;
 #[derive(Default)]
 pub(super) struct SheetHits {
+    pub pin_names: Vec<(Id, Id, Rect)>,
     pub labels: Vec<(Id, Rect)>,
     pub captions: Vec<Hit>,
 }
@@ -1014,6 +1015,87 @@ mod tests {
         );
     }
     #[test]
+    fn j4_generated_connector_eyes_alias_and_body() {
+        use eda_model::schematic::{PinDisplay, PinFunction, PinGraphic};
+        let state = eda_engine::fixture::power_io();
+        let c = &state.schematic.components[0];
+        let mut symbol = state
+            .symbols
+            .symbols
+            .iter()
+            .find(|s| s.id == c.symbol_id)
+            .unwrap()
+            .clone();
+        let pin = &symbol.pins[0];
+        let id = pin.id;
+        symbol
+            .display
+            .pin_functions
+            .entry(id)
+            .or_default()
+            .alternatives
+            .push(PinFunction {
+                name: "ALT".into(),
+                electrical_type: pin.electrical_type,
+                graphic: PinGraphic::InvertedClock,
+            });
+        let mut options = c.part_options.clone();
+        let view = View {
+            pcb_origin: None,
+            rect: Rect::from_center_size(Pos2::new(300., 300.), Vec2::splat(600.)),
+            camera: Camera {
+                center: Vec2::ZERO,
+                vertical: 1.,
+                scale: 14.,
+            },
+        };
+        for (active, name, number) in [
+            (false, true, true),
+            (true, true, false),
+            (true, false, false),
+        ] {
+            let a = options.pin_assignments.entry("1".into()).or_default();
+            a.active = active.then(|| "ALT".into());
+            a.display = Some(PinDisplay::Literal("VIN/VCLK".into()));
+            a.show_name = Some(name);
+            a.show_number = Some(number);
+            let mut out = egui::Context::default().run_ui(Default::default(), |ui| {
+                let (labels, _, _, hits) = draw_symbol_with_leads(
+                    ui.painter(),
+                    &view,
+                    &symbol,
+                    Point::new(0, 0),
+                    (0, false),
+                    ("", "", Some(&options)),
+                    (None, None),
+                );
+                assert_eq!(labels.len(), 1 + usize::from(name) + usize::from(number));
+                assert_eq!(hits.len(), usize::from(name));
+                if active && name {
+                    let rendered = eda_engine::pin_functions::placed(&symbol, Some(&options));
+                    let clock = rendered
+                        .artwork
+                        .iter()
+                        .find(|g| g.vertices.len() == 3)
+                        .unwrap();
+                    let peak = view.screen(clock.vertices[1]);
+                    let left = view.screen(symbol_body_corners(&symbol)[0]);
+                    assert!(hits[0].1.left() > left.x);
+                    assert!(
+                        hits[0].1.right() < peak.x,
+                        "{:?} overlaps clock at {peak:?}",
+                        hits[0]
+                    );
+                }
+            });
+            out.textures_delta.clear();
+            assert!(out.shapes.iter().any(
+                |s| matches!(&s.shape,egui::Shape::Path(path) if path.closed&&path.points.len()==4)
+            ));
+        }
+    }
+
+    #[test]
     fn caption_clearance_at_resistor_and_base_wire_approaches() {
         use eda_engine::generic::{SymbolMode, family};
         egui::Context::default()
@@ -1055,7 +1137,7 @@ mod tests {
                                 symbol_mode: mode,
                                 ..Default::default()
                             };
-                            let (numbers, fields, _) = draw_symbol_with_leads(
+                            let (numbers, fields, _, _) = draw_symbol_with_leads(
                                 ui.painter(),
                                 &view,
                                 &symbol,

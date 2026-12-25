@@ -19,6 +19,39 @@ pub(crate) fn rebind(
     if c.symbol_id == symbol_id {
         return Ok(changed);
     }
+    if !c.part_options.pin_assignments.is_empty() {
+        let old = state
+            .symbols
+            .symbols
+            .iter()
+            .find(|s| s.id == c.symbol_id)
+            .ok_or(EngineError::MissingLibraryObject)?;
+        let mut assignments = std::collections::BTreeMap::new();
+        for (number, a) in &c.part_options.pin_assignments {
+            let p = old
+                .pins
+                .iter()
+                .find(|p| p.number == *number)
+                .ok_or(EngineError::MissingLibraryObject)?;
+            let mut candidates = symbol.pins.iter().filter(|q| {
+                q.position == p.position
+                    && q.name == p.name
+                    && q.electrical_type == p.electrical_type
+                    && symbol.functions(q) == old.functions(p)
+            });
+            if let Some(q) = candidates.next()
+                && candidates.next().is_none()
+                && assignments.insert(q.number.clone(), a.clone()).is_none()
+            {
+                continue;
+            }
+            return Err(EngineError::LibraryImport(format!(
+                "{} pin {number} · ambiguous assignment. Reset the pin before changing parts.",
+                c.designator
+            )));
+        }
+        c.part_options.pin_assignments = assignments;
+    }
     state.schematic.bindings.retain(|b| {
         if b.component_id == c.id {
             changed.push(b.id);
@@ -191,10 +224,10 @@ pub fn packing_review(
                 symbols.get(&c.symbol_id).is_some_and(|sym| {
                     sym.pins.iter().any(|p| {
                         matches!(
-                            p.electrical_type,
+                            sym.effective_type(p, &c.part_options),
                             eda_model::schematic::ElectricalType::PowerInput
                                 | eda_model::schematic::ElectricalType::PowerOutput
-                        ) && p.hidden_net.is_none()
+                        ) && sym.implicit_supply(p, &c.part_options).is_none()
                             && !crate::connectivity::compile(state).iter().any(|n| {
                                 (!n.names.is_empty() || n.pins.len() > 1)
                                     && n.pins
@@ -241,9 +274,9 @@ pub fn packing_review(
                 if sym.id != src.id
                     && src.pins.iter().any(|p| {
                         p.shared
-                            || p.hidden_net.is_some()
+                            || src.implicit_supply(p, &c.part_options).is_some()
                             || matches!(
-                                p.electrical_type,
+                                src.effective_type(p, &c.part_options),
                                 eda_model::schematic::ElectricalType::PowerInput
                                     | eda_model::schematic::ElectricalType::PowerOutput
                             )
@@ -373,6 +406,14 @@ pub(crate) fn update_definitions(
         .find(|s| s.id == family)
         .ok_or(EngineError::MissingLibraryObject)?
         .clone();
+    for unit in &mut units {
+        // New drawings can replace every geometry ID. Discard only unused
+        // base decoration metadata, never an authored function list.
+        unit.display
+            .pin_functions
+            .retain(|id, d| !d.alternatives.is_empty() || unit.pins.iter().any(|p| p.id == *id));
+        crate::pin_functions::check_update(state, unit).map_err(EngineError::LibraryImport)?;
+    }
     // An appearance-only change also works for unbound and single-part
     // definitions. Do not promote an ordinary symbol to a multipart family.
     let family_members = state
@@ -384,6 +425,10 @@ pub(crate) fn update_definitions(
         && family_members.clone().zip(&units).all(|(old, new)| {
             let mut expected = old.clone();
             expected.display.fields.clone_from(&new.display.fields);
+            expected
+                .display
+                .pin_functions
+                .clone_from(&new.display.pin_functions);
             expected.display.pin_text.clone_from(&new.display.pin_text);
             expected == *new
         })

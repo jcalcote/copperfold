@@ -485,6 +485,7 @@ pub fn check_save(s: &ProjectState, part: &LibraryPart, previous: Option<&str>) 
         "Choose a unique component name"
     );
     if let Some(rev) = previous {
+        crate::pin_functions::check_update(s, sym).map_err(anyhow::Error::msg)?;
         let mut old = owned(s, sym.id)?;
         let prior = old.symbol.import.as_ref().unwrap();
         ensure!(

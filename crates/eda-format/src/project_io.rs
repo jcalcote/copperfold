@@ -385,7 +385,54 @@ pub fn validate_automatic(state: &ProjectState) -> Result<(), FormatError> {
     Ok(())
 }
 
+pub fn validate_pin_functions(state: &ProjectState) -> Result<(), FormatError> {
+    if state
+        .symbols
+        .symbols
+        .iter()
+        .all(|s| s.display.pin_functions.is_empty())
+        && state
+            .schematic
+            .components
+            .iter()
+            .all(|c| c.part_options.pin_assignments.is_empty())
+    {
+        return Ok(());
+    }
+    let mut symbols = HashMap::new();
+    for s in &state.symbols.symbols {
+        s.validate_functions().map_err(FormatError::Invalid)?;
+        symbols.insert(s.id, s);
+    }
+    let mut common = HashMap::new();
+    for c in &state.schematic.components {
+        let Some(s) = symbols.get(&c.symbol_id) else {
+            continue;
+        };
+        for (number, a) in &c.part_options.pin_assignments {
+            s.validate_assignment(number, a)
+                .map_err(|e| FormatError::Invalid(format!("{} {e}", c.designator)))?;
+        }
+        if let Some(id) = c.package_id {
+            for p in s.pins.iter().filter(|p| p.shared) {
+                let active = s.active_function(p, &c.part_options);
+                if common
+                    .insert((id, &p.number), active)
+                    .is_some_and(|old| old != active)
+                {
+                    return Err(FormatError::Invalid(format!(
+                        "{} shared pin {} has conflicting assignments. Match all units and retry.",
+                        c.designator, p.number
+                    )));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 pub fn validate_project(state: &ProjectState) -> Result<(), FormatError> {
+    validate_pin_functions(state)?;
     if !state.pcb.board.valid_profiles() {
         return Err(FormatError::Invalid(
             "Invalid or intersecting board profiles".into(),

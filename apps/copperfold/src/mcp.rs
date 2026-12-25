@@ -982,7 +982,7 @@ fn definitions() -> Vec<Tool> {
         ("eda.schematic_synchronize_channel_entries","Apply the source port name and direction to all sibling entries matching the target entry’s current name. Requires a match in every instance.",vec!["expected_revision","source","target"]),
         ("eda.schematic_synchronize_sheet_terminals","Use one terminal name and I/O type for its counterpart.",vec!["expected_revision","source","target"]),
         ("eda.library_update_units","Update a complete native unit family, preserving used pin identities and footprint mapping.",vec!["expected_revision","family_id","units"]),
-        ("eda.schematic_set_part_options","Update package schematic_only, exclude_from_bom, dnp, unit exclude_from_sim, locks, caption options or PartId. Omitted options are preserved.",vec!["expected_revision","component_id","options"]),
+        ("eda.schematic_set_part_options","Update package schematic_only, exclude_from_bom, dnp, unit exclude_from_sim, locks, caption options, PartId or pin_assignments. Supply the full pin number map with active, display, show_name and show_number from schematic_inspect. Omitted options are preserved.",vec!["expected_revision","component_id","options"]),
         ("eda.schematic_pack_components","Pack compatible unannotated units into existing allocated packages.",vec!["expected_revision","strict_matching"]),
         ("eda.pcb_stage_gate_swap","Exchange pad nets and their attached copper on two interchangeable gates. Save or review the pending back-annotation.",vec!["expected_revision","first","second"]),
         ("eda.pcb_resolve_gate_swap","Apply a pending board gate swap to the schematic, or discard its back-annotation request.",vec!["expected_revision","board_component_id","back_annotate"]),
@@ -2543,6 +2543,51 @@ mod save_tests {
         assert!(c.part_options.generic.as_ref().unwrap().reviewed);
         assert_eq!(json!(c.footprint_id), preview["footprint"]["id"]);
         assert_ne!(c.footprint_id, before.schematic.components[0].footprint_id);
+        Ok(())
+    }
+
+    #[test]
+    fn j4_mcp_sets_plain_pin_display() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("Power.edaproj");
+        let state = eda_engine::fixture::power_io();
+        let c = &state.schematic.components[0];
+        assert_eq!(c.designator, "J1");
+        save_all(&path, &state)?;
+        let _host = Host::start(&path, SessionMode::Visible)?;
+        let client = Client::attach(&path)?;
+        let rev = client.request(Operation::DocumentStatus)?.project_revision;
+        let mcp = EdaMcp {
+            client,
+            routing: Default::default(),
+            assist: Default::default(),
+            update_review: Default::default(),
+        };
+        let result = invoke(
+            &mcp,
+            "eda.schematic_set_part_options",
+            json!({"expected_revision":rev,"component_id":c.id,"options":{"pin_assignments":{"1":{"display":{"literal":"SENSE"},"show_number":false}}}}),
+        );
+        assert!(result["error_code"].is_null(), "{result}");
+        let after = mcp.client.snapshot()?;
+        let sym = after
+            .symbols
+            .symbols
+            .iter()
+            .find(|s| s.id == c.symbol_id)
+            .unwrap();
+        assert!(sym.artwork.is_empty());
+        let display = eda_engine::pin_functions::placed(
+            sym,
+            Some(&after.schematic.components[0].part_options),
+        );
+        let p = &display.pins[0];
+        assert_eq!(p.id, sym.pins[0].id);
+        assert_eq!(p.name, "SENSE");
+        let labels = eda_engine::parameters::pin_labels(&display, p, (0, false)).unwrap();
+        assert_eq!(labels.len(), 1);
+        assert!(labels[0].0);
+        assert_eq!(sym.pins[0].name, "VIN");
         Ok(())
     }
 

@@ -204,35 +204,48 @@ pub fn field_label(
         font: f.font.clone(),
     }
 }
-pub fn pin_labels(sym: &Symbol, p: &Pin, (r, m): (u16, bool)) -> Option<Vec<(bool, Label)>> {
-    let style = sym.display.pin_text.get(&p.id)?;
+pub(crate) fn pin_axis(
+    sym: &Symbol,
+    p: &Pin,
+    style: &eda_model::schematic::PinText,
+) -> (Point, i64) {
     // Follow edited native leads and imported lead strokes. An absent or
     // zero-length lead still has an authored axis.
     let lead = p.lead.filter(|_| p.valid_lead()).or_else(|| {
+        if p.inversion.is_some()
+            || sym
+                .display
+                .pin_functions
+                .get(&p.id)
+                .is_some_and(|d| d.graphic == eda_model::schematic::PinGraphic::EdgeClockHigh)
+        {
+            // The decoration may extend beyond the electrical endpoint.
+            // The shortened artwork can even point in the opposite direction.
+            return None;
+        }
         let id = style.lead_stroke?;
         let [a, b] = sym.artwork.iter().find(|s| s.id == id)?.vertices.as_slice() else {
             return None;
         };
         Some(Point::new(b.x.checked_sub(a.x)?, b.y.checked_sub(a.y)?))
     });
-    let (axis, length) = match lead {
+    match lead {
         Some(v)
             if (v.x == 0) != (v.y == 0)
                 && v.x.unsigned_abs().max(v.y.unsigned_abs()) <= i32::MAX as u64 =>
         {
-            let bubble = if p.lead.is_none() {
-                p.inversion.as_ref().map_or(0, |b| b.radius * 2)
-            } else {
-                0
-            };
             (
                 Point::new(v.x.signum(), v.y.signum()),
-                v.x.abs() + v.y.abs() + bubble,
+                v.x.abs() + v.y.abs(),
             )
         }
         Some(Point { x: 0, y: 0 }) => (style.direction, 0),
         _ => (style.direction, style.length),
-    };
+    }
+}
+pub fn pin_labels(sym: &Symbol, p: &Pin, (r, m): (u16, bool)) -> Option<Vec<(bool, Label)>> {
+    let style = sym.display.pin_text.get(&p.id)?;
+    let (axis, length) = pin_axis(sym, p, style);
     let d = rotate(axis, r, m);
     let mut list = vec![];
     let vert = d.y != 0;

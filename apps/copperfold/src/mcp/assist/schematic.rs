@@ -289,9 +289,18 @@ pub(super) fn inspect(s: &ProjectState, args: &Value) -> Result<Value> {
             let key = (component_id, p.id);
             let net = membership.get(&key).copied();
             let at = connectivity::pin_position(c, p.position);
-            let row = json!({"component_id":component_id,"symbol_pin_id":p.id,"reference":reference,"pin":p.number,"name":p.name,
+            let a = c
+                .part_options
+                .pin_assignments
+                .get(&p.number)
+                .cloned()
+                .unwrap_or_default();
+            let active = sym.active_function(p, &c.part_options);
+            let row = json!({"component_id":component_id,"symbol_pin_id":p.id,"reference":reference,"pin":p.number,"name":a.shown(p,sym.functions(p)),
+                "base_name":p.name,"base_type":p.electrical_type,"functions":sym.functions(p),"assignment":a,
+                "graphic":active.map_or_else(||sym.display.pin_functions.get(&p.id).map_or(Default::default(),|d|d.graphic),|f|f.graphic),
                 "sheet_id":c.sheet_id,"occurrence":tab,"source_component_id":c.id,"source_reference":c.designator,
-                "physical_id":physical,"position":at,"hidden":p.hidden,"electrical_type":p.electrical_type,"net":net});
+                "physical_id":physical,"position":at,"hidden":p.hidden,"electrical_type":active.map_or(p.electrical_type,|f|f.electrical_type),"net":net});
             d.pins.insert(
                 key,
                 Pin {

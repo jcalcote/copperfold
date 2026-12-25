@@ -130,6 +130,37 @@ impl DesktopApp {
         }
         if let Some(current) = units.iter().find(|s| Some(s.id) == self.symbol) {
             graphical::placement(ui, &state.symbols.symbols, current, &mut self.symbol);
+            if let Some(next) = state
+                .symbols
+                .symbols
+                .iter()
+                .find(|s| Some(s.id) == self.symbol)
+                && next.id != symbol.id
+            {
+                if next.unit.is_some_and(|n| n.same_slot(unit)) {
+                    for (n, a) in &self.placement_options.pin_assignments {
+                        let compatible = next.validate_assignment(n, a).is_ok()
+                            && symbol
+                                .pins
+                                .iter()
+                                .find(|p| p.number == *n)
+                                .zip(next.pins.iter().find(|p| p.number == *n))
+                                .is_some_and(|(a, b)| {
+                                    symbol.active_function(a, &self.placement_options)
+                                        == next.active_function(b, &self.placement_options)
+                                });
+                        if !compatible {
+                            self.status = format!(
+                                "Incompatible pin {n}. Reset the assignment before switching modes."
+                            );
+                            self.symbol = Some(symbol.id);
+                            break;
+                        }
+                    }
+                } else {
+                    self.placement_options.pin_assignments.clear();
+                }
+            }
         }
     }
     pub(super) fn reset_mode_choice(&mut self) {

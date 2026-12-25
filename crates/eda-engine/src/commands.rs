@@ -494,6 +494,8 @@ pub enum Command {
         mode: crate::reporting::ReportMode,
     },
     PlaceWithCaptions {
+        #[serde(default)]
+        pin_assignments: std::collections::BTreeMap<String, eda_model::schematic::PinAssignment>,
         placement: Box<Command>,
         #[serde(default)]
         schematic_only: bool,
@@ -2224,6 +2226,8 @@ impl Engine {
                     .map_err(|e| EngineError::Hierarchy(e.to_string()))?;
             }
         }
+        eda_format::project_io::validate_pin_functions(&next)
+            .map_err(|e| EngineError::LibraryImport(e.to_string()))?;
         eda_format::project_io::validate_automatic(&next)
             .map_err(|e| EngineError::Hierarchy(e.to_string()))?;
         if documents.contains(&next.schematic.id) && !next.schematic.channel_budget_ok() {
@@ -3486,6 +3490,7 @@ fn apply_reporting(
     }
     match command {
         Command::PlaceWithCaptions {
+            pin_assignments,
             placement,
             schematic_only,
             exclude_from_sim,
@@ -3539,6 +3544,7 @@ fn apply_reporting(
                 opts.exclude_from_bom = exclude_from_bom;
                 opts.dnp = dnp;
             }
+            opts.pin_assignments.extend(pin_assignments);
             opts.exclude_from_sim = exclude_from_sim;
 
             opts.hide_comment = hide_comment;
@@ -5435,6 +5441,20 @@ fn apply_reporting(
                 })
                 .map(|c| c.part_options.clone())
                 .unwrap_or_default();
+            // A common terminal represents the same electrical pin on each unit.
+            // Never inherit another gate's display labels, visibility or dedicated pins.
+            let mut inherited = std::mem::take(&mut part_options.pin_assignments);
+            if let Some(sym) = state.symbols.symbols.iter().find(|s| s.id == symbol_id) {
+                for pin in sym.pins.iter().filter(|p| p.shared) {
+                    if let Some(active) = inherited.remove(&pin.number).and_then(|a| a.active) {
+                        part_options
+                            .pin_assignments
+                            .entry(pin.number.clone())
+                            .or_default()
+                            .active = Some(active);
+                    }
+                }
+            }
             part_options.no_connect.clear();
             part_options.fields.clear();
             part_options.field_values.clear();
@@ -5659,6 +5679,35 @@ fn apply_reporting(
                 .find(|c| c.id == component_id)
                 .ok_or(EngineError::UnknownId)?;
             let old = &source.part_options;
+            if old.pin_assignments != options.pin_assignments && old.locked {
+                return Err(EngineError::LibraryImport(format!(
+                    "Unlock {} before editing pins.",
+                    source.designator
+                )));
+            }
+            let mut common_changes = vec![];
+            if source.package_id.is_some()
+                && old.pin_assignments != options.pin_assignments
+                && let Some(sym) = state
+                    .symbols
+                    .symbols
+                    .iter()
+                    .find(|s| s.id == source.symbol_id)
+            {
+                for pin in sym.pins.iter().filter(|p| p.shared) {
+                    let before = old
+                        .pin_assignments
+                        .get(&pin.number)
+                        .and_then(|a| a.active.as_ref());
+                    let after = options
+                        .pin_assignments
+                        .get(&pin.number)
+                        .and_then(|a| a.active.as_ref());
+                    if before != after {
+                        common_changes.push((pin.number.clone(), after.cloned()));
+                    }
+                }
+            }
             let package_changed = old.schematic_only != options.schematic_only
                 || old.dnp != options.dnp
                 || old.exclude_from_bom != options.exclude_from_bom;
@@ -5712,6 +5761,7 @@ fn apply_reporting(
             c.part_options
                 .no_connect
                 .retain(|n| options.no_connect.contains(n));
+            c.part_options.pin_assignments = options.pin_assignments;
             c.part_options.schematic_only = options.schematic_only;
             c.part_options.exclude_from_sim = options.exclude_from_sim;
             c.part_options.exclude_from_bom = options.exclude_from_bom;
@@ -5741,6 +5791,24 @@ fn apply_reporting(
                 .iter_mut()
                 .filter(|p| p.package_id == pkg)
             {
+                if p.id != component_id {
+                    for (n, active) in &common_changes {
+                        if state.symbols.symbols.iter().any(|s| {
+                            s.id == p.symbol_id
+                                && s.pins.iter().any(|pin| pin.shared && pin.number == *n)
+                        }) {
+                            if p.part_options.locked {
+                                return Err(EngineError::LibraryImport(format!(
+                                    "Unlock all parts of {} before changing shared pin {n}.",
+                                    p.designator
+                                )));
+                            }
+                            let a = p.part_options.pin_assignments.entry(n.clone()).or_default();
+                            a.active.clone_from(active);
+                            a.unresolved = None;
+                        }
+                    }
+                }
                 p.part_options.schematic_only = options.schematic_only;
                 p.part_options.exclude_from_bom = options.exclude_from_bom;
                 p.part_options.dnp = options.dnp;

@@ -50,6 +50,7 @@ mod offline;
 mod outputs;
 mod pad_arrays;
 mod physical;
+mod pin_functions;
 mod placement;
 mod polygons;
 mod primitive;
@@ -654,6 +655,7 @@ pub struct DesktopApp {
 
     selection: Selection,
     sch_filter: SchematicFilter,
+    pin_panel: pin_functions::Panel,
     component_draft: Option<ComponentDraft>,
     dragging: bool,
     wire_vertex_drag: Option<(Id, usize)>,
@@ -994,6 +996,7 @@ impl DesktopApp {
 
             selection: Default::default(),
             sch_filter: Default::default(),
+            pin_panel: Default::default(),
             component_draft: None,
             dragging: false,
             wire_vertex_drag: None,
@@ -3858,7 +3861,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
             return;
         }
         self.copper_lock_properties(ui, &state);
-        if self.selection_properties(ui, &state) {
+        if self.pin_properties(ui, &state) || self.selection_properties(ui, &state) {
             return;
         }
         let board =
@@ -3925,15 +3928,6 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
             {
                 self.document_options(ui, sheet);
                 return;
-            }
-            if self.tool == Tool::Select
-                && let Some(part) = state
-                    .schematic
-                    .components
-                    .iter()
-                    .find(|p| Some(p.id) == self.selection.single())
-            {
-                ui.strong(format!("Component · {}", part.designator));
             }
             self.schematic_grid_controls(ui);
         }
@@ -5307,12 +5301,14 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                 || opts.exclude_from_bom
                 || opts.dnp
                 || !opts.symbol_mode.is_default()
+                || !opts.pin_assignments.is_empty()
                 || !opts.fields.is_empty()
                 || opts.hide_designator
                 || opts.hide_value
                 || opts.comment.is_some()
             {
                 Command::PlaceWithCaptions {
+                    pin_assignments: opts.pin_assignments.clone(),
                     schematic_only: opts.schematic_only,
                     exclude_from_sim: opts.exclude_from_sim,
                     exclude_from_bom: opts.exclude_from_bom,
@@ -5352,6 +5348,9 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
             }
             if symbol.unit.is_some() {
                 self.advance_placement(symbol);
+                if self.symbol != Some(symbol.id) {
+                    self.placement_options.pin_assignments.clear();
+                }
             } else if let Some(state) = &self.state {
                 let sheet = self
                     .documents
@@ -6276,6 +6275,9 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                     preview_pointer
                 },
             );
+            if self.pin_popup(ui, &response, &state, &sheet_hits.pin_names, &view) {
+                return;
+            }
             if self.tool == Tool::Label
                 && self.power_port.is_none()
                 && !self.placement_paused
@@ -10230,7 +10232,7 @@ fn draw_symbol(
     labels: (&str, &str, Option<&eda_model::schematic::PartOptions>),
     highlight: Option<Color32>,
 ) -> (Vec<Rect>, [Option<Rect>; 2]) {
-    let (mut numbers, captions, hits) = draw_symbol_with_leads(
+    let (mut numbers, captions, hits, _) = draw_symbol_with_leads(
         painter,
         view,
         symbol,
@@ -10243,6 +10245,12 @@ fn draw_symbol(
     (numbers, captions)
 }
 
+type SymbolHits = (
+    Vec<Rect>,
+    [Option<Rect>; 2],
+    Vec<captions::Hit>,
+    Vec<(Id, Rect)>,
+);
 fn draw_symbol_with_leads(
     painter: &egui::Painter,
     view: &View,
@@ -10254,7 +10262,8 @@ fn draw_symbol_with_leads(
         Option<Color32>,
         Option<(Id, &eda_engine::alignment::PinLeads)>,
     ),
-) -> (Vec<Rect>, [Option<Rect>; 2], Vec<captions::Hit>) {
+) -> SymbolHits {
+    let mut pin_names = Vec::new();
     let mut numbers = Vec::new();
     let mut captions = [None; 2];
     let (designator, value, options) = labels;
@@ -10275,7 +10284,8 @@ fn draw_symbol_with_leads(
             .unwrap_or(false),
     );
     let display = eda_engine::generic::display_symbol(symbol, iec);
-    let symbol = display.as_ref();
+    let placed = eda_engine::pin_functions::placed(&display, options);
+    let symbol = placed.as_ref();
     let palette = Palette::get(painter);
     let highlight = highlight.or_else(|| {
         options
@@ -10289,8 +10299,8 @@ fn draw_symbol_with_leads(
         highlight,
     };
     let color = ink.pin();
-    let corners = symbol_body_corners(symbol);
-    let generated = symbol.artwork.is_empty() && symbol.annotations.is_empty();
+    let corners = symbol_body_corners(&display);
+    let generated = display.artwork.is_empty() && display.annotations.is_empty();
     if let [a, b] = symbol.pins.as_slice()
         && (symbol.id == eda_engine::sourcing::FIXED_SYMBOL_ID
             || generated
@@ -10309,16 +10319,20 @@ fn draw_symbol_with_leads(
             Stroke::new((view.camera.scale * 0.16).max(1.), ink.lines()),
         );
         for (pin, at, shoulder) in [(a, start, left), (b, end, right)] {
-            painter.line_segment([at, shoulder], Stroke::new(1.2, color));
+            if !symbol.artwork.iter().any(|g| g.id == pin.id) {
+                painter.line_segment([at, shoulder], Stroke::new(1.2, color));
+            }
             painter.circle_filled(at, 3., color);
-            if let Some(bounds) = draw_pin_number(
-                painter,
-                view,
-                shoulder,
-                at,
-                &pin.number,
-                ink.color(palette.number),
-            ) {
+            if !symbol.display.pin_text.contains_key(&pin.id)
+                && let Some(bounds) = draw_pin_number(
+                    painter,
+                    view,
+                    shoulder,
+                    at,
+                    &pin.number,
+                    ink.color(palette.number),
+                )
+            {
                 numbers.push(bounds);
             }
         }
@@ -10344,20 +10358,25 @@ fn draw_symbol_with_leads(
                 pin.position.y.clamp(corners[0].y, corners[2].y),
             );
             let shoulder = view.screen(symbol_world(position, shoulder_local, rotation));
-            painter.line_segment([hotspot, shoulder], Stroke::new(1.2, color));
+            if !symbol.artwork.iter().any(|g| g.id == pin.id) {
+                painter.line_segment([hotspot, shoulder], Stroke::new(1.2, color));
+            }
             painter.circle_filled(hotspot, 3.0, color);
-            if let Some(bounds) = draw_pin_number(
-                painter,
-                view,
-                shoulder,
-                hotspot,
-                &pin.number,
-                ink.color(palette.number),
-            ) {
+            if !symbol.display.pin_text.contains_key(&pin.id)
+                && let Some(bounds) = draw_pin_number(
+                    painter,
+                    view,
+                    shoulder,
+                    hotspot,
+                    &pin.number,
+                    ink.color(palette.number),
+                )
+            {
                 numbers.push(bounds);
             }
         }
-    } else {
+    }
+    if !generated || !symbol.display.pin_text.is_empty() || !symbol.artwork.is_empty() {
         super::symbol_art::artwork(
             painter,
             symbol,
@@ -10375,7 +10394,11 @@ fn draw_symbol_with_leads(
                 color,
             );
         }
-        for pin in symbol.pins.iter().filter(|p| !p.hidden) {
+        for pin in symbol
+            .pins
+            .iter()
+            .filter(|p| !p.hidden && (!generated || symbol.display.pin_text.contains_key(&p.id)))
+        {
             let at = view.screen(symbol_world(position, pin.position, rotation));
             if let Some(bubble) = &pin.inversion {
                 let center = view.screen(symbol_world(position, bubble.center, rotation));
@@ -10400,13 +10423,23 @@ fn draw_symbol_with_leads(
                     }));
                     let point =
                         Point::new(position.x + label.offset.x, position.y + label.offset.y);
-                    numbers.push(symbol_fields::paint(
+                    let rect = symbol_fields::paint(
                         painter,
                         view.screen(point),
                         view.camera.scale,
                         &label,
                         color,
-                    ));
+                    );
+                    numbers.push(rect);
+                    if name && !symbol.functions(pin).is_empty() {
+                        painter.rect_stroke(
+                            rect.expand(1.),
+                            3.,
+                            Stroke::new(1., Color32::from_rgb(0, 172, 208)),
+                            egui::StrokeKind::Outside,
+                        );
+                        pin_names.push((pin.id, rect));
+                    }
                 }
                 painter.circle_filled(at, 2., color);
                 continue;
@@ -10587,7 +10620,7 @@ fn draw_symbol_with_leads(
         ) as f32;
         shape.paint(painter, origin, 0.);
     }
-    (numbers, captions, hits)
+    (numbers, captions, hits, pin_names)
 }
 fn caption_options(ui: &mut egui::Ui, o: &mut eda_model::schematic::PartOptions) -> bool {
     let mut designator = !o.hide_designator;
@@ -10772,6 +10805,7 @@ fn draw_schematic(
 ) -> captions::SheetHits {
     let (numeric_suffix, settings) = display;
     let mut captions = Vec::new();
+    let mut pin_names = Vec::new();
     let palette = Palette::get(painter);
     if let Some(sheet) = state.schematic.sheets.first() {
         drawing::paint(painter, view, sheet);
@@ -10847,7 +10881,7 @@ fn draw_schematic(
             .iter()
             .find(|symbol| symbol.id == component.symbol_id)
         {
-            let (numbers, fields, styled) = draw_symbol_with_leads(
+            let (numbers, fields, styled, names) = draw_symbol_with_leads(
                 painter,
                 view,
                 symbol,
@@ -10869,6 +10903,7 @@ fn draw_schematic(
                 ),
                 (color, Some((component.sheet_id, &leads))),
             );
+            pin_names.extend(names.into_iter().map(|(pin, r)| (component.id, pin, r)));
             placed_labels.extend(numbers);
             for mut h in styled {
                 h.id = component.id;
@@ -11018,6 +11053,7 @@ fn draw_schematic(
         hit_rects.push((label.id, rect));
     }
     captions::SheetHits {
+        pin_names,
         labels: hit_rects,
         captions,
     }

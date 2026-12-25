@@ -3,7 +3,10 @@ use crate::library::librepcb::{self, append_arc};
 use anyhow::{Context, Result, bail, ensure};
 use eda_model::{
     ElectricalType, Pin, Point,
-    schematic::{ScriptPosition, SymbolStroke, SymbolText, SymbolTextSpan, TextAnchor},
+    schematic::{
+        PinFunction, PinFunctions, PinGraphic, ScriptPosition, SymbolStroke, SymbolText,
+        SymbolTextSpan, TextAnchor,
+    },
 };
 // Some third-party exports use scientific notation for near-zero coordinates.
 pub(super) fn mm(value: &str) -> Result<i64> {
@@ -394,39 +397,64 @@ fn drawing(
             let (vertices, width) = match kind {
                 "pin" => {
                     let num = item.value("number")?;
-                    let style = item.atom(2)?;
-                    ensure!(
-                        matches!(
-                            style,
-                            "line"
-                                | "clock"
-                                | "inverted"
-                                | "inverted_clock"
-                                | "input_low"
-                                | "output_low"
-                        ),
-                        "unsupported pin style {style} on pin {num}"
-                    );
+                    let graphic = |style: &str| -> Result<PinGraphic> {
+                        use PinGraphic::*;
+                        Ok(match style {
+                            "line" => Line,
+                            "clock" => Clock,
+                            "inverted" => Inverted,
+                            "inverted_clock" => InvertedClock,
+                            "input_low" => InputLow,
+                            "output_low" => OutputLow,
+                            "clock_low" => ClockLow,
+                            "edge_clock_high" => EdgeClockHigh,
+                            "non_logic" => NonLogic,
+                            _ => bail!("unsupported pin style {style} on pin {num}"),
+                        })
+                    };
+                    let style = graphic(item.atom(2)?)?;
                     let hidden = item
                         .items()
                         .iter()
                         .any(|v| matches!(v,Node::Atom(a) if a=="hide"))
                         || item.children("hide").any(|n| n.atom(1).ok() != Some("no"));
-                    let electrical_type = match item.atom(1)? {
-                        "passive" => ElectricalType::Passive,
-                        "bidirectional" => ElectricalType::Bidirectional,
-                        "input" => ElectricalType::Input,
-                        "output" => ElectricalType::Output,
-                        "power_in" => ElectricalType::PowerInput,
-                        "power_out" => ElectricalType::PowerOutput,
-                        "no_connect" => ElectricalType::NoConnect,
-                        "open_collector" => ElectricalType::OpenCollector,
-                        "open_emitter" => ElectricalType::OpenEmitter,
-                        "tri_state" => ElectricalType::TriState,
-                        "free" => ElectricalType::Free,
-                        "unspecified" => ElectricalType::Unspecified,
-                        role => bail!("pin {num} has unsupported electrical role {role}"),
+                    let role = |ty: &str| -> Result<ElectricalType> {
+                        Ok(match ty {
+                            "passive" => ElectricalType::Passive,
+                            "bidirectional" => ElectricalType::Bidirectional,
+                            "input" => ElectricalType::Input,
+                            "output" => ElectricalType::Output,
+                            "power_in" => ElectricalType::PowerInput,
+                            "power_out" => ElectricalType::PowerOutput,
+                            "no_connect" => ElectricalType::NoConnect,
+                            "open_collector" => ElectricalType::OpenCollector,
+                            "open_emitter" => ElectricalType::OpenEmitter,
+                            "tri_state" => ElectricalType::TriState,
+                            "free" => ElectricalType::Free,
+                            "unspecified" => ElectricalType::Unspecified,
+                            role => bail!("pin {num} has unsupported electrical role {role}"),
+                        })
                     };
+                    let electrical_type = role(item.atom(1)?)?;
+                    let mut defs = PinFunctions {
+                        graphic: style,
+                        ..Default::default()
+                    };
+                    let mut names = std::collections::HashSet::from([item.value("name")?]);
+                    for alt in item.children("alternate") {
+                        let name = alt
+                            .atom(1)
+                            .with_context(|| format!("Missing function name on pin {num}"))?;
+                        ensure!(
+                            alt.items().len() == 4 && !name.trim().is_empty() && names.insert(name),
+                            "Invalid or duplicate function {name:?} on pin {num}. Supply unique names, type and graphic and retry."
+                        );
+                        defs.alternatives.push(PinFunction {
+                            name: name.into(),
+                            electrical_type: role(alt.atom(2)?)?,
+                            graphic: graphic(alt.atom(3)?)?,
+                        });
+                    }
                     let at = item.one("at")?;
                     let position = coord(at)?;
                     let len = mm(item.value("length")?)?;
@@ -446,20 +474,34 @@ fn drawing(
                         super::fields::pin(sym, item, dir, len)?,
                     );
                     let tip = Point::new(position.x + dx, position.y + dy);
-                    let mut lead_end = tip;
-                    let inversion = if matches!(style, "inverted" | "inverted_clock") && !hidden {
-                        ensure!(len > 0, "inversion bubble requires a pin lead");
-                        let radius = mm("0.635")?.min(len / 3);
-                        ensure!(radius > 0, "inverted lead too short");
-                        let (x, y) = (dx.signum() * radius, dy.signum() * radius);
-                        lead_end = Point::new(tip.x - 2 * x, tip.y - 2 * y);
-                        Some(eda_model::schematic::InversionBubble {
-                            center: Point::new(tip.x - x, tip.y - y),
-                            radius,
-                        })
+                    let (lead_end, mut inversion, decorations) = crate::pin_functions::decoration(
+                        tip,
+                        &display.pin_text[&id(owner, "pin", num)],
+                        style,
+                    );
+                    if hidden {
+                        inversion = None;
                     } else {
-                        None
-                    };
+                        for (i, vertices) in decorations.into_iter().enumerate() {
+                            let kind = match style {
+                                PinGraphic::Clock | PinGraphic::InvertedClock => "clock".into(),
+                                PinGraphic::InputLow | PinGraphic::OutputLow => "active-low".into(),
+                                _ => format!("decoration-{i}"),
+                            };
+                            let id = id(owner, &kind, num);
+                            defs.decorations.push(id);
+                            strokes.push(SymbolStroke {
+                                ink: Default::default(),
+                                id,
+                                width: mm("0.15")?,
+                                filled: false,
+                                vertices,
+                            });
+                        }
+                    }
+                    if defs != PinFunctions::default() {
+                        display.pin_functions.insert(id(owner, "pin", num), defs);
+                    }
                     pins.push(Pin {
                         lead: None,
                         additional_pad_numbers: Vec::new(),
@@ -484,39 +526,7 @@ fn drawing(
                     if hidden {
                         continue;
                     }
-                    if matches!(style, "clock" | "inverted_clock") {
-                        let d = mm("0.635")?;
-                        let (x, y) = (dx.signum() * d, dy.signum() * d);
-                        strokes.push(SymbolStroke {
-                            ink: Default::default(),
-                            id: id(owner, "clock", num),
-                            width: mm("0.15")?,
-                            filled: false,
-                            vertices: vec![
-                                Point::new(tip.x + y, tip.y - x),
-                                Point::new(tip.x + x, tip.y + y),
-                                Point::new(tip.x - y, tip.y + x),
-                            ],
-                        });
-                    }
-                    if matches!(style, "input_low" | "output_low") {
-                        let d = mm("1.27")?.min(len);
-                        let outer = Point::new(tip.x - dx.signum() * d, tip.y - dy.signum() * d);
-                        let (sx, sy) = if dx != 0 { (0, -d) } else { (-d, 0) };
-                        let vertices = if style == "input_low" {
-                            vec![outer, Point::new(outer.x + sx, outer.y + sy), tip]
-                        } else {
-                            vec![Point::new(tip.x + sx, tip.y + sy), outer]
-                        };
-                        strokes.push(SymbolStroke {
-                            ink: Default::default(),
-                            id: id(owner, "active-low", num),
-                            width: mm("0.15")?,
-                            filled: false,
-                            vertices,
-                        });
-                    }
-                    if len == 0 {
+                    if len == 0 && lead_end == tip {
                         continue;
                     }
                     display

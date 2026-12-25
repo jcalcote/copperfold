@@ -230,7 +230,7 @@ fn known_fields(kind: u8, stream: &str, tag: u16) -> Option<&'static [u16]> {
         ]),
         (1, "Main", 7) => Some(&[1, 2, 3, 4, 5, 6, 7, 8]),
         (1, "Main", 8 | 9) => Some(&[1, 2, 3, 4, 5, 6, 7]),
-        (1, "Main", 2) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]),
+        (1, "Main", 2) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]),
         (1, "Main", 3) => Some(&[1, 2, 3, 4]),
         (1, "Main", 4) => Some(&[1, 2, 3]),
         (1, "Main", 5) => Some(&[1, 2, 3, 4, 5, 6, 7, 8]),
@@ -541,7 +541,12 @@ pub fn encode_schematic(model: &Schematic) -> Result<NativeDocument, FormatError
                 || opts.source_footprint.is_some()
                 || !opts.source_parameters.is_empty();
             fields.push(text(
-                if opts.lock_value || !opts.fields.is_empty() || !opts.field_values.is_empty() {
+                if !opts.pin_assignments.is_empty() {
+                    14
+                } else if opts.lock_value
+                    || !opts.fields.is_empty()
+                    || !opts.field_values.is_empty()
+                {
                     13
                 } else if extended {
                     12
@@ -741,23 +746,27 @@ pub fn decode_schematic(doc: &NativeDocument) -> Result<Schematic, FormatError> 
             }
             2 => model.components.push(Component {
                 part_options: {
-                    let mut options = [
-                        optional(row, 11, 5)?,
-                        optional(row, 12, 5)?,
-                        optional(row, 13, 5)?,
-                    ]
-                    .into_iter()
-                    .flatten();
+                    let mut options = row.fields.iter().filter(|f| (11..=14).contains(&f.id));
                     let first = options.next();
                     if options.next().is_some() {
                         return Err(FormatError::Invalid("duplicate component options".into()));
                     }
-                    first
-                }
-                .map(serde_json::from_slice)
-                .transpose()
-                .map_err(|e| FormatError::Invalid(e.to_string()))?
-                .unwrap_or_default(),
+                    let opts: eda_model::schematic::PartOptions = first
+                        .map(|f| get(row, f.id, 5))
+                        .transpose()?
+                        .map(serde_json::from_slice)
+                        .transpose()
+                        .map_err(|e| FormatError::Invalid(e.to_string()))?
+                        .unwrap_or_default();
+                    if !opts.pin_assignments.is_empty()
+                        && !first.is_some_and(|f| f.required && f.id == 14)
+                    {
+                        return Err(FormatError::Invalid(
+                            "pin assignments require component field 14".into(),
+                        ));
+                    }
+                    opts
+                },
                 package_id: read_optional_uuid(row, 10)?,
                 id: row.id,
                 symbol_id: read_uuid(row, 1)?,
