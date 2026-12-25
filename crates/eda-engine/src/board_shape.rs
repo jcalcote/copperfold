@@ -366,7 +366,7 @@ pub(crate) fn translate_board(
         .filter(|o| o.kind == eda_model::primitive::Kind::Dimension)
     {
         let follows = if item.references == [None; 2] {
-            member(&item.points[..2], false, 0)?
+            member(&item.points[..item.points.len().min(2)], false, 0)?
         } else {
             item.references.iter().flatten().all(|r| {
                 r.owner == pcb.id || moved.contains(owners.get(&r.owner).unwrap_or(&r.owner))

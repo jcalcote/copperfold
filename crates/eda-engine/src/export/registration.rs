@@ -16,7 +16,14 @@ pub fn default_registration(state: &ProjectState) -> Registration {
         .iter()
         .map(|c| c.footprint_id)
         .collect();
-    let precise = state.pcb.components.iter().any(|c| !c.rotation.cardinal())
+    let b = &state.pcb.board;
+    let precise = b
+        .drawings
+        .outline
+        .iter()
+        .chain(b.primitives.iter().flat_map(|p| &p.profile))
+        .any(|s| s.join)
+        || state.pcb.components.iter().any(|c| !c.rotation.cardinal())
         || state.footprints.footprints.iter().any(|fp| {
             placed.contains(&fp.id)
                 && fp.pads.iter().any(|p| {

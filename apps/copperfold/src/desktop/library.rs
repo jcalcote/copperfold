@@ -529,6 +529,7 @@ pub(super) fn preview_models(
                         fp.details
                             .captions
                             .iter()
+                            .chain(&fp.details.dimensions)
                             .flat_map(eda_engine::legend::marks)
                             .flat_map(|l| [l.from, l.to])
                             .map(|q| Point::new(q.x.round() as i64, q.y.round() as i64)),
@@ -648,7 +649,7 @@ pub(super) fn preview_models(
                         );
                     } else if d.points.len() > 1 {
                         painter.add(egui::Shape::line(
-                            d.points.iter().map(|&p| screen(p)).collect(),
+                            d.path().iter().map(|&p| screen(p)).collect(),
                             Stroke::new((d.width as f32 * scale).max(1.), color),
                         ));
                     }
@@ -657,6 +658,7 @@ pub(super) fn preview_models(
                     .details
                     .captions
                     .iter()
+                    .chain(&fp.details.dimensions)
                     .flat_map(eda_engine::legend::marks)
                 {
                     let ends = [mark.from, mark.to]

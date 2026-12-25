@@ -753,6 +753,30 @@ pub(crate) fn apply(s: &mut ProjectState, mut edit: Edit) -> Result<ApplyEffects
                 .cloned()
                 .map(|p| crate::captions::instance(p, &b))
                 .collect();
+            if let Some(id) = copy {
+                let original = owner(s, id)?;
+                let annotations = s
+                    .pcb
+                    .board
+                    .primitives
+                    .iter()
+                    .filter(|p| p.mark.is_some() && p.caption_owner() == Some(id))
+                    .map(|p| {
+                        let mut item = p.clone();
+                        item.id = Id::new_v4();
+                        item.mark.as_mut().unwrap().owner = Some(b.id);
+                        crate::captions::carry_dimension(
+                            p,
+                            &mut item,
+                            original,
+                            &b,
+                            &s.pcb.board.drawings,
+                        );
+                        item
+                    })
+                    .collect::<Vec<_>>();
+                s.pcb.board.primitives.extend(annotations);
+            }
             s.pcb.board.primitives.extend(captions);
             s.pcb.pads.extend(pads);
             s.pcb.components.push(b);

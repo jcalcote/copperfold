@@ -169,25 +169,14 @@ pub(crate) fn read(parent: &Node, n: &Node, layer: &str) -> Result<DrawingPath> 
             let b = point("end")?;
             vec![a, Point::new(b.x, a.y), b, Point::new(a.x, b.y), a]
         }
+        "arc" if optional(n, "angle")?.is_some() => drawing_arc(n)?,
         "arc" => {
-            optional(n, "angle")?;
-            drawing_arc(n)?
+            d.ink.curve = Some(eda_model::marks::Curve::Arc);
+            vec![point("start")?, point("mid")?, point("end")?]
         }
         "circle" => {
-            let c = point("center")?;
-            let end = point("end")?;
-            let r = ((c.x - end.x) as f64).hypot((c.y - end.y) as f64);
-            let count = ((r / 393.).sqrt() * 2.3).ceil().clamp(64., 8192.) as usize;
-            let count = count.next_multiple_of(4);
-            (0..=count)
-                .map(|i| {
-                    let a = std::f64::consts::TAU * (i % count) as f64 / count as f64;
-                    Point::new(
-                        c.x + (r * a.cos()).round() as i64,
-                        c.y + (r * a.sin()).round() as i64,
-                    )
-                })
-                .collect()
+            d.ink.curve = Some(eda_model::marks::Curve::Circle);
+            vec![point("center")?, point("end")?]
         }
         "curve" | "poly" => {
             let mut pts = vec![];
@@ -200,29 +189,9 @@ pub(crate) fn read(parent: &Node, n: &Node, layer: &str) -> Result<DrawingPath> 
             }
             ensure!(pts.len() >= 3, "Invalid drawing path");
             if kind == "curve" {
-                let [a, b, c, d] = pts[..] else {
-                    bail!("Expected four cubic control points")
-                };
-                let span = pts
-                    .windows(2)
-                    .map(|p| (p[0].x - p[1].x).abs() + (p[0].y - p[1].y).abs())
-                    .max()
-                    .unwrap();
-                let count = ((2. * span as f64 / 393.).sqrt().ceil() as usize).clamp(32, 8192);
-                (0..=count)
-                    .map(|i| {
-                        let t = i as f64 / count as f64;
-                        let s = 1. - t;
-                        let axis = |a: i64, b: i64, c: i64, d: i64| {
-                            (s * s * s * a as f64
-                                + 3. * s * s * t * b as f64
-                                + 3. * s * t * t * c as f64
-                                + t * t * t * d as f64)
-                                .round() as i64
-                        };
-                        Point::new(axis(a.x, b.x, c.x, d.x), axis(a.y, b.y, c.y, d.y))
-                    })
-                    .collect()
+                ensure!(pts.len() == 4, "Expected four cubic control points");
+                d.ink.curve = Some(eda_model::marks::Curve::Bezier);
+                pts
             } else {
                 if pts.first() != pts.last() {
                     pts.push(pts[0]);
@@ -236,5 +205,9 @@ pub(crate) fn read(parent: &Node, n: &Node, layer: &str) -> Result<DrawingPath> 
         d.points.windows(2).any(|p| p[0] != p[1]),
         "Degenerate {tag}"
     );
+    if let Some(curve) = d.ink.curve {
+        let path = curve.path(&d.points);
+        ensure!(path.len() >= 2, "Invalid or unsafe {tag}");
+    }
     Ok(d)
 }

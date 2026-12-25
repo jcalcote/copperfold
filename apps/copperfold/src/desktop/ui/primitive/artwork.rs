@@ -71,7 +71,7 @@ impl DesktopApp {
     }
     pub(super) fn placement_layer(&self, o: &mut Primitive) {
         normalize_aperture_face(o);
-        if (o.stroke() || o.kind == Kind::Text)
+        if (o.stroke() || o.annotation())
             && let Some(id) = self.drawing_layers.active
             && self
                 .state
@@ -96,7 +96,32 @@ impl DesktopApp {
             return;
         };
         if o.kind == Kind::Dimension {
-            if key(egui::Key::Space) {
+            if self.primitive.placing
+                && (key(egui::Key::Plus) || key(egui::Key::Equals) || key(egui::Key::Minus))
+            {
+                let mut choices = vec![Face::Mechanical];
+                if let Some(s) = &self.state {
+                    choices.extend(
+                        s.pcb
+                            .board
+                            .drawings
+                            .layers
+                            .iter()
+                            .flat_map(|d| d.sides())
+                            .filter(|(_, l)| l.style.visible)
+                            .map(|(id, _)| Face::Drawing(id)),
+                    );
+                }
+                choices.extend([Face::TopOverlay, Face::BottomOverlay]);
+                let i = choices
+                    .iter()
+                    .position(|f| *f == o.face)
+                    .unwrap_or_default();
+                let n = choices.len();
+                o.face = choices[(i + if key(egui::Key::Minus) { n - 1 } else { 1 }) % n];
+                self.annotation_visible[annotation(o)] = true;
+            }
+            if key(egui::Key::Space) && o.mark.as_ref().is_none_or(|m| m.form == Form::Linear) {
                 o.axis = match (o.axis, shift) {
                     (Axis::Aligned, false) | (Axis::Vertical, true) => Axis::Horizontal,
                     (Axis::Horizontal, false) | (Axis::Aligned, true) => Axis::Vertical,
@@ -177,12 +202,129 @@ impl DesktopApp {
 }
 
 pub(super) fn settings(ui: &mut egui::Ui, o: &mut Primitive) {
-    ui.label("Mechanical 1");
-    ui.horizontal_wrapped(|ui| {
-        for axis in [Axis::Aligned, Axis::Horizontal, Axis::Vertical] {
-            ui.selectable_value(&mut o.axis, axis, format!("{axis:?}"));
+    if o.layers() == 0 {
+        ui.horizontal_wrapped(|ui| {
+            for (name, face) in [
+                ("Mechanical 1", Face::Mechanical),
+                ("Top Overlay", Face::TopOverlay),
+                ("Bottom Overlay", Face::BottomOverlay),
+            ] {
+                ui.selectable_value(&mut o.face, face, name);
+            }
+        });
+    } else if let Some(m) = &o.mark {
+        ui.strong(format!("Film · {}", m.source_layer));
+        if !m.target() && m.film != Film::Drawing {
+            ui.colored_label(Color32::YELLOW,"Independent lettering changes process openings. Check coverage before fabrication.");
         }
-    });
+    }
+    if let Some(m) = &mut o.mark {
+        if m.target() {
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut m.form, Form::Plus, "+");
+                ui.selectable_value(&mut m.form, Form::Cross, "×");
+            });
+            return;
+        }
+        ui.collapsing("Dimension style", |ui| {
+            if m.form == Form::Linear {
+                optional(ui, "Extension height", &mut m.extension_height);
+                let mut mode = m.text_position_mode.unwrap_or_default();
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Text");
+                    if ui.selectable_value(&mut mode, 0, "Above").changed()
+                        | ui.selectable_value(&mut mode, 1, "Inline").changed()
+                    {
+                        m.text_position_mode = Some(mode);
+                        o.text_position = None;
+                    }
+                });
+            }
+            if m.form == Form::Radial {
+                optional(ui, "Leader length", &mut m.leader_length)
+            }
+            if m.form == Form::Leader {
+                let mut frame = m.text_frame.unwrap_or_default();
+                if ui
+                    .add(egui::Slider::new(&mut frame, 0..=3).text("Frame"))
+                    .changed()
+                {
+                    m.text_frame = Some(frame)
+                }
+            }
+            if m.form != Form::Center {
+                optional(ui, "Arrow length", &mut m.arrow_length);
+                if m.form == Form::Linear || m.form == Form::Leader {
+                    optional(ui, "Extension offset", &mut m.extension_offset)
+                }
+                let mut outward = m.outward.unwrap_or(true);
+                if m.form == Form::Linear
+                    && ui
+                        .checkbox(&mut outward, "Outward arrows")
+                        .on_hover_text("Outward  ←——→     Inward  →——←")
+                        .changed()
+                {
+                    m.outward = Some(outward)
+                }
+                let mut align = m.keep_text_aligned.unwrap_or(m.form != Form::Leader);
+                if ui.checkbox(&mut align, "Keep text aligned").changed() {
+                    m.keep_text_aligned = Some(align)
+                }
+                if !align {
+                    ui.add(
+                        egui::DragValue::new(&mut o.rotation)
+                            .range(0..=359)
+                            .suffix("°"),
+                    );
+                }
+                optional(ui, "Text stroke", &mut m.text_stroke);
+            }
+            for (key, v) in [
+                ("Prefix", &mut m.prefix),
+                ("Suffix", &mut m.suffix),
+                ("Override", &mut m.override_value),
+                ("Scale", &mut m.scale),
+            ] {
+                ui.horizontal(|ui| {
+                    let mut set = v.is_some();
+                    if ui.checkbox(&mut set, key).changed() {
+                        *v = set.then(|| {
+                            if key == "Scale" {
+                                "1".into()
+                            } else {
+                                String::new()
+                            }
+                        })
+                    }
+                    if let Some(s) = v {
+                        ui.text_edit_singleline(s);
+                    }
+                });
+            }
+            let mut trim = m.suppress_zeroes.unwrap_or(false);
+            if ui.checkbox(&mut trim, "Suppress trailing zeroes").changed() {
+                m.suppress_zeroes = Some(trim)
+            }
+            ui.horizontal_wrapped(|ui| {
+                for (i, name) in [(0, "No unit"), (1, "Unit"), (2, "(Unit)")] {
+                    if ui.selectable_label(m.unit_mode() == i, name).clicked() {
+                        m.units_format = Some(i)
+                    }
+                }
+            });
+            if let Some(q) = &mut o.text_position {
+                length(ui, "Text X", &mut q.x);
+                length(ui, "Text Y", &mut q.y)
+            }
+        });
+    }
+    if o.mark.as_ref().is_none_or(|m| m.form == Form::Linear) {
+        ui.horizontal_wrapped(|ui| {
+            for axis in [Axis::Aligned, Axis::Horizontal, Axis::Vertical] {
+                ui.selectable_value(&mut o.axis, axis, format!("{axis:?}"));
+            }
+        });
+    }
     ui.horizontal_wrapped(|ui| {
         for (u, label) in [
             (Units::Auto, "Auto (mm)"),
@@ -194,12 +336,18 @@ pub(super) fn settings(ui: &mut egui::Ui, o: &mut Primitive) {
             ui.selectable_value(&mut o.units, u, label);
         }
     });
-    let mut precision = o.precision.unwrap_or(2);
+    let mut precision = o
+        .mark
+        .as_ref()
+        .map_or_else(|| o.precision.unwrap_or(2), |m| m.decimals(o));
     if ui
         .add(egui::Slider::new(&mut precision, 0..=6).text("Decimal places"))
         .changed()
     {
-        o.precision = Some(precision)
+        o.precision = Some(precision);
+        if let Some(m) = &mut o.mark {
+            m.precision_mode = None;
+        }
     }
     if let Some(value) = o.value() {
         ui.strong(value);
@@ -219,9 +367,18 @@ pub(super) fn settings(ui: &mut egui::Ui, o: &mut Primitive) {
         }
     }
     if o.text_position.is_some() && ui.button("Center text").clicked() {
-        o.text_position = None
+        o.text_position = None;
+        if let Some(m) = &mut o.mark {
+            m.text_position_mode = Some(0)
+        }
     }
-    ui.small("Drag A for text, B for extension, C/D to change references.");
+    ui.small(match o.mark.as_ref().map(|m|m.form){
+ Some(Form::Radial) if eda_engine::legend::marks::inside_radial(o)=>"Drag the tip to retarget or move text outside to restore the elbow.",
+ Some(Form::Radial)=>"Drag the tip to retarget, elbow to swing or tail to move text.",
+ Some(Form::Center)=>"Drag a square to change the center or arm.",
+ Some(Form::Leader)=>"Drag the tip, elbow or caption.",
+ _=>"Drag either arrow to adjust extension. Drag text to reposition. Squares change references."
+ });
 }
 
 impl DesktopApp {

@@ -446,6 +446,14 @@ pub(crate) fn footprint_bores(state: &ProjectState) -> Vec<PlacedBore> {
 pub fn copper(state: &ProjectState) -> Vec<Copper> {
     let mut out = build_copper(state, &state.pcb.tracks);
     crate::captions::append_copper(&state.pcb, &mut out);
+    out.extend(
+        state
+            .pcb
+            .board
+            .primitives
+            .iter()
+            .flat_map(|p| crate::legend::marks::film(p, eda_model::marks::Film::Drawing)),
+    );
     for o in state
         .pcb
         .board

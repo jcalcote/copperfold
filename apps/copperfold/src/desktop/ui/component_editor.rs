@@ -968,6 +968,17 @@ impl Editor {
                     ));
                 }
             };
+            for p in &part.footprint.details.dimensions {
+                for mark in eda_engine::legend::marks(p) {
+                    let ends = [mark.from, mark.to]
+                        .map(|q| Point::new(q.x.round() as i64, q.y.round() as i64));
+                    stroke_path(
+                        &ends,
+                        length(mark.width.round() as i64) as f32 * scale,
+                        Some(Color32::LIGHT_RED),
+                    );
+                }
+            }
             for caption in &part.footprint.details.captions {
                 let bottom = caption.face == eda_model::primitive::Face::BottomOverlay;
                 for mark in eda_engine::legend::marks(caption) {
@@ -1012,7 +1023,7 @@ impl Editor {
                 let Some(color) = color else { continue };
                 if d.filled {
                     painter.add(egui::Shape::mesh(super::board_fill(
-                        &d.points.iter().copied().map(pos).collect::<Vec<_>>(),
+                        &d.path().iter().copied().map(pos).collect::<Vec<_>>(),
                         color,
                     )));
                 }
@@ -1639,6 +1650,18 @@ impl Editor {
                     pin.lead=Some(Point::new(mm(2.54),0));
                     self.selected=pins.len();pins.push(pin);
                     self.pin=None;self.tool=ToolMode::Select;self.start=None;self.paused=false;
+                }
+                if !sch&&!part.footprint.details.dimensions.is_empty(){
+                 ui.collapsing("Footprint dimensions",|ui|{
+                  for(i,p)in part.footprint.details.dimensions.iter_mut().enumerate(){ui.push_id(i,|ui|{
+                   if let Some(m)=&p.mark{ui.label(format!("{} · {}",m.source_layer,p.value().unwrap_or_default()));}
+                   ui.checkbox(&mut p.locked,"Locked");
+                   ui.add_enabled_ui(!p.locked,|ui|{
+                   ui.label("Stroke");dim(ui,&mut p.width,0.001);
+                   for q in &mut p.points{ui.horizontal(|ui|xy(ui,q));}
+                   });
+                  });}
+                 });
                 }
                 if !sch&&!part.footprint.details.drawings.is_empty(){
                     ui.collapsing("Mechanical drawings",|ui|{

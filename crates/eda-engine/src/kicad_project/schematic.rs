@@ -1506,6 +1506,7 @@ fn check_repeated_footprint(
     // Local artwork is independently associated with each placement in layout.
     for candidate in [&mut shared, &mut current] {
         candidate.details.drawings.clear();
+        candidate.details.dimensions.clear();
         candidate.details.courtyard.clear();
     }
     let lengths = |f: &eda_model::Footprint| {

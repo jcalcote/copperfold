@@ -1083,7 +1083,7 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
         .board
         .primitives
         .iter()
-        .filter(|p| p.copper_text())
+        .filter(|p| p.copper_text() || p.mark.is_some())
         .map(|p| p.id)
         .collect();
     let track_ids: HashSet<_> = state.pcb.tracks.iter().map(|track| track.id).collect();
@@ -1712,7 +1712,7 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
             if electrical > rules.board_edge_clearance {
                 let gap = crate::board_shape::cut_gap(state, shape.shape);
                 if gap > 0. && gap < electrical as f64 {
-                    findings.push(located(measured_finding("DRC_BOARD_EDGE",document_id,vec![shape.object_id],gap,electrical,"Copper text at cutout uses the larger electrical and outline clearance"),shape.shape.center()));
+                    findings.push(located(measured_finding("DRC_BOARD_EDGE",document_id,vec![shape.object_id],gap,electrical,"Copper annotation at cutout uses the larger electrical and outline clearance"),shape.shape.center()));
                 }
             }
         }
@@ -2149,7 +2149,9 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
         .board
         .primitives
         .iter()
-        .filter(|o| o.kind == eda_model::primitive::Kind::Arc || o.copper_text())
+        .filter(|o| {
+            o.kind == eda_model::primitive::Kind::Arc || o.copper_text() || o.mark.is_some()
+        })
         .map(|o| o.id)
         .collect();
     if !arcs.is_empty() {

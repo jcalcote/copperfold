@@ -181,3 +181,4 @@ Each dated ADR records a decision, its reason, consequences, and the specificati
 | [0176](0176-custom-land.md) | Preserve custom pad metal and separate mask artwork. |
 | [0177](0177-linked-hardware.md) | Synchronize pinless hardware without inventing contacts. |
 | [0178](0178-component-angles.md) | Preserve placed component orientation and local geometry. |
+| [0179](0179-board-profiles.md) | Preserve source controls and distinguish machining from markings. |

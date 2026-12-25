@@ -43,11 +43,7 @@ pub(super) fn inspect(doc: &Node, notes: &mut BTreeSet<String>) -> Result<()> {
         let layer = n.scalar("layer")?;
         let copper = layer.ends_with(".Cu");
         match tag {
-            "target" if !copper => {
-                let at = n.one("at")?;
-                layout::xy(at)?;
-                notes.insert(format!("Alignment target {} at ({}, {}) mm on {layer}, size {} mm omitted. Check registration separately, no cut or mark fabricated.",n.atom(1)?,at.atom(1)?,at.atom(2)?,n.scalar("size")?));
-            }
+            "target" | "dimension" => (),
             "gr_text" if copper => (),
             "gr_rect" if matches!(layer, "F.Mask" | "B.Mask" | "F.Paste" | "B.Paste") => (),
             "gr_poly" if matches!(layer, "F.Cu" | "B.Cu" | "F.Mask" | "B.Mask") => (),
@@ -83,7 +79,7 @@ pub(super) fn inspect(doc: &Node, notes: &mut BTreeSet<String>) -> Result<()> {
         .filter(|n| n.value("layer").ok() == Some("Edge.Cuts"))
         .count();
     if arcs > 0 {
-        notes.insert(format!("{arcs} board arcs. Exact internal semicircular slots retain native endpoints and width. Other supported arcs become straight chords, maximum deviation 0.001 mm. Review machined outline."));
+        notes.insert(format!("{arcs} board arcs. Exact internal semicircular slots retain native endpoints and width. Other arcs retain their controls with derived straight chords, maximum deviation 0.001 mm. Review machined outline."));
     }
     if doc.one("setup")?.children("stackup").next().is_some() {
         notes.insert("Review core/prepreg roles, loss tangent, mask color (mask thickness is metadata only, rounded to µm), copper finish and impedance constraints separately. Inner power layers use positive copper.".into());

@@ -4479,3 +4479,245 @@ fn board_only_holes_keep_their_own_placement_and_virtual_exclusions() -> anyhow:
     }
     Ok(())
 }
+
+#[test]
+fn dimensions_and_registration_follow_owners_and_plot_only_on_their_films() -> anyhow::Result<()> {
+    use eda_engine::{geometry, legend, solder_mask};
+    use eda_model::marks::{Film, Form};
+    let dir = tempfile::tempdir()?;
+    let pro = copy(dir.path());
+    let file = pro.with_extension("kicad_pcb");
+    let dim = r#"(dimension(type orthogonal)(layer Dwgs.User)(pts(xy 45 44)(xy 46 56))
+ (height 4)(orientation 1)(gr_text "stale"(at 55 45)(layer Dwgs.User)(effects(font(size 1 1)(thickness 0.15))))
+ (format(units 2)(units_format 1)(precision 2))(style(thickness 0.1)(arrow_length 1.27)(text_position_mode 0)(extension_height 0.5)(extension_offset 0)(keep_text_aligned yes)))"#;
+    let marks = ["F.Cu", "F.Mask", "Edge.Cuts"]
+        .map(|layer| format!("(target plus(at 55 45)(size 5)(width 0.05)(layer {layer}))"))
+        .join("");
+    let src = fs::read_to_string(&file)?
+        .replacen("(pad A", &format!("{dim}(pad A"), 1)
+        .replace("(gr_rect(start 40", &format!("{marks}(gr_rect(start 40"));
+    fs::write(&file, &src)?;
+    for input in [&pro, &file] {
+        let (s, _) = convert_project(input)?;
+        let p = s
+            .pcb
+            .board
+            .primitives
+            .iter()
+            .find(|p| p.mark.as_ref().is_some_and(|m| m.form == Form::Linear))
+            .unwrap();
+        assert_eq!(p.value().as_deref(), Some("12.00 mm"));
+        let pt = legend::marks::text_anchor(p).unwrap();
+        assert!(pt.x.abs_diff(native_um(7850)) <= 2 && pt.y.abs_diff(native_um(10000)) <= 2);
+        let id = p.caption_owner().unwrap();
+        let mut moved = s.pcb.clone();
+        let c = moved.components.iter_mut().find(|c| c.id == id).unwrap();
+        c.position.x += 10_000;
+        eda_engine::captions::preview(&s.pcb, &mut moved);
+        let after = moved
+            .board
+            .primitives
+            .iter()
+            .find(|q| q.id == p.id)
+            .unwrap();
+        assert_eq!(after.points[0].x, p.points[0].x + 10_000);
+        let copper = geometry::copper(&s);
+        let openings = solder_mask::openings(&s, &copper, 1, 0);
+        let targets = s
+            .pcb
+            .board
+            .primitives
+            .iter()
+            .filter(|p| p.mark.as_ref().is_some_and(|m| m.target()))
+            .collect::<Vec<_>>();
+        assert_eq!(targets.len(), 3);
+        for p in targets {
+            let mask = p.mark.as_ref().unwrap().film == Film::Mask;
+            let metal = p.face == Face::Top && !mask;
+            for (items, expected) in [(&copper, metal), (&openings, mask)] {
+                assert_eq!(items.iter().any(|q| q.object_id == p.id), expected);
+                assert!(
+                    items
+                        .iter()
+                        .all(|q| q.object_id != p.id || q.drill.is_none() && q.net_id.is_none())
+                );
+            }
+        }
+        let dst = tempfile::tempdir()?;
+        let path = dst.path().join("Drawing.edaproj");
+        save_all(&path, &s)?;
+        let reopened = load_project(&path)?;
+        assert_eq!(reopened.pcb.board, s.pcb.board);
+    }
+    Ok(())
+}
+
+#[test]
+fn copper_dimension_review_tracks_strokes_and_decimal_length_after_retirement() -> anyhow::Result<()>
+{
+    use eda_engine::{Command, Engine, export};
+    use eda_model::captions::Disposition;
+    let dir = tempfile::tempdir()?;
+    let file = copy(dir.path()).with_extension("kicad_pcb");
+    let dim = r#"(dimension(type aligned)(layer F.Cu)(pts(xy 45 54)(xy 65 54))(height 1)
+ (gr_text "20 mm"(at 55 55)(layer F.Cu)(effects(font(size 1 1)(thickness 0.15))))
+ (format(units 2)(units_format 1)(precision 2))(style(thickness 0.15)(arrow_length 1.27)
+ (text_position_mode 0)(extension_height 0.5)(extension_offset 0)(keep_text_aligned yes)))"#;
+    let src =
+        fs::read_to_string(&file)?.replace("(gr_rect(start 40", &format!("{dim}(gr_rect(start 40"));
+    fs::write(&file, &src)?;
+    let (s, _) = convert_project(&file)?;
+    fs::remove_file(&file)?;
+    let id = s
+        .pcb
+        .board
+        .primitives
+        .iter()
+        .find(|p| p.copper_dimension())
+        .unwrap()
+        .id;
+    let mut e = Engine::new(s);
+    let find = |e: &Engine| {
+        e.snapshot()
+            .pcb
+            .board
+            .primitives
+            .iter()
+            .find(|p| p.id == id)
+            .unwrap()
+            .clone()
+    };
+    let allowed = |e: &Engine| export::used_layers(e.snapshot(), &["top_copper".into()]).is_ok();
+    let accept = Command::ReviewCopperText {
+        object_id: id,
+        disposition: Disposition::Metal,
+    };
+    assert!(!allowed(&e));
+    e.execute(e.revision(), accept.clone())?;
+    assert!(allowed(&e));
+    let copper: Vec<_> = eda_engine::geometry::copper(e.snapshot())
+        .into_iter()
+        .filter(|c| c.object_id == id)
+        .collect();
+    assert!(
+        copper.len() > 10
+            && copper
+                .iter()
+                .all(|c| c.net_id.is_none() && c.drill.is_none() && c.layers == 1)
+    );
+    let filled = pours::fill(e.snapshot());
+    assert!(filled.iter().any(|i| i.bit == 1));
+    assert!(
+        filled
+            .iter()
+            .filter(|i| i.bit == 1)
+            .all(|i| copper.iter().all(|c| !i.contains(c.shape.center())))
+    );
+    let mut crossing = e.snapshot().clone();
+    let mut track = crossing.pcb.tracks[0].clone();
+    track.id = eda_model::Id::new_v4();
+    track.vertices = [4000, 6000]
+        .into_iter()
+        .map(|y| eda_model::Point::new(native_um(8000), native_um(y)))
+        .collect();
+    crossing.pcb.tracks.push(track.clone());
+    assert!(
+        checks::drc(&crossing)
+            .iter()
+            .any(|f| f.rule_id == "DRC_CLEARANCE"
+                && f.object_ids.contains(&id)
+                && f.object_ids.contains(&track.id)
+                && f.measured == Some(0))
+    );
+    let mut item = find(&e);
+    item.mark.as_mut().unwrap().arrow_length = Some(native_um(2500));
+    e.execute(
+        e.revision(),
+        Command::EditPrimitive {
+            object_id: Some(id),
+            item: Some(item),
+        },
+    )?;
+    assert!(!allowed(&e));
+    e.execute(e.revision(), accept)?;
+    let dst = dir.path().join("offline/Test.cfproj");
+    save_all(&dst, e.snapshot())?;
+    let e = Engine::new(load_project(&dst)?);
+    assert!(allowed(&e));
+    assert_eq!(find(&e).mark.unwrap().arrow_length, Some(native_um(2500)));
+    Ok(())
+}
+
+#[test]
+fn graphical_dimension_owner_and_separate_profile_locks() -> anyhow::Result<()> {
+    use eda_model::marks::ProfileCurve;
+    let dir = tempfile::tempdir()?;
+    let project = copy(dir.path());
+    let file = project.with_extension("kicad_pcb");
+    let graphics = r#"(footprint "Board:Graphic"(layer F.Cu)(uuid 7b74e9a6-cd80-4f45-8212-5d2e13bf04db)(at 45 45)
+        (property "Reference" "G1"(layer F.SilkS))
+        (dimension(type aligned)(layer Dwgs.User)(pts(xy 45 44)(xy 65 44))(height 1)
+         (gr_text "20 mm"(at 55 45)(layer Dwgs.User)(effects(font(size 1 1)(thickness 0.15))))
+         (format(units 2)(precision 2))))
+        (gr_rect(start 42 42)(end 43 43)(stroke(width 0.12)(type default))(fill no)(layer Edge.Cuts)(locked yes))
+        (gr_rect(start 44 42)(end 45 43)(stroke(width 0.3)(type default))(fill no)(layer Edge.Cuts))
+        (gr_circle(center 50 45)(end 52 45)(stroke(width 0.1)(type default))(fill no)(layer Edge.Cuts))
+        (gr_poly(pts(xy 55 43)(xy 56 43)(xy 55 45))(layer Edge.Cuts))
+        (gr_curve(pts(xy 62 43)(xy 59 46)(xy 65 46)(xy 65 43))(layer Edge.Cuts))
+        (gr_line(start 65 43)(end 62 43)(layer Edge.Cuts))"#;
+    let source = fs::read_to_string(&file)?
+        .replace("(gr_rect(start 40", &format!("{graphics}(gr_rect(start 40"));
+    fs::write(&file, source)?;
+    for path in [&file, &project] {
+        let (s, _) = convert_project(path)?;
+        let board = &s.pcb.board;
+        assert_eq!(board.drawings.outline.len(), 4);
+        let cuts = board
+            .primitives
+            .iter()
+            .filter(|p| p.cut())
+            .collect::<Vec<_>>();
+        assert_eq!(cuts.len(), 5);
+        assert_eq!(cuts.iter().filter(|p| p.locked).count(), 1);
+        assert!(
+            cuts.iter()
+                .any(|p| p.locked && p.width == native_um(120) && p.profile.len() == 4)
+        );
+        assert!(
+            cuts.iter()
+                .any(|p| !p.locked && p.width == native_um(300) && p.profile.len() == 4)
+        );
+        assert!(
+            cuts.iter()
+                .any(|p| matches!(p.profile[0].curve, Some(ProfileCurve::Circle { .. })))
+        );
+        assert!(cuts.iter().any(|p| {
+            p.profile
+                .iter()
+                .any(|s| matches!(s.curve, Some(ProfileCurve::Bezier { .. })))
+        }));
+        let c = s
+            .pcb
+            .components
+            .iter()
+            .find(|c| c.designator == "G1")
+            .unwrap();
+        assert_eq!(c.id, c.source_component_id);
+        assert!(
+            c.standalone
+                .as_ref()
+                .is_some_and(|h| h.exclude_from_bom && h.exclude_from_pos_files)
+        );
+        assert!(
+            board.primitives.iter().any(
+                |p| p.caption_owner() == Some(c.id) && p.value().as_deref() == Some("20.00 mm")
+            )
+        );
+        let dst = tempfile::tempdir()?;
+        let path = dst.path().join("Geometry.cfproj");
+        save_all(&path, &s)?;
+        let reopened = load_project(&path)?;
+        assert_eq!(reopened.pcb.board, *board);
+    }
+    Ok(())
+}

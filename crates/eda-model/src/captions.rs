@@ -123,16 +123,30 @@ impl Primitive {
     pub fn copper_text(&self) -> bool {
         self.kind == Kind::Text && self.face.signal_layer().is_some()
     }
+    pub fn copper_dimension(&self) -> bool {
+        self.mark.as_ref().is_some_and(|m| {
+            !m.target()
+                && m.film == crate::marks::Film::Drawing
+                && (self.layers() != 0 || m.source_layer.ends_with(".Cu"))
+                && !m.source_layer.is_empty()
+        })
+    }
     pub fn migrated_metal(&self) -> bool {
+        if self.copper_dimension() {
+            return true;
+        }
         self.caption.as_ref().is_some_and(|c| {
             c.copper_source.is_some() || self.copper_text() && c.original.is_some()
         })
     }
     pub fn caption_owner(&self) -> Option<Id> {
-        self.caption.as_ref()?.owner
+        self.caption
+            .as_ref()
+            .and_then(|c| c.owner)
+            .or_else(|| self.mark.as_ref().and_then(|m| m.owner))
     }
     pub fn hidden_text(&self) -> bool {
-        self.caption.as_ref().is_some_and(|c| c.hidden)
+        self.ink.hidden || self.caption.as_ref().is_some_and(|c| c.hidden)
     }
     pub fn lettering(&self) -> &str {
         self.caption

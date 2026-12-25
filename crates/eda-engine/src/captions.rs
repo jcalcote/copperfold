@@ -41,14 +41,19 @@ pub fn preview(before: &Pcb, after: &mut Pcb) {
     reconcile(before, after, &mut Vec::new());
 }
 pub(crate) fn reconcile(before: &Pcb, after: &mut Pcb, objects: &mut Vec<Id>) {
-    if !after.board.primitives.iter().any(|p| p.caption.is_some()) {
+    if !after
+        .board
+        .primitives
+        .iter()
+        .any(|p| p.caption.is_some() || p.caption_owner().is_some() || p.copper_dimension())
+    {
         return;
     }
     let old: HashMap<_, _> = before
         .board
         .primitives
         .iter()
-        .filter(|p| p.caption.is_some())
+        .filter(|p| p.caption.is_some() || p.caption_owner().is_some() || p.copper_dimension())
         .map(|p| (p.id, p))
         .collect();
     if before.components != after.components {
@@ -64,6 +69,11 @@ pub(crate) fn reconcile(before: &Pcb, after: &mut Pcb, objects: &mut Vec<Id>) {
                 continue;
             };
             if (a.position, a.rotation, a.bottom) == (b.position, b.rotation, b.bottom) {
+                continue;
+            }
+            if p.mark.is_some() {
+                carry_dimension(source, p, a, b, &after.board.drawings);
+                objects.push(p.id);
                 continue;
             }
             // A group/whole-board translation may already include the child.
@@ -86,6 +96,12 @@ pub(crate) fn reconcile(before: &Pcb, after: &mut Pcb, objects: &mut Vec<Id>) {
     after.refresh_captions();
     for i in 0..after.board.primitives.len() {
         let p = &after.board.primitives[i];
+        if let Some(r) = p.mark.as_ref().and_then(|m| m.review.as_ref())
+            && (!p.copper_dimension() || r.digest != digest(after, p, r.disposition))
+        {
+            after.board.primitives[i].mark.as_mut().unwrap().review = None;
+            continue;
+        }
         if let Some(r) = p.caption.as_ref().and_then(|c| c.review.as_ref())
             && (!p.migrated_metal() || r.digest != digest(after, p, r.disposition))
         {
@@ -144,13 +160,13 @@ fn strokes(p: &Primitive) -> impl Iterator<Item = Shape> {
 /// Classify each swept circular pen independently. Spaces and the anchor
 /// have no physical area. Mixed classifications need manual resolution.
 pub fn proposal(pcb: &Pcb, p: &Primitive) -> Proposal {
-    if !p.copper_text() || p.hidden_text() {
+    if !(p.copper_text() || p.copper_dimension() && p.layers() != 0) || p.hidden_text() {
         return Proposal::Excluded;
     }
-    if p.lettering().trim().is_empty() {
+    if !p.copper_dimension() && p.lettering().trim().is_empty() {
         return Proposal::Excluded;
     }
-    if p.caption.as_ref().is_none_or(|c| c.display.is_err()) {
+    if !p.copper_dimension() && p.caption.as_ref().is_none_or(|c| c.display.is_err()) {
         return Proposal::Unresolved;
     }
     let outer: Vec<P> = pcb.board.outline.iter().copied().map(Into::into).collect();
@@ -189,6 +205,9 @@ pub fn proposal(pcb: &Pcb, p: &Primitive) -> Proposal {
         }
         result = Some(current);
     }
+    if p.copper_dimension() && result == Some(Proposal::Exterior) {
+        return Proposal::Crossing;
+    }
     result.unwrap_or(Proposal::Unresolved)
 }
 
@@ -198,7 +217,12 @@ fn digest(pcb: &Pcb, p: &Primitive, choice: Disposition) -> String {
     use sha2::{Digest, Sha256};
     let mut clean = p.clone();
     clean.locked = false;
-    clean.caption.as_mut().unwrap().review = None;
+    if let Some(m) = &mut clean.mark {
+        m.review = None
+    }
+    if let Some(c) = &mut clean.caption {
+        c.review = None
+    }
     let owner = p
         .caption_owner()
         .and_then(|id| pcb.components.iter().find(|c| c.id == id))
@@ -236,6 +260,7 @@ pub fn pending(pcb: &Pcb, p: &Primitive) -> bool {
         && p.caption
             .as_ref()
             .and_then(|c| c.review.as_ref())
+            .or_else(|| p.mark.as_ref()?.review.as_ref())
             .is_none_or(|r| {
                 proposal(pcb, p).decision() != Some(r.disposition)
                     || r.digest != digest(pcb, p, r.disposition)
@@ -255,10 +280,16 @@ pub(crate) fn review(pcb: &mut Pcb, id: Id, choice: Disposition) -> Result<(), c
         ));
     }
     let digest = digest(pcb, p, choice);
-    pcb.board.primitives[i].caption.as_mut().unwrap().review = Some(Review {
+    let review = Some(Review {
         disposition: choice,
         digest,
     });
+    let p = &mut pcb.board.primitives[i];
+    if let Some(m) = &mut p.mark {
+        m.review = review
+    } else if let Some(c) = &mut p.caption {
+        c.review = review
+    }
     Ok(())
 }
 
@@ -294,6 +325,21 @@ pub(crate) fn check_film(
     use crate::export::ExportError::Documentation;
     let ctx = eda_model::captions::Context::new(pcb);
     for p in &pcb.board.primitives {
+        if p.copper_dimension() {
+            let source = p
+                .mark
+                .as_ref()
+                .and_then(|m| crate::kicad_project::copper_layer(&m.source_layer));
+            if (p.face.signal_layer() == Some(layer) || source == Some(layer)) && pending(pcb, p) {
+                return Err(Documentation(format!(
+                    "Copper dimension review required in PCB Properties · {} · {} · {}",
+                    eda_model::captions::layer(p.face, false),
+                    p.value().unwrap_or_default(),
+                    proposal(pcb, p).message()
+                )));
+            }
+            continue;
+        }
         let src = p.caption.as_ref().and_then(|c| c.copper_source.as_ref());
         if !(p.copper_text() && p.face.signal_layer() == Some(layer)
             || src.is_some_and(|s| s.face.signal_layer() == Some(layer)))
@@ -356,4 +402,66 @@ pub(crate) fn notes(pcb: &Pcb, layers: &[String]) -> String {
         .unwrap();
     }
     output
+}
+
+pub(crate) fn carry_dimension(
+    source: &Primitive,
+    p: &mut Primitive,
+    a: &BoardComponent,
+    b: &BoardComponent,
+    layers: &eda_model::drawings::Drawings,
+) {
+    use eda_model::primitive::Axis;
+    let flip = a.bottom != b.bottom;
+    let map = |q: Point| {
+        let local = rotate(
+            Point::new(q.x - a.position.x, q.y - a.position.y),
+            -a.rotation,
+            false,
+        );
+        let delta = rotate(local, b.rotation, flip);
+        Point::new(b.position.x + delta.x, b.position.y + delta.y)
+    };
+    p.points = source.points.iter().copied().map(map).collect();
+    p.text_position = source.text_position.map(map);
+    let relative = (source.ink.angle(source.rotation) - a.rotation).reflected(flip);
+    p.ink.set_angle(&mut p.rotation, b.rotation + relative);
+    if let Some(m) = p.mark.as_mut() {
+        m.cached_anchor = source.mark.as_ref().and_then(|s| s.cached_anchor).map(map);
+        let angle = b.rotation + (m.projection.unwrap_or_default() - a.rotation).reflected(flip);
+        if source.axis != Axis::Aligned {
+            p.axis = source.axis;
+            if angle.cardinal() {
+                if angle.micro() % 180_000_000 != 0 {
+                    p.axis = if p.axis == Axis::Vertical {
+                        Axis::Horizontal
+                    } else {
+                        Axis::Vertical
+                    }
+                }
+                m.projection = None;
+            } else {
+                m.projection = Some(angle)
+            }
+        }
+    }
+    if flip {
+        p.mirror_x = !source.mirror_x;
+        p.face = match source.face {
+            Face::Top => Face::Bottom,
+            Face::Bottom => Face::Top,
+            Face::TopOverlay => Face::BottomOverlay,
+            Face::BottomOverlay => Face::TopOverlay,
+            Face::Drawing(id) => layers
+                .layers
+                .iter()
+                .find(|m| m.contains(id))
+                .and_then(|m| {
+                    m.bottom_id
+                        .map(|back| Face::Drawing(if id == back { m.id } else { back }))
+                })
+                .unwrap_or(source.face),
+            f => f,
+        };
+    }
 }

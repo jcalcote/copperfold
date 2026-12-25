@@ -5,6 +5,7 @@ pub mod captions;
 pub mod dimensions;
 pub mod directives;
 pub mod ids;
+pub mod marks;
 pub mod outputs;
 pub mod parameters;
 pub mod pcb;

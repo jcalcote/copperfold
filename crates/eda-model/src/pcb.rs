@@ -750,6 +750,9 @@ impl Board {
     /// A single exterior, strictly containing non-touching through profiles.
     /// Validate at native precision before accepting either a file or an edit.
     pub fn valid_profiles(&self) -> bool {
+        if !crate::marks::valid_spans(&self.outline, &self.drawings.outline) {
+            return false;
+        }
         let mut rings: Vec<Vec<Point>> = Vec::new();
         for item in self.primitives.iter().filter(|o| o.cut()) {
             if self.outline.len() < 3

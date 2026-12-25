@@ -285,10 +285,8 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-119 | Configure import reporting | Project | Usability | Desirable | Medium | M21 · Migration | - |
 | DC-175 | Translate custom power symbols | Schematic | Specialized | Post-1.0 | Large | M21 · Migration | - |
 | DC-412 | Explain mismatched source connectivity before writing | Project | Fundamental | Required | Medium | M21 · Migration | - |
-| DC-455 | Preserve mixed mounting and stencil records | PCB | Fundamental | Required | Medium | M21 · Migration | - |
 | DC-456 | Resolve valid hierarchical aliases during comparison | Schematic | Fundamental | Required | Medium | M21 · Migration | - |
 | DC-457 | Expose linked hardware placement exclusion in CLI and MCP | Schematic | Fundamental | Required | Medium | M21 · Migration | - |
-| DC-429 | Retain board annotations and geometry | Drawings | Fundamental | Required | Large | M21 · Migration | - |
 | DC-430 | Retain supplied external 3D models | Library | Fundamental | Required | Large | M21 · Migration | - |
 | DC-431 | Carry fabrication metadata | Manufacturing | Fundamental | Required | Large | M21 · Migration | - |
 | DC-432 | Preserve zone semantics | PCB | Fundamental | Required | Large | M21 · Migration | - |
@@ -336,6 +334,7 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-173 | Distinguish openings from exposed metal | Rules | Advanced | Desirable | Medium | M24 · Board artwork and fabrication | - |
 | DC-217 | Format board text | PCB | Usability | Desirable | Medium | M24 · Board artwork and fabrication | - |
 | DC-218 | Extend PCB dimension types | Drawings | Advanced | Desirable | Medium | M24 · Board artwork and fabrication | - |
+| DC-461 | Keep dimension prompts and controls visible | Drawings | Usability | Desirable | Medium | M24 · Board artwork and fabrication | - |
 | DC-219 | Edit polygonal mask openings | PCB | Advanced | Desirable | Large | M24 · Board artwork and fabrication | - |
 | DC-459 | Check angled IPC placement and pad representations | PCB | Advanced | Desirable | Medium | M24 · Board artwork and fabrication | - |
 | DC-020 | Reuse output job definitions | Manufacturing | Advanced | Desirable | Large | M25 · Release and variants | - |

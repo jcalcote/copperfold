@@ -61,7 +61,15 @@ pub(crate) fn edit(
             })
             .and_then(|old| old.joined_from);
         if let Some(old) = s.pcb.board.primitives.iter().find(|q| q.id == id) {
-            if old.caption_owner() != p.caption_owner()
+            if old.mark.as_ref().is_some_and(|m| {
+                p.mark.as_ref().is_none_or(|n| {
+                    n.source_record != m.source_record
+                        || n.source_layer != m.source_layer
+                        || n.review != m.review
+                        || n.film != m.film
+                        || n.target() != m.target()
+                })
+            }) || old.caption_owner() != p.caption_owner()
                 || old.caption.as_deref().is_some_and(|a| {
                     p.caption.as_deref().is_none_or(|b| {
                         a.copper_source != b.copper_source
@@ -75,6 +83,9 @@ pub(crate) fn edit(
             {
                 return Err(EngineError::InvalidGeometry);
             }
+        } else if let Some(m) = &mut p.mark {
+            m.review = None;
+            m.owner = None
         } else if let Some(c) = &mut p.caption {
             // Copies remain independent even when made from a named parameter.
             c.field.clear();

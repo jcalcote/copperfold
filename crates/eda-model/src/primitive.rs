@@ -63,6 +63,10 @@ fn default_value<T: Default + PartialEq>(value: &T) -> bool {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Primitive {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub profile: Vec<crate::marks::ProfileSpan>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mark: Option<Box<crate::marks::Mark>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub caption: Option<Box<crate::captions::Caption>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -149,7 +153,19 @@ impl Primitive {
             }
     }
     pub fn valid(&self) -> bool {
-        if !self.valid_caption()
+        if (!self.profile.is_empty()
+            && !match self.kind {
+                Kind::Cutout => crate::marks::valid_spans(&self.points, &self.profile),
+                // Analytic slot tangencies are indexed independently of the
+                // number of chords used to display each semicircle.
+                Kind::Slot => {
+                    self.profile.len() == 4
+                        && self.profile.iter().filter(|s| s.mid.is_some()).count() == 2
+                        && crate::marks::valid_spans(&[Point::default(); 4], &self.profile)
+                }
+                _ => false,
+            })
+            || !self.valid_caption()
             || (self.kind != Kind::Dimension
                 && (self.references != [None; 2]
                     || self.axis != Axis::Aligned
@@ -208,12 +224,25 @@ impl Primitive {
             return false;
         }
         let size = 1..=400_000_000;
+        if let Some(m) = &self.mark {
+            return self.kind == Kind::Dimension
+                && self.points.iter().all(|p| {
+                    p.x.unsigned_abs() <= 40_000_000_000 && p.y.unsigned_abs() <= 40_000_000_000
+                })
+                && m.valid(self);
+        }
+        if self.ink.curve.is_some() && (self.kind != Kind::Line || self.path().len() < 2) {
+            return false;
+        }
         if matches!(self.face, Face::Drawing(_)) {
             if self.net_id.is_some()
                 || self.drill != 0
                 || self.mask_expansion.is_some()
                 || self.paste_expansion.is_some()
-                || !matches!(self.kind, Kind::Line | Kind::Arc | Kind::Text)
+                || !matches!(
+                    self.kind,
+                    Kind::Line | Kind::Arc | Kind::Text | Kind::Dimension
+                )
             {
                 return false;
             }
@@ -246,7 +275,7 @@ impl Primitive {
             Kind::Text | Kind::Dimension => {
                 (matches!(
                     self.face,
-                    Face::TopOverlay | Face::BottomOverlay | Face::Mechanical
+                    Face::TopOverlay | Face::BottomOverlay | Face::Mechanical | Face::Drawing(_)
                 ) || self.copper_text()
                     && self.caption.is_some()
                     && self.mask_expansion.is_none()
@@ -267,7 +296,7 @@ impl Primitive {
                                     .chars()
                                     .all(|c| c.is_ascii_alphanumeric() || " +-*/._?".contains(c))
                     } else {
-                        self.face == Face::Mechanical && self.measurement().is_some()
+                        self.measurement().is_some()
                     }
             }
             Kind::KeepoutTrack | Kind::KeepoutArc | Kind::KeepoutFill | Kind::KeepoutRegion => {
@@ -361,6 +390,11 @@ impl crate::Pcb {
                 {
                     return false;
                 }
+                if p.caption_owner()
+                    .is_some_and(|id| !self.components.iter().any(|c| c.id == id))
+                {
+                    return false;
+                }
                 (p.kind != Kind::Via || p.net_id.is_none())
                     && !p.id.is_nil()
                     && ids.insert(p.id)
@@ -423,7 +457,11 @@ impl Primitive {
     }
     pub fn anchors(&self) -> usize {
         match self.kind {
-            Kind::Dimension => 3,
+            Kind::Dimension => match self.mark.as_ref().map(|m| m.form) {
+                Some(crate::marks::Form::Plus | crate::marks::Form::Cross) => 1,
+                Some(crate::marks::Form::Center | crate::marks::Form::Radial) => 2,
+                _ => 3,
+            },
             Kind::Slot | Kind::KeepoutFill | Kind::KeepoutTrack | Kind::Line => 2,
             Kind::Cutout | Kind::KeepoutRegion => usize::MAX,
             Kind::Arc | Kind::KeepoutArc => 4,
@@ -463,6 +501,9 @@ impl Primitive {
     }
     /// Center, radius handle, start ray, end ray. Coincident rays describe a circle.
     pub fn path(&self) -> Vec<Point> {
+        if let Some(curve) = self.ink.curve {
+            return curve.path(&self.points);
+        }
         use std::f64::consts::TAU;
         if self.kind == Kind::Slot && self.points.len() == 2 {
             let (a, b) = (self.points[0], self.points[1]);
@@ -603,6 +644,19 @@ impl Primitive {
     }
     pub fn measurement(&self) -> Option<(f64, f64, f64)> {
         let (a, b) = (self.points.first()?, self.points.get(1)?);
+        if let Some(angle) = self.mark.as_ref().and_then(|m| m.projection)
+            && self.axis != Axis::Aligned
+        {
+            let theta = angle.degrees().to_radians()
+                + if self.axis == Axis::Vertical {
+                    std::f64::consts::FRAC_PI_2
+                } else {
+                    0.
+                };
+            let (v, u) = theta.sin_cos();
+            let d = (b.x as f64 - a.x as f64) * u + (b.y as f64 - a.y as f64) * v;
+            return (d.abs() >= 1.).then(|| (u * d.signum(), v * d.signum(), d.abs()));
+        }
         let x = if self.axis == Axis::Vertical {
             0.
         } else {
@@ -618,6 +672,9 @@ impl Primitive {
     }
     pub fn value(&self) -> Option<String> {
         let (_, _, d) = self.measurement()?;
+        if let Some(m) = &self.mark {
+            return Some(m.value(self, d));
+        }
         let (scale, label) = match self.units {
             Units::Auto | Units::Mm => (0.00000254, "MM"),
             Units::Mil => (0.0001, "MIL"),

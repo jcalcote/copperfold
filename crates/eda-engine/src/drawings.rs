@@ -249,6 +249,9 @@ pub fn occupied(s: &ProjectState, m: &DrawingLayer) -> Result<usize, String> {
     let mut count = 0;
     for p in &s.pcb.board.primitives {
         if matches!(p.face,Face::Drawing(id) if m.contains(id)) {
+            if p.caption_owner().is_some() {
+                return Err("Layer in use by a footprint dimension. Edit the owner first.".into());
+            }
             if p.locked {
                 return Err("Layer contains locked artwork. Unlock it first.".into());
             }
@@ -344,6 +347,9 @@ fn drawing_glyph(ch: char) -> [u8; 7] {
     }
 }
 pub fn marks(o: &Primitive) -> Vec<crate::legend::LegendStroke> {
+    if o.mark.is_some() {
+        return crate::legend::marks::ink(o);
+    }
     use crate::{geometry::P, legend::LegendStroke};
     let mut out = Vec::new();
     if o.ink.hidden || o.width <= 0 {

@@ -228,6 +228,9 @@ pub(super) fn stage_files(
                 )
             });
         }
+        if !error.chain().any(|cause| cause.is::<std::io::Error>()) {
+            return Err(error);
+        }
         return Err(error)
             .context("Check free space and folder permissions or choose a different destination");
     }

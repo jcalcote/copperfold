@@ -1517,6 +1517,21 @@ pub fn decode_symbols(doc: &NativeDocument) -> Result<SymbolLibrary, FormatError
 
 fn validate_library(lib: &FootprintLibrary) -> Result<(), FormatError> {
     lib.validate_views().map_err(FormatError::Invalid)?;
+    if lib
+        .footprints
+        .iter()
+        .flat_map(|f| &f.details.dimensions)
+        .any(|p| {
+            !p.valid()
+                || p.mark
+                    .as_ref()
+                    .is_none_or(|m| m.owner.is_some() || m.source_layer.is_empty())
+                || p.references != [None; 2]
+        })
+    {
+        return Err(FormatError::Invalid("Invalid footprint dimension".into()));
+    }
+
     if lib.footprints.iter().any(|f| {
         f.details
             .jumpers
@@ -1954,7 +1969,10 @@ fn validate_synced(p: &Pcb) -> Result<(), FormatError> {
     Ok(())
 }
 fn extended_primitive(p: &eda_model::primitive::Primitive) -> bool {
-    p.caption.is_some()
+    !p.profile.is_empty()
+        || p.mark.is_some()
+        || p.ink.curve.is_some()
+        || p.caption.is_some()
         || (p.aperture() && p.rotation != 0)
         || !p.corner_radii.is_empty()
         || p.text_width != 0

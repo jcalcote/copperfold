@@ -3380,3 +3380,12 @@ DC-373–376 retain table editing, generated schedules, controlled templates and
 | --- | --- |
 | Design result | Signed noncardinal placements on either side. Compared 636 films, 180 placements, 32 plated slots and six STEP models. Offline edits and group transforms retained contact and ECO results. Restricted IPC profiles still refuse unsupported geometry (DC-459). |
 | Interaction | [Altium placement tutorial](https://www.altium.com/documentation/altium-designer/tutorial/component-placement-routing-board), REF-79. X11 and native Wayland paired import, Properties, hold and rotate, flip, reset at eccentric pad, pause and cancel, group pivot, lock refusal, undo, redo, save and reopen. Same-side mirroring and panel details remain DC-458/460. |
+
+## M8O board annotations and geometry
+
+2026-12-25 · IO-001/002/004/005 · [Contract](013-m08o.md) · [Evidence](../verification/013-m08o.md) · [Decision](../adr/0179-board-profiles.md)
+
+| Check | Evidence |
+| --- | --- |
+| Design result | Analytic contour and cutout tests, non-exact joins, mechanical PDFs, ownership, copper review, DRC and repour. 175 isolated footprints including J701 and eleven paired hardware film comparisons. Full CM5 IO 210 pin groups, 24 dimensions and one alignment mark. Unmodified Minima still blocked by DC-430 and PIC by DC-456. Independent lettering differs. |
+| Interaction | [Altium design details](https://www.altium.com/documentation/altium-designer/pcb/including-design-details), REF-80. X11 and native Wayland wizard, layer selection, dimension hover, witness and extension editing, numeric entry, repeated placement, cancellation and offline reopen. Library preview checked in source only. DC-218 retains wider native families, DC-077 general construction, DC-461 narrow layout and colors. |

@@ -473,7 +473,14 @@ fn items_for_layer(
             .board
             .primitives
             .iter()
-            .filter(|p| p.copper_text() && p.layers() == bit && !p.hidden_text())
+            .filter(|p| {
+                (p.copper_text()
+                    || p.mark
+                        .as_ref()
+                        .is_some_and(|m| m.film == eda_model::marks::Film::Drawing))
+                    && p.layers() == bit
+                    && !p.hidden_text()
+            })
             .map(|p| p.id)
             .collect();
         cam.check_land_contacts(&shapes, bit, &precise, &text, state)?;

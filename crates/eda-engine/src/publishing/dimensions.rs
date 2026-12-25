@@ -158,7 +158,7 @@ pub fn features(s: &ProjectState) -> Vec<Feature> {
             .iter()
             .filter(|d| d.layer == "F.Fab" && d.text.is_none())
         {
-            path(&drawing.points);
+            path(&drawing.path());
             has_fab = true;
         }
         if !has_fab && fp.details.assembly.is_empty() {

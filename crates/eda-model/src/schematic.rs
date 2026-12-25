@@ -1729,6 +1729,13 @@ pub struct DrawingPath {
     pub rotation: u16,
     pub height: i64,
 }
+impl DrawingPath {
+    pub fn path(&self) -> Vec<Point> {
+        self.ink
+            .curve
+            .map_or_else(|| self.points.clone(), |curve| curve.path(&self.points))
+    }
+}
 /// Footprint-local source of fixed overlay strokes. Hidden labels have no strokes.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct FixedLegendText {
@@ -1754,6 +1761,8 @@ pub struct FootprintUnit {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FootprintDetails {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dimensions: Vec<crate::primitive::Primitive>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub allow_soldermask_bridges: bool,
     /// Board footprint attribute, distinct from the schematic part option.
@@ -1831,6 +1840,7 @@ impl FootprintDetails {
             && self.legend_text.is_empty()
             && self.physical.is_none()
             && self.drawings.is_empty()
+            && self.dimensions.is_empty()
             && self.assembly.is_empty()
             && self.courtyard.is_empty()
             && self.pad_arrays.is_empty()

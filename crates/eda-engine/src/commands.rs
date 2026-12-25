@@ -2303,6 +2303,8 @@ impl Engine {
             crate::channels::check_references(Some(&self.state.schematic), &next.schematic)?;
             crate::appearance::prune_anchors(&mut next);
         }
+        crate::kicad_project::edges::refresh(&self.state.pcb.board, &mut next.pcb.board)
+            .map_err(|e| EngineError::Signal(e.to_string()))?;
         if next.pcb.board != self.state.pcb.board
             && !crate::board_shape::valid_cuts(&next.pcb.board)
         {

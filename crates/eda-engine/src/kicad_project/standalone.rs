@@ -352,7 +352,7 @@ pub(super) fn board<'a>(
             !info.uuid.is_nil() && uuids.insert(info.uuid),
             "Missing or duplicate footprint UUID on {name}"
         );
-        if info.pads.is_empty() {
+        if info.pads.is_empty() && !layout::graphic_owner(fp) {
             continue;
         }
         ensure!(
@@ -475,17 +475,28 @@ pub(super) fn owner(
         .notices
         .extend(notes.into_iter().map(|n| format!("{name} · {n}")));
     let id = Id::new_v4();
-    state.pcb.components.push(eda_model::BoardComponent {
-        standalone: (!library.details.mounting_hole)
+    let graphic = layout::graphic_owner(fp);
+    let standalone = if graphic {
+        report.notices.insert(format!("{name} · Board-only graphical footprint with measurements. Excluded from BOM and placement files."));
+        Some(eda_model::pcb::Hardware {
+            exclude_from_bom: true,
+            exclude_from_pos_files: true,
+            dnp: false,
+        })
+    } else {
+        (!library.details.mounting_hole)
             .then(|| super::hardware(fp))
-            .transpose()?,
+            .transpose()?
+    };
+    state.pcb.components.push(eda_model::BoardComponent {
+        standalone,
         hardware: None,
         kicad_id: library.details.kicad_id.clone(),
         fab_references: None,
         connections: Default::default(),
         condensed: false,
         id,
-        source_component_id: if kicad::footprint_attrs(fp)?.contains("board_only") {
+        source_component_id: if graphic || kicad::footprint_attrs(fp)?.contains("board_only") {
             id
         } else {
             uuid

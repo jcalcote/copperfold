@@ -87,7 +87,16 @@ fn separate_nc<'a>(
     Ok(split)
 }
 
+pub(super) fn graphic_owner(fp: &Node) -> bool {
+    fp.children("pad").next().is_none()
+        && fp.children("dimension").next().is_some()
+        && property(fp, "Reference")
+            .is_ok_and(|r| !r.trim().is_empty() && !r.contains('?') && !r.starts_with('#'))
+}
 fn board_only_hardware(fp: &Node) -> Result<bool> {
+    if graphic_owner(fp) && fp.children("path").next().is_none() {
+        return Ok(true);
+    }
     Ok(kicad::footprint_attrs(fp)?.contains("board_only")
         && fp.children("pad").next().is_some()
         && fp
@@ -306,7 +315,7 @@ pub fn convert_project_with_prior(
             filename.with_extension("kicad_pcb").display()
         )
     })?;
-    let (origin, outline, profiles) = edges::outline(&doc)?;
+    let (origin, outline, profiles, spans) = edges::outline(&doc)?;
     review::inspect(&doc, &mut report.notices)?;
     ensure!(
         report.matching_groups == report.schematic_groups
@@ -413,6 +422,21 @@ pub fn convert_project_with_prior(
         .primitives
         .retain(|p| p.caption_owner().is_none());
     board.board.outline = outline;
+    for span in spans
+        .iter()
+        .chain(profiles.iter().flat_map(|p| &p.profile))
+        .filter(|s| s.join)
+    {
+        let a = span.source_nm[0];
+        let b = span.source_nm[1];
+        let method = if span.start == span.end {
+            "coincident native join or trimmed collinear overlap"
+        } else {
+            "straight interval"
+        };
+        report.notices.insert(format!("Edge.Cuts join ({}, {}) to ({}, {}) nm · separation {:.3} nm · {method} · retained source endpoints",a.x,-a.y,b.x,-b.y,((a.x-b.x) as f64).hypot((a.y-b.y) as f64)));
+    }
+    board.board.drawings.outline = spans;
     if let Some(title) = doc.children("title_block").next() {
         for (tag, key) in [
             ("title", "TITLE"),
@@ -451,7 +475,7 @@ pub fn convert_project_with_prior(
         }
     }
     if !profiles.is_empty() {
-        report.notices.insert(format!("Retained {} internal Edge.Cuts profiles as non-plated cutouts or slots. Review shared edge locks.",profiles.len()));
+        report.notices.insert(format!("Retained {} internal Edge.Cuts profiles as non-plated cutouts or slots. Review contour locks.",profiles.len()));
     }
     board.board.primitives.extend(profiles);
     drawings::free(
@@ -463,7 +487,7 @@ pub fn convert_project_with_prior(
         &mut report.layers,
     )?;
     if !board.board.drawings.layers.is_empty() {
-        report.notices.insert("Mechanical artwork retained separately. Curved graphics use chord paths and text uses native glyphs. Check font spacing and layer print choices.".into());
+        report.notices.insert("Mechanical artwork retained separately. Curve controls are editable. Text uses native glyphs. Check font spacing and layer print choices.".into());
     }
     for n in doc.children("gr_rect") {
         use eda_model::primitive::{Face, Kind, Primitive};
@@ -496,6 +520,14 @@ pub fn convert_project_with_prior(
         board.board.primitives.push(item);
     }
     let mut objects = BTreeMap::<String, Vec<Id>>::new();
+    marks::import(
+        &mut board.board,
+        &doc,
+        origin,
+        None,
+        &mut report,
+        &mut objects,
+    )?;
     for n in doc
         .children("gr_text")
         .filter(|n| kicad::silk::caption_layer(n))
@@ -524,9 +556,17 @@ pub fn convert_project_with_prior(
         let name = property(fp, "Reference")?;
         let at = fp.one("at")?;
         let position = world(at)?;
-        if (loose && fp.children("pad").next().is_none())
+        if (loose && fp.children("pad").next().is_none() && !graphic_owner(fp))
             || (!loose && !board_only_hardware(fp)? && fp.children("path").next().is_none())
         {
+            marks::import(
+                &mut board.board,
+                fp,
+                origin,
+                None,
+                &mut report,
+                &mut objects,
+            )?;
             ensure!(
                 !fp.children("fp_text")
                     .chain(fp.children("property"))
@@ -763,6 +803,14 @@ pub fn convert_project_with_prior(
             }
         }
         drawings::link(&mut board.board, fp, c, lib, &mut report.layers)?;
+        marks::import(
+            &mut board.board,
+            fp,
+            origin,
+            Some(c.id),
+            &mut report,
+            &mut objects,
+        )?;
         c.fab_references = Some(fab_references(fp, c, &mut report.notices)?);
         c.legend = reference_style(fp, c, &mut report.notices)?;
         let mut labels = vec![];
@@ -1666,7 +1714,7 @@ fn artwork(
                 }
                 notes.insert("Unfilled silk rectangles retained as legend lines, without individual rectangle editing.".into());
             }
-            "gr_text" => continue,
+            "gr_text" | "target" | "dimension" => continue,
             "gr_text_box" => {
                 let boxed = n.atom(0)? == "gr_text_box";
                 let at = n.one(if boxed { "start" } else { "at" })?;

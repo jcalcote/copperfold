@@ -1,4 +1,5 @@
 pub mod lettering;
+pub mod marks;
 use crate::geometry::P;
 use eda_model::{Id, ProjectState};
 
@@ -253,6 +254,9 @@ pub fn drawing(s: &ProjectState, face: Face) -> Vec<LegendStroke> {
 }
 /// One stroke list for the interactive preview, the physical overlay and the plots.
 pub fn marks(o: &Primitive) -> Vec<LegendStroke> {
+    if o.mark.is_some() {
+        return crate::legend::marks::ink(o);
+    }
     if o.caption.is_some() {
         return lettering::marks(o);
     }

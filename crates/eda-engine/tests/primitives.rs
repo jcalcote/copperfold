@@ -1016,6 +1016,10 @@ fn kicad_internal_profiles_and_process_rectangles() {
     let items = &s.pcb.board.primitives;
     let slot_item = items.iter().find(|o| o.kind == Kind::Slot).unwrap();
     assert_eq!(slot_item.width, 393701);
+    assert_eq!(
+        slot_item.profile.iter().filter(|s| s.mid.is_some()).count(),
+        2
+    );
     assert!(
         slot_item.points[0]
             .x

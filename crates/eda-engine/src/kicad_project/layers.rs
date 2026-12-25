@@ -681,7 +681,7 @@ pub fn remap_layers(
     for p in &mut pcb.board.primitives {
         if let Face::Inner(i) = p.face {
             ensure!(
-                p.arc() || p.keepout() || p.copper_text(),
+                p.arc() || p.keepout() || p.copper_text() || p.mark.is_some(),
                 "Unsupported inner primitive"
             );
             p.face = zones::face(translate(Layer::Inner(i))?);

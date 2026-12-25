@@ -91,13 +91,20 @@ impl DesktopApp {
         s: &ProjectState,
         owner: Option<Id>,
     ) {
-        for p in s
-            .pcb
-            .board
-            .primitives
-            .iter()
-            .filter(|p| p.caption.is_some() && p.caption_owner() == owner)
-        {
+        for p in s.pcb.board.primitives.iter().filter(|p| {
+            (p.caption.is_some() || p.mark.is_some() && owner.is_some())
+                && p.caption_owner() == owner
+        }) {
+            if p.mark.is_some() {
+                if ui
+                    .link(format!("Dimension · {}", p.value().unwrap_or_default()))
+                    .clicked()
+                {
+                    self.locate_text(ui, p);
+                    self.primitive.editing_owner = owner;
+                }
+                continue;
+            }
             ui.push_id(p.id, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     let mut visible = !p.hidden_text();
@@ -188,7 +195,11 @@ impl DesktopApp {
 pub(super) fn parent(ui: &mut egui::Ui, s: &ProjectState, p: &Primitive) -> Option<Id> {
     let id = p.caption_owner()?;
     let owner = s.pcb.components.iter().find(|c| c.id == id)?;
-    ui.strong("Parameter");
+    ui.strong(if p.mark.is_some() {
+        "Footprint dimension"
+    } else {
+        "Parameter"
+    });
     let link = ui.link(format!("Parent · {}", owner.designator));
     if name(p) == "Comment"
         && let Some((part, _, _)) = eda_engine::channels::occurrences(&s.schematic)
@@ -299,7 +310,9 @@ impl DesktopApp {
             let label = format!(
                 "Locate · {} · {owner} {}",
                 layer(p.face, false),
-                p.lettering().chars().take(36).collect::<String>()
+                p.value()
+                    .filter(|_| p.copper_dimension())
+                    .unwrap_or_else(|| p.lettering().chars().take(36).collect::<String>())
             );
             if ui
                 .push_id(p.id, |ui| ui.add(egui::Link::new(label)).clicked())
@@ -320,7 +333,12 @@ impl DesktopApp {
             return false;
         };
         let current = proposal(&s.pcb, p);
-        let header = ui.strong(format!("String · {}", layer(p.face, false)));
+        let title = if p.copper_dimension() {
+            "Dimension"
+        } else {
+            "String"
+        };
+        let header = ui.strong(format!("{title} · {}", layer(p.face, false)));
         if std::mem::take(&mut self.primitive.show_review) {
             header.scroll_to_me(Some(egui::Align::Min));
         }
@@ -332,6 +350,14 @@ impl DesktopApp {
         }
         if p.migrated_metal() {
             ui.colored_label(Color32::YELLOW,"Independent Stroke glyphs. Exact source shape unknown. Metal may be added or lost.");
+            if let Some(m) = &p.mark
+                && let Some(record) = &m.source_record
+            {
+                ui.collapsing(format!("Source · {}", m.source_layer), |ui| {
+                    ui.label("KiCad dimension in mm");
+                    ui.label(record);
+                });
+            }
             if let Some(src) = p.caption.as_ref().and_then(|c| c.copper_source.as_ref()) {
                 ui.collapsing(format!("Source · {}", layer(src.face, true)), |ui| {
                     ui.label(match &src.resolved {

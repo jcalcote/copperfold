@@ -1,4 +1,5 @@
 use super::*;
+use eda_model::marks::{Film, Form, Mark};
 use eda_model::primitive::{Face, Kind, Primitive};
 use fixed::dimension;
 mod artwork;
@@ -11,6 +12,7 @@ use placement::ArcMode;
 pub(super) struct Editor {
     pub(super) placing: bool,
     show_review: bool,
+    editing_owner: Option<Id>,
     group: Vec<Primitive>,
     group_drag: Option<Point>,
     unplated: bool,
@@ -49,7 +51,7 @@ impl Editor {
     pub(super) fn drawing(&mut self, id: Id) {
         if self.placing
             && let Some(o) = &mut self.draft
-            && (o.stroke() || o.kind == Kind::Text)
+            && (o.stroke() || o.annotation())
         {
             o.face = Face::Drawing(id);
             o.caption = None;
@@ -129,7 +131,7 @@ fn optional(ui: &mut egui::Ui, name: &str, v: &mut Option<i64>) {
     }
 }
 fn fields(ui: &mut egui::Ui, s: &ProjectState, o: &mut Primitive, mut auto: Option<&mut bool>) {
-    if o.keepout() || o.stroke() || o.kind == Kind::Pad {
+    if o.keepout() || o.stroke() && o.ink.curve.is_none() || o.kind == Kind::Pad {
         ui.horizontal_wrapped(|ui| {
             for l in s
                 .pcb
@@ -142,11 +144,20 @@ fn fields(ui: &mut egui::Ui, s: &ProjectState, o: &mut Primitive, mut auto: Opti
             }
         });
     }
-    if o.kind != Kind::Text {
+    if let Some(m) = &o.mark {
+        ui.strong(if m.target() {
+            "Alignment Target".into()
+        } else {
+            format!("{:?} Dimension", m.form)
+        });
+    } else if let Some(curve) = o.ink.curve {
+        ui.strong(format!("{curve:?}"));
+    } else if o.kind != Kind::Text {
         ui.strong(label(o.kind));
     }
     if o.caption.is_none()
-        && (o.stroke() || o.kind == Kind::Text)
+        && (o.stroke() || o.annotation())
+        && (o.layers() == 0 || o.stroke())
         && !s.pcb.board.drawings.layers.is_empty()
     {
         let layers = || {
@@ -187,10 +198,15 @@ fn fields(ui: &mut egui::Ui, s: &ProjectState, o: &mut Primitive, mut auto: Opti
                             );
                         }
                     });
-                if o.points.len() > 2 {
+                if o.points.len() > 2 || o.ink.curve.is_some() {
                     ui.checkbox(&mut o.ink.fill, "Filled");
                 }
-            } else {
+                if o.ink.curve.is_some() {
+                    length(ui, "Width", &mut o.width);
+                    ui.checkbox(&mut o.locked, "Locked");
+                    return;
+                }
+            } else if o.kind == Kind::Text {
                 ui.text_edit_multiline(&mut o.text);
                 ui.checkbox(&mut o.ink.hidden, "Hidden");
                 ui.checkbox(&mut o.mirror_x, "Mirror X");
@@ -317,7 +333,15 @@ fn fields(ui: &mut egui::Ui, s: &ProjectState, o: &mut Primitive, mut auto: Opti
         } else {
             artwork::settings(ui, o);
         }
-        length(ui, "Height", &mut o.height);
+        length(
+            ui,
+            if o.mark.as_ref().is_some_and(|m| m.target()) {
+                "Size"
+            } else {
+                "Height"
+            },
+            &mut o.height,
+        );
         length(
             ui,
             if o.aperture() { "Width" } else { "Stroke" },
@@ -518,9 +542,34 @@ fn handles(o: &Primitive) -> Vec<Point> {
     if !o.points.is_empty() && (o.kind == Kind::Text || o.aperture()) {
         return artwork::size_handles(o);
     }
+    if let Some(m) = &o.mark
+        && o.points.len() == o.anchors()
+    {
+        let mut pts = o.points.clone();
+        if eda_engine::legend::marks::inside_radial(o) {
+            return vec![o.points[1], o.text_position.unwrap()];
+        }
+        if m.form == Form::Radial {
+            pts.extend(eda_engine::legend::marks::elbow(o));
+        }
+        if matches!(m.form, Form::Linear | Form::Radial) {
+            pts.extend(eda_engine::legend::marks::text_anchor(o));
+        }
+        if m.form == Form::Linear
+            && let Some([a, b]) = eda_engine::legend::marks::linear_handles(o)
+        {
+            pts[2] = a;
+            pts.push(b);
+        }
+        return pts;
+    }
     if o.kind == Kind::Dimension && o.points.len() == 3 {
         let mut pts = o.points.clone();
         pts.push(artwork::text_handle(o));
+        if let Some([a, b]) = eda_engine::legend::marks::linear_handles(o) {
+            pts[2] = a;
+            pts.push(b)
+        }
         return pts;
     }
     if matches!(
@@ -571,8 +620,28 @@ impl Editor {
                 return;
             }
             if o.kind == Kind::Dimension {
-                if i == 3 {
-                    o.text_position = Some(at)
+                let i = if i == 4 { 2 } else { i };
+                if i == 2
+                    && let Some(m) = &mut o.mark
+                    && m.form == Form::Radial
+                {
+                    let a = o.points[0];
+                    let b = o.points[1];
+                    let (x, y) = ((at.x - a.x) as f64, (at.y - a.y) as f64);
+                    let r = ((b.x - a.x) as f64).hypot((b.y - a.y) as f64);
+                    let len = x.hypot(y);
+                    if len > 0. && o.references[1].is_none() {
+                        o.points[1] = Point::new(
+                            a.x + (x * r / len).round() as i64,
+                            a.y + (y * r / len).round() as i64,
+                        )
+                    }
+                    m.leader_length = Some((len - r).max(0.).round() as i64)
+                } else if i == 3 {
+                    o.text_position = Some(at);
+                    if let Some(m) = &mut o.mark {
+                        m.text_position_mode = Some(2)
+                    }
                 } else {
                     o.points[i] = at
                 }
@@ -655,15 +724,21 @@ fn preview(p: &egui::Painter, v: &View, o: &Primitive) {
             }
         }
         for (i, q) in handles(o).iter().enumerate() {
-            p.circle_filled(v.screen(*q), 3., Color32::YELLOW);
-            if o.kind == Kind::Dimension {
-                p.text(
-                    v.screen(*q) + Vec2::new(5., -4.),
-                    egui::Align2::LEFT_BOTTOM,
-                    ["C", "D", "B", "A"][i],
-                    egui::FontId::proportional(12.),
-                    Color32::YELLOW,
-                );
+            let pos = v.screen(*q);
+            if o.kind == Kind::Dimension && !o.mark.as_ref().is_some_and(|m| m.target()) {
+                let stroke = Stroke::new(1.6, Color32::WHITE);
+                if i < 2 && !(i == 1 && eda_engine::legend::marks::inside_radial(o)) {
+                    p.rect_stroke(
+                        Rect::from_center_size(pos, Vec2::splat(8.)),
+                        0.,
+                        stroke,
+                        egui::StrokeKind::Outside,
+                    );
+                } else {
+                    p.circle_stroke(pos, 5., stroke);
+                }
+            } else {
+                p.circle_filled(pos, 3., Color32::YELLOW);
             }
         }
         return;
@@ -834,13 +909,13 @@ pub(super) fn drawings(p: &egui::Painter, s: &ProjectState, v: &View, visible: [
     }
 }
 pub(super) fn draw(p: &egui::Painter, s: &ProjectState, v: &View, options: PcbViewOptions) {
-    for o in s
-        .pcb
-        .board
-        .primitives
-        .iter()
-        .filter(|o| o.stroke() || o.keepout() || o.cut() || o.copper_text())
-    {
+    for o in s.pcb.board.primitives.iter().filter(|o| {
+        o.stroke()
+            || o.keepout()
+            || o.cut()
+            || o.copper_text()
+            || o.mark.as_ref().is_some_and(|m| m.film == Film::Drawing)
+    }) {
         if o.cut() {
             let pts = o
                 .path()
@@ -873,7 +948,7 @@ pub(super) fn draw(p: &egui::Painter, s: &ProjectState, v: &View, options: PcbVi
 
             _ => continue,
         };
-        if o.copper_text() {
+        if o.copper_text() || o.mark.is_some() {
             paint_annotation(p, v, o, color)
         } else {
             paint(p, v, o, color);
@@ -918,14 +993,41 @@ impl DesktopApp {
             }
         }
     }
+    fn visible_mark(&self, o: &Primitive) -> bool {
+        let side = usize::from(o.face == Face::Bottom);
+        !o.hidden_text()
+            && o.mark.as_ref().is_some_and(|m| match m.film {
+                Film::Mask => self.mask_visible[side],
+                Film::Paste => self.paste_visible[side],
+                Film::Drawing => self.pick_mask() & o.layers() != 0,
+            })
+    }
     pub(super) fn primitive_menu(&mut self, ui: &mut egui::Ui) {
         if self.pcb_ui.outline.planning {
             self.cutout_menu(ui)
         }
         ui.menu_button("Dimension", |ui| {
-            if ui.button("Linear").clicked() {
-                self.start_primitive(Kind::Dimension);
-                ui.close()
+            for (name, form) in [
+                ("Linear", Form::Linear),
+                ("Radial", Form::Radial),
+                ("Center", Form::Center),
+                ("Leader", Form::Leader),
+                ("Alignment Target", Form::Plus),
+            ] {
+                if ui.button(name).clicked() {
+                    self.start_primitive(Kind::Dimension);
+                    let o = self.primitive.draft.as_mut().unwrap();
+                    o.mark = Some(Box::new(Mark {
+                        form,
+                        override_value: (form == Form::Leader).then(|| "Note".into()),
+                        ..Default::default()
+                    }));
+                    if form == Form::Plus {
+                        o.height = 1968504;
+                        o.width = 19685
+                    }
+                    ui.close()
+                }
             }
         });
         ui.menu_button("Keepout", |ui| {
@@ -1064,6 +1166,15 @@ impl DesktopApp {
             self.selection.replace(Some(id));
             return true;
         }
+        if o.mark.is_some()
+            && let Some(id) = o.caption_owner()
+            && self.primitive.editing_owner != Some(id)
+        {
+            if ui.button("Edit footprint dimension").clicked() {
+                self.primitive.editing_owner = Some(id)
+            }
+            return true;
+        }
         if self.primitive.placing && o.kind == Kind::Pad {
             if o.face == Face::Multi && !o.rectangular {
                 let mut plated = !self.primitive.unplated;
@@ -1170,7 +1281,7 @@ impl DesktopApp {
                 let count = o.points.len();
                 for (i, p) in o.points.iter_mut().enumerate() {
                     ui.label(format!("Point {}", i + 1));
-                    if o.kind == Kind::Cutout {
+                    if o.kind == Kind::Cutout && o.profile.is_empty() {
                         let mut r = o.corner_radii.get(i).copied().unwrap_or(0);
                         length(ui, "Arc radius", &mut r);
                         if r != 0 || !o.corner_radii.is_empty() {
@@ -1224,6 +1335,14 @@ impl DesktopApp {
             .as_ref()
             .filter(|p| p.copper_text())
             .and_then(|p| p.face.signal_layer());
+        if let Some(old) = &self.primitive.original
+            && old.mark.is_some()
+            && old.caption_owner().is_some()
+            && self.primitive.editing_owner != old.caption_owner()
+        {
+            self.status = "Choose Edit footprint dimension first".into();
+            return false;
+        }
         if self.execute_result(Command::EditPrimitive { object_id, item }) {
             if let Some(l) = text_layer {
                 self.activate_layer(l);
@@ -1491,7 +1610,9 @@ impl DesktopApp {
                         return true;
                     }
                 }
-                if item.kind == Kind::Dimension {
+                if item.mark.as_ref().is_some_and(|m| m.target()) {
+                    self.status = "Place alignment target · Tab for properties".into()
+                } else if item.kind == Kind::Dimension {
                     let i = item.points.len();
                     let hint = if i < 2 {
                         self.snap_dimension(s, v, p, &mut at, &mut item, i)
@@ -1499,16 +1620,33 @@ impl DesktopApp {
                         "Set extension".into()
                     };
                     item.points.push(at);
+                    if i == 0 {
+                        p.circle_filled(v.screen(at), 4., Color32::LIGHT_GREEN);
+                    }
                     self.status = format!(
-                        "{} · {} · {:?} · {}",
+                        "{} · {} · {:?} · {} · {} · ± layers",
                         [
                             "Choose first reference",
                             "Choose second reference",
-                            "Set offset"
+                            if item.mark.as_ref().is_some_and(|m| m.form == Form::Leader) {
+                                "Place caption"
+                            } else {
+                                "Set offset"
+                            }
                         ][i],
                         hint,
                         item.axis,
-                        item.value().unwrap_or_default()
+                        item.value().unwrap_or_default(),
+                        match item.face {
+                            Face::Drawing(id) => s
+                                .pcb
+                                .board
+                                .drawings
+                                .get(id)
+                                .map(|l| l.name.clone())
+                                .unwrap_or_default(),
+                            f => format!("{f:?}"),
+                        }
                     );
                     item.points.pop();
                 }
@@ -1613,6 +1751,7 @@ impl DesktopApp {
                 let side = usize::from(o.face == Face::Bottom);
                 let hidden = match o.kind {
                     _ if matches!(o.face, Face::Drawing(_)) => !drawing_visible(s, o),
+                    Kind::Dimension if o.layers() != 0 => !self.visible_mark(o),
                     Kind::Mask => !self.mask_visible[side],
                     Kind::Paste => !self.paste_visible[side],
                     Kind::Text if o.copper_text() => o.layers() & self.pick_mask() == 0,
@@ -1659,6 +1798,7 @@ impl DesktopApp {
                     Kind::Text if o.copper_text() => {
                         !o.hidden_text() && o.layers() & self.pick_mask() != 0
                     }
+                    Kind::Dimension if o.layers() != 0 => self.visible_mark(o),
                     Kind::Text | Kind::Dimension => {
                         !o.hidden_text() && self.annotation_visible[artwork::annotation(o)]
                     }
@@ -1688,7 +1828,16 @@ impl DesktopApp {
                             .map(|(i, pt)| (i, q.distance(v.screen(*pt))))
                             .filter(|&(_, d)| d < 6.)
                             .min_by(|a, b| a.1.total_cmp(&b.1))
-                            .map(|(i, _)| (o.id, i));
+                            .map(|(i, _)| {
+                                (
+                                    o.id,
+                                    if eda_engine::legend::marks::inside_radial(o) {
+                                        [1, 3][i]
+                                    } else {
+                                        i
+                                    },
+                                )
+                            });
                         if drag && nearest.is_none() && o.kind == Kind::Cutout {
                             let n = o.points.len();
                             return (0..n)
@@ -1802,12 +1951,14 @@ impl DesktopApp {
                     })
             });
             let picked = picked.cloned();
+            let editing_owner = self.primitive.editing_owner;
             let detached = self.primitive.detached;
             if detached && picked.is_none() {
                 self.status = "Choose a free object · Esc cancels".into();
                 return true;
             }
             self.primitive = Editor {
+                editing_owner,
                 detached,
                 ..Default::default()
             };
@@ -1826,6 +1977,13 @@ impl DesktopApp {
                 self.primitive.original = Some(o.clone());
                 self.primitive.draft = Some(o.clone());
                 self.reveal(PanelTab::Properties);
+                if o.mark.is_some()
+                    && o.caption_owner().is_some()
+                    && o.caption_owner() != editing_owner
+                {
+                    self.status = "Footprint dimension · edit through Properties".into();
+                    return true;
+                }
                 if (drag || detached) && !o.locked {
                     self.primitive.split = ui.input(|i| i.modifiers.ctrl)
                         && handle.is_some_and(|h| o.polygon() && h.1 >= o.points.len());
@@ -1853,6 +2011,10 @@ impl DesktopApp {
                     "Locked · unlock in Properties"
                 } else if detached {
                     "Click destination · Esc cancels"
+                } else if o.kind == Kind::Dimension
+                    && o.mark.as_ref().is_none_or(|m| m.form == Form::Linear)
+                {
+                    "Drag either arrow for extension, text to reposition, or a square to retarget"
                 } else {
                     "Drag to move · Ctrl+drag to copy · Delete to remove"
                 }
@@ -1884,13 +2046,25 @@ impl DesktopApp {
                 let mut at = at;
                 if o.kind == Kind::Dimension {
                     if copy {
+                        if let Some(m) = &mut o.mark {
+                            m.owner = None
+                        }
                         o.references = [None; 2]
                     }
-                    if let Some(i @ 0..2) = handle {
+                    if let Some(i @ 0..2) = handle
+                        && !o
+                            .mark
+                            .as_ref()
+                            .is_some_and(|m| m.target() || m.owner.is_some())
+                    {
                         self.status = self.snap_dimension(s, v, p, &mut at, &mut o, i)
                     }
-                    if handle.is_none() && o.references != [None; 2] {
-                        self.status = "Attached dimension · drag A or B, or move its owners".into();
+                    if handle.is_none()
+                        && (o.references != [None; 2] || o.caption_owner().is_some())
+                    {
+                        self.status =
+                            "Attached dimension · drag text or arrowheads, or move the owners"
+                                .into();
                         if r.drag_stopped() || r.clicked() {
                             self.primitive = Editor::default()
                         }
@@ -2011,4 +2185,32 @@ mod tests {
         editor.transform(&mut o, Point::default(), opposite, Some(0));
         assert!(!o.valid());
     }
+}
+
+#[test]
+fn radial_grips_follow_caption_inside_circle() {
+    let mut p = Primitive {
+        kind: Kind::Dimension,
+        face: Face::Mechanical,
+        points: vec![Point::default(), Point::new(8_000_000, 0)],
+        width: 40_000,
+        height: 400_000,
+        mark: Some(Box::new(Mark {
+            form: Form::Radial,
+            ..Default::default()
+        })),
+        ..Default::default()
+    };
+    assert_eq!(handles(&p).len(), 4);
+    let caption = Point::new(4_000_000, 0);
+    let editor = Editor::default();
+    editor.transform(&mut p, Point::default(), caption, Some(3));
+    assert_eq!(handles(&p), vec![p.points[1], caption]);
+    let ink = eda_engine::legend::marks::ink(&p);
+    assert!(
+        ink.iter()
+            .all(|l| l.from.x <= 8_000_000.0 && l.to.x <= 8_000_000.0)
+    );
+    editor.transform(&mut p, caption, Point::new(11_000_000, 0), Some(3));
+    assert_eq!(handles(&p).len(), 4);
 }

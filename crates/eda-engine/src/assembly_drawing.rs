@@ -219,7 +219,7 @@ fn render(state: &ProjectState, bottom: bool, mut bodies: Option<&mut Bodies>) -
         {
             has_fab = true;
             let points = d
-                .points
+                .path()
                 .iter()
                 .map(|&at| {
                     let (x, y) = world(at);

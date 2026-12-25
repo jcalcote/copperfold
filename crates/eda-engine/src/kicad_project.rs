@@ -1328,7 +1328,7 @@ fn board_origin(state: &eda_model::ProjectState, pcb: &Node) -> Result<(f64, f64
         .children("gr_arc")
         .any(|n| n.value("layer").ok() == Some("Edge.Cuts"))
     {
-        let (origin, outline, profiles) = edges::outline(pcb)?;
+        let (origin, outline, profiles, _) = edges::outline(pcb)?;
         ensure!(
             profiles.iter().all(|hole| state
                 .pcb
@@ -1566,11 +1566,12 @@ fn read_masks(state: &mut eda_model::ProjectState, pcb: &Node, overlay: bool) ->
 }
 
 mod drawings;
-mod edges;
+pub(crate) mod edges;
 mod layers;
 mod options;
 pub use options::{SchematicOptions, SchematicReview, configure_schematic};
 mod layout;
+pub(crate) mod marks;
 pub use layers::{LayerMapping, MappingRow, remap_layers};
 mod policy;
 mod probes;
@@ -1579,7 +1580,7 @@ mod review;
 mod zones;
 use eda_model::Layer;
 pub use layout::{convert_project, convert_project_with_prior, suggested_link};
-fn copper_layer(s: &str) -> Option<Layer> {
+pub(crate) fn copper_layer(s: &str) -> Option<Layer> {
     match s {
         "F.Cu" => Some(Layer::TopCopper),
         "B.Cu" => Some(Layer::BottomCopper),

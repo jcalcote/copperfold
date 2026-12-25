@@ -10,6 +10,8 @@ use std::collections::{BTreeMap, BTreeSet};
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Ink {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub curve: Option<crate::marks::Curve>,
     pub pattern: String,
     pub fill: bool,
     pub hidden: bool,
@@ -89,13 +91,15 @@ impl DrawingLayer {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Drawings {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub outline: Vec<crate::marks::ProfileSpan>,
     pub layers: Vec<DrawingLayer>,
     /// Only occurrences with different artwork need their own local paths.
     pub overrides: BTreeMap<Id, Vec<DrawingPath>>,
 }
 impl Drawings {
     pub fn empty(&self) -> bool {
-        self.layers.is_empty() && self.overrides.is_empty()
+        self.layers.is_empty() && self.overrides.is_empty() && self.outline.is_empty()
     }
     pub fn get(&self, id: Id) -> Option<&Layer> {
         self.layers

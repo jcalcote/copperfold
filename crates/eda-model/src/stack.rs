@@ -388,6 +388,7 @@ impl Pcb {
                                 && (o.keepout()
                                     || ((o.stroke()
                                         || o.copper_text()
+                                        || o.mark.is_some()
                                         || o.kind == crate::primitive::Kind::Pad)
                                         && b.signal(l)))
                         }

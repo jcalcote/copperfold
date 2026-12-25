@@ -861,6 +861,11 @@ fn localized_footprint(
         ) {
             continue;
         }
+        // Placed dimensions have board coordinates. Layout imports each
+        // instance independently. Never add them to the reusable part.
+        if tag == "dimension" {
+            continue;
+        }
         // Fixed overlay strings need the absolute angle and original mirror flag
         // to apply keep-upright before reducing to local coordinates.
         if (tag.starts_with("fp_") || tag == "property")
@@ -993,9 +998,10 @@ pub(crate) fn board_footprint(
     notices: &mut Vec<String>,
 ) -> Result<eda_model::Footprint> {
     let (pkg, fp) = localized_footprint(placed, key, model)?;
-    let hole = placed
-        .children("pad")
-        .all(|p| p.atom(2).ok() == Some("np_thru_hole"));
+    let hole = placed.children("pad").next().is_some()
+        && placed
+            .children("pad")
+            .all(|p| p.atom(2).ok() == Some("np_thru_hole"));
     let mut result = footprint::footprint(
         &fp,
         pkg.external_owner

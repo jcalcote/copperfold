@@ -1,5 +1,7 @@
 //! KiCad board contours. Keep true cardinal extrema as vertices.
+mod intersections;
 use super::*;
+use eda_model::marks::{Curve, ProfileCurve, ProfileSpan};
 use eda_model::{
     Point,
     primitive::{Face, Kind, Primitive},
@@ -113,9 +115,9 @@ impl Arc {
 }
 fn arc(n: &Node, edges: &mut Vec<(Point, Point)>) -> Result<Arc> {
     let coords = |tag: &str| coords(n.one(tag)?);
-    let (x, y) = coords("start")?;
-    let (m, h) = coords("mid")?;
-    let (a, b) = coords("end")?;
+    build_arc([coords("start")?, coords("mid")?, coords("end")?], edges)
+}
+fn build_arc([(x, y), (m, h), (a, b)]: [Pair; 3], edges: &mut Vec<(Point, Point)>) -> Result<Arc> {
     let (u, v, s, t) = (m - x, h - y, a - x, b - y);
     let d = 2. * (u * t - v * s);
     let cx = x + ((u * u + v * v) * t - (s * s + t * t) * v) / d;
@@ -139,8 +141,8 @@ fn arc(n: &Node, edges: &mut Vec<(Point, Point)>) -> Result<Arc> {
         .collect::<Vec<_>>();
     cuts.sort_by(f64::total_cmp);
     cuts.push(sweep);
-    let mut prev = xy(n.one("start")?)?;
-    let end = xy(n.one("end")?)?;
+    let mut prev = Point::new(mm(x)?, mm(y)?);
+    let end = Point::new(mm(a)?, mm(b)?);
     ensure!(prev != end && sweep > 0., "Collapsed board arc");
     let mut from = 0.;
     // Sagitta <= r*theta^2/8, allowing √0.5 µm CAM rounding plus native units.
@@ -176,37 +178,173 @@ fn arc(n: &Node, edges: &mut Vec<(Point, Point)>) -> Result<Arc> {
         sweep,
     })
 }
-pub(super) fn outline(doc: &Node) -> Result<(Point, Vec<Point>, Vec<Primitive>)> {
+type Outline = (Point, Vec<Point>, Vec<Primitive>, Vec<ProfileSpan>);
+pub(super) fn outline(doc: &Node) -> Result<Outline> {
+    let mut controls = vec![];
+    let nm = |(x, y): Pair| Point::new((x * 1e6).round() as i64, (y * 1e6).round() as i64);
+    let mut record = |a: Point,
+                      b: Point,
+                      ends: [Pair; 2],
+                      mid: Option<Pair>,
+                      width,
+                      locked,
+                      join,
+                      filled,
+                      curve|
+     -> Result<()> {
+        let mut source_nm = vec![nm(ends[0])];
+        source_nm.extend(mid.map(nm));
+        source_nm.push(nm(ends[1]));
+        let mid = mid
+            .map(|(x, y)| -> Result<Point> { Ok(Point::new(mm(x)?, mm(y)?)) })
+            .transpose()?;
+        controls.push((
+            a,
+            b,
+            ProfileSpan {
+                id: Id::new_v4(),
+                start: 0,
+                end: 0,
+                mid,
+                source_nm,
+                width,
+                locked,
+                join,
+                filled,
+                curve,
+            },
+        ));
+        Ok(())
+    };
     let mut edges = Vec::new();
     let mut arcs = vec![];
     let mut lines = vec![];
+    let mut circles = vec![];
+    let mut cubics = vec![];
     let mut joins = BTreeMap::new();
-    let mut locked = false;
+
     for n in doc
         .items()
         .iter()
         .filter(|n| n.value("layer").ok() == Some("Edge.Cuts"))
     {
-        if n.atom(0)? == "target" {
+        if matches!(n.atom(0)?, "target" | "dimension") {
             continue;
         }
         ensure!(edges.len() < LIMIT, "Board edge limit exceeded");
-        let a = xy(n.one("start")?)?;
-        let b = xy(n.one("end")?)?;
-        let ends = [coords(n.one("start")?)?, coords(n.one("end")?)?];
+        let lock = layout::copper_locked(n)?;
+        let filled = matches!(n.value("fill").ok(), Some("yes" | "solid"));
+        let width = if n.children("stroke").next().is_some() {
+            Some(mm(n.one("stroke")?.scalar("width")?.parse()?)?)
+        } else if n.children("width").next().is_some() {
+            Some(mm(n.scalar("width")?.parse()?)?)
+        } else {
+            None
+        };
+        ensure!(width.is_none_or(|w| w >= 0), "Invalid edge width");
+        let tag = n.atom(0)?;
+        if tag == "gr_circle" {
+            let center = xy(n.one("center")?)?;
+            let rim = xy(n.one("end")?)?;
+            let c = coords(n.one("center")?)?;
+            circles.push((c, norm(sub(c, coords(n.one("end")?)?))));
+            let path = Curve::Circle.path(&[center, rim]);
+            ensure!(
+                path.len() > 3 && path.len() + edges.len() <= LIMIT + 1,
+                "Degenerate or oversized board circle"
+            );
+            edges.extend(path.windows(2).map(|p| (p[0], p[1])));
+            record(
+                rim,
+                rim,
+                [coords(n.one("center")?)?, coords(n.one("end")?)?],
+                None,
+                width,
+                lock,
+                false,
+                filled,
+                Some(ProfileCurve::Circle { center }),
+            )?;
+            continue;
+        }
+        let mut curve = None;
+        let (a, b, ends) = if matches!(tag, "gr_poly" | "gr_curve") {
+            let pts = n
+                .one("pts")?
+                .items()
+                .iter()
+                .skip(1)
+                .map(|q| {
+                    ensure!(
+                        q.atom(0)? == "xy",
+                        "Invalid or unsupported point on {tag} Edge.Cuts"
+                    );
+                    Ok((xy(q)?, coords(q)?))
+                })
+                .collect::<Result<Vec<_>>>()?;
+            if tag == "gr_poly" {
+                let mut count = pts.len();
+                if pts.first() == pts.last() {
+                    count = count.saturating_sub(1)
+                }
+                ensure!((3..=LIMIT).contains(&count), "Invalid board polygon");
+                for i in 0..count {
+                    let (a, x) = pts[i];
+                    let (b, y) = pts[(i + 1) % count];
+                    ensure!(a != b, "Collapsed board polygon edge");
+                    lines.push([x, y]);
+                    edges.push((a, b));
+                    record(a, b, [x, y], None, width, lock, false, filled, None)?;
+                }
+                continue;
+            }
+            ensure!(pts.len() == 4, "Expected four cubic controls on Edge.Cuts");
+            cubics.push([pts[0].1, pts[1].1, pts[2].1, pts[3].1]);
+            curve = Some(ProfileCurve::Bezier {
+                controls: [pts[1].0, pts[2].0],
+            });
+            (pts[0].0, pts[3].0, [pts[0].1, pts[3].1])
+        } else {
+            (
+                xy(n.one("start")?)?,
+                xy(n.one("end")?)?,
+                [coords(n.one("start")?)?, coords(n.one("end")?)?],
+            )
+        };
         ensure!(a != b, "Collapsed board edge");
-        locked |= layout::copper_locked(n)?;
-        if n.atom(0)? != "gr_rect" {
+        if tag != "gr_rect" {
             for (q, p) in [a, b].into_iter().zip(ends) {
-                let (exact, count) = joins.entry((q.x, q.y)).or_insert((p, 0));
+                let key = nm(p);
+                let (_, _, count) = joins.entry((key.x, key.y)).or_insert((q, p, 0));
                 ensure!(
-                    *exact == p && *count < 2,
-                    "Branch or unresolved board edge join"
+                    *count < 2,
+                    "Branch in board edge at {}, {} nm",
+                    key.x,
+                    -key.y
                 );
                 *count += 1;
             }
+            let mid = if n.atom(0)? == "gr_arc" {
+                Some(coords(n.one("mid")?)?)
+            } else {
+                None
+            };
+            record(a, b, ends, mid, width, lock, false, filled, curve)?;
         }
         match n.atom(0)? {
+            "gr_curve" => {
+                let pts = n
+                    .one("pts")?
+                    .children("xy")
+                    .map(xy)
+                    .collect::<Result<Vec<_>>>()?;
+                let path = Curve::Bezier.path(&pts);
+                ensure!(
+                    path.len() >= 2 && path.len() + edges.len() <= LIMIT + 1,
+                    "Degenerate or oversized board cubic"
+                );
+                edges.extend(path.windows(2).map(|p| (p[0], p[1])));
+            }
             "gr_arc" => arcs.push(arc(n, &mut edges)?),
             "gr_line" => {
                 lines.push(ends);
@@ -219,16 +357,153 @@ pub(super) fn outline(doc: &Node) -> Result<(Point, Vec<Point>, Vec<Primitive>)>
                 lines.extend([[x, u], [u, y], [y, v], [v, x]]);
                 let c = Point::new(a.x, b.y);
                 let d = Point::new(b.x, a.y);
-                edges.extend([(a, c), (c, b), (b, d), (d, a)]);
+                for ((a, b), ends) in [(a, c), (c, b), (b, d), (d, a)].into_iter().zip([
+                    [x, u],
+                    [u, y],
+                    [y, v],
+                    [v, x],
+                ]) {
+                    record(a, b, ends, None, width, lock, false, filled, None)?;
+                    edges.push((a, b))
+                }
             }
             other => bail!("Review unsupported board edge {other}"),
         }
     }
     ensure!(edges.len() <= LIMIT, "Board edge limit exceeded");
-    ensure!(
-        joins.values().all(|(_, count)| *count == 2),
-        "Open board outline"
-    );
+    // Only unmatched physical endpoints may be paired. A third candidate
+    // within tolerance is ambiguous, even if one pair happens to be closer.
+    let mut trims = vec![];
+    let open = joins
+        .iter()
+        .filter(|(_, (_, _, n))| *n == 1)
+        .collect::<Vec<_>>();
+    for (i, &(&(x, y), &(a, p, _))) in open.iter().enumerate() {
+        let mut near = open.iter().enumerate().filter(|&(j, &(&(u, v), _))| {
+            i != j
+                && x.abs_diff(u) <= 10000
+                && y.abs_diff(v) <= 10000
+                && (x - u).pow(2) + (y - v).pow(2) <= 10000i64.pow(2)
+        });
+        let Some((j, &(_, &(b, q, _)))) = near.next() else {
+            bail!("Open board outline at {x}, {} nm", -y)
+        };
+        ensure!(
+            near.next().is_none(),
+            "Ambiguous board join at {x}, {} nm",
+            -y
+        );
+        if i < j {
+            // If one line ends *inside* the other, adding a straight
+            // interval would retrace the overhang. Trim only that exact
+            // collinear part in the derived contour, retaining both originals.
+            let mut trim = None;
+            for (from, to, at, target) in [(p, q, a, b), (q, p, b, a)] {
+                let Some(k) = lines.iter().position(|l| l.contains(&from)) else {
+                    continue;
+                };
+                let Some(j) = lines.iter().position(|l| l.contains(&to)) else {
+                    continue;
+                };
+                let [x, y] = lines[k];
+                let far = if x == from { y } else { x };
+                let [u, v] = lines[j];
+                let other = if u == to { v } else { u };
+                let vector = |a, b| {
+                    let a = nm(a);
+                    let b = nm(b);
+                    (i128::from(a.x - b.x), i128::from(a.y - b.y))
+                };
+                let (dx, dy) = vector(to, from);
+                let (rx, ry) = vector(far, to);
+                let (tx, ty) = vector(other, to);
+                if dx * ry == dy * rx && dx * rx + dy * ry > 0 {
+                    ensure!(
+                        dx * ty != dy * tx && trim.is_none(),
+                        "Ambiguous overlap near {from:?}"
+                    );
+                    trim = Some((k, from, to, at, target));
+                }
+            }
+            if let Some((k, from, to, at, target)) = trim {
+                let [u, v] = lines[k];
+                for (idx, &[c, d]) in lines.iter().enumerate() {
+                    if idx == k || [c, d].contains(&to) {
+                        continue;
+                    }
+                    let point = |(x, y)| crate::geometry::P {
+                        x: x * 1e6,
+                        y: y * 1e6,
+                    };
+                    ensure!(
+                        !crate::geometry::segments_intersect(
+                            point(from),
+                            point(to),
+                            point(c),
+                            point(d)
+                        ),
+                        "Crossing near overlap {from:?}"
+                    );
+                }
+                let start = Point::new(mm(u.0)?, mm(u.1)?);
+                let end = Point::new(mm(v.0)?, mm(v.1)?);
+                let edge = edges
+                    .iter_mut()
+                    .find(|e| **e == (start, end))
+                    .context("Unresolved overlap")?;
+                if from == u {
+                    edge.0 = target;
+                    lines[k][0] = to
+                } else {
+                    edge.1 = target;
+                    lines[k][1] = to
+                }
+                trims.push((at, target));
+                record(target, target, [p, q], None, None, false, true, false, None)?;
+                continue;
+            }
+            lines.push([p, q]);
+            if a != b {
+                edges.push((a, b));
+            }
+            record(a, b, [p, q], None, None, false, true, false, None)?;
+        }
+    }
+    ensure!(edges.len() <= LIMIT, "Board edge limit exceeded");
+    for ((_, _, span), cubic) in controls
+        .iter_mut()
+        .filter(|(_, _, s)| matches!(s.curve, Some(ProfileCurve::Bezier { .. })))
+        .zip(&cubics)
+    {
+        span.source_nm = cubic.iter().copied().map(nm).collect();
+    }
+    for (at, target) in trims {
+        for (a, b, _) in &mut controls {
+            if *a == at {
+                *a = target
+            }
+            if *b == at {
+                *b = target
+            }
+        }
+    }
+    // Check source intervals as well as rounded contours, including joins
+    // too short to add a distinct sample on the native grid.
+    for (i, &[a, b]) in lines.iter().enumerate() {
+        for &[c, d] in &lines[..i] {
+            if [a, b].iter().any(|v| [c, d].contains(v)) {
+                continue;
+            }
+            let point = |(x, y)| crate::geometry::P {
+                x: x * 1e6,
+                y: y * 1e6,
+            };
+            ensure!(
+                !crate::geometry::segments_intersect(point(a), point(b), point(c), point(d)),
+                "Intersecting board edges near {a:?}"
+            )
+        }
+    }
     for (i, arc) in arcs.iter().enumerate() {
         ensure!(
             !lines.iter().any(|&l| arc.crosses_line(l))
@@ -236,6 +511,7 @@ pub(super) fn outline(doc: &Node) -> Result<(Point, Vec<Point>, Vec<Primitive>)>
             "Intersecting board arc"
         );
     }
+    intersections::check(&lines, &arcs, &circles, &cubics)?;
     let mut rings = vec![];
     while let Some((first, mut end)) = edges.pop() {
         let mut points = vec![first];
@@ -254,6 +530,16 @@ pub(super) fn outline(doc: &Node) -> Result<(Point, Vec<Point>, Vec<Primitive>)>
             crate::board_shape::valid_outline(&points),
             "Invalid board outline"
         );
+        let first = points
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, p)| (p.x, p.y))
+            .unwrap()
+            .0;
+        points.rotate_left(first);
+        if (points[1].x, points[1].y) > (points.last().unwrap().x, points.last().unwrap().y) {
+            points[1..].reverse()
+        }
         rings.push(points);
     }
     // A strictly contained ring cannot have the leftmost point.
@@ -269,6 +555,32 @@ pub(super) fn outline(doc: &Node) -> Result<(Point, Vec<Point>, Vec<Primitive>)>
         .fold(points[0], |p, q| Point::new(p.x.min(q.x), p.y.min(q.y)));
     let local = |p: Point| Point::new(p.x - origin.x, p.y - origin.y);
     let native = |(x, y): Pair| -> Result<Point> { Ok(Point::new(mm(x)?, mm(y)?)) };
+    let spans = |ring: &[Point]| -> Vec<ProfileSpan> {
+        let index = |q: Point| ring.iter().position(|&p| p == q);
+        controls
+            .iter()
+            .filter_map(|(a, b, source)| {
+                let mut span = source.clone();
+                span.start = index(*a)?;
+                span.end = index(*b)?;
+                match &mut span.curve {
+                    Some(ProfileCurve::Circle { center }) => *center = local(*center),
+                    Some(ProfileCurve::Bezier { controls }) => {
+                        let path = Curve::Bezier.path(&[*a, controls[0], controls[1], *b]);
+                        if path.get(1) != Some(&ring[(span.start + 1) % ring.len()]) {
+                            std::mem::swap(&mut span.start, &mut span.end);
+                            controls.reverse();
+                        }
+                        *controls = controls.map(local);
+                    }
+                    None => (),
+                }
+                span.mid = span.mid.map(local);
+                Some(span)
+            })
+            .collect()
+    };
+    let outer = spans(&points);
     points.iter_mut().for_each(|p| *p = local(*p));
     let mut profiles = vec![];
     for ring in rings {
@@ -278,21 +590,28 @@ pub(super) fn outline(doc: &Node) -> Result<(Point, Vec<Point>, Vec<Primitive>)>
                 curves.push(a)
             }
         }
+        let profile = spans(&ring);
+        let locked = profile.iter().any(|s| s.locked);
         let mut item = Primitive {
             id: Id::new_v4(),
             kind: Kind::Cutout,
-            width: 1,
+            width: profile
+                .iter()
+                .filter_map(|s| s.width)
+                .max()
+                .unwrap_or(1)
+                .max(1),
+            profile,
             face: Face::Mechanical,
             locked,
             points: ring.iter().copied().map(local).collect(),
             ..Default::default()
         };
-        if !curves.is_empty() {
+        if let [a, b] = curves.as_slice()
+            && item.profile.len() == 4
+        {
             // Require two outward semicircles with equal radii, joined
             // directly by parallel tangents. Reject all other curved holes.
-            let [a, b] = curves.as_slice() else {
-                bail!("Unsupported curved cutout")
-            };
             let tangent = |a: &Arc, b: &Arc| -> bool {
                 let v = sub(b.center, a.center);
                 let len = norm(v);
@@ -308,13 +627,25 @@ pub(super) fn outline(doc: &Node) -> Result<(Point, Vec<Point>, Vec<Primitive>)>
                             })
                     })
             };
-            ensure!(
-                tangent(a, b) && tangent(b, a) && (a.radius - b.radius).abs() < EPS,
-                "Unsupported curved cutout"
-            );
-            item.kind = Kind::Slot;
-            item.points = vec![local(native(a.center)?), local(native(b.center)?)];
-            item.width = mm(2. * a.radius)?;
+            if tangent(a, b) && tangent(b, a) && (a.radius - b.radius).abs() < EPS {
+                let tangencies = [
+                    native(a.ends[0])?,
+                    native(a.ends[1])?,
+                    native(b.ends[0])?,
+                    native(b.ends[1])?,
+                ];
+                for span in &mut item.profile {
+                    for index in [&mut span.start, &mut span.end] {
+                        *index = tangencies
+                            .iter()
+                            .position(|&p| p == ring[*index])
+                            .context("Missing slot tangency")?;
+                    }
+                }
+                item.kind = Kind::Slot;
+                item.points = vec![local(native(a.center)?), local(native(b.center)?)];
+                item.width = mm(2. * a.radius)?;
+            }
         }
         ensure!(item.valid(), "Invalid internal board profile");
         profiles.push(item);
@@ -328,9 +659,234 @@ pub(super) fn outline(doc: &Node) -> Result<(Point, Vec<Point>, Vec<Primitive>)>
         crate::board_shape::valid_cuts(&board),
         "Multiple contours or invalid board outline"
     );
-    Ok((origin, board.outline, board.primitives))
+    Ok((origin, board.outline, board.primitives, outer))
 }
 
+/// Editing an endpoint changes the shared vertex. Dragging one interior
+/// sample supplies a new through-point for that arc, never a kink.
+fn revise(old: &[Point], next: &mut Vec<Point>, spans: &mut [ProfileSpan]) -> Result<()> {
+    if old == next || spans.is_empty() {
+        return Ok(());
+    }
+    let n = old.len();
+    ensure!(
+        next.len() == n && n > 2 && n <= LIMIT,
+        "Edit profile endpoints or one arc through-point"
+    );
+    ensure!(
+        next.iter()
+            .all(|p| p.x.unsigned_abs() <= 40_000_000_000 && p.y.unsigned_abs() <= 40_000_000_000),
+        "Unsafe edge coordinate"
+    );
+    let mut sampled = vec![None; n];
+    let mut covered = vec![false; n];
+    let mut arcs = vec![];
+    let mut lines = vec![];
+    let pair = |p: Point| (p.x as f64 * 0.00000254, p.y as f64 * 0.00000254);
+    let delta = |i: usize| Point::new(next[i].x - old[i].x, next[i].y - old[i].y);
+    if let [s] = spans
+        && let Some(ProfileCurve::Circle { center }) = &mut s.curve
+    {
+        ensure!(!s.locked, "Locked board circle");
+        let d = delta(0);
+        let rim = if (1..n).all(|i| delta(i) == d) {
+            center.x += d.x;
+            center.y += d.y;
+            next[s.start]
+        } else {
+            let mut changed = (0..n).filter(|&i| old[i] != next[i]);
+            let i = changed.next().context("Missing radius handle")?;
+            ensure!(
+                changed.next().is_none(),
+                "Adjust a single circle radius handle"
+            );
+            next[i]
+        };
+        let mut ring = Curve::Circle.path(&[*center, rim]);
+        ring.pop();
+        ensure!(
+            ring.len() <= LIMIT && crate::board_shape::valid_outline(&ring),
+            "Invalid board circle"
+        );
+        s.start = 0;
+        s.end = 0;
+        *next = ring;
+        return Ok(());
+    }
+    let mut total = 0;
+    for s in spans.iter_mut() {
+        let (mut a, mut b) = (s.start, s.end);
+        ensure!(a < n && b < n, "Invalid span");
+        if s.join {
+            ensure!(
+                delta(a) == delta(b),
+                "Cannot change an imported closure interval"
+            );
+        }
+        if a == b {
+            ensure!(s.join, "Collapsed edge");
+            continue;
+        }
+        if (b + 1) % n == a && s.mid.is_none() && s.curve.is_none() {
+            std::mem::swap(&mut a, &mut b)
+        }
+        if let Some(m) = s.mid {
+            // The through-point lies on one of the two paths between the endpoints.
+            let left = |q: Point| {
+                let x = (old[b].x - old[a].x) as f64;
+                let y = (old[b].y - old[a].y) as f64;
+                x * (q.y - old[a].y) as f64 - y * (q.x - old[a].x) as f64
+            };
+            if left(m) * left(old[(a + 1) % n]) <= 0. {
+                std::mem::swap(&mut a, &mut b)
+            }
+        }
+        let steps = (n + b - a) % n;
+        let changed = (1..steps)
+            .map(|k| (a + k) % n)
+            .filter(|&i| old[i] != next[i])
+            .collect::<Vec<_>>();
+        let moved =
+            delta(a) != Point::default() || delta(b) != Point::default() || !changed.is_empty();
+        ensure!(!(moved && s.locked), "Locked profile");
+        for i in 0..steps {
+            ensure!(!covered[(a + i) % n], "Overlapping profile");
+            covered[(a + i) % n] = true
+        }
+        let mut path = vec![next[a]];
+        if let Some(ProfileCurve::Bezier { controls }) = &mut s.curve {
+            let d = delta(a);
+            if (1..=steps).all(|i| delta((a + i) % n) == d) {
+                for c in controls.iter_mut() {
+                    c.x += d.x;
+                    c.y += d.y
+                }
+            } else if let [i] = changed[..] {
+                // Adjust the control with the larger Bernstein weight so
+                // that the dragged parameter passes through the cursor.
+                let t = ((n + i - a) % n) as f64 / steps as f64;
+                let w = 3. * t * (1. - t) * t.max(1. - t);
+                let c = &mut controls[usize::from(t > 0.5)];
+                c.x += (delta(i).x as f64 / w).round() as i64;
+                c.y += (delta(i).y as f64 / w).round() as i64;
+            } else {
+                ensure!(changed.is_empty(), "Adjust one cubic point")
+            }
+            path = Curve::Bezier.path(&[next[a], controls[0], controls[1], next[b]]);
+            ensure!(path.len() >= 2, "Invalid board cubic");
+            path.pop();
+        } else if let Some(mid) = &mut s.mid {
+            if moved {
+                let d = delta(a);
+                if (1..=steps).all(|i| delta((a + i) % n) == d) {
+                    mid.x += d.x;
+                    mid.y += d.y
+                } else if let [i] = changed[..] {
+                    *mid = next[i]
+                } else {
+                    ensure!(changed.is_empty(), "Adjust a single through-point")
+                }
+            }
+            let mut edges = vec![];
+            arcs.push(build_arc(
+                [pair(next[a]), pair(*mid), pair(next[b])],
+                &mut edges,
+            )?);
+            if moved {
+                path = edges.iter().map(|e| e.0).collect()
+            } else {
+                path = (0..steps).map(|i| old[(a + i) % n]).collect()
+            }
+        } else {
+            ensure!(steps == 1, "Invalid line");
+            lines.push([pair(next[a]), pair(next[b])]);
+        }
+        total += path.len();
+        ensure!(total <= LIMIT, "Profile too large");
+        sampled[a] = Some(path);
+    }
+    for (i, arc) in arcs.iter().enumerate() {
+        ensure!(
+            !lines.iter().any(|&l| arc.crosses_line(l))
+                && !arcs[..i].iter().any(|o| arc.crosses_arc(o)),
+            "Intersecting board arc"
+        )
+    }
+    let mut index = vec![0; n];
+    let mut out = vec![];
+    for (i, path) in sampled.into_iter().enumerate() {
+        index[i] = out.len();
+        if let Some(mut path) = path {
+            out.append(&mut path)
+        }
+    }
+    ensure!(
+        covered.into_iter().all(|c| c) && crate::board_shape::valid_outline(&out),
+        "Invalid outline"
+    );
+    for s in spans {
+        s.start = index[s.start];
+        s.end = index[s.end]
+    }
+    *next = out;
+    Ok(())
+}
+pub(crate) fn refresh(
+    before: &eda_model::pcb::Board,
+    board: &mut eda_model::pcb::Board,
+) -> Result<()> {
+    revise(
+        &before.outline,
+        &mut board.outline,
+        &mut board.drawings.outline,
+    )?;
+    for p in board
+        .primitives
+        .iter_mut()
+        .filter(|p| p.cut() && !p.profile.is_empty())
+    {
+        if let Some(old) = before.primitives.iter().find(|q| q.id == p.id) {
+            ensure!(
+                p.profile == old.profile && p.corner_radii.is_empty(),
+                "Invalid cutout control change"
+            );
+            if p.kind == Kind::Slot {
+                ensure!(
+                    old.kind == Kind::Slot && p.points.len() == 2,
+                    "Invalid slot edit"
+                );
+                if p.points != old.points || p.width != old.width {
+                    ensure!(!p.profile.iter().any(|s| s.locked), "Locked slot");
+                    for span in &mut p.profile {
+                        if let Some(mid) = &mut span.mid {
+                            let i = span.start / 2;
+                            let (a, b) = (p.points[i], p.points[1 - i]);
+                            let x = a.x as f64 - b.x as f64;
+                            let y = a.y as f64 - b.y as f64;
+                            let factor = p.width as f64 * 0.5 / x.hypot(y);
+                            *mid = Point::new(
+                                a.x + (x * factor).round() as i64,
+                                a.y + (y * factor).round() as i64,
+                            )
+                        }
+                    }
+                }
+            } else {
+                revise(&old.points, &mut p.points, &mut p.profile)?;
+            }
+        }
+    }
+    if before.outline != board.outline
+        || before
+            .primitives
+            .iter()
+            .filter(|p| p.cut())
+            .ne(board.primitives.iter().filter(|p| p.cut()))
+    {
+        intersections::native(board)?;
+    }
+    Ok(())
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -356,5 +912,72 @@ mod tests {
         assert!(upper.crosses_arc(&curve("(start 1 0)(mid 0 -1)(end 1 -2)")));
         assert!(upper.crosses_arc(&curve("(start -1 -0.5)(mid 0 0.5)(end 1 -0.5)")));
         assert!(!upper.crosses_arc(&curve("(start 1 0)(mid 2 1)(end 3 0)")));
+    }
+}
+#[cfg(test)]
+mod closure_tests {
+    use super::*;
+    fn fixture(gap: i32, reverse: bool) -> Node {
+        let corner = gap as f64 / 1e6;
+        let mut lines = vec![];
+        for (a, b, mid) in [
+            ("0 0", "30 0", "(mid 15 -2)"),
+            ("30 0", "30 20", ""),
+            ("30 20", "0 20", ""),
+            ("0 20", &format!("{corner} 0"), ""),
+        ] {
+            let kind = if mid.is_empty() { "gr_line" } else { "gr_arc" };
+            let (a, b) = if reverse { (b, a) } else { (a, b) };
+            lines.push(format!(
+                "({kind}(start {a}){mid}(end {b})(layer Edge.Cuts))"
+            ));
+        }
+        if reverse {
+            lines.reverse()
+        }
+        Node::parse(&format!("(board {})", lines.join(""))).unwrap()
+    }
+    #[test]
+    fn bounded_repairs_preserve_authored_endpoints_in_either_direction() {
+        for nm in [0, 1, 33, 9999, 10000, 10001, 20000] {
+            let a = outline(&fixture(nm, false));
+            let b = outline(&fixture(nm, true));
+            if nm > 10000 {
+                assert!(a.is_err() && b.is_err());
+                continue;
+            }
+            let (_, points, _, spans) = a.unwrap();
+            assert_eq!(points, b.unwrap().1);
+            assert_eq!(
+                spans.iter().filter(|s| s.join).count(),
+                usize::from(nm != 0)
+            );
+            let mut edited = points.clone();
+            let mut changed = spans.clone();
+            let arc = spans.iter().find(|s| s.mid.is_some()).unwrap();
+            edited[arc.start].x += 13;
+            if nm == 0 {
+                revise(&points, &mut edited, &mut changed).unwrap();
+                assert!(crate::board_shape::valid_outline(&edited));
+                assert_eq!(changed.iter().find(|s| s.mid.is_some()).unwrap().id, arc.id);
+            } else if nm >= 33 {
+                assert!(revise(&points, &mut edited, &mut changed).is_err())
+            }
+        }
+    }
+    #[test]
+    fn reject_ambiguous_endpoints_and_repaired_crossings() {
+        for extra in [
+            "(gr_line(start 0.005 0)(end 0.006 0)(layer Edge.Cuts))",
+            "(gr_line(start 0 0)(end 0 10)(layer Edge.Cuts))",
+            "(gr_rect(start 0.002 -1)(end 0.006 1)(layer Edge.Cuts))",
+        ] {
+            let mut doc = fixture(10000, false);
+            let Node::List(ref mut list) = doc else {
+                unreachable!()
+            };
+            list.push(Node::parse(extra).unwrap());
+            assert!(outline(&doc).is_err());
+        }
     }
 }

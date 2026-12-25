@@ -209,6 +209,24 @@ fn free_windows(
         .iter()
         .filter(move |p| p.kind == kind && p.layers() == layer)
         .map(crate::primitive::pad)
+        .chain(
+            state
+                .pcb
+                .board
+                .primitives
+                .iter()
+                .filter(move |p| p.layers() == layer)
+                .flat_map(move |p| {
+                    crate::legend::marks::film(
+                        p,
+                        if paste {
+                            eda_model::marks::Film::Paste
+                        } else {
+                            eda_model::marks::Film::Mask
+                        },
+                    )
+                }),
+        )
 }
 fn omitted_paste(
     state: &ProjectState,

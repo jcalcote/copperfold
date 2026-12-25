@@ -109,10 +109,13 @@ fn outline(p: &egui::Painter, pts: Vec<Pos2>, color: Color32) {
     }
 }
 pub(super) fn dimension(ui: &mut egui::Ui, n: &mut i64) {
-    let mut mm = *n as f64 / NATIVE_PER_MM as f64;
+    let mut mm = *n as f64 * 0.00000254;
     if ui
         .add(
             egui::DragValue::new(&mut mm)
+                // Native rounding on every keystroke resets egui's pending
+                // decimal string. Convert once on Enter or focus loss.
+                .update_while_editing(false)
                 .range(-100000.0..=100000.0)
                 .speed(0.025)
                 .max_decimals(4)
@@ -120,7 +123,7 @@ pub(super) fn dimension(ui: &mut egui::Ui, n: &mut i64) {
         )
         .changed()
     {
-        *n = (mm * NATIVE_PER_MM as f64).round() as i64;
+        *n = (mm / 0.00000254).round() as i64;
     }
 }
 fn fields(
@@ -1030,4 +1033,53 @@ pub(super) fn pick_nets(
         }
     }
     nets
+}
+
+#[test]
+fn dimension_typing_decimal_across_frames_commits_once() {
+    use egui::{Event, Modifiers, PointerButton};
+    let ctx = egui::Context::default();
+    let mut length = eda_model::stack::native_um(1270);
+    let mut pos = egui::Pos2::ZERO;
+    for frame in 0..8 {
+        let events = match frame {
+            1 | 2 => vec![
+                Event::PointerMoved(pos),
+                Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed: frame == 1,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+            4..=6 => vec![Event::Text(["2", ".", "5"][frame - 4].into())],
+            7 => vec![Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            }],
+            _ => vec![],
+        };
+        ctx.run_ui(
+            egui::RawInput {
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                pos = ui
+                    .scope(|ui| dimension(ui, &mut length))
+                    .response
+                    .rect
+                    .center();
+            },
+        )
+        .textures_delta
+        .clear();
+        assert_eq!(
+            length,
+            eda_model::stack::native_um(if frame < 7 { 1270 } else { 2500 })
+        );
+    }
 }

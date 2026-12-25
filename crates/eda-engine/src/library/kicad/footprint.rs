@@ -792,6 +792,9 @@ pub(super) fn footprint(
             );
         }
         match tag {
+            "dimension" => details.dimensions.push(
+                crate::kicad_project::marks::read(node).context("Invalid footprint dimension")?,
+            ),
             "sheetname" | "sheetfile" => notice(
                 notices,
                 "KiCad source sheet metadata is omitted from the library footprint.",
@@ -1295,7 +1298,7 @@ pub(super) fn footprint(
         .drawings
         .iter()
         .filter(|d| d.layer == "F.CrtYd" && d.text.is_none())
-        .flat_map(|d| d.points.iter().copied());
+        .flat_map(|d| d.path());
     if let Some(first) = pts.next() {
         let (mut lo, mut hi) = (first, first);
         for p in pts {
