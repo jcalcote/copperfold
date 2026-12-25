@@ -557,6 +557,28 @@ impl Page {
         self.text([0., height * 0.35], text, height, color);
         self.end();
     }
+    fn lettering(&mut self, origin: XY, label: &crate::parameters::Label) {
+        let [a, b] = xy(label.offset);
+        let (x, y, _, h) = label.metrics();
+        let color = label.font.color.map(rgb).unwrap_or_else(|| INK.into());
+        let scale_x = label.font.width as f64 * MM * 1.56;
+        let italic = if label.font.italic { -0.18 } else { 0. };
+        let _ = write!(
+            self.svg,
+            r#"<g transform="translate({} {}) rotate({}) translate({x} {}) scale({scale_x} {}) skewX({})">"#,
+            origin[0] + a,
+            origin[1] + b,
+            label.angle,
+            y + h,
+            h * 1.44,
+            italic * 57.
+        );
+        self.signal_text([0., 0.], (&label.text, true), 1., &color);
+        if label.font.bold {
+            self.signal_text([0.045, 0.], (&label.text, true), 1., &color);
+        }
+        self.end();
+    }
     fn component(
         &mut self,
         s: &ProjectState,
@@ -702,6 +724,13 @@ impl Page {
             if !resistor && (generated || pin.lead.is_some()) {
                 self.line([a, b], [u, v], &pin_ink, 0.17);
             }
+            if let Some(labels) = crate::parameters::pin_labels(sym, pin, (c.rotation, c.mirrored))
+            {
+                for (_, label) in labels {
+                    self.lettering(xy(c.position), &label);
+                }
+                continue;
+            }
             let vert = (a - u).abs() < (b - v).abs();
             let width = pin.number.chars().map(advance).sum::<f64>() * 1.65;
             // Right and top leads start at the body. Leave room for sloped
@@ -779,9 +808,28 @@ impl Page {
                 |v| s.symbols.displayed_reference(v, &c.designator, false),
             );
         let opts = &c.part_options;
+        let mut styled = [false; 2];
+        for f in crate::parameters::fields(sym, opts) {
+            match crate::parameters::role(f) {
+                crate::commands::CaptionField::Designator => styled[0] = true,
+                crate::commands::CaptionField::Value => styled[1] = true,
+                _ => {}
+            }
+            if !f.hidden {
+                let label = crate::parameters::field_label(
+                    sym,
+                    f,
+                    opts,
+                    (c.rotation, c.mirrored),
+                    &reference,
+                    value,
+                );
+                self.lettering(xy(c.position), &label);
+            }
+        }
         let mut fields = [
             (
-                opts.hide_designator,
+                opts.hide_designator || styled[0],
                 reference.as_str(),
                 opts.designator_offset,
                 opts.designator_rotation,
@@ -789,7 +837,7 @@ impl Page {
                 2.25,
             ),
             (
-                opts.hide_value,
+                opts.hide_value || styled[1],
                 value,
                 opts.value_offset,
                 opts.value_rotation,

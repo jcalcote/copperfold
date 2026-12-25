@@ -68,6 +68,7 @@ mod simulation_filter;
 mod source_control;
 mod sourcing;
 mod stack;
+pub(super) mod symbol_fields;
 mod symbol_library;
 mod symbol_styles;
 mod variants;
@@ -499,19 +500,19 @@ impl ComponentDraft {
                     } else {
                         "Component value"
                     });
-                ui.add_enabled_ui(!owner_locked && (reference || !*locked), |ui| {
+                ui.add_enabled_ui(!owner_locked, |ui| {
                     let mut visible = !*hide;
                     footprint_layers::visibility_eye(ui, &mut visible, title);
                     *hide = !visible;
                 });
-                ui.add_enabled_ui(!reference || !owner_locked, |ui| {
+                ui.add_enabled_ui(!owner_locked, |ui| {
                     component_lock(
                         ui,
                         locked,
                         if reference {
                             "package designator"
                         } else {
-                            "component"
+                            "comment"
                         },
                     );
                 });
@@ -533,9 +534,9 @@ impl ComponentDraft {
             "Comment",
             &mut self.value,
             &mut options.hide_value,
-            &mut options.locked,
+            &mut options.lock_value,
             false,
-            false,
+            options.locked,
         );
         (name, value_edit)
     }
@@ -3427,6 +3428,10 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                         };
                         self.preview_pin = None;
                         self.placement_options = Default::default();
+                        eda_engine::parameters::primary_visibility(
+                            symbol,
+                            &mut self.placement_options,
+                        );
                         self.value = if let Some(f) = eda_engine::generic::family_of(symbol) {
                             self.offline.pending_owner = Some(owner);
                             f.default.into()
@@ -3968,13 +3973,14 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                         }
                         return;
                     }
-                    let mut captions = component.part_options.clone();
+                    let effective = eda_engine::parameters::options(&state, component);
+                    let mut captions = effective.clone();
                     let (name, value_edit) = ui
                         .add_enabled_ui(allow_caption_edit, |ui| {
                             draft.fields(ui, self.client.record.session_id, &mut captions)
                         })
                         .inner;
-                    if captions != component.part_options {
+                    if captions != effective {
                         self.execute(Command::SetPartOptions {
                             component_id: component.id,
                             options: captions,
@@ -3993,7 +3999,8 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                             .iter()
                             .find(|s| s.id == component.symbol_id && !s.simulation_only())
                         {
-                            let mut options = component.part_options.clone();
+                            let mut options = effective.clone();
+                            self.unit_picker(ui, &state, component);
                             ui.label(format!(
                                 "Description · {}",
                                 options
@@ -4025,8 +4032,9 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                             if component.footprint_id.is_none() && options.mechanical.is_none() {
                                 ui.small("Unbound · assign a footprint before PCB transfer.");
                             }
+
                             let key = ui.make_persistent_id(("role_error", component.id));
-                            if options != component.part_options {
+                            if options != effective {
                                 let ok = self.execute_result(Command::SetPartOptions {
                                     component_id: component.id,
                                     options,
@@ -4071,6 +4079,23 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                             ui.add(egui::Label::new(&sym.name).truncate())
                                 .on_hover_text(sym.id.to_string());
                         }
+                    }
+                    ui.add_enabled_ui(allow_caption_edit && !component.part_options.locked, |ui| {
+                        self.position_editor(
+                            ui,
+                            component.id,
+                            component.position,
+                            component.rotation,
+                            false,
+                        );
+                    });
+                    if let Some(sym) = state
+                        .symbols
+                        .symbols
+                        .iter()
+                        .find(|s| s.id == component.symbol_id)
+                    {
+                        self.component_parameters(ui, component, sym);
                     }
                     self.placed_modes(ui, &state, &[component]);
                     // Catalog placements can share the stock symbol without
@@ -4177,7 +4202,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                         captions::CaptionField::Value,
                         component.part_options.value_offset,
                     );
-                    let mut opts = component.part_options.clone();
+                    let mut opts = effective;
                     if ui.checkbox(&mut opts.locked, "Locked").changed()
                         || (!opts.locked && caption_options(ui, &mut opts))
                     {
@@ -4301,13 +4326,6 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                     {
                         self.orient_part(component, rotation, mirrored);
                     }
-                    self.position_editor(
-                        ui,
-                        component.id,
-                        component.position,
-                        component.rotation,
-                        false,
-                    );
                     if ui.button("Delete Component").clicked() {
                         self.execute(Command::DeleteSchematicComponent {
                             component_id: component.id,
@@ -4524,7 +4542,32 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                             multipart::participation(ui, &mut self.placement_options, true, false);
                         }
                     }
-                    caption_options(ui, &mut self.placement_options);
+                    if let Some(sym) = state
+                        .symbols
+                        .symbols
+                        .iter()
+                        .find(|s| Some(s.id) == self.symbol)
+                    {
+                        eda_engine::parameters::primary_visibility(
+                            sym,
+                            &mut self.placement_options,
+                        );
+                        if caption_options(ui, &mut self.placement_options) {
+                            eda_engine::parameters::apply_visibility(
+                                sym,
+                                &mut self.placement_options,
+                            );
+                        }
+                        symbol_fields::placement(
+                            ui,
+                            sym,
+                            &mut self.placement_options,
+                            self.pause_position,
+                            (self.preview_rotation, self.preview_mirrored),
+                        );
+                    } else {
+                        caption_options(ui, &mut self.placement_options);
+                    }
                 }
             }
             Tab::Pcb => {
@@ -5264,6 +5307,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                 || opts.exclude_from_bom
                 || opts.dnp
                 || !opts.symbol_mode.is_default()
+                || !opts.fields.is_empty()
                 || opts.hide_designator
                 || opts.hide_value
                 || opts.comment.is_some()
@@ -5275,6 +5319,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                     dnp: opts.dnp,
                     placement: Box::new(cmd),
                     symbol_mode: opts.symbol_mode,
+                    parameters: opts.fields.clone(),
                     hide_designator: opts.hide_designator,
                     hide_value: opts.hide_value,
                     hide_comment: opts.hide_comment,
@@ -6204,7 +6249,9 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
         let mut sheet_hits = captions::SheetHits::default();
         if self.tab.is_schematic() {
             if let Some(drag) = &mut self.caption_drag
-                && let Some(pos) = response.interact_pointer_pos()
+                && let Some(pos) = response
+                    .interact_pointer_pos()
+                    .or_else(|| response.hover_pos())
             {
                 drag.rotate(ui);
                 for (id, field, point, angle) in drag.positions(ui, &view, pos, self.grid) {
@@ -8647,6 +8694,17 @@ impl DesktopApp {
             self.selection.replace(None);
         }
         if self.tab.is_schematic()
+            && editor_shortcuts
+            && self.tool == Tool::Select
+            && self.caption_drag.is_none()
+            && self.documents.hierarchy.compiled.is_none()
+            && !self.selection.captions.is_empty()
+            && ui.input(|i| i.key_pressed(egui::Key::Delete))
+        {
+            self.hide_selected_field();
+            return;
+        }
+        if self.tab.is_schematic()
             && !ui.ctx().egui_wants_keyboard_input()
             && ui.input(|input| input.key_pressed(egui::Key::Delete))
             && self.tool == Tool::Select
@@ -10172,7 +10230,7 @@ fn draw_symbol(
     labels: (&str, &str, Option<&eda_model::schematic::PartOptions>),
     highlight: Option<Color32>,
 ) -> (Vec<Rect>, [Option<Rect>; 2]) {
-    draw_symbol_with_leads(
+    let (mut numbers, captions, hits) = draw_symbol_with_leads(
         painter,
         view,
         symbol,
@@ -10180,7 +10238,9 @@ fn draw_symbol(
         rotation,
         labels,
         (highlight, None),
-    )
+    );
+    numbers.extend(hits.into_iter().map(|h| h.rect));
+    (numbers, captions)
 }
 
 fn draw_symbol_with_leads(
@@ -10194,7 +10254,7 @@ fn draw_symbol_with_leads(
         Option<Color32>,
         Option<(Id, &eda_engine::alignment::PinLeads)>,
     ),
-) -> (Vec<Rect>, [Option<Rect>; 2]) {
+) -> (Vec<Rect>, [Option<Rect>; 2], Vec<captions::Hit>) {
     let mut numbers = Vec::new();
     let mut captions = [None; 2];
     let (designator, value, options) = labels;
@@ -10325,6 +10385,32 @@ fn draw_symbol_with_leads(
                     Stroke::new((0.15 * view.camera.scale).max(0.8), color),
                 );
             }
+            if let Some(labels) = eda_engine::parameters::pin_labels(symbol, pin, rotation) {
+                if let Some(end) = pin.shoulder() {
+                    painter.line_segment(
+                        [at, view.screen(symbol_world(position, end, rotation))],
+                        Stroke::new((0.15 * view.camera.scale).max(0.8), color),
+                    );
+                }
+                for (name, label) in labels {
+                    let color = ink.color(label.font.color.unwrap_or(if name {
+                        palette.name
+                    } else {
+                        palette.number
+                    }));
+                    let point =
+                        Point::new(position.x + label.offset.x, position.y + label.offset.y);
+                    numbers.push(symbol_fields::paint(
+                        painter,
+                        view.screen(point),
+                        view.camera.scale,
+                        &label,
+                        color,
+                    ));
+                }
+                painter.circle_filled(at, 2., color);
+                continue;
+            }
             // Imported pin leads are stored as two-point artwork strokes
             // beginning at the electrical hotspot.
             if let Some(end) =
@@ -10406,6 +10492,8 @@ fn draw_symbol_with_leads(
             painter.circle_filled(at, 2.0, color);
         }
     }
+    let (styled, hits) =
+        symbol_fields::draw_fields(painter, view, symbol, position, rotation, labels, &ink);
     let label_bounds =
         Rect::from_points(&corners.map(|p| view.screen(symbol_world(position, p, rotation))));
     let scale = view.camera.scale;
@@ -10445,7 +10533,7 @@ fn draw_symbol_with_leads(
     .collect::<Vec<_>>();
     fields.sort_by_key(|(_, (_, _, _, offset))| offset.is_none());
     for (idx, (text, height, ink, offset)) in fields {
-        if text.is_empty() {
+        if styled[idx] || text.is_empty() {
             continue;
         }
         let shape = sheet_text(painter, text, height * scale, ink);
@@ -10499,7 +10587,7 @@ fn draw_symbol_with_leads(
         ) as f32;
         shape.paint(painter, origin, 0.);
     }
-    (numbers, captions)
+    (numbers, captions, hits)
 }
 fn caption_options(ui: &mut egui::Ui, o: &mut eda_model::schematic::PartOptions) -> bool {
     let mut designator = !o.hide_designator;
@@ -10759,7 +10847,7 @@ fn draw_schematic(
             .iter()
             .find(|symbol| symbol.id == component.symbol_id)
         {
-            let (numbers, fields) = draw_symbol_with_leads(
+            let (numbers, fields, styled) = draw_symbol_with_leads(
                 painter,
                 view,
                 symbol,
@@ -10782,6 +10870,11 @@ fn draw_schematic(
                 (color, Some((component.sheet_id, &leads))),
             );
             placed_labels.extend(numbers);
+            for mut h in styled {
+                h.id = component.id;
+                placed_labels.push(h.rect);
+                captions.push(h);
+            }
             for (field, bounds) in [
                 captions::CaptionField::Designator,
                 captions::CaptionField::Value,

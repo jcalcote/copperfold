@@ -238,7 +238,7 @@ pub(super) fn complete(tool: &str, p: &mut Map<String, Value>) -> bool {
         }
         "eda.schematic_set_part_options" => {
             p["options"] = json!({"type":"object","properties":{
-                "locked":flag,"lock_part":flag,"lock_designator":flag,"matching_id":text,
+                "locked":flag,"lock_part":flag,"lock_designator":flag,"lock_value":flag,"matching_id":text,
                 "hide_designator":flag,"hide_value":flag,"hide_comment":flag,"exclude_from_bom":flag,"dnp":flag,"exclude_from_sim":flag,"schematic_only":flag,
                 "comment":{"type":["string","null"]},"library_revision":{"type":["object","null"],"required":["family_id","number","digest"],"properties":{"family_id":id,"number":uint,"digest":text}},
                 "swap_groups":{"type":["object","null"],"properties":{"part":text,"pins":obj}},

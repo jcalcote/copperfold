@@ -313,7 +313,7 @@ fn regions(path: &[Point]) -> Result<Vec<Vec<Point>>> {
     Ok(result)
 }
 
-fn color(item: &Node) -> Result<Option<[u8; 3]>> {
+pub(super) fn color(item: &Node) -> Result<Option<[u8; 3]>> {
     if item.children("color").next().is_none() {
         return Ok(None);
     }
@@ -330,7 +330,9 @@ fn color(item: &Node) -> Result<Option<[u8; 3]>> {
 }
 
 pub(super) fn symbol(sym: &Node, owner: &str, number: u16, style: u16) -> Result<SymbolDrawing> {
-    drawing(sym, owner, number, style, false)
+    let mut drawing = drawing(sym, owner, number, style, false)?;
+    drawing.display.fields = super::fields::read(sym, &[], None)?;
+    Ok(drawing)
 }
 
 fn drawing(
@@ -434,6 +436,15 @@ fn drawing(
                         2 => (-len, 0),
                         _ => (0, len),
                     };
+                    let dir = crate::geometry::rotate(
+                        Point::new(1, 0),
+                        ((4 - quarter(at.atom(3)?)?) % 4 * 90) as u16,
+                        false,
+                    );
+                    display.pin_text.insert(
+                        id(owner, "pin", num),
+                        super::fields::pin(sym, item, dir, len)?,
+                    );
                     let tip = Point::new(position.x + dx, position.y + dy);
                     let mut lead_end = tip;
                     let inversion = if matches!(style, "inverted" | "inverted_clock") && !hidden {
@@ -508,6 +519,11 @@ fn drawing(
                     if len == 0 {
                         continue;
                     }
+                    display
+                        .pin_text
+                        .get_mut(&id(owner, "pin", num))
+                        .unwrap()
+                        .lead_stroke = Some(id(owner, "graphic", &strokes.len().to_string()));
                     (vec![position, lead_end], mm("0.15")?)
                 }
                 "text" => {

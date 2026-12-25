@@ -380,7 +380,8 @@ pub(super) fn preview(
         .iter()
         .flat_map(|g| g.vertices.iter().copied())
         .chain(s.pins.iter().filter(|p| !p.hidden).map(|p| p.position))
-        .chain(s.annotations.iter().map(|t| t.position));
+        .chain(s.annotations.iter().map(|t| t.position))
+        .chain(symbol_fields::library_bounds(s));
     let mut min = points.next()?;
     let mut max = min;
     for p in points {
@@ -406,15 +407,7 @@ pub(super) fn preview(
             ),
         ),
     };
-    draw_symbol(
-        &painter,
-        &view,
-        s,
-        Point::new(0, 0),
-        (0, false),
-        ("", "", None),
-        None,
-    );
+    symbol_fields::draw_preview(&painter, &view, s);
     let index = select?;
     if let Some(g) = s.artwork.get(index) {
         for p in g.vertices.iter().take(8) {

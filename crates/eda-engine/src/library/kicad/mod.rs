@@ -3,6 +3,7 @@ pub(crate) mod drawing;
 mod footprint;
 mod models;
 pub(crate) use models::local_models;
+pub(crate) mod fields;
 mod geometry;
 pub(crate) mod selection;
 mod silk;
@@ -474,6 +475,7 @@ impl LibrarySource for Package {
         let (_, body) = chain.last().context("missing geometry")?;
         let (mut symbols, mut notices) =
             embedded_symbols(body, mp, &owner, self.placement.is_some())?;
+        fields::derived(&mut symbols, &chain)?;
         let family = id(&owner, "symbol", "");
         let mounting_hole = symbols.first().is_some_and(|s| s.pins.is_empty());
         let mut footprint =
@@ -600,7 +602,7 @@ pub(crate) fn embedded_symbols(
     let family = id(owner, "symbol", "");
     let multi = numbers.len() > 1 || modes.len() > 1;
     let mut symbols: Vec<Symbol> = Vec::new();
-    let mut notices = vec!["Native designator styling is used.".into()];
+    let mut notices = vec!["Symbol lettering uses Ubuntu Light in place of source fonts. Check spacing, emphasis and unresolved substitutions.".into()];
     ensure!(
         numbers.len() * modes.len() <= 65536,
         "Too many unit and style combinations for {mp}"
@@ -997,6 +999,7 @@ pub(crate) fn placed_part(
     pkg.footprints.insert(fp_name, vec![(fp_file, footprint)]);
     let mut part = pkg.resolve(name)?;
     for unit in std::iter::once(&mut part.symbol).chain(&mut part.other_units) {
+        unit.display.fields = fields::read(symbol, &[], None)?;
         unit.import
             .as_mut()
             .context("missing imported symbol origin")?

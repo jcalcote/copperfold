@@ -771,7 +771,7 @@ impl Editor {
                     eda_engine::library::datasheets::placement_value(sym).to_owned(),
                 ),
             ] {
-                if show {
+                if show && sym.display.fields.is_empty() {
                     painter.text(
                         rect.min + vec2(8., y),
                         egui::Align2::LEFT_TOP,
@@ -856,8 +856,11 @@ impl Editor {
                 if i == self.selected {
                     selected = Some(here);
                 }
-                append_pin_label(labels.entry((p.position.x, p.position.y)).or_default(), p);
+                if !part.symbol.display.pin_text.contains_key(&p.id) {
+                    append_pin_label(labels.entry((p.position.x, p.position.y)).or_default(), p);
+                }
             }
+            symbol_fields::library_text(&painter, &part.symbol, scale, pos, options);
             if let Some(here) = selected {
                 painter.circle_filled(here, 4., Color32::ORANGE);
             }
@@ -1398,12 +1401,13 @@ impl Editor {
                     });
                 if let Some(i) = remove {self.selected=usize::MAX;self.exact=false;
                     if sch {
-                        part.symbol.pins.remove(i);
+                        part.symbol.display.pin_text.remove(&part.symbol.pins.remove(i).id);
                     } else {
                         self.draft.pad_edits.discard(part.footprint.pads.remove(i).id);
                     }
                 }
                 if self.locked{return}
+                if sch{symbol_fields::library(ui,&mut part.symbol,Some(self.selected));}
                 if sch && ui.button("Add Pin").on_hover_text("Add a pin on the next free grid row and edit its properties").clicked(){
                     let pins=&mut part.symbol.pins;
                     let n=(1..).find(|n|!pins.iter().any(|p|p.number==n.to_string())).unwrap();

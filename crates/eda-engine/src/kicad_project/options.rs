@@ -168,6 +168,20 @@ pub fn configure_schematic(
         }
     }
     if !options.use_colors {
+        for sym in &mut state.symbols.symbols {
+            for f in &mut sym.display.fields {
+                f.font.color = None;
+            }
+            for pin in sym.display.pin_text.values_mut() {
+                pin.number.font.color = None;
+                pin.name.font.color = None;
+            }
+        }
+        for c in &mut schematic.components {
+            for f in &mut c.part_options.fields {
+                f.font.color = None;
+            }
+        }
         for w in &mut schematic.wires {
             w.color = None;
         }

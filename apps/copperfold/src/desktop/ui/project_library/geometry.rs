@@ -665,7 +665,10 @@ impl Browser {
         if !self.zoom_to
             && let Some(s) = sym
         {
-            for p in symbol_body_corners(s) {
+            for p in symbol_body_corners(s)
+                .into_iter()
+                .chain(symbol_fields::library_bounds(s))
+            {
                 include(p, 0, 0);
             }
             for a in &s.annotations {
@@ -711,15 +714,7 @@ impl Browser {
             },
         );
         if let Some(s) = sym {
-            draw_symbol(
-                p,
-                view,
-                s,
-                Point::default(),
-                (0, false),
-                ("", "", None),
-                None,
-            );
+            symbol_fields::draw_preview(p, view, s);
         }
         let mut hit = None;
         for selected in [false, true] {

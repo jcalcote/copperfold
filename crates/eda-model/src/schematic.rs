@@ -584,6 +584,13 @@ impl SymbolMode {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PartOptions {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub lock_value: bool,
+    /// Manual appearance and instance-only fields. Missing entries inherit live library defaults.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fields: Vec<SymbolField>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub field_values: std::collections::BTreeMap<Id, String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub locked: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hide_designator: bool,
@@ -1048,9 +1055,117 @@ pub enum TextAnchor {
     End,
 }
 
+/// Caption metrics in native ticks. Alignment is in unrotated glyph axes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Lettering {
+    pub height: i64,
+    pub width: i64,
+    pub color: Option<[u8; 3]>,
+    pub bold: bool,
+    pub italic: bool,
+}
+impl Default for Lettering {
+    fn default() -> Self {
+        Self {
+            height: 500_000,
+            width: 500_000,
+            color: None,
+            bold: false,
+            italic: false,
+        }
+    }
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SymbolField {
+    pub id: Id,
+    /// Immutable source key, independent of the displayed parameter name.
+    pub key: String,
+    pub name: String,
+    pub value: String,
+    pub font: Lettering,
+    pub hidden: bool,
+    pub show_name: bool,
+    pub locked: bool,
+    pub offset: Point,
+    pub rotation: u16,
+    pub horizontal: TextAnchor,
+    pub vertical: TextAnchor,
+    pub automatic: bool,
+    pub auto_orientation: Option<(u16, bool)>,
+}
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PinLabel {
+    pub hidden: bool,
+    pub font: Lettering,
+    pub custom_font: Option<Lettering>,
+    pub custom_position: Option<PinLabelPosition>,
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PinLabelPosition {
+    pub margin: i64,
+    pub distance: i64,
+    pub perpendicular: bool,
+    pub to_shoulder: bool,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PinText {
+    /// Imported lead geometry lives in the symbol artwork.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lead_stroke: Option<Id>,
+    pub name: PinLabel,
+    pub number: PinLabel,
+    /// Full lead including inversion, also preserving the axis of zero-length pins.
+    pub direction: Point,
+    pub length: i64,
+    pub inset: i64,
+}
+
+impl Lettering {
+    fn valid(&self) -> bool {
+        [self.width, self.height]
+            .iter()
+            .all(|v| (1..=i32::MAX as i64).contains(v))
+    }
+}
+
+impl SymbolField {
+    pub fn valid(&self) -> bool {
+        self.font.valid()
+            && !self.id.is_nil()
+            && matches!(self.rotation, 0 | 90 | 180 | 270)
+            && self
+                .auto_orientation
+                .is_none_or(|(a, _)| self.automatic && matches!(a, 0 | 90 | 180 | 270))
+            && self.offset.x.unsigned_abs() <= i32::MAX as u64
+            && self.offset.y.unsigned_abs() <= i32::MAX as u64
+    }
+}
+
+impl PinText {
+    pub fn valid(&self) -> bool {
+        matches!(
+            (self.direction.x, self.direction.y),
+            (-1 | 1, 0) | (0, -1 | 1)
+        ) && (0..=i32::MAX as i64).contains(&self.length)
+            && self.inset.unsigned_abs() <= i32::MAX as u64
+            && [&self.name, &self.number].into_iter().all(|l| {
+                l.font.valid()
+                    && l.custom_font.as_ref().is_none_or(Lettering::valid)
+                    && l.custom_position.is_none_or(|p| {
+                        p.margin.unsigned_abs() <= i32::MAX as u64
+                            && p.distance.unsigned_abs() <= i32::MAX as u64
+                    })
+            })
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
 pub struct SymbolDisplay {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub fields: Vec<SymbolField>,
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub pin_text: std::collections::BTreeMap<Id, PinText>,
     pub name: Option<String>,
     /// Stored once, on the family root. None means Normal.
     pub placement_style: Option<u16>,
@@ -1144,6 +1259,23 @@ impl SymbolLibrary {
     }
 }
 impl Symbol {
+    /// Duplicate a definition without retaining references to the original objects.
+    pub fn renew_geometry_ids(&mut self) {
+        let mut text = std::mem::take(&mut self.display.pin_text);
+        let strokes: std::collections::HashMap<_, _> = self
+            .artwork
+            .iter_mut()
+            .map(|stroke| (std::mem::replace(&mut stroke.id, Id::new_v4()), stroke.id))
+            .collect();
+        for pin in &mut self.pins {
+            let old = std::mem::replace(&mut pin.id, Id::new_v4());
+            if let Some(mut style) = text.remove(&old) {
+                style.lead_stroke = style.lead_stroke.and_then(|id| strokes.get(&id).copied());
+                self.display.pin_text.insert(pin.id, style);
+            }
+        }
+    }
+
     pub fn mode_label(&self) -> String {
         let style = self.unit.map_or(1, |u| u.style);
         match (style, self.display.name.as_deref()) {

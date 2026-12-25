@@ -55,6 +55,23 @@ impl Review {
         let Some(sym) = s.symbols.symbols.iter().find(|v| v.id == c.symbol_id) else {
             return pos(Default::default());
         };
+        if self.designator
+            && let Some(f) =
+                crate::parameters::fields(sym, &c.part_options).find(|f| f.key == "Reference")
+        {
+            let label = crate::parameters::field_label(
+                sym,
+                f,
+                &c.part_options,
+                (c.rotation, c.mirrored),
+                &c.designator,
+                &c.value,
+            );
+            return (
+                i128::from(c.position.x) + i128::from(label.offset.x),
+                i128::from(c.position.y) + i128::from(label.offset.y),
+            );
+        }
         let corners = crate::alignment::symbol_body_corners(sym).map(pos);
         let xs = corners.map(|p| p.0);
         let ys = corners.map(|p| p.1);

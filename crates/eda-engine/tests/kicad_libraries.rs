@@ -536,3 +536,106 @@ fn single_common_unit_is_placeable_with_and_without_a_model() {
         assert!(format!("{error:#}").contains("duplicate terminal"));
     }
 }
+
+#[test]
+fn j3_library_defaults_and_pin_customization_survive_offline_placement() -> anyhow::Result<()> {
+    use eda_engine::parameters::{fields, pin_labels};
+    use eda_model::schematic::PinLabelPosition;
+    let src = tempfile::tempdir()?;
+    let files = files(src.path());
+    fs::write(
+        &files[0],
+        SYMBOL.replace(
+            "(property \"Reference\" \"D\")",
+            r#"(property "Reference" "D"(at 0 4 0)(effects(font(size 1 1))))
+        (property "Lot" "A"(at 3 7 0)(show_name yes)(effects(font(size 1 1))))"#,
+        ),
+    )?;
+    let (s, _) = convert_selection(Some(&dual()), false, &files)?;
+    drop(src);
+    let dst = tempfile::tempdir()?;
+    let path = dst.path().join("Dual.cfproj");
+    let mut e = offline(&path, &s);
+    let mut sym = s
+        .symbols
+        .symbols
+        .iter()
+        .find(|s| s.display.fields.iter().any(|f| f.key == "Lot"))
+        .unwrap()
+        .clone();
+    let f = sym
+        .display
+        .fields
+        .iter_mut()
+        .find(|f| f.key == "Lot")
+        .unwrap();
+    f.offset.x = 800_000;
+    let p = sym
+        .display
+        .pin_text
+        .get_mut(&sym.pins.iter().find(|p| p.number == "A").unwrap().id)
+        .unwrap();
+    p.name.custom_position = Some(PinLabelPosition {
+        margin: 100_000,
+        distance: 100_000,
+        perpendicular: true,
+        to_shoulder: true,
+    });
+    let mut font = p.number.font.clone();
+    font.color = Some([8, 9, 10]);
+    p.number.custom_font = Some(font);
+    e.execute(
+        e.revision(),
+        Command::UpdateLibraryUnits {
+            family_id: sym.id,
+            units: vec![sym.clone()],
+        },
+    )?;
+    e.execute(
+        e.revision(),
+        Command::AddComponent {
+            symbol_id: sym.id,
+            designator: "D3".into(),
+            value: "LED".into(),
+            sheet_id: s.schematic.sheets[0].id,
+            position: Coordinate {
+                x: "15".into(),
+                y: "20".into(),
+                unit: Unit::Millimeter,
+            },
+            rotation: 0,
+            mirrored: false,
+            package_id: None,
+            catalog_part: None,
+            footprint_id: None,
+            cut_wire: None,
+        },
+    )?;
+    let reopened = offline(&path, e.snapshot());
+    let s = reopened.snapshot();
+    let owner = s
+        .schematic
+        .components
+        .iter()
+        .find(|c| c.designator == "D3")
+        .unwrap();
+    let sym = s
+        .symbols
+        .symbols
+        .iter()
+        .find(|s| s.id == owner.symbol_id)
+        .unwrap();
+    assert_eq!(
+        fields(sym, &owner.part_options)
+            .find(|f| f.key == "Lot")
+            .unwrap()
+            .offset
+            .x,
+        800_000
+    );
+    let labels = pin_labels(sym, &sym.pins[0], (0, false)).unwrap();
+    assert_eq!(labels[0].1.angle, 270);
+    assert_eq!(labels[1].1.angle, 0);
+    assert_eq!(labels[1].1.font.color, Some([8, 9, 10]));
+    Ok(())
+}

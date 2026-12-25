@@ -111,6 +111,7 @@ impl Selection {
     }
 }
 pub(super) struct Drag {
+    click_to_place: bool,
     members: Vec<(Key, Point, u16)>,
     turn: u16,
     anchor: Point,
@@ -190,7 +191,7 @@ impl DesktopApp {
         let label = match field {
             CaptionField::Designator => "Auto-position designator",
             CaptionField::Value => "Auto-position value",
-            CaptionField::Power => "Auto-position caption",
+            CaptionField::Power | CaptionField::Parameter(_) => "Auto-position caption",
         };
         if offset.is_some() && ui.button(label).clicked() {
             self.execute(Command::SetSchematicTextPosition {
@@ -317,10 +318,11 @@ impl DesktopApp {
                     return true;
                 }
                 self.caption_drag = Some(Drag {
+                    click_to_place: false,
                     members,
                     anchor: h.center,
                     turn: 0,
-                    grab: h.rect.center() - here,
+                    grab: view.screen(h.center) - here,
                     revision: self.revision,
                 });
             } else if let Some(h) = response.hover_pos().and_then(hit) {
@@ -351,7 +353,9 @@ impl DesktopApp {
             })
         {
             self.caption_drag = None;
-        } else if response.drag_stopped_by(primary) {
+        } else if response.drag_stopped_by(primary)
+            || drag.click_to_place && response.clicked_by(primary)
+        {
             if let Some(pos) = ui
                 .input(|i| {
                     i.events.iter().rev().find_map(|event| match event {
@@ -373,7 +377,7 @@ impl DesktopApp {
                 self.place_captions(placements);
             }
             self.caption_drag = None;
-        } else if !ui.input(|i| i.pointer.primary_down()) {
+        } else if !drag.click_to_place && !ui.input(|i| i.pointer.primary_down()) {
             self.caption_drag = None;
         }
         true
@@ -434,7 +438,11 @@ impl DesktopApp {
                 &c.designator,
                 self.preferences.numeric_unit_suffix,
             );
-            Some(if field == CaptionField::Value {
+            Some(if let CaptionField::Parameter(key) = field {
+                let f = eda_engine::parameters::fields(symbol, &c.part_options)
+                    .find(|v| v.id == key)?;
+                format!("{reference} · {}", f.name)
+            } else if field == CaptionField::Value {
                 format!("{reference} · Comment (Value) · {}", c.value)
             } else {
                 format!("{reference} · Designator")
@@ -455,6 +463,30 @@ impl DesktopApp {
         let selected = self.selection.captions.clone();
         if self.execute_result(Command::SetSchematicCaptions { placements }) {
             self.selection.captions = selected;
+        }
+    }
+    pub(super) fn hide_selected_field(&mut self) {
+        if let Some((id, field)) = self.selection.single_caption()
+            && let Some(s) = self.state.clone()
+            && let Some(c) = s.schematic.components.iter().find(|v| v.id == id)
+            && let Some(sym) = s.symbols.symbols.iter().find(|v| v.id == c.symbol_id)
+            && let Some(source) = eda_engine::parameters::fields(sym, &c.part_options)
+                .find(|v| eda_engine::parameters::role(v) == field)
+        {
+            let mut f = source.clone();
+            if let Some(value) = c.part_options.field_values.get(&f.id) {
+                f.value.clone_from(value);
+            }
+            f.hidden = true;
+            if self.execute_result(Command::EditParameter {
+                component_id: id,
+                field: Box::new(f),
+                reset: false,
+            }) {
+                self.selection.replace(None);
+                self.status =
+                    "Parameter hidden · restore visibility in component Properties".into();
+            }
         }
     }
     pub(super) fn nudge_captions(&mut self, dx: i64, dy: i64) {
@@ -489,6 +521,32 @@ impl DesktopApp {
         let key = (id, field);
         if let Some(title) = self.caption_title(key) {
             ui.strong(title);
+        }
+        if let Some(s) = self.state.clone()
+            && let Some(c) = s.schematic.components.iter().find(|c| c.id == id)
+            && let Some(sym) = s.symbols.symbols.iter().find(|v| v.id == c.symbol_id)
+            && let Some(f) = eda_engine::parameters::fields(sym, &c.part_options)
+                .find(|v| eda_engine::parameters::role(v) == field)
+        {
+            if let Some(h) = self.caption_edit.hits.iter().find(|h| h.key() == key)
+                && ui
+                    .add_enabled(!c.part_options.locked, egui::Button::new("Move"))
+                    .clicked()
+            {
+                self.caption_drag = Some(Drag {
+                    click_to_place: true,
+                    members: vec![(key, h.center, h.angle)],
+                    turn: 0,
+                    anchor: h.center,
+                    grab: Vec2::ZERO,
+                    revision: self.revision,
+                });
+                self.status =
+                    "Click to place · Space or Shift+Space to rotate · Esc to cancel".into();
+            }
+            self.field_panel(ui, c, sym, f);
+            self.type_controls(ui);
+            return;
         }
         let Some(h) = self
             .caption_edit
@@ -611,7 +669,22 @@ impl DesktopApp {
             return false;
         };
         let designator = field == CaptionField::Designator;
-        let original = if designator { &c.designator } else { &c.value };
+        let parameter = state
+            .symbols
+            .symbols
+            .iter()
+            .find(|v| v.id == c.symbol_id)
+            .and_then(|sym| {
+                eda_engine::parameters::fields(sym, &c.part_options)
+                    .find(|f| field == CaptionField::Parameter(f.id))
+            });
+        let original = if let Some(f) = parameter {
+            c.part_options.field_values.get(&f.id).unwrap_or(&f.value)
+        } else if designator {
+            &c.designator
+        } else {
+            &c.value
+        };
         let start = self.caption_edit.inline.is_none()
             && (delayed
                 || !ui.ctx().egui_wants_keyboard_input()
@@ -622,6 +695,8 @@ impl DesktopApp {
                     }));
         if start {
             if c.part_options.locked
+                || parameter.is_some_and(|f| f.locked)
+                || field == CaptionField::Value && c.part_options.lock_value
                 || designator
                     && state.schematic.components.iter().any(|v| {
                         v.physical_id() == c.physical_id() && v.part_options.lock_designator
@@ -652,16 +727,36 @@ impl DesktopApp {
                 || edit.clicked_elsewhere()
                 || ui.input(|i| i.key_pressed(egui::Key::Enter)))
         {
-            if value.trim().is_empty() || value.contains(char::is_control) || value.trim() != value
-            {
+            let invalid = value.trim().is_empty()
+                || value.contains(char::is_control)
+                || value.trim() != value;
+            let failed = if invalid {
                 self.status = "Enter valid caption text".into();
-            } else if &value != original {
-                self.execute(Command::SetComponent {
-                    component_id: id,
-                    designator: designator.then(|| value.clone()),
-                    value: (!designator).then_some(value),
-                    footprint_id: None,
-                });
+                true
+            } else if &value == original {
+                false
+            } else {
+                let command = if let Some(f) = parameter {
+                    let mut f = f.clone();
+                    f.value = value.clone();
+                    Command::EditParameter {
+                        component_id: id,
+                        field: Box::new(f),
+                        reset: false,
+                    }
+                } else {
+                    Command::SetComponent {
+                        component_id: id,
+                        designator: designator.then(|| value.clone()),
+                        value: (!designator).then(|| value.clone()),
+                        footprint_id: None,
+                    }
+                };
+                !self.execute_result(command)
+            };
+            if failed {
+                edit.request_focus();
+                self.caption_edit.inline = Some((key, value));
             }
         } else {
             self.caption_edit.inline = Some((key, value));
@@ -899,6 +994,7 @@ mod tests {
         assert_eq!(selected.captions, HashSet::from([(id, Value)]));
         let anchor = Point::new(125, 89);
         let drag = Drag {
+            click_to_place: false,
             members: vec![
                 ((id, Designator), anchor, 0),
                 ((id, Value), Point::new(130, 75), 90),
@@ -959,7 +1055,7 @@ mod tests {
                                 symbol_mode: mode,
                                 ..Default::default()
                             };
-                            let (numbers, fields) = draw_symbol_with_leads(
+                            let (numbers, fields, _) = draw_symbol_with_leads(
                                 ui.painter(),
                                 &view,
                                 &symbol,

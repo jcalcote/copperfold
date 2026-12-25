@@ -816,6 +816,57 @@ pub(super) fn rotation_controls(ui: &mut egui::Ui, style: &mut LabelStyle) {
         }
     });
 }
+pub(super) fn justification_pad(ui: &mut egui::Ui, fixed: Option<[u8; 2]>) -> Option<[u8; 2]> {
+    let mut picked = None;
+    ui.vertical(|ui| {
+        ui.set_max_width(82.);
+        ui.spacing_mut().item_spacing = Vec2::splat(2.);
+
+        for row in 0..3 {
+            ui.horizontal(|ui| {
+                for col in 0..3 {
+                    let a = [col, row];
+                    let name = [
+                        "Top left",
+                        "Top center",
+                        "Top right",
+                        "Middle left",
+                        "Center",
+                        "Middle right",
+                        "Bottom left",
+                        "Bottom center",
+                        "Bottom right",
+                    ][usize::from(row * 3 + col)];
+                    let active = fixed == Some(a);
+                    let response = ui
+                        .add_sized([25., 23.], egui::Button::new("").selected(active))
+                        .on_hover_text(format!(
+                            "{name} · attach this point of the text to the anchor"
+                        ));
+                    response.widget_info(|| {
+                        egui::WidgetInfo::selected(egui::Role::Button, true, active, name)
+                    });
+                    let center = response.rect.center();
+                    let color = ui
+                        .style()
+                        .interact_selectable(&response, active)
+                        .text_color();
+                    if a == [1, 1] {
+                        ui.painter().circle_filled(center, 2.7, color);
+                    } else {
+                        let dir = Vec2::new(f32::from(col) - 1., f32::from(row) - 1.).normalized();
+                        ui.painter()
+                            .arrow(center - dir * 6., dir * 12., Stroke::new(1.6, color));
+                    }
+                    if response.clicked() {
+                        picked = Some(a);
+                    }
+                }
+            });
+        }
+    });
+    picked
+}
 pub(super) fn style_controls(ui: &mut egui::Ui, style: &mut LabelStyle) {
     ui.checkbox(&mut style.overline, "Negation (overline)");
     let mut height = style.height_um.unwrap_or(2000);
@@ -832,57 +883,9 @@ pub(super) fn style_controls(ui: &mut egui::Ui, style: &mut LabelStyle) {
     }
     ui.label("Justification");
     ui.horizontal_wrapped(|ui| {
-        ui.vertical(|ui| {
-            ui.set_max_width(82.);
-            ui.spacing_mut().item_spacing = Vec2::splat(2.);
-            let fixed = style.fixed();
-            for row in 0..3 {
-                ui.horizontal(|ui| {
-                    for col in 0..3 {
-                        let a = [col, row];
-                        let name = [
-                            "Top left",
-                            "Top center",
-                            "Top right",
-                            "Middle left",
-                            "Center",
-                            "Middle right",
-                            "Bottom left",
-                            "Bottom center",
-                            "Bottom right",
-                        ][usize::from(row * 3 + col)];
-                        let active = fixed == Some(a);
-                        let response = ui
-                            .add_sized([25., 23.], egui::Button::new("").selected(active))
-                            .on_hover_text(format!(
-                                "{name} · attach this point of the text to the net"
-                            ));
-                        response.widget_info(|| {
-                            egui::WidgetInfo::selected(egui::Role::Button, true, active, name)
-                        });
-                        let center = response.rect.center();
-                        let color = ui
-                            .style()
-                            .interact_selectable(&response, active)
-                            .text_color();
-                        if a == [1, 1] {
-                            ui.painter().circle_filled(center, 2.7, color);
-                        } else {
-                            let dir =
-                                Vec2::new(f32::from(col) - 1., f32::from(row) - 1.).normalized();
-                            ui.painter().arrow(
-                                center - dir * 6.,
-                                dir * 12.,
-                                Stroke::new(1.6, color),
-                            );
-                        }
-                        if response.clicked() {
-                            style.justify(Some(a));
-                        }
-                    }
-                });
-            }
-        });
+        if let Some(a) = justification_pad(ui, style.fixed()) {
+            style.justify(Some(a));
+        }
         if ui
             .selectable_label(style.fixed().is_none(), "Auto")
             .on_hover_text("Use source preferences and avoid nearby text and symbols")

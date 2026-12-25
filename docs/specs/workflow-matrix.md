@@ -3245,3 +3245,12 @@ DC-373–376 retain table editing, generated schedules, controlled templates and
 | --- | --- |
 | Design | Projected four schematic LINK pins to two pads. Sixteen board/BOM/fitting/simulation combinations compared with KiCad exports and native outputs. Refit and reset variant changed purchasing and placement, optional paste openings fell from four to two with copper and mask unchanged. Retired sources and reopened. All 221 isolated Minima schematic groups match. Stock Minima still requires drawing and board work. |
 | Interaction | [Altium component Type](https://www.altium.com/documentation/altium-designer/schematic/placed-components) and [Variants](https://www.altium.com/documentation/altium-designer/design-variants). X11 and native Wayland Import Wizard, Back, Finish, select and double-click, General → Type, recover missing mapping, Tab, Resume, placement, Escape, delete, undo, redo, Project → Variants or C,V, refit, switch in Projects, reset, ECO validation and execution, Save All. Schematic Only is a local electrical role. Missing common search and tab structure DC-440. Context-menu variant route, mixed selection and non-Linux desktops unverified here. |
+
+## M8J3 component lettering
+
+2026-12-25 · IO-001/002/005 · [Contract](013-m08j3.md) · [Evidence](../verification/013-m08j3.md) · [Storage](../adr/0164-symbol-lettering.md)
+
+| Check | Observation |
+| --- | --- |
+| Design | Three pin offsets, twelve rotation/mirror instances and two loose stock imports compared to KiCad CLI. XML membership matched all six files. PDF Q301, PIC Q1, diode and resistor lettering, visible footprint and Lot fields checked. Ubuntu Light substitutes for KiCad lettering. Logical sheet plots do not demonstrate printing every physical instance. Active functions M8J4, custom power artwork M8K. |
+| Interaction | [Altium parameters](https://www.altium.com/documentation/altium-designer/schematic/parameters) and [pin controls](https://www.altium.com/documentation/altium-designer/components-libraries/creating-schematic-symbol). X11 and Wayland Wizard, direct selection, drag, undo and redo, double-click owner, Parameters → Lot · Other, edit text, visibility, Autoposition, Save All, offline readback. Q201/Q301 switched on physical tabs. Edit Library Parts uses local millimeter dimensions and angle buttons. Non-Linux, mixed DPI and context-menu editing unverified here. |

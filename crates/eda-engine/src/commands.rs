@@ -21,6 +21,7 @@ pub enum SchematicWiring {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CaptionField {
+    Parameter(Id),
     Designator,
     Value,
     Power,
@@ -72,7 +73,7 @@ pub fn set_caption(
                 &mut port.caption_rotation,
             )
         }
-        CaptionField::Designator | CaptionField::Value => {
+        CaptionField::Designator | CaptionField::Value | CaptionField::Parameter(_) => {
             let c = state
                 .schematic
                 .components
@@ -85,6 +86,52 @@ pub fn set_caption(
                 ));
             }
             let opts = &mut c.part_options;
+            let sym = state
+                .symbols
+                .symbols
+                .iter()
+                .find(|s| s.id == c.symbol_id)
+                .ok_or(EngineError::MissingLibraryObject)?;
+            let styled = crate::parameters::fields(sym, opts)
+                .find(|f| crate::parameters::role(f) == field)
+                .cloned();
+            if let Some(mut f) = styled {
+                let before = f.clone();
+                if let Some(p) = position {
+                    let x =
+                        p.x.checked_sub(c.position.x)
+                            .ok_or(EngineError::InvalidGeometry)?;
+                    let y =
+                        p.y.checked_sub(c.position.y)
+                            .ok_or(EngineError::InvalidGeometry)?;
+                    if x.unsigned_abs() > i32::MAX as u64 || y.unsigned_abs() > i32::MAX as u64 {
+                        return Err(EngineError::InvalidGeometry);
+                    }
+                    f.offset = crate::parameters::inverse(Point::new(x, y), c.rotation, c.mirrored);
+                    if let Some(a) = angle {
+                        f.rotation = caption_rotation(
+                            Some((360 + a - c.rotation % 360) % 360),
+                            0,
+                            c.mirrored,
+                        );
+                    }
+                    f.automatic = false;
+                    f.auto_orientation = None;
+                } else {
+                    f.automatic = true;
+                    f.auto_orientation = Some((c.rotation, c.mirrored));
+                }
+                if before == f {
+                    return Ok(false);
+                }
+                crate::parameters::project_position(opts, &f, position.is_some());
+                opts.fields.retain(|v| v.id != f.id);
+                opts.fields.push(f);
+                return Ok(true);
+            }
+            if matches!(field, CaptionField::Parameter(_)) {
+                return Err(EngineError::UnknownId);
+            }
             let (slot, baseline) = if field == CaptionField::Designator {
                 (&mut opts.designator_offset, &mut opts.designator_rotation)
             } else {
@@ -458,6 +505,8 @@ pub enum Command {
         dnp: bool,
         #[serde(default)]
         symbol_mode: crate::generic::SymbolMode,
+        #[serde(default)]
+        parameters: Vec<eda_model::schematic::SymbolField>,
         hide_designator: bool,
         hide_value: bool,
         #[serde(default)]
@@ -687,6 +736,11 @@ pub enum Command {
     },
     SetSchematicAppearance {
         edits: Vec<crate::appearance::Edit>,
+    },
+    EditParameter {
+        component_id: Id,
+        field: Box<eda_model::schematic::SymbolField>,
+        reset: bool,
     },
     SetSchematicCaptions {
         placements: Vec<(Id, CaptionField, Coordinate, u16)>,
@@ -1970,6 +2024,33 @@ impl Engine {
                     &mut teardrop_report,
                 )?
             };
+        if documents.contains(&next.schematic.id)
+            && self
+                .state
+                .schematic
+                .components
+                .iter()
+                .any(|c| c.part_options.lock_value)
+        {
+            let locked = self
+                .state
+                .schematic
+                .components
+                .iter()
+                .filter(|c| c.part_options.lock_value)
+                .map(|c| (c.id, &c.value))
+                .collect::<std::collections::HashMap<_, _>>();
+            if next
+                .schematic
+                .components
+                .iter()
+                .any(|c| locked.get(&c.id).is_some_and(|v| **v != c.value))
+            {
+                return Err(EngineError::LibraryImport(
+                    "Unlock Comment before changing its value".into(),
+                ));
+            }
+        }
         if documents.contains(&next.pcb.id) {
             crate::teardrops::retire(&self.state, &mut next, &mut objects);
         }
@@ -3411,6 +3492,7 @@ fn apply_reporting(
             exclude_from_bom,
             dnp,
             symbol_mode,
+            parameters,
             hide_designator,
             hide_value,
             hide_comment,
@@ -3458,10 +3540,29 @@ fn apply_reporting(
                 opts.dnp = dnp;
             }
             opts.exclude_from_sim = exclude_from_sim;
-            opts.hide_designator = hide_designator;
-            opts.hide_value = hide_value;
+
             opts.hide_comment = hide_comment;
             opts.comment = comment;
+            let component_id = state.schematic.components[n].id;
+            for field in parameters {
+                apply_with_binding(
+                    state,
+                    Command::EditParameter {
+                        component_id,
+                        field: Box::new(field),
+                        reset: false,
+                    },
+                    optimize_wires,
+                    bind,
+                )?;
+            }
+            let c = &mut state.schematic.components[n];
+            let opts = &mut c.part_options;
+            opts.hide_designator = hide_designator;
+            opts.hide_value = hide_value;
+            if let Some(sym) = state.symbols.symbols.iter().find(|s| s.id == c.symbol_id) {
+                crate::parameters::apply_visibility(sym, opts);
+            }
             Ok(effects)
         }
         Command::Hierarchy { edit } => {
@@ -4821,12 +4922,10 @@ fn apply_reporting(
                         .ok_or(EngineError::UnknownId)
                 })
                 .collect::<Result<_, _>>()?;
-            if state
-                .schematic
-                .components
-                .iter()
-                .any(|c| c.part_options.locked && packages.contains(&c.physical_id()))
-            {
+            if state.schematic.components.iter().any(|c| {
+                (c.part_options.locked || c.part_options.lock_value)
+                    && packages.contains(&c.physical_id())
+            }) {
                 return Err(EngineError::LibraryImport(
                     "A package member is locked".into(),
                 ));
@@ -5337,6 +5436,8 @@ fn apply_reporting(
                 .map(|c| c.part_options.clone())
                 .unwrap_or_default();
             part_options.no_connect.clear();
+            part_options.fields.clear();
+            part_options.field_values.clear();
             part_options.exclude_from_sim = false;
             part_options.locked = false;
             part_options.swap_groups = None;
@@ -5350,6 +5451,9 @@ fn apply_reporting(
             part_options.value_rotation = None;
             part_options.lock_part = locked_by_default;
             part_options.catalog_part = catalog_part;
+            if let Some(s) = state.symbols.symbols.iter().find(|v| v.id == symbol_id) {
+                crate::parameters::primary_visibility(s, &mut part_options);
+            }
             if is_generic && catalog_part.is_none() {
                 part_options.generic = Some(Default::default());
             }
@@ -5406,6 +5510,72 @@ fn apply_reporting(
             vec![],
         )),
         Command::SetSchematicAppearance { edits } => crate::appearance::apply(state, edits),
+        Command::EditParameter {
+            component_id,
+            field,
+            reset,
+        } => {
+            let c = state
+                .schematic
+                .components
+                .iter_mut()
+                .find(|v| v.id == component_id)
+                .ok_or(EngineError::UnknownId)?;
+            let sym = state
+                .symbols
+                .symbols
+                .iter()
+                .find(|s| s.id == c.symbol_id)
+                .ok_or(EngineError::MissingLibraryObject)?;
+            let o = &mut c.part_options;
+            let previous = crate::parameters::fields(sym, o)
+                .find(|f| f.id == field.id)
+                .ok_or(EngineError::UnknownId)?;
+            let old_value = o.field_values.get(&previous.id).unwrap_or(&previous.value);
+            let ordinary = matches!(
+                crate::parameters::role(previous),
+                CaptionField::Parameter(_)
+            );
+            if o.locked
+                || reset && previous.locked
+                || field.key != previous.key
+                || ((previous.locked || !ordinary)
+                    && (field.name != previous.name || (!reset && field.value != *old_value)))
+            {
+                return Err(EngineError::LibraryImport(
+                    "Unlock the parameter before changing its name or value".into(),
+                ));
+            }
+            if reset && !sym.display.fields.iter().any(|v| v.id == field.id) {
+                return Err(EngineError::MissingLibraryObject);
+            }
+            if !reset
+                && (field.name.trim().is_empty()
+                    || field.name.contains(char::is_control)
+                    || field.name != previous.name
+                        && crate::parameters::fields(sym, o)
+                            .any(|v| v.name.eq_ignore_ascii_case(&field.name))
+                    || field.value != *old_value && field.value.contains(char::is_control)
+                    || !field.valid())
+            {
+                return Err(EngineError::InvalidGeometry);
+            }
+            let moved = field.offset != previous.offset
+                || field.rotation != previous.rotation
+                || field.automatic != previous.automatic;
+            if ordinary && !reset && field.value != *old_value {
+                o.field_values.insert(field.id, field.value.clone());
+            }
+            if moved || reset {
+                crate::parameters::project_position(o, &field, !reset && !field.automatic);
+            }
+            o.fields.retain(|v| v.id != field.id);
+            if !reset {
+                o.fields.push(*field);
+            }
+            crate::parameters::primary_visibility(sym, o);
+            Ok((vec![component_id], vec![state.schematic.id], vec![]))
+        }
         Command::SetSchematicCaptions { placements } => {
             let mut changed = Vec::new();
             for (id, field, position, angle) in placements {
@@ -5549,8 +5719,15 @@ fn apply_reporting(
             c.part_options.locked = options.locked;
             c.part_options.hide_designator = options.hide_designator;
             c.part_options.hide_value = options.hide_value;
+            if let Some(sym) = state.symbols.symbols.iter().find(|s| s.id == c.symbol_id)
+                && crate::parameters::apply_visibility(sym, &mut c.part_options)
+                && c.part_options.locked
+            {
+                return Err(EngineError::InvalidGeometry);
+            }
             c.part_options.comment = options.comment;
             c.part_options.hide_comment = options.hide_comment;
+            c.part_options.lock_value = options.lock_value;
             c.part_options.lock_designator = options.lock_designator;
             if c.package_id.is_none() {
                 return Ok((vec![component_id], vec![state.schematic.id], vec![]));
@@ -5790,6 +5967,13 @@ fn apply_reporting(
                 if component.part_options.locked {
                     return Err(EngineError::LibraryImport(
                         "Unlock component before editing".into(),
+                    ));
+                }
+                if component.part_options.lock_value
+                    && value.as_ref().is_some_and(|v| v != &component.value)
+                {
+                    return Err(EngineError::LibraryImport(
+                        "Unlock Comment before changing its value".into(),
                     ));
                 }
                 if component.part_options.lock_designator

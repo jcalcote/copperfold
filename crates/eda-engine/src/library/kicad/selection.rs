@@ -277,6 +277,7 @@ impl Batch<'_> {
         }
         let (_, body) = chain.last().context("Missing symbol body")?;
         let (mut units, notes) = embedded_symbols(body, &name, &owner, false)?;
+        super::fields::derived(&mut units, &chain)?;
         for note in notes {
             self.notice(source, note);
         }

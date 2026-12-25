@@ -477,6 +477,7 @@ pub(super) fn preview_models(
                     .iter()
                     .map(|p| p.position)
                     .chain(symbol.annotations.iter().map(|t| t.position))
+                    .chain(super::ui::symbol_fields::library_bounds(symbol))
                     .chain(
                         symbol
                             .artwork
@@ -585,6 +586,13 @@ pub(super) fn preview_models(
                     }
                     painter.circle_filled(screen(p.position), 4., ink.pin());
                 }
+                super::ui::symbol_fields::library_text(
+                    &painter,
+                    symbol,
+                    scale * 393700.8,
+                    screen,
+                    Default::default(),
+                );
                 if let Some(pin) = symbol
                     .pins
                     .iter()

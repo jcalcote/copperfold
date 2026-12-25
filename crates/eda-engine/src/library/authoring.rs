@@ -200,12 +200,7 @@ pub fn duplicate(part: &mut LibraryPart) {
     sym.id = Id::new_v4();
     part.footprint.id = Id::new_v4();
     part.footprint.details.step_before_override = None;
-    for pin in &mut sym.pins {
-        pin.id = Id::new_v4();
-    }
-    for stroke in &mut sym.artwork {
-        stroke.id = Id::new_v4();
-    }
+    sym.renew_geometry_ids();
     for pad in &mut part.footprint.pads {
         let old = pad.id;
         pad.id = Id::new_v4();

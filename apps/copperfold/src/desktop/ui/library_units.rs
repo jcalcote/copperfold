@@ -114,12 +114,7 @@ impl UnitEditor {
         }
         s.id = Id::new_v4();
         s.unit = Some(u);
-        for p in &mut s.pins {
-            p.id = Id::new_v4();
-        }
-        for g in &mut s.artwork {
-            g.id = Id::new_v4();
-        }
+        s.renew_geometry_ids();
         self.index = self.units.len();
         self.units.push(s);
     }
@@ -171,10 +166,12 @@ impl DesktopApp {
                     return;
                 }
                 draft.choose_part(ui,next);
-                let current = &draft.units[draft.index];
+                let current = &mut draft.units[draft.index];
+                symbol_fields::library(ui,current,None);
                 if current.import.is_none(){
                     graphical::preview(ui,&graphical::library_view(current));
-                    ui.weak("Unbound library symbol · inspect modes and set a placement default.");
+                    ui.weak("Unbound symbol · changes apply to inherited parameters and pin text.");
+                    apply=ui.button("Apply library changes").clicked();
                     return;
                 }
                 ui.horizontal(|ui| {
@@ -250,7 +247,7 @@ impl DesktopApp {
                         });
                     }
                     if let Some(i) = remove {
-                        current.pins.remove(i);
+                        current.display.pin_text.remove(&current.pins.remove(i).id);
                     }
                     ui.horizontal(|ui| {
                         ui.label("Footprint pad");
@@ -335,7 +332,19 @@ impl DesktopApp {
             }
             if self.execute_result(Command::UpdateLibraryUnits {
                 family_id: draft.family,
-                units: draft.units.clone(),
+                units: {
+                    let mut units = draft.units.clone();
+                    if units.len() == 1
+                        && state
+                            .symbols
+                            .symbols
+                            .iter()
+                            .any(|v| v.id == draft.family && v.unit.is_none())
+                    {
+                        units[0].unit = None;
+                    }
+                    units
+                },
             }) {
                 return;
             }

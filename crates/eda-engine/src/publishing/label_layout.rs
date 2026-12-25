@@ -119,6 +119,16 @@ impl Ink {
                     let [[a, b], [u, v]] = expand(bounds([x, y], xy(end)), r);
                     obstacles.push([a, b, u, v]);
                 }
+                if let Some(labels) =
+                    crate::parameters::pin_labels(sym, pin, (c.rotation, c.mirrored))
+                {
+                    for (_, label) in labels {
+                        let b = label.bounds(xy(c.position));
+                        ink.reserve(b, 2);
+                        obstacles.push([b[0][0], b[0][1], b[1][0], b[1][1]]);
+                    }
+                    continue;
+                }
                 let lead = pin.shoulder().map(at).or_else(|| {
                     sym.artwork
                         .iter()
@@ -170,17 +180,36 @@ impl Ink {
             // Automatic reference and value captions can shift sideways at a pin.
             let o = &c.part_options;
             let reference = state.symbols.displayed_reference(sym, &c.designator, false);
+            let mut styled = [false; 2];
+            for f in crate::parameters::fields(sym, o) {
+                match crate::parameters::role(f) {
+                    crate::commands::CaptionField::Designator => styled[0] = true,
+                    crate::commands::CaptionField::Value => styled[1] = true,
+                    _ => {}
+                }
+                if !f.hidden {
+                    let label = crate::parameters::field_label(
+                        sym,
+                        f,
+                        o,
+                        (c.rotation, c.mirrored),
+                        &reference,
+                        &c.value,
+                    );
+                    ink.reserve(label.bounds(xy(c.position)), 2);
+                }
+            }
             let [[x, y], [_, bottom]] = body;
             for (hidden, name, offset, top, h) in [
                 (
-                    o.hide_designator,
+                    o.hide_designator || styled[0],
                     reference.as_str(),
                     o.designator_offset,
                     y - 3.1,
                     2.25,
                 ),
                 (
-                    o.hide_value,
+                    o.hide_value || styled[1],
                     c.value.as_str(),
                     o.value_offset,
                     bottom + 0.4,
@@ -353,9 +382,12 @@ impl LabelLayout {
         let gap = 0.18 + base.height * 0.14;
         // Keep the original location if clear. Allow a small inset on a wire,
         // then use adjacent quadrants before adding rows to a compact stack.
-        let candidates = std::iter::once(base).chain((0..=8).flat_map(|row| {
-            corners.map(|a| base.aligned(a, gap + f64::from(row) * (base.height + 2. * gap)))
-        }));
+        // A three-quarter-height inset clears pin lettering before skipping a full row.
+        let insets = [gap, gap + base.height * 0.75]
+            .into_iter()
+            .chain((1..=8).map(|row| gap + f64::from(row) * (base.height + 2. * gap)));
+        let candidates = std::iter::once(base)
+            .chain(insets.flat_map(|inset| corners.map(|a| base.aligned(a, inset))));
         for candidate in candidates {
             let cost = ink.cost(candidate.bounds(l));
             if cost < best.0 {
@@ -438,5 +470,43 @@ impl LabelCaption {
         }
         result.text.push_str(name);
         result
+    }
+}
+
+impl crate::parameters::Label {
+    /// KiCad nominal stroke height corresponds to cap height. Ubuntu Light
+    /// has a 0.693 em cap and narrower advances than the stroke face.
+    pub fn metrics(&self) -> (f64, f64, f64, f64) {
+        use eda_model::schematic::TextAnchor::*;
+        let h = self.font.height as f64 * MM;
+        let w = width(
+            &LabelCaption::signal(&self.text).text,
+            self.font.width as f64 * MM * 1.56,
+        );
+        let x = match self.horizontal {
+            Start => 0.,
+            Center => -w / 2.,
+            End => -w,
+        };
+        let y = match self.vertical {
+            Start => 0.25 * h,
+            Center => -h / 2.,
+            End => -1.25 * h,
+        };
+        (x, y, w, h)
+    }
+    /// Include overbars, descenders and a small allowance for slanted glyphs.
+    pub fn native_bounds(&self) -> [Point; 2] {
+        expand(self.bounds([0., 0.]), self.font.height as f64 * MM * 0.24)
+            .map(|[x, y]| Point::new((x / MM).round() as i64, (y / MM).round() as i64))
+    }
+    fn bounds(&self, origin: XY) -> Bounds {
+        let (x, y, w, h) = self.metrics();
+        let [a, b] = xy(self.offset);
+        let corner = |u: f64, v: f64| {
+            let (u, v) = if self.angle == 270 { (v, -u) } else { (u, v) };
+            [a + u + origin[0], b + v + origin[1]]
+        };
+        bounds(corner(x, y - 0.28 * h), corner(x + w, y + 1.3 * h))
     }
 }

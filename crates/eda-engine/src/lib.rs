@@ -34,6 +34,7 @@ mod gloss;
 pub mod hierarchy;
 mod hug;
 mod neck;
+pub mod parameters;
 mod route_edit;
 mod teardrops;
 pub use gloss::slide_vertices;

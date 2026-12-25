@@ -296,7 +296,7 @@ impl DesktopApp {
                     ui.horizontal(|ui| {
                         ui.label(format!("Pin {number}"));
                         if ui.small_button("Remove mark").clicked() {
-                            let mut options = c.part_options.clone();
+                            let mut options = eda_engine::parameters::options(state, c);
                             options.no_connect.retain(|n| n != number);
                             self.execute(Command::SetPartOptions {
                                 component_id: c.id,
@@ -314,7 +314,7 @@ impl DesktopApp {
         if c.package_id.is_none() {
             return;
         }
-        let mut options = c.part_options.clone();
+        let mut options = eda_engine::parameters::options(state, c);
         ui.collapsing("Annotation options", |ui| {
             let changed = ui
                 .checkbox(&mut options.lock_part, "Lock sub-part")
@@ -332,6 +332,13 @@ impl DesktopApp {
                 }
             });
         });
+    }
+    pub(super) fn unit_picker(
+        &mut self,
+        ui: &mut egui::Ui,
+        state: &ProjectState,
+        c: &eda_model::Component,
+    ) {
         let parts = self.free_parts(state, c);
         if let Some(active) = parts
             .iter()

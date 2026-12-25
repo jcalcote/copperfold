@@ -277,6 +277,7 @@ pub(super) fn preview(ui: &mut egui::Ui, s: &Symbol) {
         .into_iter()
         .chain(s.pins.iter().map(|p| p.position))
         .chain(s.annotations.iter().map(|t| t.position))
+        .chain(symbol_fields::library_bounds(s))
     {
         min.x = min.x.min(a.x);
         min.y = min.y.min(a.y);
@@ -289,13 +290,5 @@ pub(super) fn preview(ui: &mut egui::Ui, s: &Symbol) {
         camera: Camera::fit(rect, (min, max)),
     };
     p.rect_filled(rect, 2., palette::rgb(Palette::get(&p).paper));
-    draw_symbol(
-        &p,
-        &view,
-        s,
-        Point::default(),
-        (0, false),
-        ("", "", None),
-        None,
-    );
+    symbol_fields::draw_preview(&p, &view, s);
 }

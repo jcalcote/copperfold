@@ -230,7 +230,7 @@ fn known_fields(kind: u8, stream: &str, tag: u16) -> Option<&'static [u16]> {
         ]),
         (1, "Main", 7) => Some(&[1, 2, 3, 4, 5, 6, 7, 8]),
         (1, "Main", 8 | 9) => Some(&[1, 2, 3, 4, 5, 6, 7]),
-        (1, "Main", 2) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]),
+        (1, "Main", 2) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]),
         (1, "Main", 3) => Some(&[1, 2, 3, 4]),
         (1, "Main", 4) => Some(&[1, 2, 3]),
         (1, "Main", 5) => Some(&[1, 2, 3, 4, 5, 6, 7, 8]),
@@ -541,7 +541,13 @@ pub fn encode_schematic(model: &Schematic) -> Result<NativeDocument, FormatError
                 || opts.source_footprint.is_some()
                 || !opts.source_parameters.is_empty();
             fields.push(text(
-                if extended { 12 } else { 11 },
+                if opts.lock_value || !opts.fields.is_empty() || !opts.field_values.is_empty() {
+                    13
+                } else if extended {
+                    12
+                } else {
+                    11
+                },
                 &serde_json::to_string(&component.part_options)
                     .map_err(|e| FormatError::Invalid(e.to_string()))?,
             ));
@@ -734,11 +740,19 @@ pub fn decode_schematic(doc: &NativeDocument) -> Result<Schematic, FormatError> 
                 });
             }
             2 => model.components.push(Component {
-                part_options: match (optional(row, 11, 5)?, optional(row, 12, 5)?) {
-                    (Some(_), Some(_)) => {
+                part_options: {
+                    let mut options = [
+                        optional(row, 11, 5)?,
+                        optional(row, 12, 5)?,
+                        optional(row, 13, 5)?,
+                    ]
+                    .into_iter()
+                    .flatten();
+                    let first = options.next();
+                    if options.next().is_some() {
                         return Err(FormatError::Invalid("duplicate component options".into()));
                     }
-                    (legacy, extended) => legacy.or(extended),
+                    first
                 }
                 .map(serde_json::from_slice)
                 .transpose()

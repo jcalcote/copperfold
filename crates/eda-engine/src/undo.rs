@@ -131,6 +131,7 @@ impl Command {
             Self::PlaceLibrarySnapshot { .. } | Self::AddComponent { .. } => "Add component",
             Self::UpdateLibraryUnits { .. } => "Edit library parts",
             Self::SetSchematicAppearance { .. } => "Change schematic colors",
+            Self::EditParameter { .. } => "Edit parameter",
             Self::SetSchematicCaptions { .. }
             | Self::SetSchematicTextPositions { .. }
             | Self::SetSchematicTextPosition { .. } => "Position schematic text",

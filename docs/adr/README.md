@@ -166,3 +166,4 @@ Each dated ADR records a decision, its reason, consequences, and the specificati
 | [0161](0161-bus-members-and-classes.md) | Preserve shared bus definitions and generated net class ownership through ECO. |
 | [0162](0162-symbol-display-modes.md) | Keep placed drawings, physical terminals and library defaults distinct. |
 | [0163](0163-component-participation.md) | Separate PCB, purchase, population and unit simulation choices. |
+| [0164](0164-symbol-lettering.md) | Preserve parameter and pin lettering independently of electrical identity. |

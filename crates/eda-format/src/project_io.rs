@@ -677,6 +677,9 @@ pub fn validate_project(state: &ProjectState) -> Result<(), FormatError> {
     let mut slots: HashMap<Id, Vec<&eda_model::Symbol>> = HashMap::new();
     for item in &state.schematic.components {
         unique(item.id)?;
+        if item.part_options.fields.iter().any(|f| !f.valid()) {
+            return Err(FormatError::Invalid("invalid component field".into()));
+        }
         if let Some(id) = item.part_options.catalog_part
             && !catalog.get(&id).is_some_and(|p| {
                 p.symbol_id == item.symbol_id
@@ -954,6 +957,11 @@ pub fn validate_project(state: &ProjectState) -> Result<(), FormatError> {
                     ));
                 }
             }
+        }
+        if symbol.display.fields.iter().any(|f| !f.valid())
+            || symbol.display.pin_text.values().any(|p| !p.valid())
+        {
+            return Err(FormatError::Invalid("invalid symbol lettering".into()));
         }
         if symbol
             .annotations

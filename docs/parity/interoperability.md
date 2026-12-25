@@ -56,6 +56,8 @@
 
 [M8j2 component participation](../verification/013-m08j2.md) · [Acceptance](../specs/workflow-matrix.md#m8j2-component-participation) · 2026-12-24. IO-001/002. Verified independent board projection, BOM, fitting, simulation and variant refit. Original paired Minima still requires artwork and board handling.
 
+[M8j3 component lettering](../verification/013-m08j3.md) · [Acceptance](../specs/workflow-matrix.md#m8j3-component-lettering) · 2026-12-25. IO-001/002/005. Verified stock fields, pin labels and persisted edits with independent plot controls. Alternate functions remain M8J4.
+
 ## Tasks
 
 | ID and user task | Altium source and date | Required for 1.0 | Status | Counterpart | Design evidence | Interaction evidence | Gap, next release or deferral reason |

@@ -788,3 +788,357 @@ fn repeated_schematic_only_components_remain_separate_instances() -> anyhow::Res
     assert_eq!(lines[0].occurrences.len(), 4);
     Ok(())
 }
+
+fn lettering_pair(offset: &str) -> String {
+    PAIR.replace("(symbol \"Audit:R\"", &format!(r#"(symbol "Audit:R" {offset}(property "Lot" "JUNE"(at 1 4 90)(show_name yes)(effects(font(size 1 1))(justify left)))"#))
+        .replace("(name \"~\")",r#"(name "~{CLK}"(effects(font(size 0.64 0.64))))"#)
+        .replace("(number \"1\")",r#"(number "1"(effects(font(size 0.75 0.75))))"#)
+        .replace(r#"(property "Reference" "R1")"#,r#"(property "Reference" "R1")(property "Lot" "APRIL")"#)
+        .replace(r#"(property "Reference" "R2")"#,r#"(property "Reference" "R2"(at 76.2 46.99 0)(effects(font(size 1.27 1.27)(bold yes))(justify left)))
+        (property "Lot" "MAY ${REFERENCE}"(at 76.2 67.31 90)(show_name yes)(effects(font(size 1 1)(italic yes)(color 1 2 3 1))(justify left)))"#)
+}
+
+#[test]
+fn j3_field_positions_survive_refresh_move_lock_and_reopen() -> anyhow::Result<()> {
+    use eda_engine::{Coordinate, commands::CaptionField, parameters::*};
+    use eda_model::{Point, Unit};
+    let s = reopen(&pair(&lettering_pair("(pin_names(offset 0))"))?)?;
+    let lookup = |state: &ProjectState, index: usize| {
+        let c = &state.schematic.components[index];
+        let sym = state
+            .symbols
+            .symbols
+            .iter()
+            .find(|v| v.id == c.symbol_id)
+            .unwrap();
+        let f = fields(sym, &c.part_options)
+            .find(|f| f.key == "Lot")
+            .unwrap();
+        field_label(
+            sym,
+            f,
+            &c.part_options,
+            (c.rotation, c.mirrored),
+            &c.designator,
+            &c.value,
+        )
+    };
+    let label = lookup(&s, 1);
+    assert_eq!(label.offset, Point::new(0, 6_500_000));
+    assert_eq!(label.angle, 270);
+    assert_eq!(label.text, "Lot: MAY R2");
+    assert_eq!(label.font.color, Some([1, 2, 3]));
+    assert!(label.font.italic);
+    assert_eq!(lookup(&s, 0).text, "Lot: APRIL");
+    let svg = schematic_page(&s, &Print::default(), 0)?.svg;
+    assert!(svg.contains("Lot: MAY R2") && svg.contains("#010203"));
+    assert!(svg.contains(">CLK<") && !svg.contains("~{CLK}"));
+    let mut sym = s.symbols.symbols[0].clone();
+    let f = sym
+        .display
+        .fields
+        .iter_mut()
+        .find(|f| f.key == "Lot")
+        .unwrap();
+    f.offset.x = 500_000;
+    let id = f.id;
+    let c = &s.schematic.components[1];
+    let mut e = Engine::new(s.clone());
+    e.execute(
+        e.revision(),
+        Command::UpdateLibraryUnits {
+            family_id: sym.id,
+            units: vec![sym],
+        },
+    )?;
+    assert_eq!(lookup(e.snapshot(), 0).offset.x, 500_000);
+    assert_eq!(lookup(e.snapshot(), 1).offset, label.offset);
+    let mut custom = c
+        .part_options
+        .fields
+        .iter()
+        .find(|f| f.id == id)
+        .unwrap()
+        .clone();
+    custom.locked = true;
+    let edit = |f| Command::EditParameter {
+        component_id: c.id,
+        field: Box::new(f),
+        reset: false,
+    };
+    e.execute(e.revision(), edit(custom.clone()))?;
+    custom.name = "Bypass".into();
+    assert!(e.execute(e.revision(), edit(custom)).is_err());
+    e.execute(
+        e.revision(),
+        Command::SetSchematicCaptions {
+            placements: vec![(
+                c.id,
+                CaptionField::Parameter(id),
+                Coordinate {
+                    x: "80".into(),
+                    y: "51".into(),
+                    unit: Unit::Millimeter,
+                },
+                0,
+            )],
+        },
+    )?;
+    let moved = lookup(e.snapshot(), 1);
+    assert_eq!(moved.angle, 0);
+    assert_ne!(moved.offset, label.offset);
+    let transaction_id = e.undo_tip().unwrap();
+    e.execute(e.revision(), Command::Undo { transaction_id })?;
+    assert_eq!(lookup(e.snapshot(), 1).offset, label.offset);
+    e.execute(e.revision(), Command::Redo { transaction_id })?;
+    let after = reopen(e.snapshot())?;
+    assert_eq!(lookup(&after, 1).offset, moved.offset);
+    assert_eq!(contacts(&after, "LINK"), contacts(&s, "LINK"));
+    assert_eq!(after.schematic.components[1].position, c.position);
+    Ok(())
+}
+
+#[test]
+fn j3_pin_side_visibility_and_rotation_are_independent() -> anyhow::Result<()> {
+    use eda_engine::parameters::pin_labels;
+    for (choice, offset, names, numbers) in [
+        ("", 200_000, true, true),
+        ("(pin_names(offset 0))", 0, true, true),
+        ("(pin_names(offset 1.524))", 600_000, true, true),
+        ("(pin_names(hide yes))", 200_000, false, true),
+        ("(pin_numbers hide)", 200_000, true, false),
+    ] {
+        let s = reopen(&pair(&lettering_pair(choice))?)?;
+        let sym = &s.symbols.symbols[0];
+        let pin = &sym.pins[0];
+        assert_eq!(sym.display.pin_text[&pin.id].inset, offset);
+        for r in [0_u16, 90, 180, 270] {
+            for m in [false, true] {
+                let labels = pin_labels(sym, pin, (r, m)).unwrap();
+                let name = labels.iter().find(|v| v.0);
+                let number = labels.iter().find(|v| !v.0);
+                assert_eq!(name.is_some(), names);
+                assert_eq!(number.is_some(), numbers);
+                let across = |v: eda_model::Point| if r.is_multiple_of(180) { v.y } else { v.x };
+                if let Some((_, label)) = name {
+                    assert_eq!(label.angle, if r.is_multiple_of(180) { 0 } else { 270 });
+                    assert_eq!(across(label.offset) < 0, offset == 0);
+                }
+                if let Some((_, label)) = number {
+                    assert_eq!(across(label.offset) > 0, offset == 0);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn j3_paired_edit_keeps_binding_and_purchase_data() -> anyhow::Result<()> {
+    use eda_engine::assembly;
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("Pair.kicad_pro");
+    fs::write(&file, PROJECT)?;
+    fs::write(
+        file.with_extension("kicad_sch"),
+        lettering_pair("(pin_names(offset 0))"),
+    )?;
+    fs::write(file.with_extension("kicad_pcb"), BOARD)?;
+    let state = convert_project(&file)?.0;
+    drop(dir);
+    let before = reopen(&state)?;
+    let mut e = Engine::new(before.clone());
+    let c = &before.schematic.components[1];
+    let mut f = c
+        .part_options
+        .fields
+        .iter()
+        .find(|f| f.key == "Lot")
+        .unwrap()
+        .clone();
+    f.show_name = false;
+    f.offset.y += 250_000;
+    e.execute(
+        e.revision(),
+        Command::EditParameter {
+            component_id: c.id,
+            field: Box::new(f),
+            reset: false,
+        },
+    )?;
+    let after = reopen(e.snapshot())?;
+    assert_eq!(after.schematic.bindings, before.schematic.bindings);
+    assert_eq!(after.pcb, before.pcb);
+    assert_eq!(assembly::bom_csv(&after), assembly::bom_csv(&before));
+    assert!(eco::propose(&after, e.revision()).rows.is_empty());
+    assert_eq!(contacts(&after, "LINK"), ["R1.2", "R2.1"]);
+    Ok(())
+}
+
+#[test]
+fn j3_explicit_placed_fields_expand_nested_local_values() -> anyhow::Result<()> {
+    use eda_engine::parameters::*;
+    let source=lettering_pair("").replace("67.31 90)(show_name yes)","67.31 90)")
+        .replace(r#"(property "Value" "1k")"#,r#"(property "Value" "1k")(property "Batch" "${Lot}"(at 76.2 70 0)(effects(font(size 1 1))))"#);
+    let state = reopen(&pair(&source)?)?;
+    let c = &state.schematic.components[1];
+    let sym = &state.symbols.symbols[0];
+    let mut o = c.part_options.clone();
+    let text = |o: &eda_model::schematic::PartOptions, key: &str| {
+        let f = fields(sym, o).find(|f| f.key == key).unwrap();
+        field_label(sym, f, o, (0, false), &c.designator, &c.value).text
+    };
+    assert_eq!(text(&o, "Batch"), "MAY R2");
+    assert_eq!(text(&o, "Lot"), "MAY R2");
+    assert_eq!(
+        schematic_page(&state, &Print::default(), 0)?
+            .svg
+            .matches(">MAY R2<")
+            .count(),
+        2
+    );
+    let id = fields(sym, &o).find(|f| f.key == "Lot").unwrap().id;
+    o.field_values.insert(id, "${Batch}".into());
+    assert_eq!(text(&o, "Batch"), "${Lot}");
+    o.field_values.insert(id, "${Missing}".into());
+    assert_eq!(text(&o, "Batch"), "${Missing}");
+    Ok(())
+}
+
+#[test]
+fn j3_eyes_survive_placement_other_parameter_edits_and_refresh() -> anyhow::Result<()> {
+    use eda_engine::{Coordinate, parameters::*};
+    use eda_model::Unit;
+    let source = lettering_pair("").replace(
+        r#"(property "Value" "R")"#,
+        r#"(property "Value" "R"(at 0 4 0)(effects(font(size 1 1))))"#,
+    );
+    let state = pair(&source)?;
+    let mut sym = state.symbols.symbols[0].clone();
+    let mut e = Engine::new(state.clone());
+    let place = |name: &str| Command::AddComponent {
+        symbol_id: state.symbols.symbols[0].id,
+        designator: name.into(),
+        value: format!("Visible{name}"),
+        sheet_id: state.schematic.sheets[0].id,
+        position: Coordinate {
+            x: if name == "R3" { "30" } else { "40" }.into(),
+            y: "20".into(),
+            unit: Unit::Millimeter,
+        },
+        rotation: 0,
+        mirrored: false,
+        package_id: None,
+        catalog_part: None,
+        footprint_id: None,
+        cut_wire: None,
+    };
+    let mut lot = sym
+        .display
+        .fields
+        .iter()
+        .find(|f| f.key == "Lot")
+        .unwrap()
+        .clone();
+    lot.value = "OTHER".into();
+    e.execute(
+        e.revision(),
+        Command::PlaceWithCaptions {
+            placement: Box::new(place("R3")),
+            schematic_only: false,
+            exclude_from_sim: false,
+            exclude_from_bom: false,
+            dnp: false,
+            symbol_mode: Default::default(),
+            parameters: vec![lot],
+            hide_designator: false,
+            hide_value: true,
+            hide_comment: false,
+            comment: None,
+        },
+    )?;
+    let update = |e: &mut Engine, sym: &mut eda_model::Symbol, hidden: bool| {
+        sym.display
+            .fields
+            .iter_mut()
+            .find(|f| f.key == "Value")
+            .unwrap()
+            .hidden = hidden;
+        e.execute(
+            e.revision(),
+            Command::UpdateLibraryUnits {
+                family_id: sym.id,
+                units: vec![sym.clone()],
+            },
+        )
+    };
+    update(&mut e, &mut sym, true)?;
+    e.execute(e.revision(), place("R4"))?;
+    let s = reopen(e.snapshot())?;
+    assert!(options(&s, s.schematic.components.last().unwrap()).hide_value);
+    assert!(
+        !schematic_page(&s, &Print::default(), 0)?
+            .svg
+            .contains("Visible")
+    );
+    let mut e = Engine::new(s);
+    update(&mut e, &mut sym, false)?;
+    let s = reopen(e.snapshot())?;
+    let svg = schematic_page(&s, &Print::default(), 0)?.svg;
+    assert!(!svg.contains("VisibleR3") && svg.contains("VisibleR4"));
+    for c in &s.schematic.components[2..] {
+        let mut o = options(&s, c);
+        assert_eq!(o.hide_value, c.designator == "R3");
+        o.hide_value = !o.hide_value;
+        e.execute(
+            e.revision(),
+            Command::SetPartOptions {
+                component_id: c.id,
+                options: o,
+            },
+        )?;
+    }
+    let svg = schematic_page(&reopen(e.snapshot())?, &Print::default(), 0)?.svg;
+    assert!(svg.contains("VisibleR3") && !svg.contains("VisibleR4"));
+    Ok(())
+}
+
+#[test]
+fn j3_labels_follow_pin_ids_and_current_leads() -> anyhow::Result<()> {
+    use eda_engine::parameters::*;
+    use eda_model::Point;
+    let mut s = pair(&lettering_pair(""))?;
+    let sym = &mut s.symbols.symbols[0];
+    let id = sym.pins[0].id;
+    let style = sym.display.pin_text.get_mut(&id).unwrap();
+    style.number.font.color = Some([9, 2, 8]);
+    let lead = style.lead_stroke.unwrap();
+    let stroke = sym.artwork.iter_mut().find(|g| g.id == lead).unwrap();
+    stroke.vertices[1] = Point::new(stroke.vertices[0].x, stroke.vertices[0].y + 700_000);
+    sym.pins[0].number = "2".into();
+    sym.pins[1].number = "1".into();
+    let s = reopen(&s)?;
+    let mut sym = s.symbols.symbols[0].clone();
+    sym.renew_geometry_ids();
+    assert_ne!(sym.pins[0].id, id);
+    assert!(!sym.display.pin_text.contains_key(&id));
+    let labels = pin_labels(&sym, &sym.pins[0], (0, false)).unwrap();
+    assert_eq!(labels[1].1.text, "2");
+    assert_eq!(labels[1].1.font.color, Some([9, 2, 8]));
+    assert_eq!(labels[1].1.angle, 270);
+    assert_eq!(labels[1].1.offset.y, sym.pins[0].position.y + 350_000);
+    assert_eq!(labels[0].1.offset.y, sym.pins[0].position.y + 900_000);
+    assert_ne!(
+        pin_labels(&sym, &sym.pins[1], (0, false)).unwrap()[1]
+            .1
+            .font
+            .color,
+        Some([9, 2, 8])
+    );
+    sym.pins[0].lead = Some(Point::new(-800_000, 0));
+    let labels = pin_labels(&sym, &sym.pins[0], (0, false)).unwrap();
+    assert_eq!(labels[1].1.angle, 0);
+    assert_eq!(labels[1].1.offset.x, sym.pins[0].position.x - 400_000);
+    assert_eq!(labels[0].1.offset.x, sym.pins[0].position.x - 1_000_000);
+    Ok(())
+}

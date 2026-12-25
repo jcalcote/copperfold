@@ -297,9 +297,11 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-434 | Complete large migrated board output requests | Project | Fundamental | Required | Medium | M21 · Migration | - |
 | DC-435 | Preserve KiCad package unit membership | Library | Fundamental | Required | Medium | M21 · Migration | - |
 | DC-438 | Import per-pad tenting | PCB | Fundamental | Required | Medium | M21 · Migration | - |
-| DC-439 | Retain placed fields and pin captions | Schematic | Fundamental | Required | Large | M21 · Migration | - |
 | DC-440 | Navigate and filter part properties | Schematic | Usability | Desirable | Medium | M14 · Schematic wiring | - |
 | DC-441 | Qualify transient recovery lock contention | Project | Fundamental | Required | Medium | M01 · Output and recovery checks | - |
+| DC-442 | Preserve power symbol graphics | Schematic | Fundamental | Required | Medium | M21 · Migration | - |
+| DC-443 | Respect position file exclusion | Manufacturing | Fundamental | Required | Medium | M21 · Migration | - |
+| DC-444 | Preserve directive labels and rule areas | Rules | Fundamental | Required | Large | M21 · Migration | - |
 | DC-410 | Verify secondary project first Save As ownership | Desktop | Verification | Required | Medium | M22 · Workspace and input | - |
 | DC-378 | Diagnose virtual Wayland replacement startup | Desktop | Verification | Undecided | Medium | M22 · Workspace and input | - |
 | DC-380 | Review Route menu access keys | Desktop | Usability | Desirable | Medium | M22 · Workspace and input | - |

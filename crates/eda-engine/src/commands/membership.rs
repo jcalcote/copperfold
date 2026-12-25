@@ -730,6 +730,7 @@ impl Command {
             | Self::PlaceLibrarySnapshot { .. }
             | Self::AddComponent { .. }
             | Self::SetSchematicAppearance { .. }
+            | Self::EditParameter { .. }
             | Self::SetSchematicCaptions { .. }
             | Self::SetSchematicTextPositions { .. }
             | Self::SetSchematicTextPosition { .. }

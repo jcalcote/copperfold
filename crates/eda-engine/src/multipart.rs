@@ -373,6 +373,33 @@ pub(crate) fn update_definitions(
         .find(|s| s.id == family)
         .ok_or(EngineError::MissingLibraryObject)?
         .clone();
+    // An appearance-only change also works for unbound and single-part
+    // definitions. Do not promote an ordinary symbol to a multipart family.
+    let family_members = state
+        .symbols
+        .symbols
+        .iter()
+        .filter(|s| s.id == family || s.unit.is_some_and(|u| u.family == family));
+    if family_members.clone().count() == units.len()
+        && family_members.clone().zip(&units).all(|(old, new)| {
+            let mut expected = old.clone();
+            expected.display.fields.clone_from(&new.display.fields);
+            expected.display.pin_text.clone_from(&new.display.pin_text);
+            expected == *new
+        })
+    {
+        let ids = family_members.map(|s| s.id).collect::<Vec<_>>();
+        for (slot, new) in state
+            .symbols
+            .symbols
+            .iter_mut()
+            .filter(|s| ids.contains(&s.id))
+            .zip(units)
+        {
+            *slot = new;
+        }
+        return Ok(ids);
+    }
     let origin = root
         .import
         .as_ref()

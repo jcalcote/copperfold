@@ -991,6 +991,7 @@ impl Source {
                     "Expected a single power unit"
                 );
                 let mut color = None;
+                let mut hide_name = false;
                 let definition = doc
                     .children("lib_symbols")
                     .flat_map(|lib| lib.children("symbol"))
@@ -1002,6 +1003,11 @@ impl Source {
                     .filter(|p| p.atom(1).is_ok_and(|k| k.eq_ignore_ascii_case("Value")))
                 {
                     color = text_color(property, notices)?.or(color);
+                    if property.children("hide").next().is_some()
+                        || property.children("effects").next().is_some()
+                    {
+                        hide_name = crate::library::kicad::fields::hidden(property);
+                    }
                 }
                 if local {
                     notices.insert(format!("Local supply {} represented by a sheet-local label without a global power glyph.",part.value));
@@ -1041,7 +1047,7 @@ impl Source {
                     global: !flag && !local,
                     power: (!local).then_some(PowerPort {
                         mirrored: mirror.is_some(),
-                        hide_name: false,
+                        hide_name,
                         caption_rotation: None,
                         caption_offset: None,
                         style,
@@ -1114,6 +1120,12 @@ impl Source {
                 .iter()
                 .find(|s| s.id == c.symbol_id)
                 .context("missing symbol")?;
+            opts.fields = crate::library::kicad::fields::read(
+                node,
+                &symbol.display.fields,
+                Some((position, rotation, c.mirrored, opts)),
+            )?;
+            crate::parameters::primary_visibility(symbol, opts);
             if footprint_id.is_none() {
                 let mut fields = parameters(self.definition(part)?);
                 fields.extend(part.parameters.clone());

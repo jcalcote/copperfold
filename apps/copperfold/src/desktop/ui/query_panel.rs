@@ -463,6 +463,11 @@ impl DesktopApp {
             // Only the selected field may bypass its owner's type toggle.
             use captions::CaptionField::*;
             let field = match command {
+                EditParameter {
+                    component_id,
+                    field,
+                    ..
+                } => Some((*component_id, eda_engine::parameters::role(field))),
                 SetComponent {
                     component_id,
                     designator: Some(_),
@@ -527,7 +532,10 @@ impl DesktopApp {
                 component_ids: ids, ..
             }
             | SetViaTenting { via_ids: ids, .. } => self.targets_allowed(ids.iter().copied()),
-            SetComponent {
+            EditParameter {
+                component_id: id, ..
+            }
+            | SetComponent {
                 component_id: id, ..
             }
             | TransformSchematicComponent {
