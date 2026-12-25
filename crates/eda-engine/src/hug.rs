@@ -87,15 +87,21 @@ struct Obstacle {
 
 impl Obstacle {
     fn limits(&self, f: Frame) -> [Bound; 2] {
-        let (a, b, r) = match self.shape {
-            Shape::Circle(a, r) => (a, a, r),
-            Shape::Capsule(a, b, r) => (a, b, r),
-            Shape::Rect(a, b) | Shape::RoundedRect(a, b, _) => (a, b, 0.),
+        let (points, r) = match self.shape {
+            Shape::Circle(a, r) => (vec![a], r),
+            Shape::Capsule(a, b, r) => (vec![a, b], r),
+            Shape::Rect(a, b) | Shape::RoundedRect(a, b, _) => {
+                (vec![a, b, P { x: a.x, y: b.y }, P { x: b.x, y: a.y }], 0.)
+            }
+            Shape::Oriented(a, b, r, t) => {
+                let center = self.shape.midpoint();
+                let corners = [a.x + r, b.x - r]
+                    .into_iter()
+                    .flat_map(|x| [a.y + r, b.y - r].map(|y| P { x, y }.around(center, t)))
+                    .collect();
+                (corners, r)
+            }
         };
-        let mut points = vec![a, b];
-        if matches!(self.shape, Shape::Rect(..) | Shape::RoundedRect(..)) {
-            points.extend([P { x: a.x, y: b.y }, P { x: b.x, y: a.y }]);
-        }
         let margin = (r + self.gap) / ((f.dx * f.dx + f.dy * f.dy) as f64).sqrt() + 2.;
         let (mut left, mut right, mut bottom, mut top) = (
             f64::INFINITY,
@@ -658,7 +664,7 @@ pub(super) fn slide(
     // Keep all obstacles in the scene, including normally pushable ones.
     if allow_jump
         && crate::geometry::lands(state).iter().any(|land| {
-            let (u, v) = frame.project(land.shape.center().into());
+            let (u, v) = frame.project(land.anchor().into());
             land.layers & track.layer.bit() != 0
                 && land.net_id != Some(track.net_id)
                 && at(frame, old, u).is_some_and(|y| (y - v) * (target as f64 - v) < 0.)

@@ -25,6 +25,9 @@ pub(super) enum Mode {
 use Mode::*;
 pub(super) struct Layout {
     revision: Option<eda_model::ProjectRevision>,
+    inspected: Option<Id>,
+    copy: Option<(Id, usize)>,
+    copy_error: Option<String>,
     mode: Mode,
     plan: Plan,
     ids: Vec<Id>,
@@ -103,9 +106,122 @@ impl Layout {
         });
     }
 
+    fn inspect_stack(&mut self, ui: &mut egui::Ui, s: &ProjectState) {
+        let mut rows = vec![];
+        for c in s.pcb.components.iter().filter(|c| self.ids.contains(&c.id)) {
+            let Some(fp) = s
+                .footprints
+                .footprints
+                .iter()
+                .find(|f| f.id == c.footprint_id)
+            else {
+                continue;
+            };
+            for (index, p) in fp.pads.iter().enumerate() {
+                if let Some(child) = s
+                    .pcb
+                    .pads
+                    .iter()
+                    .find(|x| x.component_id == c.id && x.footprint_pad_id == p.id)
+                {
+                    rows.push((c, fp, index, p, child.id));
+                }
+            }
+        }
+        if rows.is_empty() {
+            ui.label("Select a component above to inspect a pad.");
+            return;
+        }
+        if !rows.iter().any(|r| Some(r.4) == self.inspected) {
+            self.inspected = Some(rows[0].4);
+        }
+        let label = |i: usize| {
+            let (c, _, j, p, _) = rows[i];
+            format!("{} · Pad {} · #{}", c.designator, p.number, j + 1)
+        };
+        let mut i = rows
+            .iter()
+            .position(|r| Some(r.4) == self.inspected)
+            .unwrap();
+        egui::ComboBox::from_label("Pad Properties")
+            .selected_text(label(i))
+            .show_ui(ui, |ui| {
+                for k in 0..rows.len() {
+                    ui.selectable_value(&mut i, k, label(k));
+                }
+            });
+        let (c, fp, index, p, id) = rows[i];
+        if self.inspected != Some(id) {
+            self.copy_error = None;
+        }
+        self.inspected = Some(id);
+        let locked = self.plan.locked.contains(&c.id);
+        let a = p.frame.angle(c.rotation, c.bottom);
+        let d = eda_engine::geometry::rotate(p.position, c.rotation, c.bottom);
+        ui.strong(format!(
+            "{} · {} · {}",
+            c.designator,
+            fp.name,
+            if locked {
+                "Placement locked"
+            } else {
+                "Placement unlocked"
+            }
+        ));
+        ui.label(format!(
+            "{} · {} · X {:.5} mm   Y {:.5} mm   Rotation {a:.6}°",
+            pad_stack::layer(p, c.bottom),
+            if c.bottom { "Bottom" } else { "Top" },
+            authoring::length(c.position.x + d.x),
+            authoring::length(c.position.y + d.y)
+        ));
+        let slot = fp.details.slots.iter().find(|slot| slot.pad == p.id);
+        ui.strong("Pad Stack");
+        pad_stack::preview(ui, p, slot, c.rotation, c.bottom);
+        ui.label(format!(
+            "Copper · {:?}   {:.5} × {:.5} mm · Local rotation {:.6}°",
+            p.shape,
+            authoring::length(p.width),
+            authoring::length(p.height),
+            p.frame.angle(0, false)
+        ));
+        if p.drill > 0 {
+            let kind = if let Some(s) = slot {
+                let angle = (p.frame.hole_rotation as f64 / 1e6
+                    + if s.height > s.width { 90. } else { 0. })
+                    % 360.;
+                format!(
+                    "Slot · Length {:.5} mm · Local rotation {angle:.6}°",
+                    authoring::length(s.width.max(s.height))
+                )
+            } else {
+                "Round".to_owned()
+            };
+            ui.label(format!(
+                "Hole · Plated Ø {:.5} mm · {kind}",
+                authoring::length(p.drill)
+            ));
+            ui.label(format!(
+                "Copper Offset · Local X {:.5} mm   Y {:.5} mm",
+                authoring::length(p.frame.offset.x),
+                authoring::length(p.frame.offset.y)
+            ));
+        } else {
+            ui.label("Hole · None (surface mount)");
+        }
+        pad_stack::process(ui, p);
+        ui.horizontal_wrapped(|ui|{
+            if ui.button("Save as Copy…").clicked(){self.copy=Some((c.id,index));}
+            ui.small("Protected definition · Edit a new component in Component Editor → PCB Footprint. Existing placements stay unchanged.");
+        });
+        if let Some(err) = &self.copy_error {
+            ui.colored_label(Color32::ORANGE, err);
+        }
+        ui.separator();
+    }
     fn controls(&mut self, ui: &mut egui::Ui, s: &ProjectState) -> Option<Action> {
         let b = &s.pcb.board;
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             for (mode, label) in [
                 (Rooms, "Rooms"),
                 (Move, "Move selection"),
@@ -141,6 +257,11 @@ impl Layout {
         }
         match self.mode {
             Lands => {
+                self.inspect_stack(ui, s);
+                if b.copper_layers == 2 {
+                    return None;
+                }
+
                 ui.label("Round plated pads · inner diameter in mm · zero requests unused flash removal in CAM");
                 ui.label("Uncheck to restore. Connections and ambiguous pours retain the land. Holes and clearance remain.");
                 for pad in s
@@ -158,6 +279,7 @@ impl Layout {
                                 p.id == pad.footprint_pad_id
                                     && p.drill > 0
                                     && p.shape == eda_model::PadShape::Circle
+                                    && p.frame.offset == Point::default()
                             })
                     else {
                         continue;
@@ -609,8 +731,27 @@ impl DesktopApp {
             .iter()
             .find(|t| ids.contains(&t.id))
             .map(|t| t.id);
+        let mut inspected = None;
+        if mode == Lands {
+            for child in s
+                .pcb
+                .pads
+                .iter()
+                .filter(|p| self.selection.ids.contains(&p.id))
+            {
+                if hit.is_none() || ids.contains(&child.id) {
+                    inspected.get_or_insert(child.id);
+                    if !ids.contains(&child.component_id) {
+                        ids.push(child.component_id);
+                    }
+                }
+            }
+        }
         ids.retain(|i| s.pcb.components.iter().any(|c| c.id == *i));
         self.layout_tools = Some(Layout {
+            inspected,
+            copy_error: None,
+            copy: None,
             revision: self.revision,
             mode,
             ids,
@@ -683,8 +824,9 @@ impl DesktopApp {
         let mut apply = None;
         let mut cancel = false;
         let modal = surface::dialog(ctx, "layout").show(ctx, |ui| {
-            ui.set_width(615.);
+            ui.set_width(if edit.mode==Lands {(ctx.content_rect().width()-55.).clamp(280.,615.)}else{615.});
             ui.heading("PCB layout");
+            if edit.mode==Lands{ui.small(format!("Active layer · {}",self.layer_title(self.layer)));}
             ui.set_min_height((ctx.content_rect().height() - 80.).clamp(
                 180.,
                 if edit.mode == Lands {
@@ -696,7 +838,7 @@ impl DesktopApp {
                 },
             ));
             let request = egui::ScrollArea::vertical()
-                .max_height((ctx.content_rect().height() - 320.).clamp(120., 390.))
+                .max_height(if edit.mode==Lands && s.pcb.board.copper_layers==2 {(ctx.content_rect().height()-165.).clamp(120.,525.)}else{(ctx.content_rect().height() - 320.).clamp(120., 390.)})
                 .show(ui, |ui| edit.controls(ui, s))
                 .inner;
             if let Some(spec) = request {
@@ -708,7 +850,7 @@ impl DesktopApp {
                 }
                 match &edit.trial.as_ref().unwrap().1 {
                     Ok(next) => {
-                        diagram(ui, s, next, &edit.ids);
+                        if edit.mode!=Lands{diagram(ui, s, next, &edit.ids);}
                         if let Action::Shield {
                             track_id,
                             offset_um,
@@ -771,11 +913,23 @@ impl DesktopApp {
                 }
             } else {
                 edit.trial = None;
-                ui.label("Complete the selection to preview.");
+                if edit.mode!=Lands{ui.label("Complete the selection to preview.");}
             }
             cancel = ui.button("Cancel").clicked();
         });
-        if let Some(spec) = apply {
+        if let Some((owner, index)) = edit.copy.take() {
+            match authoring::placed_copy(s, owner) {
+                Ok(part) => {
+                    let mut editor = component_editor::Editor::from_part(part, None);
+                    editor.edit_pad(index, self.revision);
+                    self.component_editor = Some(editor);
+                }
+                Err(err) => {
+                    edit.copy_error = Some(format!("Cannot copy this definition · {err:#}"));
+                    self.layout_tools = Some(edit);
+                }
+            }
+        } else if let Some(spec) = apply {
             if self.execute_result(Command::BoardTools { spec }) {
                 self.status = "Board updated · Ctrl+Z to undo · run DRC before fabrication".into()
             }
@@ -872,31 +1026,30 @@ fn diagram(ui: &mut egui::Ui, before: &ProjectState, next: &ProjectState, ids: &
                 let q = eda_engine::geometry::rotate(pad.position, c.rotation, c.bottom);
                 let p = Point::new(q.x + c.position.x, q.y + c.position.y);
                 if area.contains(world(p)) {
-                    let (w, h) = if matches!(c.rotation, 90 | 270) {
-                        (pad.height, pad.width)
-                    } else {
-                        (pad.width, pad.height)
+                    let screen = |q: eda_engine::geometry::P| {
+                        at(Point::new(q.x.round() as i64, q.y.round() as i64))
                     };
-                    let size = (Vec2::new(w as f32, h as f32) * scale).max(Vec2::splat(2.));
-                    let radius = match pad.shape {
-                        eda_model::PadShape::Circle | eda_model::PadShape::Obround => {
-                            size.min_elem() / 2.
-                        }
-                        eda_model::PadShape::RoundedRectangle => pad
-                            .corner_radius
-                            .map_or(size.min_elem() / 4., |r| r as f32 * scale),
-                        _ => 0.,
-                    };
-                    painter.rect_filled(
-                        Rect::from_center_size(at(p), size),
-                        radius,
+                    pad_stack::paint(
+                        &painter,
+                        eda_engine::geometry::placed_land(pad, p.into(), c.rotation, c.bottom),
+                        screen,
                         Color32::from_rgb(199, 141, 80),
+                        Stroke::NONE,
                     );
                     if pad.drill > 0 {
-                        painter.circle_filled(
-                            at(p),
-                            pad.drill as f32 * scale / 2.,
+                        let slot = f.details.slots.iter().find(|s| s.pad == pad.id);
+                        pad_stack::paint(
+                            &painter,
+                            eda_engine::geometry::placed_bore(
+                                pad,
+                                slot,
+                                p.into(),
+                                c.rotation,
+                                c.bottom,
+                            ),
+                            screen,
                             Color32::from_rgb(15, 30, 42),
+                            Stroke::NONE,
                         );
                     }
                 }

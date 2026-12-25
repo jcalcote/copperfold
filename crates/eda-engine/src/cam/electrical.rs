@@ -127,6 +127,17 @@ fn outline(f: &Feature, t: &Aperture, outer: bool) -> Result<Ring> {
         }
         _ => anyhow::bail!("slots and regions unsupported"),
     }
+    if t.angle != 0. {
+        let c = f.kind.center();
+        let (sin, cos) = t.angle.to_radians().sin_cos();
+        for p in &mut ring {
+            let (x, y) = (p[0] - c.0 as f64, p[1] - c.1 as f64);
+            *p = [
+                c.0 as f64 + x * cos - y * sin,
+                c.1 as f64 + y * cos + x * sin,
+            ];
+        }
+    }
     Ok(ring)
 }
 struct Bore {
@@ -219,7 +230,7 @@ impl Snapshot {
             for (j, f) in l.features.iter().enumerate() {
                 ensure!(
                     !f.clear && !matches!(f.kind, Kind::Region(_) | Kind::Slot(..)),
-                    "{} #{}: clear, region or slot unsupported",
+                    "{} #{}: clear, region or slot unsupported for electrical extraction. Review plotted geometry directly",
                     l.name,
                     j + 1
                 );

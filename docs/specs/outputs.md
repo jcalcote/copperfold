@@ -38,6 +38,12 @@ The first-slice Excellon header uses `METRIC,TZ`, `;FILE_FORMAT=4:3`, and `G90` 
 
 The JSON manifests use UTF-8, sorted keys, decimal integer native-unit coordinates where included, and lowercase hexadecimal SHA-256. The file list is sorted by path. A file hash is over exact emitted bytes; the output manifest does not hash itself. `drc.json` includes `rule_id`, severity, object IDs, coordinates, measured/required values, and checked document revisions as defined in [rules.md](rules.md).
 
+## Preserving pad contacts on output · 2026-12-24
+
+[M8F](013-m08f.md) adds metric 4:6, a 1 nm grid for both Gerber and NC Drill. Automatic setup uses this precision for a placed eccentric land, an oblique noncircular land or a rotated slot. KiCad conversion saves that setting in the job. With no explicit registration, ordinary boards keep their legacy files. For an existing job without a registration section the editor, MCP and generation resolve the automatic setting from the placed geometry. Direct setup starts with its own independent default and honors saved direct preferences. The generated manifest records the resolved registration and grid for high-precision plots. Explicit job or direct settings take priority.
+
+The 2.54 nm native unit still limits source conversion. Plotting rounds the transformed center, dimensions, corner radius and slot endpoints separately. Independent rounding on the old 1 µm grid could remove a contact or bridge a gap at a rotated edge. For each plotted copper foil, compare contacts of oblique and displaced flashes with lands, via flashes and drawn tracks before and after encoding. Use the emitted tool dimensions and count a touching track once across all its segments. A changed contact blocks publication. Select metric 4:6 or revise the overlap or gap and regenerate all companions. An existing open remains eligible for inspection and DRC reporting. This check does not establish polygon, pour or detached electrical equivalence. [Submicron overlap and gap regressions](../../crates/eda-engine/tests/pad_frames.rs)
+
 ## Verification
 
 1. Generate the same revision/job twice in separate empty directories. All non-manifest output bytes and hashes match; the manifest differs only if explicitly documented run metadata is added (the first slice adds none).

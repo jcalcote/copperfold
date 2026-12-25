@@ -56,7 +56,7 @@ pub(crate) fn retire(before: &ProjectState, after: &mut ProjectState, changed: &
                 l.object_id == o.land
                     && l.net_id == o.shape.net_id
                     && l.layers & o.shape.bit() != 0
-                    && Some(&l.shape.center()) == o.shape.vertices.first()
+                    && Some(&l.anchor()) == o.shape.vertices.first()
             })
         {
             return false;
@@ -83,18 +83,48 @@ fn outline(
     smd: bool,
     scale: f64,
 ) -> Option<FixedCopper> {
-    let a = land.shape.center();
+    let a = land.anchor();
     let (dx, dy) = (b.x as f64 - a.x as f64, b.y as f64 - a.y as f64);
     let length = dx.hypot(dy);
     let (x, y) = (dx / length, dy / length);
-    let (depth, span) = match land.shape {
-        Shape::Circle(_, r) | Shape::Capsule(_, _, r) => (r, r),
-        Shape::Rect(p, q) | Shape::RoundedRect(p, q, _) => {
-            let (w, h) = ((q.x - p.x).abs() / 2., (q.y - p.y).abs() / 2.);
-            (
-                (w / x.abs()).min(h / y.abs()),
-                (w / y.abs()).min(h / x.abs()),
-            )
+    let (low, high) = land.shape.bounds();
+    let diagonal = (high.x - low.x).hypot(high.y - low.y);
+    let (depth, span) = if a != land.shape.center() {
+        // From a displaced drill, shoulders can be different distances
+        // from the anchor. Fit the taper to the narrower side.
+        let radius = |dx: f64, dy: f64| {
+            let (mut lo, mut hi) = (0., diagonal);
+            for _ in 0..32 {
+                let mid = (lo + hi) / 2.;
+                let p = geometry::P {
+                    x: a.x as f64 + mid * dx,
+                    y: a.y as f64 + mid * dy,
+                };
+                if geometry::separation(land.shape, Shape::Circle(p, 0.)) == 0. {
+                    lo = mid
+                } else {
+                    hi = mid
+                }
+            }
+            lo
+        };
+        (radius(x, y), radius(y, -x).min(radius(-y, x)))
+    } else {
+        match land.shape {
+            Shape::Circle(_, r) | Shape::Capsule(_, _, r) => (r, r),
+            Shape::Oriented(p, q, ..) | Shape::Rect(p, q) | Shape::RoundedRect(p, q, _) => {
+                let (x, y) = if let Shape::Oriented(_, _, _, t) = land.shape {
+                    let (s, c) = t.to_radians().sin_cos();
+                    (x * c + y * s, y * c - x * s)
+                } else {
+                    (x, y)
+                };
+                let (w, h) = ((q.x - p.x).abs() / 2., (q.y - p.y).abs() / 2.);
+                (
+                    (w / x.abs()).min(h / y.abs()),
+                    (w / y.abs()).min(h / x.abs()),
+                )
+            }
         }
     };
     let half = t.width as f64 / 2.;
@@ -112,7 +142,7 @@ fn outline(
     };
     // Locate each shoulder on the actual boundary (including rounded pads).
     let shoulder = |v: f64| {
-        let (mut lo, mut hi) = (0., depth + span);
+        let (mut lo, mut hi) = (0., diagonal);
         for _ in 0..32 {
             let mid = (lo + hi) / 2.;
             if geometry::separation(land.shape, Shape::Circle(point(mid, v).into(), 0.)) == 0. {
@@ -168,7 +198,7 @@ pub(crate) fn apply(
             (t.vertices[n - 1], t.vertices[n - 2]),
         ] {
             let Some(land) = lands.iter().rev().find(|l| {
-                l.net_id == Some(t.net_id) && l.shape.center() == a && l.layers & t.layer.bit() != 0
+                l.net_id == Some(t.net_id) && l.anchor() == a && l.layers & t.layer.bit() != 0
             }) else {
                 continue;
             };

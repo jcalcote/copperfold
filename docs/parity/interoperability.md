@@ -44,6 +44,8 @@
 
 [M8e imported rule precision](../verification/013-m08e.md) · [Acceptance](../specs/workflow-matrix.md#m8e-imported-rule-precision) · 2026-12-24. IO-001/002. Exact scalar checks, scoped rules and reviewed manufacturing bounds.
 
+[M8f oriented and eccentric lands](../verification/013-m08f.md) · [Acceptance](../specs/workflow-matrix.md#m8f-oriented-and-eccentric-lands) · 2026-12-24. IO-001/002/005. Editable pad frames, slots and contact-preserving fabrication checks.
+
 ## Tasks
 
 | ID and user task | Altium source and date | Required for 1.0 | Status | Counterpart | Design evidence | Interaction evidence | Gap, next release or deferral reason |

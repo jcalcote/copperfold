@@ -96,18 +96,33 @@ impl Format {
         Ok(size)
     }
 }
-fn aperture(s: &str, fmt: Format, rounded: bool) -> Result<(u32, Aperture)> {
+fn aperture(s: &str, fmt: Format, rounded: bool, turned: bool) -> Result<(u32, Aperture)> {
     let (spec, args) = s.split_once(',').context("missing dimensions")?;
     let i = spec
         .find(|c: char| !c.is_ascii_digit())
         .context("missing shape")?;
     let n = tool(&spec[..i], 10)?;
+    let (args, angle) = if turned && spec[i..].starts_with("Turn") {
+        let (dims, angle) = args.rsplit_once('X').context("missing rotation")?;
+        ensure!(
+            angle.bytes().all(|c| c.is_ascii_digit() || c == b'.'),
+            "invalid rotation"
+        );
+        let a = angle.parse::<f64>()?;
+        ensure!((0.0..360.).contains(&a), "invalid rotation");
+        (dims, a)
+    } else {
+        (args, 0.)
+    };
     let dims = args
         .split('X')
         .take(4)
         .map(|v| fmt.size(v))
         .collect::<Result<Vec<_>>>()?;
     let (shape, width, height, radius) = match (&spec[i..], dims.as_slice()) {
+        ("TurnRect", [w, h]) if turned => ("Rectangle", *w, *h, 0),
+        ("TurnOval", [w, h]) if turned && w > h => ("Obround", *w, *h, *h / 2),
+        ("TurnRound", [w, h, r]) if turned && 2 * r < *w.min(h) => ("RoundedPad", *w, *h, *r),
         ("C", [d]) => ("Circle", *d, *d, *d / 2),
         ("R", [w, h]) => ("Rectangle", *w, *h, 0),
         ("O", [w, h]) => ("Obround", *w, *h, w.min(h) / 2),
@@ -120,6 +135,7 @@ fn aperture(s: &str, fmt: Format, rounded: bool) -> Result<(u32, Aperture)> {
     Ok((
         n,
         Aperture {
+            angle,
             dimension_ticks_pm: [fmt.dimension_tick(w), fmt.dimension_tick(h)],
             shape,
             width,
@@ -177,6 +193,7 @@ fn drill(l: &mut Layer, lines: &[&str]) -> Result<()> {
                 .insert(
                     tool(n, 1)?,
                     Aperture {
+                        angle: 0.,
                         shape: "Drill",
                         dimension_ticks_pm: [l.format.dimension_tick(literal); 2],
                         width: d,
@@ -363,11 +380,21 @@ fn gerber(l: &mut Layer, lines: &[&str]) -> Result<()> {
             ensure!(lines.next() == Some(s), "unsupported RoundedPad macro")
         }
     }
+    let turned = lines.peek() == Some(&"%AMTurnRect*");
+    if turned {
+        for s in TURN_MACROS.lines() {
+            ensure!(
+                lines.next() == Some(s),
+                "unsupported rotated aperture macro"
+            )
+        }
+    }
     while let Some(s) = lines.peek().and_then(|s| s.strip_prefix("%ADD")) {
         let (n, a) = aperture(
             s.strip_suffix("*%").context("bad aperture")?,
             l.format,
             rounded,
+            turned,
         )?;
         ensure!(l.tools.insert(n, a).is_none(), "duplicate aperture");
         lines.next();

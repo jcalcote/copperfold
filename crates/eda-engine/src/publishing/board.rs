@@ -122,8 +122,18 @@ impl Board {
                 height,
                 radius,
                 at,
-                ..
-            } => self.flash(p, at, [width, height], radius, paint),
+                angle,
+            } => {
+                if angle != 0. {
+                    let [x, y] = self.point(at);
+                    let t = if self.mirror { angle } else { -angle };
+                    let _ = write!(p.svg, r#"<g transform="rotate({t} {x} {y})">"#);
+                }
+                self.flash(p, at, [width, height], radius, paint);
+                if angle != 0. {
+                    p.svg.push_str("</g>");
+                }
+            }
         }
     }
     fn flash(&self, p: &mut Page, at: P, d: XY, r: f64, paint: &str) {
@@ -179,10 +189,25 @@ impl Board {
             }
             Item::Flash {
                 at, width, height, ..
-            }
-            | Item::RoundedFlash {
-                at, width, height, ..
             } => self.include(size, at, [width * MM, height * MM]),
+            Item::RoundedFlash {
+                at,
+                width,
+                height,
+                radius,
+                angle,
+            } => {
+                let (s, c) = angle.to_radians().sin_cos();
+                let (w, h) = (width - 2. * radius, height - 2. * radius);
+                self.include(
+                    size,
+                    at,
+                    [
+                        (w * c.abs() + h * s.abs() + 2. * radius) * MM,
+                        (w * s.abs() + h * c.abs() + 2. * radius) * MM,
+                    ],
+                );
+            }
         }
     }
 }

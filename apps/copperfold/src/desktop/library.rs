@@ -1,7 +1,7 @@
 use crate::desktop::surface;
 use eda_engine::library::{LibraryEntry, LibraryPart, PROVIDERS, SEARCH_LIMIT, open_source};
 use eda_engine::simulation::spice;
-use eda_model::{Footprint, Id, PadShape, Point, Symbol};
+use eda_model::{Footprint, Id, Point, Symbol};
 use eframe::egui;
 use std::sync::mpsc::{self, Receiver};
 
@@ -488,9 +488,12 @@ pub(super) fn preview_models(
                 fp.pads
                     .iter()
                     .flat_map(|p| {
+                        let (a, b) =
+                            eda_engine::geometry::placed_land(p, p.position.into(), 0, false)
+                                .bounds();
                         [
-                            Point::new(p.position.x - p.width / 2, p.position.y - p.height / 2),
-                            Point::new(p.position.x + p.width / 2, p.position.y + p.height / 2),
+                            Point::new(a.x.floor() as i64, a.y.floor() as i64),
+                            Point::new(b.x.ceil() as i64, b.y.ceil() as i64),
                         ]
                     })
                     .chain(
@@ -650,18 +653,16 @@ pub(super) fn preview_models(
                 }
                 for p in &fp.pads {
                     let size = egui::vec2(p.width as f32, p.height as f32) * scale;
-                    let r = match p.shape {
-                        PadShape::Rectangle => 0.,
-                        PadShape::RoundedRectangle => p
-                            .corner_radius
-                            .map_or(size.min_elem() / 4., |r| r as f32 * scale),
-                        PadShape::Circle | PadShape::Obround => size.min_elem() / 2.,
-                    };
-                    painter.rect_filled(
-                        egui::Rect::from_center_size(screen(p.position), size),
-                        r,
+                    let path = eda_engine::geometry::placed_land(p, p.position.into(), 0, false)
+                        .outline(16)
+                        .into_iter()
+                        .map(|q| screen(Point::new(q.x.round() as i64, q.y.round() as i64)))
+                        .collect();
+                    painter.add(egui::Shape::convex_polygon(
+                        path,
                         color(&p.number),
-                    );
+                        Stroke::NONE,
+                    ));
                     if fp.details.slots.iter().any(|s| s.pad == p.id) {
                         draw_slot(&painter, fp, p, screen, scale);
                     } else if p.drill > 0 {
@@ -704,10 +705,20 @@ pub(super) fn preview_models(
                     fp.pads
                         .iter()
                         .find(|pad| {
-                            let size = egui::vec2(pad.width as f32, pad.height as f32) * scale;
-                            egui::Rect::from_center_size(screen(pad.position), size)
-                                .expand(2.)
-                                .contains(at)
+                            let d = (at - screen(pad.position)) / scale;
+                            let cursor = eda_engine::geometry::P {
+                                x: d.x as f64,
+                                y: -d.y as f64,
+                            };
+                            eda_engine::geometry::separation(
+                                eda_engine::geometry::placed_land(
+                                    pad,
+                                    Point::default().into(),
+                                    0,
+                                    false,
+                                ),
+                                eda_engine::geometry::Shape::Circle(cursor, 0.),
+                            ) <= 2. / scale as f64
                         })
                         .map(|pad| &pad.number)
                 };
@@ -806,13 +817,12 @@ pub(super) fn draw_slot(
     scale: f32,
 ) {
     if let Some(slot) = fp.details.slots.iter().find(|s| s.pad == pad.id) {
-        let dx = (slot.width - pad.drill) / 2;
-        let dy = (slot.height - pad.drill) / 2;
-        let p = pad.position;
-        let ends = [
-            screen(Point::new(p.x - dx, p.y - dy)),
-            screen(Point::new(p.x + dx, p.y + dy)),
-        ];
+        let eda_engine::geometry::Shape::Capsule(a, b, _) =
+            eda_engine::geometry::placed_bore(pad, Some(slot), pad.position.into(), 0, false)
+        else {
+            return;
+        };
+        let ends = [a, b].map(|q| screen(Point::new(q.x.round() as i64, q.y.round() as i64)));
         let diameter = (pad.drill as f32 * scale).max(1.);
         let color = egui::Color32::from_gray(28);
         painter.line_segment(ends, egui::Stroke::new(diameter, color));

@@ -192,9 +192,8 @@ pub(crate) fn obstructs_with(
             geometry::Gap::Exact => distance <= 0. || distance < physical::gap_ticks(&s.pcb, limit),
         };
         blocked
-            || c.drill.is_some_and(|(p, r)| {
-                gap(&ring, Shape::Circle(p, r)) < rules.drill_copper_clearance as f64
-            })
+            || c.bore(s)
+                .is_some_and(|tool| gap(&ring, tool) < rules.drill_copper_clearance as f64)
     })
 }
 pub(crate) fn attached(s: &ProjectState, shapes: &[Copper]) -> HashSet<(Id, Id)> {

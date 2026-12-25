@@ -63,6 +63,7 @@ struct Core {
 impl Core {
     fn new(shape: Shape) -> Self {
         let (a, b, r, edges) = match shape {
+            Shape::Oriented(..) => unreachable!(),
             Shape::Circle(p, r) => (p, p, r, 1),
             Shape::Capsule(a, b, r) => (a, b, r, 1),
             Shape::Rect(a, b) => (a, b, 0., 4),
@@ -92,6 +93,10 @@ impl Core {
     }
 }
 pub(super) fn touches(a: Shape, b: Shape) -> bool {
+    // Oblique corners do not lie on the doubled lattice.
+    if matches!(a, Shape::Oriented(..)) || matches!(b, Shape::Oriented(..)) {
+        return crate::geometry::separation(a, b) <= 1e-6;
+    }
     let (a, b) = (Core::new(a), Core::new(b));
     let r2 = (a.radius + b.radius).pow(2);
     a.contains(b.corners[0])

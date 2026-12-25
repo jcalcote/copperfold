@@ -52,7 +52,7 @@ fn contact(
                 .windows(2)
                 .any(|w| crate::connectivity::on_segment(p, w[0], w[1]))
     }) || lands.iter().any(|land| {
-        land.net_id == Some(net) && land.layers & layer.bit() != 0 && land.shape.center() == p
+        land.net_id == Some(net) && land.layers & layer.bit() != 0 && land.anchor() == p
     })
 }
 
@@ -353,7 +353,7 @@ impl Step {
             crate::checks::via::validate_span(s, layer_mask, &rules, diameter, drill)?;
             if crate::geometry::lands(s)
                 .iter()
-                .any(|p| p.shape.center() == end && p.layers & span != 0)
+                .any(|p| p.anchor() == end && p.layers & span != 0)
             {
                 return Err(EngineError::SlideBlocked(
                     "A pad or via already occupies this position",

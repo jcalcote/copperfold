@@ -1466,7 +1466,8 @@ fn placed_custom_copper_slots_and_filled_marks_survive_native_reopen() {
         .unwrap();
     let fp = &part.footprint;
     let slot = &fp.details.slots[0];
-    assert_eq!((slot.width, slot.height), (mm("0.6"), mm("1.6")));
+    assert_eq!((slot.width, slot.height), (mm("1.6"), mm("0.6")));
+    assert_eq!(fp.pads[0].frame.rotation, 90_000_000);
     assert_eq!(slot.pad, fp.pads[0].id);
     assert_eq!(fp.details.copper[0].pad, Some(fp.pads[1].id));
     assert_eq!(

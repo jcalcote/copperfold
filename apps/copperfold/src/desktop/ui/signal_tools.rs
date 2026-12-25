@@ -1536,12 +1536,7 @@ impl DesktopApp {
         };
         draw_pcb_components(p, s, v, &self.selection, self.pcb_options());
         let lands = eda_engine::geometry::lands(s);
-        let at = |id| {
-            lands
-                .iter()
-                .find(|l| l.object_id == id)
-                .map(|l| l.shape.center())
-        };
+        let at = |id| lands.iter().find(|l| l.object_id == id).map(|l| l.anchor());
         let click = response.clicked();
         if edit.page == Swap {
             let source = edit.swap[0].is_nil();

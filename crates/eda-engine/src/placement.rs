@@ -166,7 +166,8 @@ fn verify_inner(s: &ProjectState, plan: &Plan) -> Result<()> {
             .ok_or(EngineError::InvalidGeometry)?;
         let d = f.pads.iter().find(|d| d.id == p.footprint_pad_id).unwrap();
         let mut mask = 0;
-        if d.drill == 0
+        if d.frame.offset != Point::default()
+            || d.drill == 0
             || d.layer_mask != 3
             || d.shape != eda_model::PadShape::Circle
             || f.details.slots.iter().any(|slot| slot.pad == d.id)

@@ -91,7 +91,7 @@ impl DesktopApp {
                             eda_engine::geometry::Shape::Circle(pointer.into(), 0.),
                         ) == 0.
                 })
-                .map(|c| c.shape.center())
+                .map(|c| c.anchor())
                 .min_by_key(|p| {
                     p.x.abs_diff(pointer.x)
                         .saturating_add(p.y.abs_diff(pointer.y))

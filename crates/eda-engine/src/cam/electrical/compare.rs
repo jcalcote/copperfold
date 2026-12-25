@@ -63,7 +63,11 @@ impl Terminal {
         if self.height == 0 {
             return t.shape == "Circle" && close(self.width, t.width, x_tick);
         }
-        let (w, h) = if matches!(self.rotation, 90 | 270) {
+        let relative = (self.rotation as f64 + t.angle).rem_euclid(180.);
+        if !matches!(relative, 0. | 90.) {
+            return false;
+        }
+        let (w, h) = if relative == 90. {
             (self.height, self.width)
         } else {
             (self.width, self.height)

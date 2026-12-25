@@ -109,7 +109,7 @@ pub fn connection(state: &ProjectState, seed: Id, pick: Point, layer: Layer) -> 
     } else {
         routes().find(|t| t.id == seed)?
     };
-    let pick = land.map_or(pick, |p| p.shape.center());
+    let pick = land.map_or(pick, |p| p.anchor());
     trace(state, track, pick, None, false)
 }
 
@@ -300,7 +300,7 @@ impl Network {
                 .extend(t.vertices.iter().map(|p| (p.x, p.y)));
         }
         for land in lands {
-            let p = land.shape.center();
+            let p = land.anchor();
             for (i, sites) in sites.iter_mut().enumerate() {
                 if land.layers & (1 << i) != 0 {
                     sites.insert((p.x, p.y));
@@ -385,7 +385,7 @@ fn trace(
                 (arms.len() > 2
                     || pads
                         .iter()
-                        .any(|p| p.shape.center() == pick && p.layers & track.layer.bit() != 0))
+                        .any(|p| p.anchor() == pick && p.layers & track.layer.bit() != 0))
                     && arms
                         .iter()
                         .filter(|&&i| graph.pieces[i].track == track.id)
@@ -473,7 +473,7 @@ fn trace(
                         q != p
                             && pads.iter().any(|pad| {
                                 pad.layers & key.1 != 0
-                                    && pad.shape.center() == q
+                                    && pad.anchor() == q
                                     && separation(point_shape(p), pad.shape) == 0.
                             })
                     })
@@ -1036,10 +1036,7 @@ pub(crate) fn revision_span(s: &ProjectState, ids: &[Id]) -> Result<Vec<Id>, cra
         .ok_or_else(bad)?;
     let tracks: Vec<_> = routes.by_ref().filter(|t| t.net_id == net).collect();
     let terminals = lands.iter().filter(|l| l.net_id == Some(net));
-    let via_sites = terminals
-        .clone()
-        .map(|l| (l.shape.center(), l.layers))
-        .collect();
+    let via_sites = terminals.clone().map(|l| (l.anchor(), l.layers)).collect();
     let graph = Network::build(&tracks, terminals, via_sites, None);
     let node = |p, l| graph.site(p, l);
     let sites = |id: Id| {
@@ -1052,7 +1049,7 @@ pub(crate) fn revision_span(s: &ProjectState, ids: &[Id]) -> Result<Vec<Id>, cra
             lands
                 .iter()
                 .filter(|c| c.object_id == id && c.net_id == Some(net))
-                .map(|c| (c.shape.center(), c.layers))
+                .map(|c| (c.anchor(), c.layers))
                 .collect()
         }
     };

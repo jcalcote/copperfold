@@ -219,7 +219,7 @@ impl Snapshot {
                         }
                     }
                     let reason = if !matched {
-                        "no matching flash center"
+                        "no matching flash center. Eccentric lands require manual containment review"
                     } else if !contained {
                         "tool extends outside flash"
                     } else if clear {

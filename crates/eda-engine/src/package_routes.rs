@@ -92,7 +92,7 @@ fn land(s: &ProjectState, id: Id) -> Result<(Id, Point, Layer, Shape)> {
     };
     Ok((
         x.net_id.ok_or(fail("Assign a pad net first"))?,
-        x.shape.center(),
+        x.anchor(),
         layer,
         x.shape,
     ))

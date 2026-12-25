@@ -107,20 +107,26 @@ fn render(state: &ProjectState, bottom: bool, mut bodies: Option<&mut Bodies>) -
         .unwrap();
         let mut bounds = (cx, cy, cx, cy);
         for pad in &fp.pads {
-            let (x, y) = world(pad.position);
-            let (w, h) = if matches!(p.rotation, 90 | 270) {
-                (pad.height, pad.width)
-            } else {
-                (pad.width, pad.height)
-            };
-            let (w, h) = (w as f64 * MM, h as f64 * MM);
-            let (x0, y0) = (x - w / 2., y - h / 2.);
+            let (anchor_x, anchor_y) = world(pad.position);
+            let local =
+                crate::geometry::placed_land(pad, Point::default().into(), p.rotation, p.bottom);
+            let (lo, hi) = local.bounds();
+            let center = local.midpoint();
+            let sign = if bottom { -1. } else { 1. };
+            let (x, y) = (anchor_x + sign * center.x * MM, anchor_y - center.y * MM);
+            let (dx, dy) = ((hi.x - lo.x) * MM / 2., (hi.y - lo.y) * MM / 2.);
             bounds = (
-                bounds.0.min(x0),
-                bounds.1.min(y0),
-                bounds.2.max(x + w / 2.),
-                bounds.3.max(y + h / 2.),
+                bounds.0.min(x - dx),
+                bounds.1.min(y - dy),
+                bounds.2.max(x + dx),
+                bounds.3.max(y + dy),
             );
+            let (w, h) = (pad.width as f64 * MM, pad.height as f64 * MM);
+            let (x0, y0) = (x - w / 2., y - h / 2.);
+            let angle = -sign * pad.frame.angle(p.rotation, p.bottom);
+            if angle != 0. {
+                writeln!(svg, r#"<g transform="rotate({angle} {x} {y})">"#).unwrap();
+            }
             let r = match pad.shape {
                 PadShape::Rectangle => 0.,
                 PadShape::RoundedRectangle => {
@@ -129,11 +135,20 @@ fn render(state: &ProjectState, bottom: bool, mut bodies: Option<&mut Bodies>) -
                 PadShape::Obround | PadShape::Circle => w.min(h) / 2.,
             };
             writeln!(svg,"<rect data-pad=\"{}\" x=\"{x0:.6}\" y=\"{y0:.6}\" width=\"{w:.6}\" height=\"{h:.6}\" rx=\"{r:.6}\" fill=\"#dddddd\" stroke=\"#555\" stroke-width=\"0.09\"/>",escape_markup(&pad.number)).unwrap();
-            if let Some(slot) = fp.details.slots.iter().find(|s| s.pad == pad.id) {
-                let dx = (slot.width - pad.drill) / 2;
-                let dy = (slot.height - pad.drill) / 2;
-                let (ax, ay) = world(Point::new(pad.position.x - dx, pad.position.y - dy));
-                let (bx, by) = world(Point::new(pad.position.x + dx, pad.position.y + dy));
+            if angle != 0. {
+                svg.push_str("</g>");
+            }
+            let (x, y) = (anchor_x, anchor_y);
+            if let Some(slot) = fp.details.slots.iter().find(|s| s.pad == pad.id)
+                && let crate::geometry::Shape::Capsule(a, b, _) = crate::geometry::placed_bore(
+                    pad,
+                    Some(slot),
+                    Point::default().into(),
+                    p.rotation,
+                    p.bottom,
+                )
+            {
+                let [(ax, ay), (bx, by)] = [a, b].map(|q| (x + sign * q.x * MM, y - q.y * MM));
                 let width = pad.drill as f64 * MM;
                 for (color, w) in [("#777", width + 0.06), ("white", (width - 0.06).max(0.001))] {
                     writeln!(svg,r#"<line class="slot" x1="{ax}" y1="{ay}" x2="{bx}" y2="{by}" stroke="{color}" stroke-width="{w}" stroke-linecap="round"/>"#).unwrap();
@@ -143,7 +158,7 @@ fn render(state: &ProjectState, bottom: bool, mut bodies: Option<&mut Bodies>) -
                 writeln!(svg,r##"<circle class="bore" cx="{x:.6}" cy="{y:.6}" r="{radius:.6}" fill="white" stroke="#777" stroke-width="0.06"/>"##).unwrap();
             }
             if pad.number == "1" {
-                let x = x0 - 0.16;
+                let x = anchor_x + sign * center.x * MM - dx - 0.16;
                 writeln!(svg,r##"<circle class="pin-one" cx="{x:.6}" cy="{y:.6}" r="0.10" fill="#222"><title>Pad 1</title></circle>"##).unwrap();
             }
         }

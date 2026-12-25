@@ -2,13 +2,9 @@
 use crate::geometry::{Copper, Shape};
 use std::collections::{BTreeSet, HashMap};
 fn cells(s: Shape, gap: f64) -> Option<Vec<(i64, i64)>> {
-    let (a, b, r) = match s {
-        Shape::Circle(c, r) => (c, c, r),
-        Shape::Capsule(a, b, r) => (a, b, r),
-        Shape::Rect(a, b) | Shape::RoundedRect(a, b, _) => (a, b, 0.),
-    };
+    let (a, b) = s.bounds();
     let bin = |v: f64| (v / 2_000_000.).floor() as i64;
-    let d = r + gap;
+    let d = gap;
     let (x, y, u, v) = (
         bin(a.x.min(b.x) - d),
         bin(a.y.min(b.y) - d),

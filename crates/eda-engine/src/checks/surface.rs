@@ -21,15 +21,11 @@ impl Mark {
             f64::NEG_INFINITY,
         ];
         for &edge in &edges {
-            let (a, b, r) = match edge {
-                Shape::Circle(a, r) => (a, a, r),
-                Shape::Rect(a, b) | Shape::RoundedRect(a, b, _) => (a, b, 0.),
-                Shape::Capsule(a, b, r) => (a, b, r),
-            };
-            bounds[0] = bounds[0].min(a.x.min(b.x) - r);
-            bounds[1] = bounds[1].min(a.y.min(b.y) - r);
-            bounds[2] = bounds[2].max(a.x.max(b.x) + r);
-            bounds[3] = bounds[3].max(a.y.max(b.y) + r);
+            let (a, b) = edge.bounds();
+            bounds[0] = bounds[0].min(a.x);
+            bounds[1] = bounds[1].min(a.y);
+            bounds[2] = bounds[2].max(b.x);
+            bounds[3] = bounds[3].max(b.y);
         }
         Self {
             owner,
@@ -65,7 +61,9 @@ impl Mark {
             {
                 let witness = match edge {
                     Shape::Capsule(p, ..) | Shape::Circle(p, _) => p,
-                    Shape::Rect(lo, hi) | Shape::RoundedRect(lo, hi, _) => P {
+                    Shape::Rect(lo, hi)
+                    | Shape::Oriented(lo, hi, ..)
+                    | Shape::RoundedRect(lo, hi, _) => P {
                         x: (lo.x + hi.x) / 2.,
                         y: (lo.y + hi.y) / 2.,
                     },

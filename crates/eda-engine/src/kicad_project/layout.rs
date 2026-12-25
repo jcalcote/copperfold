@@ -835,6 +835,7 @@ pub fn convert_project(path: &Path) -> Result<(ProjectState, Conversion)> {
     }
     read_masks(&mut state, &doc)?;
     joins.check_contacts(&state)?;
+    state.output_job.registration = crate::export::effective_registration(&state);
     state.output_job.gerber_layers = [
         "top_copper",
         "bottom_copper",
@@ -1311,7 +1312,7 @@ pub fn suggested_link(s: &ProjectState) -> Option<(String, Track)> {
     let net_id = pa.net_id?;
     let part = s.pcb.components.iter().find(|c| c.id == pa.component_id)?;
     let (a, b) = (land(*a)?, land(*b)?);
-    let (start, end) = (a.shape.center(), b.shape.center());
+    let (start, end) = (a.anchor(), b.anchor());
     let dx = end.x - start.x;
     let dy = end.y - start.y;
     if dx.abs().max(dy.abs()) > mm(3.).ok()? {

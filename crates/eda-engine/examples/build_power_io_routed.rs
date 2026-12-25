@@ -133,9 +133,13 @@ fn near_grid(p: P) -> Vec<usize> {
 fn clear(shape: Shape, layers: u64, net_id: Id, shapes: &[Copper]) -> bool {
     let radius = match shape {
         Shape::Circle(_, r) | Shape::Capsule(_, _, r) => r,
-        Shape::Rect(_, _) | Shape::RoundedRect(..) => 0.0,
+        Shape::Oriented(..) | Shape::Rect(_, _) | Shape::RoundedRect(..) => 0.0,
     };
     let points: Vec<P> = match shape {
+        Shape::Oriented(..) => {
+            let (a, b) = shape.bounds();
+            vec![a, b]
+        }
         Shape::Circle(p, _) => vec![p],
         Shape::Capsule(a, b, _) => vec![a, b],
         Shape::Rect(a, b) | Shape::RoundedRect(a, b, _) => vec![a, b],
@@ -559,14 +563,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .iter()
             .map(|id| {
                 let shape = by_id[id];
-                let center = match shape.shape {
-                    Shape::Circle(p, _) => p,
-                    Shape::Rect(a, b) | Shape::RoundedRect(a, b, _) => P {
-                        x: (a.x + b.x) / 2.0,
-                        y: (a.y + b.y) / 2.0,
-                    },
-                    Shape::Capsule(_, _, _) => unreachable!(),
-                };
+                let center = shape.anchor().into();
                 Terminal {
                     id: *id,
                     center,

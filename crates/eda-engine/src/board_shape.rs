@@ -429,7 +429,10 @@ impl Edge {
 pub(crate) fn edge(s: &ProjectState, outline: &[P], shape: Shape) -> Edge {
     let center = match shape {
         Shape::Circle(p, _) => p,
-        Shape::Capsule(a, b, _) | Shape::Rect(a, b) | Shape::RoundedRect(a, b, _) => P {
+        Shape::Capsule(a, b, _)
+        | Shape::Rect(a, b)
+        | Shape::Oriented(a, b, ..)
+        | Shape::RoundedRect(a, b, _) => P {
             x: (a.x + b.x) / 2.,
             y: (a.y + b.y) / 2.,
         },

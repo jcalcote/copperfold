@@ -3189,3 +3189,12 @@ DC-373–376 retain table editing, generated schedules, controlled templates and
 | --- | --- |
 | Design | Width bounds and adjacent nm, scopes and ties, class and pair checks, clearance, drills and independent Gerber and NC sizes. Native board minima can be stricter than observed source checks. Inspect diagnostics for exact values when coarse native units coincide. |
 | Interaction | [Routing rules](https://www.altium.com/documentation/altium-designer/pcb/design-rule-types/routing). X11 and native Wayland wizard, Design → Rules and Physical, Tools → Design Rule Check, Messages, Edit Rule, layer override, history and restart. Ctrl+W and 3, route at maximum and read back. See review for limits. |
+
+## M8F oriented and eccentric lands
+
+2026-12-24 · IO-001/002/005 · DC-421 · [Contract](013-m08f.md) · [Review](../verification/013-m08f.md) · [Plan](../plans/0.13.0.md)
+
+| Check | Observation |
+| --- | --- |
+| Design | ecc83-pp_v2 all three paths, nine matching groups and nine G85 slots. Copper and mask compared with KiCad, including combined rotated and displaced synthetic pads. Four high-precision contact cases independently confirmed. Detached CAM slot electrical verification unavailable. U101.1 passed separately. Full complex_hierarchy still blocked in M8G/J/M. |
+| Interaction | [Pad controls](https://www.altium.com/documentation/altium-designer/pcb/pads-vias). X11 and native Wayland wizard, PCB → Design → Pad Stacks, choose occurrence, Save as Copy, modify offset, invalid input, recovery, Save to Project, Components placement, Update PCB, Validate, Execute, undo/redo, Save All and offline reopen. Planar preview and protected definition copy. Direct Altium child mutation differs. Other gestures and platform limits in review. |

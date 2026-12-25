@@ -238,16 +238,11 @@ fn rect_shape(rect: Rect) -> Shape {
     Shape::Rect(p(rect.min), p(rect.max))
 }
 fn extent(shape: Shape) -> Rect {
-    let (a, b, r) = match shape {
-        Shape::Circle(c, r) => (c, c, r),
-        Shape::Rect(a, b) | Shape::RoundedRect(a, b, _) => (a, b, 0.),
-        Shape::Capsule(a, b, r) => (a, b, r),
-    };
+    let (a, b) = shape.bounds();
     Rect::from_two_pos(
         Pos2::new(a.x as f32, a.y as f32),
         Pos2::new(b.x as f32, b.y as f32),
     )
-    .expand(r as f32)
 }
 fn screen_shape(view: &View, shape: Shape) -> Shape {
     let map = |q: P| p(view.screen(Point::new(q.x.round() as i64, q.y.round() as i64)));
@@ -255,7 +250,7 @@ fn screen_shape(view: &View, shape: Shape) -> Shape {
     match shape {
         Shape::Circle(c, r) => Shape::Circle(map(c), r * scale),
         Shape::Capsule(a, b, r) => Shape::Capsule(map(a), map(b), r * scale),
-        Shape::Rect(a, b) | Shape::RoundedRect(a, b, _) => {
+        Shape::Oriented(a, b, ..) | Shape::Rect(a, b) | Shape::RoundedRect(a, b, _) => {
             let (a, b) = (map(a), map(b));
             let lo = P {
                 x: a.x.min(b.x),
@@ -265,7 +260,9 @@ fn screen_shape(view: &View, shape: Shape) -> Shape {
                 x: a.x.max(b.x),
                 y: a.y.max(b.y),
             };
-            if let Shape::RoundedRect(_, _, r) = shape {
+            if let Shape::Oriented(_, _, r, t) = shape {
+                Shape::Oriented(lo, hi, r * scale, t * view.camera.vertical as f64)
+            } else if let Shape::RoundedRect(_, _, r) = shape {
                 Shape::RoundedRect(lo, hi, r * scale)
             } else {
                 Shape::Rect(lo, hi)

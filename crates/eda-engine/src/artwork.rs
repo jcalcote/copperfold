@@ -86,21 +86,15 @@ pub fn placed(state: &ProjectState) -> Artwork {
             if let Some(p) = fp.pads.iter().find(|p| p.id == slot.pad)
                 && let Some(pad) = land(p.id)
             {
-                // Transform the full centerline vector before halving. An
-                // odd native length places each end on a half unit.
-                let center = at(p.position);
-                let delta = rotate(
-                    Point::new(slot.width - p.drill, slot.height - p.drill),
-                    c.rotation,
-                    c.bottom,
-                );
-                let end = |sign: f64| P {
-                    x: center.x as f64 + sign * delta.x as f64 / 2.,
-                    y: center.y as f64 + sign * delta.y as f64 / 2.,
-                };
                 out.slots.push((
                     pad.id,
-                    Shape::Capsule(end(-1.), end(1.), p.drill as f64 / 2.),
+                    crate::geometry::placed_bore(
+                        p,
+                        Some(slot),
+                        at(p.position).into(),
+                        c.rotation,
+                        c.bottom,
+                    ),
                 ));
             }
         }

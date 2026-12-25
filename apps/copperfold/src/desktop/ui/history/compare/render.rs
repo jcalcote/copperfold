@@ -6,7 +6,7 @@ use serde_json::json;
 #[derive(Default)]
 pub(super) struct Visual {
     pub symbols: BTreeMap<String, (Symbol, Option<Component>)>,
-    pub pads: BTreeMap<String, (geometry::Shape, f64)>,
+    pub pads: BTreeMap<String, (geometry::Shape, Option<geometry::Shape>)>,
 }
 
 fn lead(symbol: &Symbol, at: Point) -> Point {
@@ -146,6 +146,7 @@ pub(super) fn resolve(
                 let [a, b] = geometry::placed_footprint_corners(c, geometry::footprint_bounds(fp));
                 item.pts = vec![a, Point::new(a.x, b.y), b, Point::new(b.x, a.y), a];
             }
+            let slots = geometry::placed_slots(&state);
             for land in geometry::lands(&state) {
                 let key = format!("pads/{}", land.object_id);
                 if let Some(item) = scene.get_mut(&key) {
@@ -154,7 +155,14 @@ pub(super) fn resolve(
                     item.data["land"] = json!(format!("{:?}", land.shape));
                     item.data["drill radius"] = json!(drill);
                     item.data["layers"] = json!(land.layers);
-                    result.pads.insert(key, (land.shape, drill));
+                    let bore = land.drill.map(|(p, r)| {
+                        slots
+                            .get(&land.object_id)
+                            .copied()
+                            .unwrap_or(geometry::Shape::Circle(p, r))
+                    });
+                    item.data["bore"] = json!(format!("{bore:?}"));
+                    result.pads.insert(key, (land.shape, bore));
                 }
             }
             missing += state.pcb.pads.len().saturating_sub(result.pads.len());
@@ -181,11 +189,21 @@ pub(super) fn resolve(
         DocumentKind::FootprintLibrary => {
             for fp in codec::decode_footprints(&doc)?.footprints {
                 for pad in &fp.pads {
-                    let shape =
-                        geometry::land_shape(pad, pad.position.into(), pad.width, pad.height);
+                    let shape = geometry::placed_land(pad, pad.position.into(), 0, false);
                     result.pads.insert(
                         format!("footprints/{}/pads/{}", fp.id, pad.id),
-                        (shape, pad.drill as f64 / 2.),
+                        (
+                            shape,
+                            (pad.drill > 0).then(|| {
+                                geometry::placed_bore(
+                                    pad,
+                                    fp.details.slots.iter().find(|s| s.pad == pad.id),
+                                    pad.position.into(),
+                                    0,
+                                    false,
+                                )
+                            }),
+                        ),
                     );
                 }
             }
@@ -228,11 +246,13 @@ impl Visual {
         }
         if let Some(&(shape, drill)) = self.pads.get(key) {
             draw_land(painter, view, shape, color, Stroke::NONE, 2.);
-            if drill > 0. {
-                painter.circle_filled(
-                    view.screen(shape.center()),
-                    drill as f32 * view.camera.scale / NATIVE_PER_MM,
+            if let Some(hole) = drill {
+                pad_stack::paint(
+                    painter,
+                    hole,
+                    |p| view.screen(Point::new(p.x.round() as i64, p.y.round() as i64)),
                     Color32::BLACK,
+                    Stroke::NONE,
                 );
             }
             return true;

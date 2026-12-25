@@ -765,6 +765,11 @@ impl Default for DropSettings {
 /// geometry used at generation so PCB-only reads can check the host binding.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DropPad {
+    #[serde(
+        default,
+        skip_serializing_if = "crate::schematic::PadFrame::is_default"
+    )]
+    pub frame: crate::schematic::PadFrame,
     pub component: Id,
     pub source: Id,
     pub center: Point,
@@ -815,6 +820,7 @@ impl DropPad {
         };
         Some(Self {
             component: c.id,
+            frame: pad.frame,
             source: pad.id,
             center,
             layers,

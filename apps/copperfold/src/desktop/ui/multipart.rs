@@ -734,7 +734,7 @@ impl DesktopApp {
         }
         let targets = eda_engine::geometry::lands(&s)
             .into_iter()
-            .filter_map(|c| Some((*pads.get(&c.object_id)?, c.shape.center())))
+            .filter_map(|c| Some((*pads.get(&c.object_id)?, c.anchor())))
             .collect();
         self.manual_swap = Some(ManualSwap {
             revision,

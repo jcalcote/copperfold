@@ -21,18 +21,158 @@ pub enum Shape {
     Rect(P, P),
     RoundedRect(P, P, f64),
     Capsule(P, P, f64),
+    /// Unrotated corners, corner radius and CCW degrees about center.
+    Oriented(P, P, f64, f64),
 }
 
 impl Shape {
     pub fn center(self) -> Point {
-        let p = match self {
+        let p = self.midpoint();
+        if matches!(self, Self::Capsule(..)) {
+            Point::new(p.x as i64, p.y as i64)
+        } else {
+            Point::new(p.x.round() as i64, p.y.round() as i64)
+        }
+    }
+    pub fn midpoint(self) -> P {
+        match self {
             Self::Circle(p, _) => p,
-            Self::Rect(a, b) | Self::RoundedRect(a, b, _) | Self::Capsule(a, b, _) => P {
+            Self::Oriented(a, b, ..)
+            | Self::Rect(a, b)
+            | Self::RoundedRect(a, b, _)
+            | Self::Capsule(a, b, _) => P {
                 x: (a.x + b.x) * 0.5,
                 y: (a.y + b.y) * 0.5,
             },
+        }
+    }
+    pub fn bounds(self) -> (P, P) {
+        let (a, b, r) = match self {
+            Self::Circle(p, r) => (p, p, r),
+            Self::Capsule(a, b, r) => (a, b, r),
+            Self::Rect(a, b) | Self::RoundedRect(a, b, _) => return (a, b),
+            Self::Oriented(a, b, r, t) => {
+                let (s, c) = t.to_radians().sin_cos();
+                let (w, h) = ((b.x - a.x) / 2. - r, (b.y - a.y) / 2. - r);
+                let (x, y) = (w * c.abs() + h * s.abs() + r, w * s.abs() + h * c.abs() + r);
+                let p = self.midpoint();
+                return (
+                    P {
+                        x: p.x - x,
+                        y: p.y - y,
+                    },
+                    P {
+                        x: p.x + x,
+                        y: p.y + y,
+                    },
+                );
+            }
         };
-        Point::new(p.x as i64, p.y as i64)
+        (
+            P {
+                x: a.x.min(b.x) - r,
+                y: a.y.min(b.y) - r,
+            },
+            P {
+                x: a.x.max(b.x) + r,
+                y: a.y.max(b.y) + r,
+            },
+        )
+    }
+    /// Rounded rectangle perimeter for screen rendering.
+    pub fn outline(self, steps: usize) -> Vec<P> {
+        let (a, b, r, t) = match self {
+            Self::Oriented(a, b, r, t) => (a, b, r, t),
+            Self::RoundedRect(a, b, r) => (a, b, r, 0.),
+            Self::Rect(a, b) => (a, b, 0., 0.),
+            Self::Circle(_, r) => {
+                let (a, b) = self.bounds();
+                (a, b, r, 0.)
+            }
+            Self::Capsule(a, b, r) => {
+                let p = self.midpoint();
+                let w = distance(a, b) / 2. + r;
+                (
+                    P {
+                        x: p.x - w,
+                        y: p.y - r,
+                    },
+                    P {
+                        x: p.x + w,
+                        y: p.y + r,
+                    },
+                    r,
+                    (b.y - a.y).atan2(b.x - a.x).to_degrees(),
+                )
+            }
+        };
+        let mut out = Vec::new();
+        let n = steps.max(1);
+        for (i, (x, y)) in [
+            (b.x - r, b.y - r),
+            (a.x + r, b.y - r),
+            (a.x + r, a.y + r),
+            (b.x - r, a.y + r),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            for j in 0..=if r == 0. { 0 } else { n } {
+                let (sin, cos) =
+                    ((i as f64 + j as f64 / n as f64) * std::f64::consts::FRAC_PI_2).sin_cos();
+                out.push(
+                    P {
+                        x: x + cos * r,
+                        y: y + sin * r,
+                    }
+                    .around(self.midpoint(), t),
+                );
+            }
+        }
+        out
+    }
+    /// Signed minimum copper around a circular or swept tool. Distance to
+    /// the complement of a convex land is concave along the tool path.
+    pub fn annulus(self, bore: Shape) -> f64 {
+        let (a, b, r) = match bore {
+            Self::Circle(p, r) => (p, p, r),
+            Self::Capsule(a, b, r) => (a, b, r),
+            _ => return f64::NEG_INFINITY,
+        };
+        let inset = |p: P| match self {
+            Self::Circle(c, r) => r - distance(c, p),
+            Self::Capsule(x, y, r) => r - point_segment(p, x, y),
+            Self::Rect(lo, hi) | Self::RoundedRect(lo, hi, _) | Self::Oriented(lo, hi, ..) => {
+                let (r, t) = match self {
+                    Self::RoundedRect(_, _, r) => (r, 0.),
+                    Self::Oriented(_, _, r, t) => (r, t),
+                    _ => (0., 0.),
+                };
+                let p = p.around(self.midpoint(), -t);
+                let x = (lo.x - p.x).max(p.x - hi.x) + r;
+                let y = (lo.y - p.y).max(p.y - hi.y) + r;
+                r - x.max(y).min(0.) - x.max(0.).hypot(y.max(0.))
+            }
+        };
+        inset(a).min(inset(b)) - r
+    }
+}
+impl P {
+    pub fn around(self, center: P, angle: f64) -> P {
+        if angle == 0. {
+            return self;
+        }
+        let (s, c) = match angle.rem_euclid(360.) {
+            90. => (1., 0.),
+            180. => (0., -1.),
+            270. => (-1., 0.),
+            _ => angle.to_radians().sin_cos(),
+        };
+        let (x, y) = (self.x - center.x, self.y - center.y);
+        P {
+            x: center.x + x * c - y * s,
+            y: center.y + y * c + x * s,
+        }
     }
 }
 
@@ -44,6 +184,47 @@ pub struct Copper {
     pub layers: u64,
     pub shape: Shape,
     pub drill: Option<(P, f64)>,
+}
+
+impl Copper {
+    /// Resolve the tool centerline when the caller is checking a single
+    /// obstacle. Bulk checks use the precomputed artwork slot table.
+    pub(crate) fn bore(&self, state: &ProjectState) -> Option<Shape> {
+        let (p, r) = self.drill?;
+        if state
+            .footprints
+            .footprints
+            .iter()
+            .any(|f| !f.details.slots.is_empty())
+            && let Some(link) = state.pcb.pads.iter().find(|x| x.id == self.object_id)
+            && let Some(c) = state
+                .pcb
+                .components
+                .iter()
+                .find(|c| c.id == link.component_id)
+            && let Some(fp) = state
+                .footprints
+                .footprints
+                .iter()
+                .find(|f| f.id == c.footprint_id)
+            && let Some(slot) = fp
+                .details
+                .slots
+                .iter()
+                .find(|s| s.pad == link.footprint_pad_id)
+            && let Some(pad) = fp.pads.iter().find(|x| x.id == slot.pad)
+        {
+            return Some(placed_bore(pad, Some(slot), p, c.rotation, c.bottom));
+        }
+        Some(Shape::Circle(p, r))
+    }
+    /// Route and pin identity remain at the drill, even on eccentric pads.
+    pub fn anchor(&self) -> Point {
+        self.drill.map_or_else(
+            || self.shape.center(),
+            |(p, _)| Point::new(p.x as i64, p.y as i64),
+        )
+    }
 }
 
 /// Validation compares a measured gap at native precision. A width search
@@ -66,7 +247,7 @@ impl Gap {
     }
     pub(crate) fn touches_other_net(
         self,
-        pcb: &eda_model::Pcb,
+        state: &ProjectState,
         a: Copper,
         b: Copper,
         clearance: i64,
@@ -78,6 +259,7 @@ impl Gap {
         {
             return false;
         }
+        let pcb = &state.pcb;
         use crate::checks::physical;
         let limit = physical::exact_gap(
             pcb,
@@ -93,10 +275,10 @@ impl Gap {
             Self::Exact => distance <= 0. || distance < physical::gap_ticks(pcb, limit),
         };
         blocked
-            || a.drill
-                .is_some_and(|(p, r)| separation(Shape::Circle(p, r), b.shape) < drill_gap as f64)
-            || b.drill
-                .is_some_and(|(p, r)| separation(Shape::Circle(p, r), a.shape) < drill_gap as f64)
+            || a.bore(state)
+                .is_some_and(|tool| separation(tool, b.shape) < drill_gap as f64)
+            || b.bore(state)
+                .is_some_and(|tool| separation(tool, a.shape) < drill_gap as f64)
     }
 }
 pub fn rotate(point: Point, rotation: u16, bottom: bool) -> Point {
@@ -128,7 +310,9 @@ pub fn footprint_bounds(footprint: &eda_model::Footprint) -> (Point, Point) {
         }
     }
     for pad in &footprint.pads {
-        include(pad.position, pad.width, pad.height);
+        let (a, b) = placed_land(pad, pad.position.into(), 0, false).bounds();
+        include(Point::new(a.x.floor() as i64, a.y.floor() as i64), 0, 0);
+        include(Point::new(b.x.ceil() as i64, b.y.ceil() as i64), 0, 0);
     }
     for line in &footprint.legend {
         for point in &line.vertices {
@@ -272,7 +456,41 @@ pub fn fixed_terminals(state: &ProjectState) -> impl Iterator<Item = Copper> + '
             clearance: 0,
         })
 }
-pub fn land_shape(pad: &eda_model::FootprintPad, center: P, width: i64, height: i64) -> Shape {
+pub fn placed_bore(
+    pad: &eda_model::FootprintPad,
+    slot: Option<&eda_model::schematic::PlatedSlot>,
+    center: P,
+    parent: u16,
+    bottom: bool,
+) -> Shape {
+    let r = pad.drill as f64 / 2.;
+    let Some(slot) = slot else {
+        return Shape::Circle(center, r);
+    };
+    let tilt = pad.frame.hole_rotation as f64 / 1e6;
+    let t = pad.frame.angle(parent, bottom) + if bottom { -tilt } else { tilt };
+    let end = |k: f64| {
+        P {
+            x: center.x + if bottom { -k } else { k } * (slot.width - pad.drill) as f64,
+            y: center.y + k * (slot.height - pad.drill) as f64,
+        }
+        .around(center, t)
+    };
+    Shape::Capsule(end(-0.5), end(0.5), r)
+}
+pub fn placed_land(pad: &eda_model::FootprintPad, anchor: P, parent: u16, bottom: bool) -> Shape {
+    let t = pad.frame.angle(parent, bottom);
+    let d = pad.frame.offset;
+    let center = P {
+        x: anchor.x + if bottom { -(d.x as f64) } else { d.x as f64 },
+        y: anchor.y + d.y as f64,
+    }
+    .around(anchor, t);
+    let (width, height) = if matches!(t, 90. | 270.) {
+        (pad.height, pad.width)
+    } else {
+        (pad.width, pad.height)
+    };
     match pad.shape {
         PadShape::Circle => Shape::Circle(center, width as f64 / 2.0),
         PadShape::Rectangle | PadShape::RoundedRectangle | PadShape::Obround => {
@@ -284,7 +502,16 @@ pub fn land_shape(pad: &eda_model::FootprintPad, center: P, width: i64, height: 
                 x: center.x + width as f64 / 2.0,
                 y: center.y + height as f64 / 2.0,
             };
-            if pad.shape == PadShape::Obround {
+            if t % 90. != 0. {
+                let radius = match pad.shape {
+                    PadShape::RoundedRectangle => pad
+                        .corner_radius
+                        .map_or(width.min(height) as f64 / 4., |r| r as f64),
+                    PadShape::Obround => width.min(height) as f64 / 2.,
+                    _ => 0.,
+                };
+                Shape::Oriented(min, max, radius, t)
+            } else if pad.shape == PadShape::Obround {
                 Shape::RoundedRect(min, max, width.min(height) as f64 / 2.0)
             } else if pad.shape == PadShape::RoundedRectangle {
                 Shape::RoundedRect(
@@ -298,6 +525,9 @@ pub fn land_shape(pad: &eda_model::FootprintPad, center: P, width: i64, height: 
             }
         }
     }
+}
+pub fn placed_slots(state: &ProjectState) -> HashMap<Id, Shape> {
+    crate::artwork::placed(state).slots.into_iter().collect()
 }
 pub fn lands(state: &ProjectState) -> Vec<Copper> {
     build_copper(state, &[])
@@ -336,12 +566,7 @@ fn build_copper(state: &ProjectState, tracks: &[eda_model::Track]) -> Vec<Copper
             x: (component.position.x + local.x) as f64,
             y: (component.position.y + local.y) as f64,
         };
-        let (width, height) = if matches!(component.rotation, 90 | 270) {
-            (pad.height, pad.width)
-        } else {
-            (pad.width, pad.height)
-        };
-        let shape = land_shape(pad, center, width, height);
+        let shape = placed_land(pad, center, component.rotation, component.bottom);
         let layers = if component.bottom {
             ((pad.layer_mask & 1) << 1) | ((pad.layer_mask & 2) >> 1)
         } else {
@@ -532,6 +757,27 @@ fn segment_rect(a: P, b: P, min: P, max: P) -> f64 {
 }
 pub fn separation(a: Shape, b: Shape) -> f64 {
     match (a, b) {
+        (s @ Shape::Oriented(a, b, r, t), other) | (other, s @ Shape::Oriented(a, b, r, t)) => {
+            let c = s.midpoint();
+            let local = |p: P| p.around(c, -t);
+            let core = Shape::RoundedRect(a, b, r);
+            match other {
+                Shape::Circle(p, d) => separation(core, Shape::Circle(local(p), d)),
+                Shape::Capsule(p, q, d) => separation(core, Shape::Capsule(local(p), local(q), d)),
+                _ => {
+                    // For two oriented cores, test containment as well as
+                    // the distance of every rotated edge to the first core.
+                    let (edges, radius) = core_edges(other);
+                    if separation(Shape::Circle(c, 0.), other) == 0. {
+                        return 0.;
+                    }
+                    edges
+                        .into_iter()
+                        .map(|(p, q)| separation(core, Shape::Capsule(local(p), local(q), radius)))
+                        .fold(f64::INFINITY, f64::min)
+                }
+            }
+        }
         // A rounded rectangle is the inset rectangle expanded by a disk.
         (Shape::RoundedRect(lo, hi, r), other) | (other, Shape::RoundedRect(lo, hi, r)) => {
             let core = Shape::Rect(
@@ -588,30 +834,41 @@ pub(crate) fn closest(p: P, a: P, b: P) -> P {
 
 // For reporting only. Each copper primitive is a point, line or rectangle
 // expanded by a radius. Find the nearest core points, then the facing surfaces.
-pub fn gap_position(a: Shape, b: Shape) -> Point {
-    fn core(shape: Shape) -> (Vec<(P, P)>, f64) {
-        match shape {
-            Shape::Circle(p, r) => (vec![(p, p)], r),
-            Shape::Capsule(p, q, r) => (vec![(p, q)], r),
-            Shape::Rect(lo, hi) => (rect_edges(lo, hi).to_vec(), 0.),
-            Shape::RoundedRect(lo, hi, r) => (
-                rect_edges(
-                    P {
-                        x: lo.x + r,
-                        y: lo.y + r,
-                    },
-                    P {
-                        x: hi.x - r,
-                        y: hi.y - r,
-                    },
-                )
-                .to_vec(),
+fn core_edges(shape: Shape) -> (Vec<(P, P)>, f64) {
+    match shape {
+        Shape::Oriented(a, b, r, t) => {
+            let (edges, r) = core_edges(Shape::RoundedRect(a, b, r));
+            let c = shape.midpoint();
+            (
+                edges
+                    .into_iter()
+                    .map(|(p, q)| (p.around(c, t), q.around(c, t)))
+                    .collect(),
                 r,
-            ),
+            )
         }
+        Shape::Circle(p, r) => (vec![(p, p)], r),
+        Shape::Capsule(p, q, r) => (vec![(p, q)], r),
+        Shape::Rect(lo, hi) => (rect_edges(lo, hi).to_vec(), 0.),
+        Shape::RoundedRect(lo, hi, r) => (
+            rect_edges(
+                P {
+                    x: lo.x + r,
+                    y: lo.y + r,
+                },
+                P {
+                    x: hi.x - r,
+                    y: hi.y - r,
+                },
+            )
+            .to_vec(),
+            r,
+        ),
     }
-    let (left, ar) = core(a);
-    let (right, br) = core(b);
+}
+pub fn gap_position(a: Shape, b: Shape) -> Point {
+    let (left, ar) = core_edges(a);
+    let (right, br) = core_edges(b);
     let mut best = (f64::INFINITY, left[0].0, right[0].0);
     for &(p, q) in &left {
         for &(s, t) in &right {
@@ -670,6 +927,11 @@ pub fn inside_polygon(p: P, polygon: &[P]) -> bool {
 // Does a boundary segment enter the open interior of this primitive?
 pub(crate) fn penetrates(shape: Shape, a: P, b: P) -> bool {
     match shape {
+        Shape::Oriented(lo, hi, r, t) => penetrates(
+            Shape::RoundedRect(lo, hi, r),
+            a.around(shape.midpoint(), -t),
+            b.around(shape.midpoint(), -t),
+        ),
         Shape::Circle(p, r) => point_segment(p, a, b) < r,
         Shape::Capsule(p, q, r) => segment_segment(a, b, p, q) < r,
         Shape::RoundedRect(lo, hi, r) if r > 0. => {
@@ -709,7 +971,7 @@ pub(crate) fn penetrates(shape: Shape, a: P, b: P) -> bool {
 pub fn board_distance(shape: Shape, polygon: &[P]) -> (bool, f64) {
     let points: Vec<P> = match shape {
         Shape::Circle(center, _) => vec![center],
-        Shape::RoundedRect(lo, hi, _) => vec![P {
+        Shape::Oriented(lo, hi, ..) | Shape::RoundedRect(lo, hi, _) => vec![P {
             x: (lo.x + hi.x) / 2.0,
             y: (lo.y + hi.y) / 2.0,
         }],
@@ -839,6 +1101,10 @@ pub(crate) fn measured_copper(p: &eda_model::Pcb, c: &Copper) -> Shape {
         )
     };
     match c.shape {
+        Shape::Oriented(a, b, r, t) => {
+            let (a, b) = corners(a, b);
+            Shape::Oriented(a, b, r, t)
+        }
         Shape::Circle(a, r) => Shape::Circle(
             shift(a, 0),
             if c.drill.is_some() {

@@ -224,7 +224,7 @@ fn walk(
         let x = land(id)?;
         for layer in b.layers() {
             if layer.bit() & x.layers != 0 {
-                cuts.insert(Node(x.shape.center(), layer.bit()));
+                cuts.insert(Node(x.anchor(), layer.bit()));
             }
         }
     }
@@ -257,7 +257,7 @@ fn walk(
         let x = land(id)?;
         let mut it = adj
             .keys()
-            .filter(|q| q.0 == x.shape.center() && q.1 & x.layers != 0);
+            .filter(|q| q.0 == x.anchor() && q.1 & x.layers != 0);
         let pt = *it
             .next()
             .ok_or(invalid("No centerline route at endpoint"))?;

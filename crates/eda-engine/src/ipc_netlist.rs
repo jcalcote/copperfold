@@ -133,6 +133,14 @@ pub fn generate(s: &ProjectState) -> Result<String, ExportError> {
                     "Unsupported pad stack or rotation".into(),
                 ));
             }
+            let angle = land.frame.angle(part.rotation, part.bottom);
+            if land.frame.offset != Default::default()
+                || (angle.fract() != 0. && land.shape != PadShape::Circle)
+            {
+                return Err(ExportError::Netlist(
+                    "IPC cannot encode eccentric pads or fractional land rotations".into(),
+                ));
+            }
             field(&part.designator, 6, "Reference")?;
             field(&p.number, 4, "Pin")?;
             if part.designator == "VIA" {
@@ -149,7 +157,7 @@ pub fn generate(s: &ProjectState) -> Result<String, ExportError> {
                 } else {
                     land.height
                 },
-                (360 - part.rotation % 360) % 360,
+                (360 - angle as u16 % 360) % 360,
             )
         } else {
             ("VIA", "", vias[&g.object_id].diameter, 0, 0)

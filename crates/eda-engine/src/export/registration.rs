@@ -7,6 +7,40 @@ use eda_model::{
 
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Cam(pub Option<Registration>);
+/// Only placed geometry influences the automatic profile. An existing
+/// configured job or direct command always owns its registration.
+pub fn default_registration(state: &ProjectState) -> Registration {
+    let placed: BTreeSet<_> = state
+        .pcb
+        .components
+        .iter()
+        .map(|c| c.footprint_id)
+        .collect();
+    let precise = state.footprints.footprints.iter().any(|fp| {
+        placed.contains(&fp.id)
+            && fp.pads.iter().any(|p| {
+                p.frame.offset != Point::default()
+                    || p.frame.hole_rotation != 0
+                    || (!p.frame.rotation.is_multiple_of(90_000_000)
+                        && (p.shape != eda_model::PadShape::Circle
+                            || fp.details.slots.iter().any(|s| s.pad == p.id)))
+            })
+    });
+    if precise {
+        Registration {
+            format: eda_model::outputs::Grid::Mm46,
+            ..Default::default()
+        }
+    } else {
+        Registration::default()
+    }
+}
+pub fn effective_registration(state: &ProjectState) -> Option<Registration> {
+    state.output_job.registration.or_else(|| {
+        let suggested = default_registration(state);
+        (suggested != Registration::default()).then_some(suggested)
+    })
+}
 impl Cam {
     pub fn settings(self) -> Registration {
         self.0.unwrap_or_default()
@@ -41,7 +75,7 @@ impl Cam {
             Shape::Capsule(a, b, r) => {
                 Shape::Capsule(self.point(a)?.into(), self.point(b)?.into(), diameter(r)?)
             }
-            Shape::Rect(a, b) | Shape::RoundedRect(a, b, _) => {
+            Shape::Oriented(a, b, ..) | Shape::Rect(a, b) | Shape::RoundedRect(a, b, _) => {
                 let center = self.point(P {
                     x: (a.x + b.x) / 2.,
                     y: (a.y + b.y) / 2.,
@@ -56,9 +90,11 @@ impl Cam {
                     x: center.x as f64 + x,
                     y: center.y as f64 + y,
                 };
-                if let Shape::RoundedRect(_, _, r) = shape {
+                if let Shape::RoundedRect(_, _, r) | Shape::Oriented(_, _, r, _) = shape {
                     // Standard obround apertures derive their radius from the smaller diameter.
-                    let radius = if (2. * r - w.min(h)).abs() < 0.01 {
+                    let radius = if r == 0. {
+                        0.
+                    } else if (2. * r - w.min(h)).abs() < 0.01 {
                         x.min(y)
                     } else {
                         self.size(r)? as f64
@@ -68,7 +104,11 @@ impl Cam {
                             "Rounded corners exceed land dimensions. Choose a finer grid",
                         ));
                     }
-                    Shape::RoundedRect(lo, hi, radius)
+                    if let Shape::Oriented(_, _, _, t) = shape {
+                        Shape::Oriented(lo, hi, radius, t)
+                    } else {
+                        Shape::RoundedRect(lo, hi, radius)
+                    }
                 } else {
                     Shape::Rect(lo, hi)
                 }
@@ -181,6 +221,67 @@ impl Cam {
         header.push_str("%LPD*%\n");
         header
     }
+    /// Compare physical contacts on the selected foil before and after
+    /// rounding. A multi-segment track is one object. It may contact a land
+    /// on more than one segment or miss that land on purpose.
+    pub(super) fn check_land_contacts(
+        self,
+        shapes: &[crate::geometry::Copper],
+        bit: u64,
+        precise: &std::collections::HashSet<Id>,
+    ) -> Result<(), ExportError> {
+        let affected = |c: &crate::geometry::Copper| {
+            matches!(c.shape, Shape::Oriented(..))
+                || c.drill.is_some_and(|(p, _)| c.shape.midpoint() != p)
+        };
+        if !shapes.iter().any(|c| c.layers & bit != 0 && affected(c)) {
+            return Ok(());
+        }
+        let mut foil = Vec::new();
+        for c in shapes.iter().filter(|c| c.layers & bit != 0) {
+            let exact = precise.contains(&c.object_id);
+            // Retained track and via diameters are decimal tool values, not
+            // coordinates. Reconstruct them in file ticks from whole nm.
+            let radius = |r: f64| (r * 2. * 2.54).round() / (2. * self.nm() as f64);
+            let plotted = match c.shape {
+                Shape::Circle(p, r) if exact => Shape::Circle(self.point(p)?.into(), radius(r)),
+                Shape::Capsule(p, q, r) if exact => {
+                    Shape::Capsule(self.point(p)?.into(), self.point(q)?.into(), radius(r))
+                }
+                shape => self.paste_shape(shape)?,
+            };
+            foil.push((c, plotted, c.shape.bounds()));
+        }
+        foil.sort_unstable_by(|a, b| a.2.0.x.total_cmp(&b.2.0.x));
+        // Center, dimensions and corner radius can each move up to half
+        // a grid step. Bound both objects conservatively for the sweep.
+        let margin = 5. * self.nm() as f64 / 2.54;
+        let mut contacts = BTreeMap::<(Id, Id), (bool, bool)>::new();
+        for (i, &(a, pa, (lo, hi))) in foil.iter().enumerate() {
+            for &(b, pb, (l, h)) in &foil[i + 1..] {
+                if l.x > hi.x + margin {
+                    break;
+                }
+                if a.object_id == b.object_id
+                    || l.y > hi.y + margin
+                    || lo.y > h.y + margin
+                    || !(affected(a) || affected(b))
+                {
+                    continue;
+                }
+                let pair = (a.object_id.min(b.object_id), a.object_id.max(b.object_id));
+                let status = contacts.entry(pair).or_default();
+                status.0 |= crate::geometry::separation(a.shape, b.shape) == 0.;
+                status.1 |= crate::geometry::separation(pa, pb) == 0.;
+            }
+        }
+        if contacts.values().any(|(before, after)| before != after) {
+            return Err(ExportError::Layout(
+                "Output rounding changes a pad contact. Use metric 4:6 or adjust the copper overlap or gap",
+            ));
+        }
+        Ok(())
+    }
     pub fn check(self, s: &ProjectState) -> Result<(), ExportError> {
         if !s.pcb.valid_stack() {
             return Err(ExportError::Layout(
@@ -263,11 +364,7 @@ impl Cam {
                 return Err(ExportError::DrillDiameter);
             }
             let center = self.point(p)?;
-            let (w, h) = match land.shape {
-                Shape::Rect(a, b) | Shape::RoundedRect(a, b, _) => (b.x - a.x, b.y - a.y),
-                Shape::Circle(_, r) | Shape::Capsule(_, _, r) => (2. * r, 2. * r),
-            };
-            let (mut dx, mut dy) = (0, 0);
+            let mut bore = Shape::Circle(center.into(), tool as f64 / 2.);
             if let Some((_, Shape::Capsule(a, b, _))) =
                 art.slots.iter().find(|t| t.0 == land.object_id)
             {
@@ -277,10 +374,9 @@ impl Cam {
                         "G85 slot endpoints coincide. Choose a finer grid",
                     ));
                 }
-                dx = 2 * (a.x - center.x).abs().max((b.x - center.x).abs());
-                dy = 2 * (a.y - center.y).abs().max((b.y - center.y).abs());
+                bore = Shape::Capsule(a.into(), b.into(), tool as f64 / 2.);
             }
-            if self.size(w)? <= tool + dx || self.size(h)? <= tool + dy {
+            if self.paste_shape(land.shape)?.annulus(bore) <= 1e-6 {
                 return Err(ExportError::Layout(
                     "Annular ring vanished. Increase precision or enlarge the land",
                 ));

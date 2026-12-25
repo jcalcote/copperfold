@@ -151,7 +151,13 @@ impl Settings {
             p.number
         );
         let (mut w, mut h) = (self.size(p.width)?, self.size(p.height)?);
-        if swap {
+        ensure!(
+            p.frame.offset == Point::default()
+                && (p.shape == PadShape::Circle || p.frame.rotation.is_multiple_of(90_000_000)),
+            "Unsupported eccentric or oblique pin {}",
+            p.number
+        );
+        if swap ^ (p.frame.rotation % 180_000_000 == 90_000_000) {
             std::mem::swap(&mut w, &mut h)
         }
         let (width, height) = (self.num(w), self.num(h));

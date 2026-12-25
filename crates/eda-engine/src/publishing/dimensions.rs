@@ -225,7 +225,7 @@ pub fn features(s: &ProjectState) -> Vec<Feature> {
         push(
             land.object_id.to_string(),
             name,
-            land.shape.center(),
+            land.anchor(),
             land.drill
                 .filter(|_| !slots.contains(&land.object_id))
                 .map(|(_, r)| r * 2. * MM),

@@ -72,11 +72,9 @@ pub(super) fn pad_angle(at: &Node) -> Result<&str> {
 fn pad_geometry(node: &Node) -> Result<(i64, i64, PadShape, Option<i64>)> {
     let at = node.one("at")?;
     let size = node.one("size")?;
-    let (mut width, mut height) = (mm(size.atom(1)?)?, mm(size.atom(2)?)?);
-    let angle = pad_angle(at)?;
-    if node.atom(3)? != "circle" && quarter(angle)? % 2 == 1 {
-        std::mem::swap(&mut width, &mut height);
-    }
+    ensure!(size.items().len() == 3, "invalid pad size");
+    let (width, height) = (mm(size.atom(1)?)?, mm(size.atom(2)?)?);
+    pad_angle(at)?;
     let mut corner_radius = None;
     let shape = match node.atom(3)? {
         "custom" if node.one("options")?.value("anchor")? == "rect" => PadShape::Rectangle,
@@ -119,7 +117,10 @@ fn stencil_pad(node: &Node) -> Result<eda_model::schematic::ProcessWindow> {
             field.atom(0)?
         );
     }
-    let (width, height, shape, radius) = pad_geometry(node)?;
+    let (mut width, mut height, shape, radius) = pad_geometry(node)?;
+    if shape != PadShape::Circle && quarter(pad_angle(node.one("at")?)?)? % 2 == 1 {
+        std::mem::swap(&mut width, &mut height);
+    }
     let layers = node.one("layers")?;
     Ok(eda_model::schematic::ProcessWindow {
         mask: layers
@@ -149,19 +150,30 @@ fn slot_size(node: &Node) -> Result<Option<(i64, i64)>> {
     if drill.atom(1)? != "oval" {
         return Ok(None);
     }
-    ensure!(
-        drill.items().len() == 4 && node.atom(2)? == "thru_hole",
-        "unsupported offset slot"
-    );
+    ensure!(node.atom(2)? == "thru_hole", "unsupported slot type");
     let (w, h) = (mm(drill.atom(2)?)?, mm(drill.atom(3)?)?);
     ensure!(w > 0 && h > 0, "invalid slot");
-    Ok(Some(
-        if quarter(node.one("at")?.atom(3).unwrap_or("0"))? % 2 == 0 {
-            (w, h)
-        } else {
-            (h, w)
-        },
-    ))
+    Ok(Some((w, h)))
+}
+
+fn copper_offset(node: &Node) -> Result<Point> {
+    let Some(hole) = node.children("drill").next() else {
+        return Ok(Point::default());
+    };
+    let n = if hole.atom(1)? == "oval" { 4 } else { 2 };
+    if hole.items().len() == n {
+        return Ok(Point::default());
+    }
+    ensure!(
+        hole.items().len() == n + 1,
+        "invalid drill or duplicate offset"
+    );
+    let offset = hole.one("offset")?;
+    ensure!(
+        offset.items().len() == 3,
+        "expected X and Y in drill offset"
+    );
+    coord(offset)
 }
 
 fn polygon(node: &Node, owner: &str, kind: &str, index: usize) -> Result<SymbolStroke> {
@@ -285,10 +297,6 @@ fn pad(node: &Node, owner: &str, notices: &mut Vec<String>, bottom: bool) -> Res
             let d = if let Some((w, h)) = slot_size(node)? {
                 w.min(h)
             } else {
-                ensure!(
-                    hole.items().len() == 2,
-                    "unsupported copper offset from drill center"
-                );
                 mm(hole.atom(1)?)?
             };
             ensure!(d > 0, "invalid drill");
@@ -353,7 +361,17 @@ fn pad(node: &Node, owner: &str, notices: &mut Vec<String>, bottom: bool) -> Res
         .map(|n| mm(n.atom(1)?))
         .transpose()?;
     ensure!(clearance.is_none_or(|c| c >= 0), "negative pad clearance");
+    let rotation = (local * 1e6).round();
+    ensure!(
+        (rotation - local * 1e6).abs() < 1e-5,
+        "pad angle requires more than six decimal places"
+    );
     Ok(FootprintPad {
+        frame: eda_model::schematic::PadFrame {
+            rotation: rotation as u32 % 360_000_000,
+            offset: copper_offset(node)?,
+            hole_rotation: 0,
+        },
         package_um: package_um(node)?,
         clearance,
         paste_expansion: margin(node, "solder_paste_margin")?,
@@ -776,13 +794,22 @@ pub(super) fn footprint(
                     );
                 }
                 *occurrence += 1;
-                if let Some((width, height)) = slot_size(node)? {
-                    details.slots.push(PlatedSlot {
-                        pad: land.id,
-                        width,
-                        height,
-                    });
+                let slot = slot_size(node)?.map(|(width, height)| PlatedSlot {
+                    pad: land.id,
+                    width,
+                    height,
+                });
+                if land.frame.offset != Point::default() {
+                    let p = Point::default().into();
+                    let shape = crate::geometry::placed_land(&land, p, 0, false);
+                    let bore = crate::geometry::placed_bore(&land, slot.as_ref(), p, 0, false);
+                    ensure!(
+                        shape.annulus(bore) > 1e-6,
+                        "Pad {} · Copper offset leaves no annular ring. Reduce offset, diameter or slot length",
+                        land.number
+                    );
                 }
+                details.slots.extend(slot);
                 if node.atom(3)? == "custom" {
                     let rotation = quarter(node.one("at")?.atom(3).unwrap_or("0"))? as u16 * 90;
                     for primitive in node.one("primitives")?.items().iter().skip(1) {
@@ -1145,6 +1172,15 @@ fn read_process_polygon(poly: &Node, pads: &mut [FootprintPad]) -> Result<()> {
         "multiple apertures on pad {}",
         pad.number
     );
+    ensure!(
+        pad.frame.rotation.is_multiple_of(90_000_000),
+        "oblique land with fixed polygon aperture"
+    );
+    let (w, h) = if pad.frame.rotation % 180_000_000 == 90_000_000 {
+        (h, w)
+    } else {
+        (w, h)
+    };
     *opening = Aperture::Window {
         width: w + stroke,
         height: h + stroke,

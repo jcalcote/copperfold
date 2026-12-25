@@ -46,7 +46,7 @@ impl Draft {
         ui.strong(format!(
             "{scope} · Gerber and NC Drill share units, precision and origin"
         ));
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             for grid in Grid::ALL {
                 let (i, d) = grid.digits();
                 ui.selectable_value(&mut r.format, grid, format!("{} {i}:{d}", grid.units()));
@@ -315,7 +315,7 @@ impl DesktopApp {
             return;
         };
         let mut choices = Choices {
-            registration: s.output_job.registration.unwrap_or_default(),
+            registration: eda_engine::export::effective_registration(s).unwrap_or_default(),
             layers: s.output_job.gerber_layers.clone(),
             destination: self
                 .client
@@ -327,7 +327,7 @@ impl DesktopApp {
         };
         let mut path = None;
         if let Some(x2) = direct {
-            choices.registration = Registration::default();
+            choices.registration = eda_engine::export::default_registration(s);
             choices.layers = s
                 .pcb
                 .board

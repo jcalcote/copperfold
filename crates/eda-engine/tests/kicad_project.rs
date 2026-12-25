@@ -457,9 +457,18 @@ fn two_instances_use_their_saved_annotations_and_board_land_patterns() {
     let part = source.resolve(&key).unwrap();
     assert_eq!(part.symbol.name, "CF-D2");
     let mm = |x| parse_length(x, Unit::Millimeter).unwrap();
-    for (n, w, h) in [("A", "4", "1"), ("K", "1", "3")] {
+    for (n, w, h) in [("A", "4", "1"), ("K", "3", "1")] {
         let p = part.footprint.pads.iter().find(|p| p.number == n).unwrap();
         assert_eq!((p.width, p.height), (mm(w), mm(h)));
+        let (lo, hi) = eda_engine::geometry::placed_land(p, p.position.into(), 0, false).bounds();
+        assert_eq!(
+            (hi.x - lo.x, hi.y - lo.y),
+            if n == "K" {
+                (mm("1") as f64, mm("3") as f64)
+            } else {
+                (mm(w) as f64, mm(h) as f64)
+            }
+        );
     }
     assert!(!part.footprint.legend.is_empty());
     let first = source.resolve(&p1.to_string()).unwrap();

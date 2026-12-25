@@ -2,6 +2,10 @@ use super::*;
 use eda_model::{PadShape, schematic::SymbolStroke};
 
 pub(super) struct Primitive<'a> {
+    stack: Option<(
+        eda_engine::geometry::Shape,
+        Option<eda_engine::geometry::Shape>,
+    )>,
     kind: &'static str,
     layer: String,
     name: String,
@@ -22,6 +26,7 @@ fn primitive<'a>(
     record: String,
 ) -> Primitive<'a> {
     Primitive {
+        stack: None,
         kind,
         layer: layer.into(),
         name: String::new(),
@@ -170,6 +175,18 @@ pub(super) fn items(s: &ProjectState, id: Id, pcb: bool) -> Vec<Primitive<'_>> {
         if let Some(slot) = d.slots.iter().find(|x| x.pad == p.id) {
             item.drill = (slot.width, slot.height);
         }
+        let shape = eda_engine::geometry::placed_land(p, p.position.into(), 0, false);
+        let slot = d.slots.iter().find(|s| s.pad == p.id);
+        item.stack = Some((
+            shape,
+            (p.drill > 0)
+                .then(|| eda_engine::geometry::placed_bore(p, slot, p.position.into(), 0, false)),
+        ));
+        item.record.push_str(&format!(
+            "\nRotation {:.6}° · Copper Offset {} mm",
+            p.frame.angle(0, false),
+            xy(p.frame.offset)
+        ));
         item.name = p.number.clone();
         result.push(item);
     }
@@ -409,14 +426,24 @@ impl Primitive<'_> {
                     p.rect_filled(rect, r, c);
                 }
             };
-            draw(rect, radius, color);
-            if self.drill.0 > 0 {
-                let size = vec2(self.drill.0 as f32, self.drill.1 as f32) * scale;
-                draw(
-                    Rect::from_center_size(center, size),
-                    size.min_elem() / 2.,
-                    Color32::BLACK,
-                );
+            if let Some((shape, bore)) = self.stack {
+                let screen = |q: eda_engine::geometry::P| {
+                    v.screen(Point::new(q.x.round() as i64, q.y.round() as i64))
+                };
+                pad_stack::paint(p, shape, screen, color, Stroke::NONE);
+                if let Some(hole) = bore {
+                    pad_stack::paint(p, hole, screen, Color32::BLACK, Stroke::NONE);
+                }
+            } else {
+                draw(rect, radius, color);
+                if self.drill.0 > 0 {
+                    let size = vec2(self.drill.0 as f32, self.drill.1 as f32) * scale;
+                    draw(
+                        Rect::from_center_size(center, size),
+                        size.min_elem() / 2.,
+                        Color32::BLACK,
+                    );
+                }
             }
             if mode == 0 && rect.width() > 14. {
                 let slotted = self.drill.0 != self.drill.1;
@@ -440,7 +467,21 @@ impl Primitive<'_> {
                     },
                 );
             }
-            return pointer.is_some_and(|x| rect.expand(2.).contains(x));
+            return pointer.is_some_and(|x| {
+                if let Some((shape, _)) = self.stack {
+                    let d = (x - center) / scale;
+                    let q = eda_engine::geometry::P {
+                        x: point.x as f64 + d.x as f64,
+                        y: point.y as f64 + (d.y * v.camera.vertical) as f64,
+                    };
+                    eda_engine::geometry::separation(
+                        shape,
+                        eda_engine::geometry::Shape::Circle(q, 0.),
+                    ) <= 2. / scale as f64
+                } else {
+                    rect.expand(2.).contains(x)
+                }
+            });
         }
         let path = self.path(v);
         let width = (self.size.0 as f32 * scale).max(if selected { 3. } else { 1. });

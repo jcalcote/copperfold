@@ -248,23 +248,45 @@ fn rect(x: f64, y: f64, w: f64, h: f64) -> Ring {
 }
 // Circumscribe the rounded core so chords cannot reduce clearance.
 pub(crate) fn envelope(shape: Shape, gap: f64) -> Ring {
+    envelope_with_segments(shape, gap, 40)
+}
+fn envelope_with_segments(shape: Shape, gap: f64, n: usize) -> Ring {
     let (a, b, r, segment) = match shape {
+        Shape::Oriented(a, b, r, t) => {
+            let c = shape.midpoint();
+            // Limit circumscribed arc error to 49 native ticks (0.125 µm).
+            let radius = (r + gap).max(0.);
+            let n = ((std::f64::consts::PI / (radius / (radius + 49.)).acos()).ceil() as usize)
+                .max(40)
+                .next_multiple_of(4);
+            return envelope_with_segments(Shape::RoundedRect(a, b, r), gap, n)
+                .into_iter()
+                .map(|[x, y]| {
+                    let p = P { x, y }.around(c, t);
+                    [p.x, p.y]
+                })
+                .collect();
+        }
         Shape::Circle(p, r) => (p, p, r, true),
         Shape::Capsule(a, b, r) => (a, b, r, true),
         Shape::Rect(a, b) => (a, b, 0., false),
         Shape::RoundedRect(a, b, r) => (a, b, r, false),
     };
     let mut path = Vec::new();
-    let radius = (r + gap) / (std::f64::consts::PI / 40.).cos();
+    let radius = (r + gap) / (std::f64::consts::PI / n as f64).cos();
     let start = if segment {
         (b.y - a.y).atan2(b.x - a.x)
     } else {
         0.
     };
-    for i in 0..40 {
-        let (y, x) = (start + (i as f64 + 0.5) * std::f64::consts::TAU / 40.).sin_cos();
+    for i in 0..n {
+        let (y, x) = (start + (i as f64 + 0.5) * std::f64::consts::TAU / n as f64).sin_cos();
         let p = if segment {
-            if !(10..30).contains(&i) { b } else { a }
+            if !(n / 4..3 * n / 4).contains(&i) {
+                b
+            } else {
+                a
+            }
         } else {
             P {
                 x: if x > 0. { b.x - r } else { a.x + r },
@@ -286,12 +308,8 @@ fn within(shape: Shape, outline: &[Vec<P>], tolerance: f64) -> bool {
     {
         return true;
     }
-    let (a, b, r) = match shape {
-        Shape::Circle(p, r) => (p, p, r),
-        Shape::Rect(a, b) | Shape::RoundedRect(a, b, _) => (a, b, 0.),
-        Shape::Capsule(a, b, r) => (a, b, r),
-    };
-    let r = r + tolerance;
+    let (a, b) = shape.bounds();
+    let r = tolerance;
     let (x, y, u, v) = (
         a.x.min(b.x) - r,
         a.y.min(b.y) - r,
@@ -768,12 +786,8 @@ fn build_pass(
                 Connect::Thermal => {
                     thermal_ids.insert(c.object_id);
                     let mask = envelope(c.shape, air);
-                    let p = c.shape.center();
-                    let (x, y, w) = (
-                        p.x as f64,
-                        p.y as f64,
-                        relief.map_or(z.width, |r| r.width) as f64 / 2.,
-                    );
+                    let p = c.shape.midpoint();
+                    let (x, y, w) = (p.x, p.y, relief.map_or(z.width, |r| r.width) as f64 / 2.);
                     let span = mask
                         .iter()
                         .map(|a| (a[0] - x).hypot(a[1] - y))
@@ -844,7 +858,7 @@ fn build_pass(
                             checks.push(Probe {
                                 polygon: z.id,
                                 object: c.object_id,
-                                center: p,
+                                center: c.shape.center(),
                                 rays: rays
                                     .into_iter()
                                     .map(|end| (thermal::land_contact(c.shape, center, end), end))

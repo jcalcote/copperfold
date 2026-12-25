@@ -212,7 +212,7 @@ pub(crate) fn validate_with(
         if shapes.iter().any(|&b| {
             !joints.contains(&(a.object_id, b.object_id))
                 && precision.touches_other_net(
-                    &trial.pcb,
+                    trial,
                     *a,
                     b,
                     rules.copper_clearance,

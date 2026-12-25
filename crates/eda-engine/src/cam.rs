@@ -14,6 +14,25 @@ use std::{
     io::Read,
     path::{Path, PathBuf},
 };
+/// Standard center-line and circular primitives, rotating all centers
+/// and outlines about the aperture origin. Dimensions precede the angle.
+pub(crate) const TURN_MACROS: &str = "%AMTurnRect*
+21,1,$1,$2,0,0,$3*%
+%AMTurnOval*
+$4=($1-$2)/2*
+21,1,$4x2,$2,0,0,$3*
+1,1,$2,$4,0,$3*
+1,1,$2,0-$4,0,$3*%
+%AMTurnRound*
+$5=$1/2-$3*
+$6=$2/2-$3*
+21,1,$1,$6x2,0,0,$4*
+21,1,$5x2,$2,0,0,$4*
+1,1,$3x2,$5,$6,$4*
+1,1,$3x2,0-$5,$6,$4*
+1,1,$3x2,$5,0-$6,$4*
+1,1,$3x2,0-$5,0-$6,$4*%
+";
 pub const MM: i64 = 1_000_000_000;
 pub const INCH: i64 = 25_400_000_000;
 #[derive(Clone, Copy, Debug, Default, Serialize, PartialEq, Eq, PartialOrd, Ord)]
@@ -36,6 +55,7 @@ pub struct Format {
 }
 #[derive(Clone, Debug, Serialize)]
 pub struct Aperture {
+    pub angle: f64,
     pub dimension_ticks_pm: [i64; 2],
     pub shape: &'static str,
     pub width: i64,
@@ -47,6 +67,13 @@ impl Aperture {
     // where the disk is larger than the corner.
     fn covers(&self, c: Point, p: Point, d: i64) -> bool {
         let r = (2 * self.radius - d).max(0);
+        if self.angle != 0. {
+            let (sin, cos) = self.angle.to_radians().sin_cos();
+            let (x, y) = ((p.0 - c.0) as f64, (p.1 - c.1) as f64);
+            let dx = (2. * (x * cos + y * sin).abs() - (self.width - d - r) as f64).max(0.);
+            let dy = (2. * (y * cos - x * sin).abs() - (self.height - d - r) as f64).max(0.);
+            return dx.hypot(dy) <= r as f64;
+        }
         let x = (2 * (p.0 - c.0).abs() - self.width + d + r).max(0) as i128;
         let y = (2 * (p.1 - c.1).abs() - self.height + d + r).max(0) as i128;
         x * x + y * y <= (r as i128).pow(2)
@@ -101,10 +128,17 @@ impl Feature {
     pub fn bounds(&self, l: &Layer) -> (Point, Point) {
         let (mut a, mut b) = self.kind.bounds();
         if let Some(t) = l.tools.get(&self.tool) {
-            a.0 -= t.width / 2;
-            a.1 -= t.height / 2;
-            b.0 += t.width / 2;
-            b.1 += t.height / 2
+            let (s, c) = t.angle.to_radians().sin_cos();
+            let (w, h) = (
+                (t.width - 2 * t.radius) as f64 / 2.,
+                (t.height - 2 * t.radius) as f64 / 2.,
+            );
+            let x = (w * c.abs() + h * s.abs()).ceil() as i64 + t.radius;
+            let y = (w * s.abs() + h * c.abs()).ceil() as i64 + t.radius;
+            a.0 -= x;
+            a.1 -= y;
+            b.0 += x;
+            b.1 += y;
         }
         (a, b)
     }

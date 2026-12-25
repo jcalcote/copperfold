@@ -1518,13 +1518,20 @@ impl Footprint {
     }
 
     pub fn valid_process_geometry(&self) -> bool {
-        self.details.slots.iter().all(|s| {
+        self.pads.iter().all(|p| {
+            p.frame.rotation < 360_000_000
+                && p.frame.hole_rotation < 360_000_000
+                && (p.frame.hole_rotation == 0 || self.details.slots.iter().any(|s| s.pad == p.id))
+                && (p.frame.offset == Point::default()
+                    || (p.drill > 0
+                        && p.frame.offset.x.unsigned_abs() < p.width as u64
+                        && p.frame.offset.y.unsigned_abs() < p.height as u64))
+        }) && self.details.slots.iter().all(|s| {
             self.pads.iter().any(|p| {
                 p.id == s.pad
                     && p.drill > 0
                     && p.drill == s.width.min(s.height)
-                    && s.width <= p.width
-                    && s.height <= p.height
+                    && (p.frame.hole_rotation != 0 || (s.width <= p.width && s.height <= p.height))
                     && p.layer_mask == 3
             })
         }) && self
@@ -1584,6 +1591,8 @@ pub struct PadProcess {
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FootprintPad {
+    #[serde(default, skip_serializing_if = "PadFrame::is_default")]
+    pub frame: PadFrame,
     /// Package travel from pad to die, used to initialize placed timing pins.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub package_um: Option<u32>,
@@ -1616,6 +1625,24 @@ pub struct FootprintPad {
     pub shape: PadShape,
 }
 
+/// Pad axes relative to the footprint. CCW angles are millionths of a
+/// degree. Copper offset is measured in pad axes from the plated hole.
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PadFrame {
+    pub rotation: u32,
+    pub offset: Point,
+    /// Extra CCW rotation of a slot relative to its width and height axes.
+    pub hole_rotation: u32,
+}
+impl PadFrame {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+    pub fn angle(self, parent: u16, bottom: bool) -> f64 {
+        let a = self.rotation as f64 / 1e6;
+        (parent as f64 + if bottom { -a } else { a }).rem_euclid(360.)
+    }
+}
 impl FootprintPad {
     pub fn valid_apertures(&self) -> bool {
         self.corner_radius.is_none_or(|r| {

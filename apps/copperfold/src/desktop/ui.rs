@@ -91,6 +91,7 @@ mod footprint_batch;
 mod guided;
 mod layer_sets;
 mod layout_tools;
+mod pad_stack;
 mod panes;
 mod planning;
 mod room_pick;
@@ -10994,6 +10995,14 @@ fn draw_land(
     min_radius: f32,
 ) {
     match shape {
+        eda_engine::geometry::Shape::Oriented(..) => {
+            let path = shape
+                .outline(16)
+                .into_iter()
+                .map(|q| view.screen(Point::new(q.x.round() as i64, q.y.round() as i64)))
+                .collect();
+            painter.add(egui::Shape::convex_polygon(path, color, stroke));
+        }
         eda_engine::geometry::Shape::Circle(center, radius) => {
             painter.circle(
                 view.screen(Point::new(center.x as i64, center.y as i64)),
@@ -11164,19 +11173,8 @@ fn draw_pcb_overlay(
             .filter(|pad| pad.component_id == component.id)
         {
             if let Some(shape) = by_id.get(&pad.id) {
-                let (left, top, right, bottom) = match shape.shape {
-                    eda_engine::geometry::Shape::Circle(center, radius) => (
-                        center.x - radius,
-                        center.y - radius,
-                        center.x + radius,
-                        center.y + radius,
-                    ),
-                    eda_engine::geometry::Shape::Rect(min, max)
-                    | eda_engine::geometry::Shape::RoundedRect(min, max, _) => {
-                        (min.x, min.y, max.x, max.y)
-                    }
-                    eda_engine::geometry::Shape::Capsule(..) => continue,
-                };
+                let (a, b) = shape.shape.bounds();
+                let (left, top, right, bottom) = (a.x, a.y, b.x, b.y);
                 bounds = Some(match bounds {
                     Some((x0, y0, x1, y1)) => {
                         (x0.min(left), y0.min(top), x1.max(right), y1.max(bottom))

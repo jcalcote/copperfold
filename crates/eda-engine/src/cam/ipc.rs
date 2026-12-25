@@ -160,7 +160,7 @@ impl Terminal {
         ensure!(
             mask <= 3
                 && width > 0
-                && matches!(rotation, 0 | 90 | 180 | 270)
+                && (0..360).contains(&rotation)
                 && (!via || height == 0 && rotation == 0),
             "invalid geometry or mask"
         );

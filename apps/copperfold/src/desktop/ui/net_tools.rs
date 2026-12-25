@@ -71,7 +71,7 @@ impl DesktopApp {
                 let land = s.pcb.terminal_pad_ids().any(|p| p == id)
                     || s.pcb.vias.iter().any(|v| v.id == id);
                 let pos = if land {
-                    shape.shape.center()
+                    shape.anchor()
                 } else if s.pcb.tracks.iter().any(|t| t.id == id)
                     || s.pcb
                         .board

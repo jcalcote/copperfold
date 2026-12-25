@@ -15,6 +15,7 @@ use lib::{length, mm};
 
 #[derive(Clone, PartialEq)]
 struct Draft {
+    pad_edits: pad_stack::Edits,
     part: LibraryPart,
     source: String,
     mapping: String,
@@ -38,6 +39,7 @@ pub(super) struct Editor {
     pad: Option<eda_model::FootprintPad>,
     paused: bool,
     exact: bool,
+    pending_slot: Option<eda_model::schematic::PlatedSlot>,
     cursor: Option<Point>,
     axis: Option<(Point, Option<bool>)>,
     graphic: Option<Id>,
@@ -130,6 +132,12 @@ impl Editor {
             self.grid = 0.1;
         }
     }
+    pub(super) fn edit_pad(&mut self, index: usize, revision: Option<ProjectRevision>) {
+        self.project(true, revision);
+        self.selected = index;
+        self.exact = true;
+        self.message="Independent library copy · Save to Project adds a new component. Existing placements stay unchanged.".into();
+    }
     pub(super) fn request_discard(&mut self) {
         self.discard = true;
     }
@@ -165,6 +173,7 @@ impl Editor {
             }
         }
         let draft = Draft {
+            pad_edits: Default::default(),
             part,
             source,
             mapping,
@@ -179,6 +188,7 @@ impl Editor {
             pad: None,
             paused: false,
             exact: false,
+            pending_slot: None,
             cursor: None,
             axis: None,
             graphic: None,
@@ -206,6 +216,14 @@ impl Editor {
         }
     }
     fn build(&self) -> Result<LibraryPart> {
+        if let Some(id) = self.draft.pad_edits.problem()
+            && let Some(p) = self.draft.part.footprint.pads.iter().find(|p| p.id == id)
+        {
+            anyhow::bail!(
+                "Pad {} · Correct or discard invalid entries in Pad Properties before saving",
+                p.number
+            );
+        }
         let mut part = self.draft.part.clone();
         if self.draft.source == self.initial.source && self.draft.mapping == self.initial.mapping {
             lib::validate(&part)?;
@@ -235,6 +253,11 @@ impl Editor {
         Ok(part)
     }
     pub(super) fn make_copy(&mut self, revision: Option<ProjectRevision>) {
+        if self.draft.pad_edits.problem().is_some() {
+            self.message =
+                "Correct or discard invalid entries in Pad Properties before copying".into();
+            return;
+        }
         lib::duplicate(&mut self.draft.part);
         self.opened = revision;
         self.previous = None;
@@ -250,6 +273,7 @@ impl Editor {
     fn reset_tool(&mut self) {
         self.pin = None;
         self.pad = None;
+        self.pending_slot = None;
         self.paused = false;
         self.exact = false;
         self.cursor = None;
@@ -529,8 +553,18 @@ impl Editor {
         }
         let options = self.draft.part.symbol.view.unwrap_or_default();
         if !sch {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.menu_button("Place", |ui| self.pad_menu(ui));
+                if ui
+                    .add_enabled(
+                        self.selected < self.draft.part.footprint.pads.len(),
+                        egui::Button::new("Pad Properties…"),
+                    )
+                    .clicked()
+                {
+                    self.reset_tool();
+                    self.exact = true;
+                }
                 ui.label("Footprint name");
                 ui.add(
                     egui::TextEdit::singleline(&mut self.draft.part.footprint.name)
@@ -627,7 +661,21 @@ impl Editor {
                             pin_properties(ui, p, options.metric, false);
                         }
                         if let Some(p) = &mut self.pad {
+                            let old = p.drill;
                             pad_properties(ui, p, false);
+                            if old != p.drill {
+                                if p.drill == 0 {
+                                    p.frame.offset = Point::default();
+                                    p.frame.hole_rotation = 0;
+                                    self.pending_slot = None;
+                                } else if let Some(slot) = self.pending_slot.as_mut() {
+                                    if slot.width < slot.height {
+                                        slot.width = p.drill
+                                    } else {
+                                        slot.height = p.drill
+                                    }
+                                }
+                            }
                         }
                     });
                 });
@@ -635,17 +683,28 @@ impl Editor {
                 ui.weak(if sch{"Tab · Properties    Space / Shift+Space · Rotate    X / Y · Mirror    Alt · Constrain"}else{"Tab · Properties    Drill 0 · Top SMT    Positive drill · Plated Multi-Layer"});
             }
         }
-        if self.exact
-            && !sch
-            && let Some(p) = self.draft.part.footprint.pads.get_mut(self.selected)
-        {
-            ui.horizontal_wrapped(|ui| {
-                ui.label(format!("Pad {} center (mm) · X, Y", p.number));
-                xy(ui, &mut p.position);
-                if ui.button("Done").clicked() {
-                    self.exact = false;
-                }
+        if self.exact && !sch && self.selected < self.draft.part.footprint.pads.len() {
+            let fp = &mut self.draft.part.footprint;
+            let attached = fp
+                .details
+                .copper
+                .iter()
+                .any(|r| r.pad == Some(fp.pads[self.selected].id));
+            if attached {
+                ui.label("Fixed custom copper · orientation and offset locked");
+            }
+            ui.add_enabled_ui(!attached, |ui| {
+                pad_stack::properties(ui, fp, self.selected, &mut self.draft.pad_edits)
             });
+            if ui
+                .add_enabled(
+                    self.draft.pad_edits.problem().is_none(),
+                    egui::Button::new("Done"),
+                )
+                .clicked()
+            {
+                self.exact = false;
+            }
         }
         let (r, painter) =
             ui.allocate_painter(vec2(ui.available_width(), 244.), Sense::click_and_drag());
@@ -876,38 +935,25 @@ impl Editor {
                 };
                 let loc = pos(p.position);
                 targets.push(loc);
-                let size = vec2(length(p.width) as f32, length(p.height) as f32) * scale;
-                let radius = match p.shape {
-                    PadShape::Rectangle => 0.,
-                    PadShape::RoundedRectangle => size.min_elem() / 4.,
-                    _ => size.min_elem() / 2.,
+                let screen = |q: eda_engine::geometry::P| {
+                    pos(Point::new(q.x.round() as i64, q.y.round() as i64))
                 };
-                painter.rect_filled(egui::Rect::from_center_size(loc, size), radius, fill);
-                if i == self.selected {
-                    painter.rect_stroke(
-                        egui::Rect::from_center_size(loc, size),
-                        radius,
-                        Stroke::new(1., Color32::ORANGE),
-                        egui::StrokeKind::Outside,
-                    );
-                }
+                let shape = eda_engine::geometry::placed_land(p, p.position.into(), 0, false);
+                let outline = if self.selected == i {
+                    Stroke::new(1., Color32::ORANGE)
+                } else {
+                    Stroke::NONE
+                };
+                pad_stack::paint(&painter, shape, screen, fill, outline);
                 if p.drill > 0 {
-                    if let Some(slot) = part.footprint.details.slots.iter().find(|d| d.pad == p.id)
-                    {
-                        let size =
-                            vec2(length(slot.width) as f32, length(slot.height) as f32) * scale;
-                        painter.rect_filled(
-                            egui::Rect::from_center_size(loc, size),
-                            size.min_elem() / 2.,
-                            Color32::BLACK,
-                        );
-                    } else {
-                        painter.circle_filled(
-                            loc,
-                            length(p.drill) as f32 * scale / 2.,
-                            Color32::BLACK,
-                        );
-                    }
+                    let slot = part.footprint.details.slots.iter().find(|s| s.pad == p.id);
+                    pad_stack::paint(
+                        &painter,
+                        eda_engine::geometry::placed_bore(p, slot, p.position.into(), 0, false),
+                        screen,
+                        Color32::BLACK,
+                        Stroke::NONE,
+                    );
                 }
                 painter.text(
                     loc,
@@ -970,20 +1016,33 @@ impl Editor {
                     append_pin_label(&mut text, pin);
                     text
                 } else if let Some(pad) = &self.pad {
-                    let size = vec2(length(pad.width) as f32, length(pad.height) as f32) * scale;
-                    let radius = match pad.shape {
-                        PadShape::Rectangle => 0.,
-                        PadShape::RoundedRectangle => size.min_elem() / 4.,
-                        _ => size.min_elem() / 2.,
+                    let screen = |q: eda_engine::geometry::P| {
+                        pos(Point::new(q.x.round() as i64, q.y.round() as i64))
                     };
-                    painter.rect_stroke(
-                        egui::Rect::from_center_size(here, size),
-                        radius,
+                    pad_stack::paint(
+                        &painter,
+                        eda_engine::geometry::placed_land(pad, at.into(), 0, false),
+                        screen,
+                        Color32::TRANSPARENT,
                         style,
-                        egui::StrokeKind::Middle,
                     );
                     if pad.drill > 0 {
-                        painter.circle_stroke(here, length(pad.drill) as f32 * scale / 2., style);
+                        let slot = self
+                            .draft
+                            .part
+                            .footprint
+                            .details
+                            .slots
+                            .iter()
+                            .find(|s| s.pad == pad.id)
+                            .or(self.pending_slot.as_ref().filter(|s| s.pad == pad.id));
+                        pad_stack::paint(
+                            &painter,
+                            eda_engine::geometry::placed_bore(pad, slot, at.into(), 0, false),
+                            screen,
+                            Color32::TRANSPARENT,
+                            style,
+                        );
                     }
                     pad.number.clone()
                 } else {
@@ -1018,9 +1077,34 @@ impl Editor {
             if self.tool == ToolMode::Select {
                 if r.clicked() || r.drag_started_by(egui::PointerButton::Primary) {
                     let from = ui.input(|i| i.pointer.press_origin()).unwrap_or(mouse);
-                    self.selected = nearest_terminal(&targets, from, |i| {
-                        sch && self.draft.part.symbol.pins[i].hidden
-                    })
+                    self.selected = if sch {
+                        nearest_terminal(&targets, from, |i| self.draft.part.symbol.pins[i].hidden)
+                    } else {
+                        let cursor = eda_engine::geometry::P {
+                            x: ((from.x - center.x) / scale) as f64 / 0.00000254,
+                            y: ((center.y - from.y) / scale) as f64 / 0.00000254,
+                        };
+                        self.draft
+                            .part
+                            .footprint
+                            .pads
+                            .iter()
+                            .enumerate()
+                            .rev()
+                            .find(|(i, p)| {
+                                targets[*i].is_finite()
+                                    && eda_engine::geometry::separation(
+                                        eda_engine::geometry::placed_land(
+                                            p,
+                                            p.position.into(),
+                                            0,
+                                            false,
+                                        ),
+                                        eda_engine::geometry::Shape::Circle(cursor, 0.),
+                                    ) <= 2. / scale as f64 / 0.00000254
+                            })
+                            .map(|(i, _)| i)
+                    }
                     .unwrap_or(usize::MAX);
                     self.exact = !sch && r.double_clicked() && self.selected < targets.len();
                     self.graphic = None;
@@ -1116,6 +1200,10 @@ impl Editor {
                     } else if let Some(mut p) = self.pad.take() {
                         self.selected = part.footprint.pads.len();
                         p.position = at;
+                        part.footprint
+                            .details
+                            .slots
+                            .extend(self.pending_slot.take());
                         part.footprint.pads.push(p);
                     }
                 } else if let Some(a) = self.start.take() {
@@ -1188,6 +1276,9 @@ impl Editor {
         } else {
             ui.weak("Click to place. Drag a pin or pad with Select. Right-click ends placement. All dimensions in mm.");
         }
+        if self.exact {
+            return;
+        }
         if standalone && !sch {
             ui.collapsing("Pad and overlay properties", |ui| self.rows(ui));
         } else {
@@ -1222,7 +1313,19 @@ impl Editor {
                 .last()
                 .cloned()
                 .unwrap_or_else(|| lib::blank().footprint.pads[0].clone());
-            self.pad = Some(lib::pad(&template, &number, Point::new(0, 0)));
+            let pad = lib::pad(&template, &number, Point::default());
+            self.pending_slot = part
+                .footprint
+                .details
+                .slots
+                .iter()
+                .find(|s| s.pad == template.id)
+                .cloned()
+                .map(|mut slot| {
+                    slot.pad = pad.id;
+                    slot
+                });
+            self.pad = Some(pad);
         }
     }
     fn rows(&mut self, ui: &mut egui::Ui) {
@@ -1259,7 +1362,7 @@ impl Editor {
                             }
                         } else {
                             for t in [
-                                "", "Pad", "Shape", "X", "Y", "Width", "Height", "Drill", "Layer", "Slot Y (mm)",
+                                "", "", "Pad", "Shape", "X", "Y", "Width", "Height", "Drill", "Layer", "Slot Y (mm)",
                                 "",
                             ] {
                                 ui.label(t);
@@ -1267,7 +1370,15 @@ impl Editor {
                             ui.end_row();
                             for (i, p) in part.footprint.pads.iter_mut().enumerate() {
                                 ui.selectable_value(&mut self.selected, i, (i + 1).to_string());
+                                if ui.small_button("Properties…").clicked(){self.selected=i;self.exact=true;}
+                                let old=p.drill;
                                 pad_properties(ui,p,true);
+                                if old!=p.drill{
+                                    if p.drill==0 {p.frame.offset=Point::default();p.frame.hole_rotation=0;part.footprint.details.slots.retain(|s|s.pad!=p.id);}
+                                    else if let Some(slot)=part.footprint.details.slots.iter_mut().find(|s|s.pad==p.id){
+                                        if slot.width<slot.height{slot.width=p.drill}else{slot.height=p.drill}
+                                    }
+                                }
                                 let details = &mut part.footprint.details;
                                 slot_control(ui,p,&mut details.slots);
                                 let linked = details.slots.iter().any(|s| s.pad == p.id)
@@ -1285,7 +1396,7 @@ impl Editor {
                     if sch {
                         part.symbol.pins.remove(i);
                     } else {
-                        part.footprint.pads.remove(i);
+                        self.draft.pad_edits.discard(part.footprint.pads.remove(i).id);
                     }
                 }
                 if self.locked{return}
@@ -1773,7 +1884,7 @@ fn slot_y(ui: &mut egui::Ui, slot: &mut eda_model::schematic::PlatedSlot, pad_he
 
 fn slot_control(
     ui: &mut egui::Ui,
-    p: &eda_model::FootprintPad,
+    p: &mut eda_model::FootprintPad,
     slots: &mut Vec<eda_model::schematic::PlatedSlot>,
 ) {
     let existing = slots.iter().position(|slot| slot.pad == p.id);
@@ -1791,6 +1902,7 @@ fn slot_control(
             .inner
         {
             slots.remove(i);
+            p.frame.hole_rotation = 0;
         }
     } else if p.layer_mask == 3 && p.drill > 0 && p.height > p.drill + 1 {
         if ui.small_button("Add slot").clicked() {
@@ -2031,6 +2143,49 @@ impl DesktopApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn invalid_hole_draft_blocks_save_until_repaired_or_cancelled() {
+        let mut e = Editor::new();
+        e.edit_pad(0, None);
+        let original = e.build().unwrap();
+        let id = original.footprint.pads[0].id;
+        assert!(
+            !e.draft
+                .pad_edits
+                .hole(&mut e.draft.part.footprint.pads[0], None, [0, 0])
+        );
+        let invalid = e.draft.clone();
+        for _ in 0..2 {
+            assert!(e.build().is_err());
+            assert!(e.draft.part == original);
+        }
+        e.draft.pad_edits.discard(id);
+        assert!(e.build().unwrap() == original);
+        e.draft = invalid;
+        let fp = &mut e.draft.part.footprint;
+        fp.details.slots.push(eda_model::schematic::PlatedSlot {
+            pad: id,
+            width: mm(0.8),
+            height: mm(1.2),
+        });
+        let slot = fp.details.slots.first_mut().unwrap();
+        assert!(
+            !e.draft
+                .pad_edits
+                .hole(&mut fp.pads[0], Some(slot), [mm(1.2), mm(1.2)])
+        );
+        assert_eq!(slot.width, mm(0.8));
+        assert!(e.build().is_err());
+        let fp = &mut e.draft.part.footprint;
+        assert!(e.draft.pad_edits.hole(
+            &mut fp.pads[0],
+            fp.details.slots.first_mut(),
+            [mm(0.7), mm(1.2)]
+        ));
+        let saved = e.build().unwrap();
+        assert_eq!(saved.footprint.details.slots[0].width, mm(0.7));
+        assert_eq!(saved.footprint.details.slots[0].height, mm(1.2));
+    }
     #[test]
     fn slot_dimension_commits_decimal_text_on_enter() {
         use egui::{Event, Key, Modifiers};

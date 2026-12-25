@@ -33,6 +33,7 @@ fn render(view: View, data: &Snapshot, styles: &[Style]) -> egui::ColorImage {
                 sk::BlendMode::SourceOver
             };
             let mut path = sk::PathBuilder::new();
+            let mut transform = sk::Transform::default();
             match &f.kind {
                 Kind::Stroke(a, b) | Kind::Slot(a, b) if a != b => {
                     let a = xy(*a);
@@ -61,6 +62,7 @@ fn render(view: View, data: &Snapshot, styles: &[Style]) -> egui::ColorImage {
                 _ => {
                     let t = &l.tools[&f.tool];
                     let p = xy(f.kind.center());
+                    transform = sk::Transform::from_rotate_at(-t.angle as f32, p.x, p.y);
                     let x = t.width as f32 * k / 2.;
                     let y = t.height as f32 * k / 2.;
                     let r = t.radius as f32 * k;
@@ -79,7 +81,7 @@ fn render(view: View, data: &Snapshot, styles: &[Style]) -> egui::ColorImage {
                 }
             }
             if let Some(p) = path.finish() {
-                film.fill_path(&p, &paint, sk::FillRule::EvenOdd, Default::default(), None)
+                film.fill_path(&p, &paint, sk::FillRule::EvenOdd, transform, None)
             }
         }
         let paint = sk::PixmapPaint {

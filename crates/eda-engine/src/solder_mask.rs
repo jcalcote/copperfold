@@ -315,7 +315,7 @@ fn append_drawn_windows(
 // A drawn process opening belongs to the footprint, independent of board-rule expansion.
 pub(crate) struct PlacedWindow {
     pub aperture: Aperture,
-    rotated: bool,
+    angle: f64,
     front: u64,
 }
 
@@ -339,7 +339,7 @@ pub(crate) fn process_windows(state: &ProjectState, paste: bool) -> HashMap<Id, 
         .flat_map(|f| &f.pads)
         .filter_map(|p| {
             p.process
-                .map(|proc| (p.id, if paste { proc.paste } else { proc.mask }))
+                .map(|proc| (p.id, (if paste { proc.paste } else { proc.mask }, p.frame)))
         })
         .collect();
     if models.is_empty() {
@@ -355,8 +355,10 @@ pub(crate) fn process_windows(state: &ProjectState, paste: bool) -> HashMap<Id, 
             Some((
                 p.id,
                 PlacedWindow {
-                    aperture: *models.get(&p.footprint_pad_id)?,
-                    rotated: matches!(parent.rotation, 90 | 270),
+                    aperture: models.get(&p.footprint_pad_id)?.0,
+                    angle: models[&p.footprint_pad_id]
+                        .1
+                        .angle(parent.rotation, parent.bottom),
                     front: if parent.bottom { 2 } else { 1 },
                 },
             ))
@@ -376,7 +378,7 @@ fn offset_lands(
         .filter(|s| s.layers & layer != 0)
         .filter_map(|s| {
             let amount = expansion(s)?;
-            let shape = match process.get(&s.object_id).map(|w| (w.aperture, w.rotated)) {
+            let shape = match process.get(&s.object_id).map(|w| (w.aperture, w.angle)) {
                 Some((Aperture::Closed, _)) => return None,
                 Some((
                     Aperture::Window {
@@ -384,15 +386,14 @@ fn offset_lands(
                         height,
                         radius,
                     },
-                    rotated,
+                    angle,
                 )) => {
-                    let (w, h) = if rotated {
+                    let (w, h) = if matches!(angle, 90. | 270.) {
                         (height, width)
                     } else {
                         (width, height)
                     };
-                    let c = s.shape.center();
-                    let (x, y) = (c.x as f64, c.y as f64);
+                    let P { x, y } = s.shape.midpoint();
                     let a = P {
                         x: x - w as f64 / 2.,
                         y: y - h as f64 / 2.,
@@ -401,7 +402,9 @@ fn offset_lands(
                         x: x + w as f64 / 2.,
                         y: y + h as f64 / 2.,
                     };
-                    if radius > 0 {
+                    if angle % 90. != 0. {
+                        Shape::Oriented(a, b, radius as f64, angle)
+                    } else if radius > 0 {
                         Shape::RoundedRect(a, b, radius as f64)
                     } else {
                         Shape::Rect(a, b)
@@ -414,7 +417,14 @@ fn offset_lands(
                         Shape::Rect(a, b) if mask && amount > 0 => Shape::RoundedRect(a, b, 0.),
                         other => other,
                     };
-                    offset(base, amount as f64)?
+                    let mut expanded = offset(base, amount as f64)?;
+                    if !mask
+                        && matches!(base, Shape::Oriented(_, _, 0., _))
+                        && let Shape::Oriented(_, _, r, _) = &mut expanded
+                    {
+                        *r = 0.;
+                    }
+                    expanded
                 }
             };
             Some(Copper {
@@ -429,7 +439,7 @@ fn offset_lands(
 pub(crate) fn offset(shape: Shape, amount: f64) -> Option<Shape> {
     match shape {
         Shape::Circle(at, r) => (r + amount > 0.).then_some(Shape::Circle(at, r + amount)),
-        Shape::Rect(a, b) | Shape::RoundedRect(a, b, _) => {
+        Shape::Oriented(a, b, ..) | Shape::Rect(a, b) | Shape::RoundedRect(a, b, _) => {
             let lo = P {
                 x: a.x - amount,
                 y: a.y - amount,
@@ -440,6 +450,9 @@ pub(crate) fn offset(shape: Shape, amount: f64) -> Option<Shape> {
             };
             if lo.x >= hi.x || lo.y >= hi.y {
                 return None;
+            }
+            if let Shape::Oriented(_, _, r, t) = shape {
+                return Some(Shape::Oriented(lo, hi, (r + amount).max(0.), t));
             }
             if let Shape::RoundedRect(_, _, r) = shape
                 && r + amount > 0.

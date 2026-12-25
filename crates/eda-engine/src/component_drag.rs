@@ -309,13 +309,13 @@ pub fn drag_component(
         let (inside, gap) = board_distance(s.shape, &outline);
         inside
             && gap >= rules.board_edge_clearance as f64
-            && !crate::fixed_copper::obstructs(state, s, &rules)
+            && !crate::fixed_copper::obstructs(&trial, s, &rules)
             && holes
                 .iter()
                 .all(|h| separation(s.shape, h.shape) >= h.required as f64)
             && !fixed.iter().any(|&f| {
                 Gap::Native.touches_other_net(
-                    &state.pcb,
+                    &trial,
                     s,
                     f,
                     rules.copper_clearance,
@@ -392,7 +392,7 @@ pub fn drag_component(
                 options[j][choice[j]].1.iter().all(|&a| {
                     current.iter().all(|&b| {
                         !Gap::Native.touches_other_net(
-                            &state.pcb,
+                            &trial,
                             a,
                             b,
                             rules.copper_clearance,

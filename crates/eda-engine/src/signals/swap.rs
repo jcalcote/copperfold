@@ -576,7 +576,7 @@ pub fn suggestions(s: &ProjectState, component: Id) -> Result<Vec<Suggestion>> {
     // Bound full graph rebuilds. Rank distant out-of-order pins first.
     let centers: std::collections::HashMap<_, _> = crate::geometry::lands(s)
         .iter()
-        .map(|z| (z.object_id, z.shape.center()))
+        .map(|z| (z.object_id, z.anchor()))
         .collect();
     let mut ends = std::collections::HashMap::new();
     for net in &s.pcb.nets {

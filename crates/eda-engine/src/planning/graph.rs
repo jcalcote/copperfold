@@ -65,7 +65,7 @@ impl Graph {
             let pad = pads.contains(&a.object_id);
             let t = Terminal {
                 id: a.object_id,
-                position: a.shape.center(),
+                position: a.anchor(),
                 layers: a.layers,
                 group,
                 pad,

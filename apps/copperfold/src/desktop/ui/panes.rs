@@ -161,10 +161,8 @@ impl DesktopApp {
                 0 => preview_ratsnest.clear(),
                 2 => {
                     let lands = eda_engine::geometry::lands(state);
-                    let centers: HashMap<_, _> = lands
-                        .iter()
-                        .map(|c| (c.object_id, c.shape.center()))
-                        .collect();
+                    let centers: HashMap<_, _> =
+                        lands.iter().map(|c| (c.object_id, c.anchor())).collect();
                     preview_ratsnest.clear();
                     for net in &state.pcb.nets {
                         let mut points = net
@@ -212,7 +210,7 @@ impl DesktopApp {
                 let mut add = |at: Point| {
                     visible.insert((c.net_id, at.x, at.y));
                 };
-                add(c.shape.center());
+                add(c.anchor());
                 if let eda_engine::geometry::Shape::Capsule(a, b, _) = c.shape {
                     for q in [a, b] {
                         add(Point::new(q.x as i64, q.y as i64));

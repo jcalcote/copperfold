@@ -30,7 +30,9 @@ pub struct Site {
 fn diameter(shape: Shape) -> f64 {
     match shape {
         Shape::Circle(_, r) | Shape::Capsule(_, _, r) => 2. * r,
-        Shape::Rect(a, b) | Shape::RoundedRect(a, b, _) => (b.x - a.x).min(b.y - a.y),
+        Shape::Rect(a, b) | Shape::Oriented(a, b, ..) | Shape::RoundedRect(a, b, _) => {
+            (b.x - a.x).min(b.y - a.y)
+        }
     }
 }
 pub fn sites(s: &ProjectState) -> Vec<Site> {

@@ -73,7 +73,7 @@ fn endpoints(s: &ProjectState, b: &Bundle) -> Result<Vec<Path>> {
             .iter()
             .find(|x| x.object_id == id && x.layers & l.bit() != 0)
             .ok_or(invalid("Endpoint pad is unavailable on the selected layer"))?;
-        Ok((n, at.shape.center()))
+        Ok((n, at.anchor()))
     };
     let mut used = HashSet::new();
     let mut paths = vec![];
@@ -108,12 +108,7 @@ pub fn pair_lanes(s: &ProjectState, pair: &Pair, start: Option<Id>) -> Option<Ve
         .collect::<Option<_>>()?;
     let fixed = usize::from(start == Some(lanes[1].start));
     let lands = geometry::lands(s);
-    let at = |id| {
-        lands
-            .iter()
-            .find(|l| l.object_id == id)
-            .map(|l| l.shape.center())
-    };
+    let at = |id| lands.iter().find(|l| l.object_id == id).map(|l| l.anchor());
     let a = at(lanes[fixed].start)?;
     let distance = |p: Point| (a.x.abs_diff(p.x) as f64).hypot(a.y.abs_diff(p.y) as f64);
     let other = &mut lanes[1 - fixed];

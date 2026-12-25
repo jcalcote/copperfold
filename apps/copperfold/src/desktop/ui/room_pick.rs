@@ -420,9 +420,9 @@ fn guide(
         for land in geometry::lands(s) {
             if let Some(pad) = s.pcb.pads.iter().find(|pad| pad.id == land.object_id) {
                 if r.members.contains(&pad.component_id) {
-                    moving.push(land.shape.center())
+                    moving.push(land.anchor())
                 } else {
-                    fixed.push(land.shape.center())
+                    fixed.push(land.anchor())
                 }
             }
         }

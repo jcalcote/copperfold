@@ -97,19 +97,14 @@ impl DesktopApp {
             .chain(fixed_terminals(state))
             .filter(|s| s.net_id == Some(line.net) && s.layers & mask != 0)
             .filter(|s| {
-                s.shape.center() == line.start
+                s.anchor() == line.start
                     || match s.shape {
                         Shape::Capsule(a, b, _) => separation(point, Shape::Capsule(a, b, 0.)) < 1.,
                         _ => false,
                     }
             })
             .filter(|s| !self.protected_route(state, s.object_id))
-            .min_by_key(|s| {
-                (
-                    s.layers & self.layer.bit() == 0,
-                    s.shape.center() != line.start,
-                )
-            })?;
+            .min_by_key(|s| (s.layers & self.layer.bit() == 0, s.anchor() != line.start))?;
         let layer = std::iter::once(self.layer)
             .chain(state.pcb.board.layers())
             .into_iter()
@@ -405,7 +400,7 @@ fn completion_target(
         .filter(|(s, g)| {
             *g != start_group && s.layers & mask(active) != 0 && pads.contains(&s.object_id)
         })
-        .map(|(s, _)| s.shape.center())
+        .map(|(s, _)| s.anchor())
         .min_by_key(|p| {
             let dx = i128::from(p.x) - i128::from(cursor.x);
             let dy = i128::from(p.y) - i128::from(cursor.y);
@@ -571,7 +566,7 @@ impl DesktopApp {
             } else {
                 continue;
             };
-            let position = shape.shape.center();
+            let position = shape.anchor();
             let gap = view.screen(position).distance_sq(pointer);
             if (self.tool == Tool::Route && !self.snap_pads)
                 || (gap > 12.0_f32.powi(2)

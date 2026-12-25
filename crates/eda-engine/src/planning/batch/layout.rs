@@ -346,7 +346,7 @@ fn improve(
                     }
                     let pads = geometry::lands(&work)
                         .iter()
-                        .map(|p| (p.object_id, p.shape.center()))
+                        .map(|p| (p.object_id, p.anchor()))
                         .collect();
                     let cost = estimate(&edges, &pads).cost();
                     if cost + 0.0001 < best {

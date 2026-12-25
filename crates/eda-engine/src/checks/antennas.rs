@@ -41,7 +41,7 @@ pub(super) fn check(
         lands
             .iter()
             .filter(|c| via_ids.contains(&c.object_id) && c.drill.is_some())
-            .map(|c| (c.shape.center(), c.layers))
+            .map(|c| (c.anchor(), c.layers))
             .collect(),
         None,
     );
@@ -128,7 +128,7 @@ pub(super) fn check(
                                 && separation(shape, land.shape) == 0.
                         })
                         .filter_map(|land| {
-                            let p = land.shape.center();
+                            let p = land.anchor();
                             if p == from || p == next {
                                 return None;
                             }
@@ -200,7 +200,7 @@ pub(super) fn check(
                             net.name
                         ),
                     ),
-                    via.map_or(tip, |v| v.shape.center()),
+                    via.map_or(tip, |v| v.anchor()),
                 ));
             }
         }

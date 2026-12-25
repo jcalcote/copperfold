@@ -283,6 +283,7 @@ pub enum Grid {
     #[default]
     Mm43,
     Mm44,
+    Mm46,
     Inch23,
     Inch24,
     Inch25,
@@ -298,10 +299,11 @@ pub enum Zeroes {
 }
 
 impl Grid {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Mm42,
         Self::Mm43,
         Self::Mm44,
+        Self::Mm46,
         Self::Inch23,
         Self::Inch24,
         Self::Inch25,
@@ -311,6 +313,7 @@ impl Grid {
             Self::Mm42 => (4, 2),
             Self::Mm43 => (4, 3),
             Self::Mm44 => (4, 4),
+            Self::Mm46 => (4, 6),
             Self::Inch23 => (2, 3),
             Self::Inch24 => (2, 4),
             Self::Inch25 => (2, 5),
@@ -328,6 +331,7 @@ impl Grid {
             Self::Mm42 => 10000,
             Self::Mm43 => 1000,
             Self::Mm44 => 100,
+            Self::Mm46 => 1,
             Self::Inch23 => 25400,
             Self::Inch24 => 2540,
             Self::Inch25 => 254,

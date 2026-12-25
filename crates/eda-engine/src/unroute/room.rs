@@ -25,7 +25,7 @@ pub fn room(
     let land_ids: HashSet<_> = all.iter().map(|p| p.object_id).collect();
     let pads: HashSet<_> = pcb.terminal_pad_ids().collect();
     let inside = |p: &crate::geometry::Copper| {
-        pads.contains(&p.object_id) && inside_polygon(p.shape.center().into(), &outline)
+        pads.contains(&p.object_id) && inside_polygon(p.anchor().into(), &outline)
     };
     let nets: BTreeSet<_> = all
         .iter()
@@ -65,7 +65,7 @@ pub fn room(
             {
                 // Stop at the center if reached, or at a real terminal
                 // lying in the land. Bends within a land aren't extra pads.
-                if site.0 != pad.shape.center() {
+                if site.0 != pad.anchor() {
                     if separation(point_shape(site.0), pad.shape) > 0. {
                         continue;
                     }
@@ -92,7 +92,7 @@ pub fn room(
         // A short elbow already inside the pad/via can touch the same
         // neighbors as the center. Require an actual route to that center.
         let joins = |q: Point, l: Layer, p: &crate::geometry::Copper| {
-            let center = p.shape.center();
+            let center = p.anchor();
             q == center
                 || (separation(point_shape(q), p.shape) == 0.
                     && graph.neighbors[&graph.site(q, l)].iter().any(|&i| {

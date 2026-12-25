@@ -109,7 +109,7 @@ impl DesktopApp {
                 .iter()
                 .any(|p| {
                     p.net_id == self.net
-                        && Some(&p.shape.center()) == path.last()
+                        && Some(&p.anchor()) == path.last()
                         && p.layers & target.bit() != 0
                         && p.layers & self.layer.bit() != 0
                 }) {
@@ -366,7 +366,7 @@ impl DesktopApp {
         if let Some(&start) = self.path.first()
             && eda_engine::geometry::lands(s).iter().any(|p| {
                 p.net_id == self.net
-                    && p.shape.center() == start
+                    && p.anchor() == start
                     && p.layers & target.bit() != 0
                     && p.layers & self.layer.bit() != 0
             })

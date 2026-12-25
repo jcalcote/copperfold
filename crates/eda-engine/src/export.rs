@@ -1,6 +1,7 @@
 mod registration;
 use eda_model::outputs::{Registration, Zeroes};
 pub(crate) use registration::{Cam, checked_footprints};
+pub use registration::{default_registration, effective_registration};
 mod silkscreen;
 use crate::checks::drc;
 use crate::geometry::{P, Shape, copper};
@@ -175,6 +176,7 @@ pub(crate) enum Item {
         at: P,
     },
     RoundedFlash {
+        angle: f64,
         width: f64,
         height: f64,
         radius: f64,
@@ -193,6 +195,41 @@ impl Item {
         let size_text = |x| cam.size(x).map(|n| cam.decimal(n));
         match self {
             Self::Region(_) | Self::Clear(_) => Ok(format!("C,{}", cam.decimal(1))),
+            Self::RoundedFlash {
+                width,
+                height,
+                radius,
+                angle,
+                ..
+            } if *angle != 0. => {
+                let (w, h) = (cam.size(*width)?, cam.size(*height)?);
+                let dims = format!("{}X{}", cam.decimal(w), cam.decimal(h));
+                if *radius == 0. {
+                    return Ok(format!("TurnRect,{dims}X{angle:.6}"));
+                }
+                if (2. * radius - width.min(*height)).abs() < 0.01 {
+                    let (w, h, a) = if w >= h {
+                        (w, h, *angle)
+                    } else {
+                        (h, w, (*angle + 90.) % 360.)
+                    };
+                    if w == h {
+                        return Ok(format!("C,{}", cam.decimal(w)));
+                    }
+                    return Ok(format!(
+                        "TurnOval,{}X{}X{a:.6}",
+                        cam.decimal(w),
+                        cam.decimal(h)
+                    ));
+                }
+                let r = cam.size(*radius)?;
+                if 2 * r >= w.min(h) {
+                    return Err(ExportError::Layout(
+                        "Rounded corners collapse on output grid. Choose a finer grid",
+                    ));
+                }
+                Ok(format!("TurnRound,{dims}X{}X{angle:.6}", cam.decimal(r)))
+            }
             Self::RoundedFlash {
                 width,
                 height,
@@ -414,6 +451,11 @@ fn items_for_layer(
                 .map(|o| o.id),
         )
         .collect();
+    if layer.ends_with("_copper")
+        && let Some(cam) = grid
+    {
+        cam.check_land_contacts(&shapes, bit, &precise)?;
+    }
     let mut items: Vec<_> = shapes
         .into_iter()
         .filter(|s| s.layers & bit != 0)
@@ -425,7 +467,15 @@ fn items_for_layer(
                 height: 2.0 * radius,
                 at,
             },
+            Shape::Oriented(min, max, radius, angle) => Item::RoundedFlash {
+                angle,
+                width: max.x - min.x,
+                height: max.y - min.y,
+                radius,
+                at: shape.shape.midpoint(),
+            },
             Shape::RoundedRect(min, max, radius) => Item::RoundedFlash {
+                angle: 0.,
                 width: max.x - min.x,
                 height: max.y - min.y,
                 radius,
@@ -543,7 +593,7 @@ fn gerber(
     let coord = |p| cam.coord(p, true);
     if items
         .iter()
-        .any(|item| matches!(item, Item::RoundedFlash {width,height,radius,..} if (2.0*radius-width.min(*height)).abs()>=0.01))
+        .any(|item| matches!(item, Item::RoundedFlash {width,height,radius,angle:0.,..} if (2.0*radius-width.min(*height)).abs()>=0.01))
     {
         // $1/$2 are the full extents, $3 the corner radius. Gerber macros use the selected file unit.
         output.push_str(concat!(
@@ -553,6 +603,9 @@ fn gerber(
             "1,1,$3x2,$4,$5*\n1,1,$3x2,0-$4,$5*\n",
             "1,1,$3x2,$4,0-$5*\n1,1,$3x2,0-$4,0-$5*%\n"
         ));
+    }
+    if aperture_ids.keys().any(|key| key.starts_with("Turn")) {
+        output.push_str(crate::cam::TURN_MACROS);
     }
     for (key, id) in &aperture_ids {
         output.push_str(&format!("%ADD{id}{key}*%\n"));
@@ -629,7 +682,7 @@ pub(crate) fn slot_paths(
     state: &ProjectState,
     art: &crate::artwork::Artwork,
 ) -> Result<SlotPaths, ExportError> {
-    slot_paths_for(Cam::default(), state, art)
+    slot_paths_for(Cam(effective_registration(state)), state, art)
 }
 fn exact_drills(s: &ProjectState) -> std::collections::HashMap<Id, i64> {
     s.pcb
@@ -722,7 +775,7 @@ pub(crate) fn board_drills(state: &ProjectState) -> Result<DrillFiles, ExportErr
 pub(crate) fn drill_programs(
     state: &ProjectState,
 ) -> Result<(DrillFiles, BTreeMap<String, u64>), ExportError> {
-    programs(Cam::default(), state)
+    programs(Cam(effective_registration(state)), state)
 }
 fn programs(
     cam: Cam,
@@ -809,7 +862,7 @@ fn centers(cam: Cam, files: &DrillFiles, slots: &SlotPaths) -> Result<HitList, E
     Ok(out)
 }
 pub(crate) fn hits(state: &ProjectState) -> Result<HitList, ExportError> {
-    let cam = Cam(state.output_job.registration);
+    let cam = Cam(effective_registration(state));
     cam.check(state)?;
     let slots = slot_paths_for(cam, state, &crate::artwork::placed(state))?;
     centers(cam, &programs(cam, state)?.0, &slots)
@@ -845,7 +898,7 @@ fn tool_report(files: &HitList, configured: bool) -> String {
 pub fn drill_report(state: &ProjectState) -> Result<String, ExportError> {
     Ok(tool_report(
         &hits(state)?,
-        state.output_job.registration.is_some(),
+        effective_registration(state).is_some(),
     ))
 }
 
@@ -863,7 +916,7 @@ pub fn used_layers(state: &ProjectState, layers: &[String]) -> Result<Vec<String
     for layer in layers {
         if layer == "board_outline"
             || plot_for(
-                Cam(state.output_job.registration),
+                Cam(effective_registration(state)),
                 state,
                 layer,
                 &art,
@@ -1223,7 +1276,7 @@ fn stage_set(
     let is_pdf = f.pdf.is_some() && direct.is_none();
     let mut order = f.links.clone();
     let mut actual = destination.to_owned();
-    let cam = Cam(job.registration);
+    let cam = Cam(effective_registration(state));
     let mut pairs = BTreeMap::new();
     let container = if let Some(generator) = direct {
         order = vec![generator];

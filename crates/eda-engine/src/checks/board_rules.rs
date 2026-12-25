@@ -73,7 +73,7 @@ pub(super) fn batch(s: &ProjectState, shapes: &[Copper], out: &mut Vec<Finding>)
             if !unassigned.contains_key(&pad.object_id) {
                 continue;
             }
-            positions.entry(pad.object_id).or_insert(pad.shape.center());
+            positions.entry(pad.object_id).or_insert(pad.anchor());
             if index.query(pad, 0).iter().any(|&i| {
                 let track = &index.copper[i];
                 track.layers & pad.layers != 0 && separation(track.shape, pad.shape) == 0.
@@ -240,7 +240,7 @@ fn plane_paths(s: &ProjectState, net: Id, shapes: &[Copper], limit: i64, out: &m
         let mut queue = std::collections::VecDeque::new();
         for a in &lands {
             if a.layers & bit != 0 && a.drill.is_some() && destinations.contains(&a.object_id) {
-                let pos = Site::Vertex(a.shape.center(), bit);
+                let pos = Site::Vertex(a.anchor(), bit);
                 distances.insert(pos, 0.);
                 queue.push_back(pos);
             }
@@ -262,7 +262,7 @@ fn plane_paths(s: &ProjectState, net: Id, shapes: &[Copper], limit: i64, out: &m
             {
                 continue;
             }
-            let pos = a.shape.center();
+            let pos = a.anchor();
             let f = match distances.get(&Site::Vertex(pos,bit)) {
                 Some(&d) if d.round() > limit as f64 => measured_finding(
                     "DRC_SMD_TO_PLANE", p.id, vec![a.object_id], d, limit,
@@ -422,12 +422,12 @@ pub(super) fn stubs(
         let land = || lands.iter().filter(|a| a.net_id == Some(net.id));
         let vias = land()
             .filter(|a| !pads.contains(&a.object_id) && a.drill.is_some())
-            .map(|a| (a.shape.center(), a.layers))
+            .map(|a| (a.anchor(), a.layers))
             .collect();
         let graph = Network::build(&tracks, land(), vias, None);
         let on_pad = |site: (Point, u64)| {
             land().find(|a| {
-                pads.contains(&a.object_id) && a.layers & site.1 != 0 && a.shape.center() == site.0
+                pads.contains(&a.object_id) && a.layers & site.1 != 0 && a.anchor() == site.0
             })
         };
         for (&start, neighbors) in &graph.neighbors {

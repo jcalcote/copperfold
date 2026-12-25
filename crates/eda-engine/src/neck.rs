@@ -24,7 +24,7 @@ impl Corridor<'_> {
         !self.obstacles.iter().any(|o| {
             o.layers & edge.layers != 0
                 && Gap::Exact.touches_other_net(
-                    &self.state.pcb,
+                    self.state,
                     edge,
                     *o,
                     self.rules.copper_clearance.max(1),

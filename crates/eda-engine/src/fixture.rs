@@ -41,6 +41,7 @@ fn pad(
     shape: PadShape,
 ) -> FootprintPad {
     FootprintPad {
+        frame: Default::default(),
         package_um: None,
         clearance: None,
         paste_expansion: None,

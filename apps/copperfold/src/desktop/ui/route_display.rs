@@ -56,6 +56,25 @@ impl DesktopApp {
                 Shape::Circle(c, r) => {
                     p.circle_filled(screen(c), (r + d) as f32 * px, color);
                 }
+                Shape::Oriented(a, b, r, t) => {
+                    let expanded = Shape::Oriented(
+                        P {
+                            x: a.x - d,
+                            y: a.y - d,
+                        },
+                        P {
+                            x: b.x + d,
+                            y: b.y + d,
+                        },
+                        r + d,
+                        t,
+                    );
+                    p.add(egui::Shape::convex_polygon(
+                        expanded.outline(16).into_iter().map(screen).collect(),
+                        color,
+                        Stroke::NONE,
+                    ));
+                }
                 Shape::Rect(a, b) | Shape::RoundedRect(a, b, _) => {
                     let radius = if let Shape::RoundedRect(_, _, r) = shape {
                         r

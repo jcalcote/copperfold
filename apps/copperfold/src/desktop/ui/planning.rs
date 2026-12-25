@@ -789,7 +789,7 @@ impl DesktopApp {
             lands
                 .iter()
                 .find(|c| c.object_id == id)
-                .map(|c| v.screen(c.shape.center()))
+                .map(|c| v.screen(c.anchor()))
         };
         if response.clicked()
             && let Some(pos) = response.hover_pos()

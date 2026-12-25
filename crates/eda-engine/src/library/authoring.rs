@@ -129,6 +129,71 @@ pub fn open(state: &ProjectState, symbol: &Symbol) -> Option<LibraryPart> {
         alternates: vec![],
     })
 }
+/// Create an isolated editable definition from the actual paired owner.
+/// Never infer an electrical model from a footprint or a designator.
+pub fn placed_copy(state: &ProjectState, owner: Id) -> Result<LibraryPart> {
+    let c = state
+        .pcb
+        .components
+        .iter()
+        .find(|c| c.id == owner)
+        .context("Component no longer placed")?;
+    let linked = state
+        .schematic
+        .components
+        .iter()
+        .find(|s| {
+            s.physical_id() == c.source_component_id && s.footprint_id == Some(c.footprint_id)
+        })
+        .context("No paired symbol. Open the source library to edit this footprint")?;
+    let mut symbol = state
+        .symbols
+        .symbols
+        .iter()
+        .find(|s| s.id == linked.symbol_id)
+        .context("Missing paired symbol")?
+        .clone();
+    let o = symbol
+        .import
+        .as_mut()
+        .context("No paired library definition")?;
+    ensure!(
+        o.footprint_id == c.footprint_id,
+        "Footprint changed. Review ECO before copying"
+    );
+    o.provider = PROVIDER.into();
+    let footprint = state
+        .footprints
+        .footprints
+        .iter()
+        .find(|fp| fp.id == c.footprint_id)
+        .context("Missing placed footprint")?
+        .clone();
+    let mut part = LibraryPart {
+        symbol,
+        footprint,
+        other_units: vec![],
+        alternates: vec![],
+        notices: vec![],
+    };
+    validate(&part)?;
+    duplicate(&mut part);
+    let base = part.symbol.name.clone();
+    let mut name = format!("{base} Copy");
+    let mut n = 2;
+    while state
+        .symbols
+        .symbols
+        .iter()
+        .any(|s| s.name.eq_ignore_ascii_case(&name))
+    {
+        name = format!("{base} Copy {n}");
+        n += 1;
+    }
+    part.symbol.name = name;
+    part.footprint.name.push_str(" Copy");
+    Ok(part)
+}
 pub fn duplicate(part: &mut LibraryPart) {
     let sym = &mut part.symbol;
     sym.id = Id::new_v4();
@@ -153,6 +218,22 @@ pub fn duplicate(part: &mut LibraryPart) {
                 region.pad = Some(pad.id);
             }
         }
+    }
+    for stroke in part
+        .footprint
+        .mask_artwork
+        .iter_mut()
+        .chain(&mut part.footprint.paste_artwork)
+        .chain(&mut part.footprint.details.top_legend)
+        .chain(
+            part.footprint
+                .details
+                .copper
+                .iter_mut()
+                .map(|r| &mut r.outline),
+        )
+    {
+        stroke.id = Id::new_v4();
     }
     for line in &mut part.footprint.legend {
         line.id = Id::new_v4();
@@ -261,6 +342,15 @@ pub fn validate(part: &LibraryPart) -> Result<()> {
             "Duplicate or invalid pad {}",
             p.number
         );
+        if p.drill > 0 {
+            let slot = fp.details.slots.iter().find(|s| s.pad == p.id);
+            let bore = crate::geometry::placed_bore(p, slot, p.position.into(), 0, false);
+            ensure!(
+                crate::geometry::placed_land(p, p.position.into(), 0, false).annulus(bore) > 1e-6,
+                "Pad {} · Reduce hole diameter, slot length or copper offset to leave copper on every side",
+                p.number
+            );
+        }
         ensure!(
             p.width <= mm(1000.)
                 && p.height <= mm(1000.)
@@ -290,7 +380,7 @@ pub fn validate(part: &LibraryPart) -> Result<()> {
     let shapes: Vec<_> = fp
         .pads
         .iter()
-        .map(|p| crate::geometry::land_shape(p, p.position.into(), p.width, p.height))
+        .map(|p| crate::geometry::placed_land(p, p.position.into(), 0, false))
         .collect();
     for (i, a) in shapes.iter().enumerate() {
         for (j, b) in shapes.iter().enumerate().skip(i + 1) {

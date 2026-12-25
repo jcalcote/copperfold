@@ -31,7 +31,7 @@ fn symbol(mut n: usize) -> String {
 }
 impl Plot {
     pub fn new(state: &ProjectState) -> Result<Self, ExportError> {
-        let cam = Cam(state.output_job.registration);
+        let cam = Cam(crate::export::effective_registration(state));
         let enabled = |f| state.output_job.fabrication_enabled(f);
         let mut tools = Vec::new();
         let outline: Vec<_> = state

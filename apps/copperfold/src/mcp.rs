@@ -1707,7 +1707,7 @@ let boards=match args.get("boards"){None=>state.active_bom.as_ref().map_or(1,|d|
  let snapshot=self.client.request(Operation::Snapshot).map_err(|e|e.to_string())?;
  let s:eda_model::ProjectState=serde_json::from_value(snapshot.result.ok_or("No project")?).map_err(|e|e.to_string())?;
  s.manifest.require(&[eda_model::DocumentKind::OutputJob])?;
- return Ok(CallToolResult::structured(json!({"project_revision":snapshot.project_revision,"registration":s.output_job.registration.unwrap_or_default(),"active":eda_engine::outputs::profile(&s),"job":s.output_job})));
+ return Ok(CallToolResult::structured(json!({"project_revision":snapshot.project_revision,"registration":eda_engine::export::effective_registration(&s).unwrap_or_default(),"active":eda_engine::outputs::profile(&s),"job":s.output_job})));
  }
             "eda.ipc2581" => {
                 let checked_revision=arg_revision(&mut args)?;

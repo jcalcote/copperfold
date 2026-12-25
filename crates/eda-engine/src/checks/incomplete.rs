@@ -135,6 +135,16 @@ impl Curve {
 
 fn boundary(s: Shape) -> Vec<Curve> {
     match s {
+        Shape::Oriented(a, b, r, t) => {
+            let rot = |p: P| p.around(s.midpoint(), t);
+            boundary(Shape::RoundedRect(a, b, r))
+                .into_iter()
+                .map(|curve| match curve {
+                    Line(a, b) => Line(rot(a), rot(b)),
+                    Arc(c, r, start, sweep) => Arc(rot(c), r, start + t.to_radians(), sweep),
+                })
+                .collect()
+        }
         Shape::Circle(c, r) => vec![Arc(c, r, 0., TAU)],
         Shape::Capsule(a, b, r) => Line(a, b).stroke(r),
         Shape::Rect(a, b) | Shape::RoundedRect(a, b, _) => {

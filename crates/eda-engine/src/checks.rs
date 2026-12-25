@@ -1553,19 +1553,9 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
             rules.annular_ring
         };
         if let (Some(required), Some((center, radius))) = (ring, shape.drill) {
-            // A plated slot can consume the annulus at either end.
-            let (dx, dy) = match art.bore(shape.object_id, center, radius) {
-                Shape::Capsule(a, b, _) => ((a.x - b.x).abs() / 2., (a.y - b.y).abs() / 2.),
-                _ => (0., 0.),
-            };
-            let land_radius = match shape.shape {
-                Shape::Circle(_, r) => r - dx.hypot(dy),
-                Shape::Rect(lo, hi) | Shape::RoundedRect(lo, hi, _) => {
-                    ((hi.x - lo.x) / 2. - dx).min((hi.y - lo.y) / 2. - dy)
-                }
-                Shape::Capsule(_, _, r) => r,
-            };
-            let ring = land_radius - radius;
+            let ring = shape
+                .shape
+                .annulus(art.bore(shape.object_id, center, radius));
             let is_via = via_ids.contains(&shape.object_id);
             let exact = state
                 .pcb
@@ -1657,7 +1647,7 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
     if rules.minimum_hole.is_some() || rules.maximum_hole.is_some() {
         let plated = shapes.iter().filter_map(|s| {
             s.drill
-                .map(|(_, r)| (s.object_id, s.shape.center(), (2. * r).round() as i64))
+                .map(|(_, r)| (s.object_id, s.anchor(), (2. * r).round() as i64))
         });
         let mechanical = crate::geometry::nonplated_holes(state)
             .into_iter()
