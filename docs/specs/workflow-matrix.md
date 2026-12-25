@@ -3263,3 +3263,12 @@ DC-373–376 retain table editing, generated schedules, controlled templates and
 | --- | --- |
 | Design result | Partial, complete, early, omitted IDs, default, unknown, reversed, opposite output and mixed role controls. Independent XML, ERC, PDF and native saved-state checks. CLK to BUSY changes ERC while temporary and checked names leave the assignment alone. Hidden supply connections distinguish explicit contacts from a passing wire. Field 14 protects old readers from silent override loss. Shared NC singletons counted once per physical terminal. |
 | Interaction | [Component Pins](https://www.altium.com/documentation/altium-designer/schematic/placed-components) and [library](https://www.altium.com/documentation/altium-designer/components-libraries/creating-schematic-symbol), REF-66. X11 and native Wayland, File → Import Wizard, name click, multiple checks, temporary name, locked grid, dropdown and confirmation, Enter and Escape, F11, eyes, search, mixed selection, definition conflict recovery and Save All. Lock and hidden controls above grid, local electrical confirmation. No claim of live comparison. Sorting, mixed DPI, channel and swap gestures with alternates unverified. |
+
+## M8K sheet drawings
+
+[Contract](013-m08k.md) · [Checks](../verification/013-m08k.md) · IO-001/002/005 · 2026-12-25
+
+| Check | Evidence |
+| --- | --- |
+| Design result | Unaltered Minima schematic, seven native polygons, 221 matching KiCad XML groups and identical logo mask at 600 dpi. Control paths, rounded corners, stroke suppression, historical dashes, fills, offline edits and embedded data checked separately. Annotation, image and PCB fidelity require their own checks. |
+| Interaction | [Drawing objects](https://www.altium.com/documentation/altium-designer/schematic/drawing-objects), REF-67. X11 and native Wayland. File → Import Wizard, Use KiCad colors off and back on, Place → Drawing Tools, shared corner and cubic handle edits, segment Insert and vertex Delete, Properties fill, undo, redo and save. Indexed grid in Properties with Apply. DC-316 tracks line ends and DC-321 tracks remaining drawing tools. |

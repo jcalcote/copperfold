@@ -60,6 +60,8 @@
 
 [M8j4 pin functions](../verification/013-m08j4.md) · [Acceptance](../specs/workflow-matrix.md#m8j4-pin-functions) · 2026-12-25. IO-001/002/005. Retain placed electrical and graphic assignments separately from displayed pin names. Paired XML, ERC, printed output, reviewed definition changes and native desktop edits exercised.
 
+[M8k sheet drawings](../verification/013-m08k.md) · [Acceptance](../specs/workflow-matrix.md#m8k-sheet-drawings) · 2026-12-25. IO-001/002/005. Editable paths, curves, hatch and fill retention. Original Minima sheet agrees on all 221 pin groups and the isolated logo mask. Text, images and paired board checks remain.
+
 ## Tasks
 
 | ID and user task | Altium source and date | Required for 1.0 | Status | Counterpart | Design evidence | Interaction evidence | Gap, next release or deferral reason |

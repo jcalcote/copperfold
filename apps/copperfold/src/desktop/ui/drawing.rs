@@ -5,14 +5,18 @@ use eda_model::{
     Sheet,
     schematic::{
         DrawingKind::{self, *},
-        SheetGraphic, SymbolText, TextAnchor,
+        FillStyle, GraphicFill, PenStyle, SheetGraphic, SymbolText, TextAnchor,
     },
 };
 pub(super) mod geometry;
 use geometry::*;
 mod actions;
 mod gesture;
+mod panel;
+mod placement;
 mod properties;
+mod render;
+use eda_engine::sheet_art::{self, Sweep};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) struct Target {
@@ -61,6 +65,8 @@ pub(super) struct Editor {
     clicked: Option<f64>,
     paused: bool,
     cursor: Option<Point>,
+    edge: Option<usize>,
+    panel: panel::Panel,
 }
 struct Gesture {
     items: Vec<Item>,
@@ -75,7 +81,7 @@ enum Mode {
     },
     Move {
         held: bool,
-        handle: Option<u8>,
+        handle: Option<Handle>,
     },
     Paste {
         repeat: bool,
@@ -108,6 +114,8 @@ impl Editor {
             [k] => Some(k.read(s)),
             _ => None,
         };
+        self.edge = None;
+        self.panel = Default::default();
         self.selected = keys;
         self.clicked = None;
         self.inline = None;
@@ -115,27 +123,7 @@ impl Editor {
 }
 pub(super) fn paint(painter: &egui::Painter, v: &View, s: &Sheet) {
     for g in &s.graphics {
-        let (a, b) = (v.screen(g.start), v.screen(g.end));
-        let rect = Rect::from_two_pos(a, b);
-        let stroke = Stroke::new(
-            (g.width_um as f32 / 1000. * v.camera.scale).max(0.5),
-            rgb(g.color),
-        );
-        match g.kind {
-            DrawingKind::Line => {
-                painter.line_segment([a, b], stroke);
-            }
-            DrawingKind::Rectangle => {
-                painter.rect_stroke(rect, 0., stroke, egui::StrokeKind::Middle);
-            }
-            DrawingKind::Ellipse => {
-                painter.add(egui::Shape::ellipse_stroke(
-                    rect.center(),
-                    rect.size() * 0.5,
-                    stroke,
-                ));
-            }
-        }
+        render::paint(painter, v, g);
     }
 }
 fn update(s: &Sheet) -> Command {
@@ -203,6 +191,10 @@ impl DesktopApp {
         let Some(target) = self.drawing_target() else {
             return;
         };
+        if matches!(&item, Item::Figure(g) if g.style.locked) {
+            self.status = "Unlock in Properties first".into();
+            return;
+        }
         if redraw {
             if !self.check_drawing() || self.drawing.selected.len() != 1 {
                 return;
@@ -246,29 +238,70 @@ impl DesktopApp {
         );
     }
     pub(super) fn figure_menu(&mut self, ui: &mut egui::Ui) {
-        for kind in [Ellipse, Line, Rectangle] {
+        for kind in [
+            Ellipse,
+            Line,
+            Rectangle,
+            RoundRectangle,
+            Polygon,
+            Arc,
+            Circle,
+            Bezier,
+        ] {
             let icon = egui::Atom::paint(Vec2::new(17., 16.), move |ui, args| {
                 let c = args.rect.center();
                 let stroke = Stroke::new(1.6, Color32::LIGHT_BLUE);
                 let p = ui.painter();
                 match kind {
+                    Arc | Bezier => {
+                        let points = (0..=20)
+                            .map(|i| {
+                                let t = i as f32 / 20.;
+                                if kind == Arc {
+                                    let a = t * std::f32::consts::PI;
+                                    c + Vec2::new(a.cos() * 7., 3. - a.sin() * 7.)
+                                } else {
+                                    c + Vec2::new(
+                                        t * 14. - 7.,
+                                        -(t * std::f32::consts::TAU).sin() * 4.,
+                                    )
+                                }
+                            })
+                            .collect();
+                        p.add(egui::Shape::line(points, stroke));
+                    }
+                    Polygon => {
+                        p.add(egui::Shape::convex_polygon(
+                            vec![
+                                c + Vec2::new(-7., 4.),
+                                c + Vec2::new(-3., -5.),
+                                c + Vec2::new(2., -4.),
+                                c + Vec2::new(7., 4.),
+                            ],
+                            Color32::from_rgb(130, 132, 84),
+                            stroke,
+                        ));
+                    }
+                    Circle => {
+                        p.circle_stroke(c, 6., stroke);
+                    }
                     Ellipse => {
                         p.add(egui::Shape::ellipse_stroke(c, Vec2::new(7., 5.), stroke));
                     }
                     Line => {
                         p.line_segment([c + Vec2::new(-6., 5.), c + Vec2::new(6., -5.)], stroke);
                     }
-                    Rectangle => {
+                    Rectangle | RoundRectangle => {
                         p.rect_stroke(
                             Rect::from_center_size(c, Vec2::new(12., 11.)),
-                            0.,
+                            if kind == RoundRectangle { 4. } else { 0. },
                             stroke,
                             egui::StrokeKind::Middle,
                         );
                     }
                 }
             });
-            if ui.button((icon, format!("{kind:?}"))).clicked() {
+            if ui.button((icon, kind_name(kind))).clicked() {
                 self.start_drawing(
                     Item::Figure(SheetGraphic {
                         kind,
@@ -276,6 +309,16 @@ impl DesktopApp {
                         end: Point::default(),
                         width_um: 250,
                         color: [34, 58, 107],
+                        corner_radius: (kind == RoundRectangle).then_some(393701),
+                        style: eda_model::schematic::GraphicStyle {
+                            fill: (kind == Polygon).then_some(GraphicFill {
+                                style: FillStyle::Solid,
+                                color: [255, 244, 181],
+                                alpha: 255,
+                            }),
+                            ..Default::default()
+                        },
+                        ..Default::default()
                     }),
                     false,
                 );

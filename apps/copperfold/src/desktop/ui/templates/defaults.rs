@@ -1570,6 +1570,7 @@ mod tests {
             end: Point::new(9_000_000, 8_000_000),
             width_um: 200,
             color: [10, 40, 80],
+            ..Default::default()
         })
         .to_vec();
         sheet.notes = vec![SymbolText {
@@ -1793,6 +1794,7 @@ fn seven_defaults_are_independent_and_bom_is_reviewed() -> Result<()> {
             end: eda_model::Point::new(9_000_000, 8_000_000),
             width_um: 200,
             color: [10, 40, 80],
+            ..Default::default()
         });
     project_io::save_all(&project, &s)?;
     let drawing = dir.join("Order.edadtemplate");

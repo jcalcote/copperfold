@@ -54,10 +54,11 @@ fn figure(kind: DrawingKind) -> SheetGraphic {
         end: Point::new(100, 200),
         color: [18, 29, 32],
         width_um: 350,
+        ..Default::default()
     }
 }
 #[test]
-fn confirmed_lines_retract_and_finish_independently() {
+fn confirmed_lines_retract_and_finish_atomically() {
     let (_dir, mut app, ctx) = setup();
     let old = app.page().unwrap().graphics.clone();
     let at = Pos2::new(400., 350.);
@@ -70,25 +71,25 @@ fn confirmed_lines_retract_and_finish_independently() {
         &mut app,
         vec![Event::PointerMoved(at + step), key(K::Enter)],
     );
-    let g = *app.page().unwrap().graphics.last().unwrap();
-    assert_eq!(g.start.y, g.end.y);
-    assert_eq!(g.width_um, 350);
+    assert_eq!(app.page().unwrap().graphics, old);
     assert!(app.drawing.busy(), "{}", app.status);
     frame(
         &ctx,
         &mut app,
         vec![Event::PointerMoved(at + 2. * step), key(K::Enter)],
     );
-    assert_eq!(app.page().unwrap().graphics.len(), old.len() + 2);
+    assert_eq!(app.page().unwrap().graphics, old);
     frame(&ctx, &mut app, vec![key(K::Backspace)]);
-    assert_eq!(app.page().unwrap().graphics.len(), old.len() + 1);
     frame(&ctx, &mut app, vec![key(K::Escape)]);
     assert!(app.drawing.busy());
     frame(&ctx, &mut app, vec![key(K::Escape)]);
     assert!(!app.drawing.busy());
-    assert_eq!(app.page().unwrap().graphics.last(), Some(&g));
+    let g = app.page().unwrap().graphics.last().unwrap();
+    assert_eq!(g.start.y, g.end.y);
+    assert_eq!(g.width_um, 350);
+    assert!(g.controls.is_empty());
     app.change_history(false);
-    assert_eq!(app.page().unwrap().graphics.len(), old.len() + 2);
+    assert_eq!(app.page().unwrap().graphics, old);
     app.change_history(true);
     assert_eq!(app.page().unwrap().graphics.len(), old.len() + 1);
 }
@@ -139,7 +140,7 @@ fn ellipse_edge_box_handle_and_outline_redraw() {
         frame(&ctx, &mut app, vec![Event::PointerMoved(q), key(K::Enter)]);
     }
     frame(&ctx, &mut app, vec![key(K::Escape)]);
-    let original = app.page().unwrap().graphics[count];
+    let original = app.page().unwrap().graphics[count].clone();
     let edge = Pos2::new(end.x, (at.y + end.y) / 2.);
     frame(
         &ctx,
@@ -155,7 +156,7 @@ fn ellipse_edge_box_handle_and_outline_redraw() {
     frame(&ctx, &mut app, vec![button(edge, true)]);
     frame(&ctx, &mut app, vec![Event::PointerMoved(next)]);
     frame(&ctx, &mut app, vec![button(next, false)]);
-    let resized = app.page().unwrap().graphics[count];
+    let resized = app.page().unwrap().graphics[count].clone();
     assert_ne!(original.end.x, resized.end.x);
     assert_eq!(original.start, resized.start);
     app.start_drawing(Item::Figure(resized), true);
@@ -403,4 +404,200 @@ fn compile_mask_pause_repeat_cancel_and_history() {
         app.status
     );
     assert_eq!(app.state.as_ref().unwrap().schematic.wires, old);
+}
+
+#[test]
+fn line_vertex_holds_and_drawing_lock() {
+    let (_dir, mut app, ctx) = setup();
+    let (a, b, c) = (
+        Pos2::new(350., 320.),
+        Pos2::new(520., 320.),
+        Pos2::new(520., 464.),
+    );
+    let count = app.page().unwrap().graphics.len();
+    app.start_drawing(Item::Figure(figure(Line)), false);
+    for p in [a, b, c] {
+        frame(&ctx, &mut app, vec![Event::PointerMoved(p), key(K::Enter)]);
+    }
+    for _ in 0..2 {
+        frame(&ctx, &mut app, vec![key(K::Escape)]);
+    }
+    let page = app.page().unwrap().clone();
+    assert_eq!(page.graphics.len(), count + 1);
+    assert_eq!(page.graphics[count].controls.len(), 1);
+    app.select_drawings(&page, vec![Key::Figure(count)]);
+    let middle = a.lerp(b, 0.5);
+    for (k, n) in [(K::Insert, 2), (K::Delete, 1)] {
+        frame(
+            &ctx,
+            &mut app,
+            vec![Event::PointerMoved(middle), button(middle, true)],
+        );
+        frame(&ctx, &mut app, vec![key(k)]);
+        frame(&ctx, &mut app, vec![button(middle, false)]);
+        assert_eq!(
+            app.page().unwrap().graphics[count].controls.len(),
+            n,
+            "{}",
+            app.status
+        );
+    }
+    assert_eq!(app.page().unwrap().graphics, page.graphics);
+    let mut locked = page;
+    locked.graphics[count].style.locked = true;
+    app.execute(update(&locked));
+    app.select_drawings(&locked, vec![Key::Figure(count)]);
+    let rev = app.revision;
+    for k in [K::Space, K::X, K::Delete] {
+        frame(&ctx, &mut app, vec![key(k)]);
+    }
+    assert_eq!(app.revision, rev);
+    assert_eq!(app.page().unwrap().graphics, locked.graphics);
+}
+#[test]
+fn chained_cubic_and_arc_placement() {
+    let (_dir, mut app, ctx) = setup();
+    let pts = [
+        Pos2::new(360., 345.),
+        Pos2::new(420., 261.),
+        Pos2::new(470., 398.),
+        Pos2::new(530., 310.),
+    ];
+    let n = app.page().unwrap().graphics.len();
+    app.start_drawing(Item::Figure(figure(Bezier)), false);
+    for &p in pts.iter().chain(&pts[0..3]) {
+        frame(&ctx, &mut app, vec![Event::PointerMoved(p), key(K::Enter)]);
+    }
+    frame(&ctx, &mut app, vec![key(K::Escape)]);
+    let page = app.page().unwrap();
+    assert_eq!(page.graphics.len(), n + 2, "{}", app.status);
+    assert_eq!(page.graphics[n].end, page.graphics[n + 1].start);
+    assert_eq!(page.graphics[n].controls.len(), 2);
+    app.start_drawing(Item::Figure(figure(Arc)), false);
+    for p in [pts[0], pts[1], pts[1]] {
+        frame(&ctx, &mut app, vec![Event::PointerMoved(p), key(K::Enter)]);
+    }
+    frame(&ctx, &mut app, vec![key(K::Escape)]);
+    let arc = &app.page().unwrap().graphics[n + 2];
+    assert_eq!(arc.kind, Arc);
+    assert_eq!(arc.start, arc.end);
+    assert!(sweep(arc).unwrap().angle < -6.);
+}
+#[test]
+fn arc_constraints_linked_edges_and_polygon_row_minimum() {
+    let mut arc = figure(Arc);
+    arc.set_points(&[
+        Point::new(1000, 0),
+        Point::new(0, 1000),
+        Point::new(-1000, 0),
+    ]);
+    let origin = Point::default();
+    assert!(resize(
+        &mut arc,
+        Handle::Angle(true),
+        origin,
+        Point::new(0, 2000),
+        true
+    ));
+    assert_eq!(
+        (arc.start, arc.end),
+        (Point::new(2000, 0), Point::new(-2000, 0))
+    );
+    assert!(resize(
+        &mut arc,
+        Handle::Radius,
+        origin,
+        Point::new(0, 3000),
+        true
+    ));
+    assert_eq!(
+        (arc.start, arc.end),
+        (Point::new(2000, 0), Point::new(-2000, 0))
+    );
+    assert_eq!(arc.controls[0], Point::new(0, 3000));
+    let mut polygon = figure(Polygon);
+    polygon.set_points(&[origin, Point::new(0, 1000), Point::new(2000, 0)]);
+    assert!(!edit_row(&mut polygon, 1, None));
+    assert!(resize(
+        &mut polygon,
+        Handle::Edge(2),
+        origin,
+        Point::new(10, 10),
+        false
+    ));
+    assert_eq!(polygon.start, Point::new(10, 10));
+    assert_eq!(polygon.end, Point::new(2010, 10));
+    let clone = polygon.controls[0];
+    assert!(edit_row(&mut polygon, 1, Some(clone)));
+    assert_eq!(polygon.controls, [clone, clone]);
+    assert!(edit_row(&mut polygon, 1, None));
+}
+
+#[test]
+fn rapid_cubic_uses_each_release_before_following_hover() {
+    let (_dir, mut app, ctx) = setup();
+    let pts = [
+        Pos2::new(360., 345.),
+        Pos2::new(420., 261.),
+        Pos2::new(470., 398.),
+        Pos2::new(530., 310.),
+    ];
+    let n = app.page().unwrap().graphics.len();
+    app.start_drawing(Item::Figure(figure(Bezier)), false);
+    for (i, &p) in pts.iter().enumerate() {
+        let next = if i == 2 { pts[3] } else { p };
+        frame(
+            &ctx,
+            &mut app,
+            vec![
+                Event::PointerMoved(p),
+                button(p, true),
+                button(p, false),
+                Event::PointerMoved(next),
+            ],
+        );
+    }
+    frame(&ctx, &mut app, vec![key(K::Escape)]);
+    let g = &app.page().unwrap().graphics[n];
+    assert!(
+        g.controls[1].y > g.end.y && g.controls[1].x < g.end.x,
+        "{g:?}"
+    );
+}
+
+#[test]
+fn filled_arc_hit_and_window_include_sector_center() {
+    let (_dir, app, ctx) = setup();
+    let mut s = app.page().unwrap().clone();
+    let mut g = figure(Arc);
+    let center = Point::new(25000000, 5000000);
+    g.set_points(&[
+        Point::new(30000000, 5000000),
+        Point::new(29000000, 8000000),
+        Point::new(25000000, 10000000),
+    ]);
+    g.style.fill = Some(GraphicFill {
+        style: FillStyle::Hatch,
+        color: [20, 40, 50],
+        alpha: 255,
+    });
+    s.graphics = vec![g];
+    let v = View {
+        pcb_origin: None,
+        rect: Rect::from_min_max(Pos2::ZERO, Pos2::new(1000., 800.)),
+        camera: app.schematic_camera.unwrap(),
+    };
+    let p = ctx.debug_painter();
+    let hit = |at| {
+        matching(
+            &s,
+            SchematicFilter::default(),
+            &p,
+            &v,
+            Rect::from_center_size(at, Vec2::splat(4.)),
+            true,
+        )
+    };
+    assert_eq!(hit(v.screen(center) + Vec2::splat(20.)), [Key::Figure(0)]);
+    assert!(hit(v.screen(center) - Vec2::splat(20.)).is_empty());
 }

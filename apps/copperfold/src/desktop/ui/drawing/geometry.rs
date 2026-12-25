@@ -15,7 +15,7 @@ impl Key {
     pub(super) fn read(self, s: &Sheet) -> Item {
         match self {
             Self::Text(i) => Item::Text(s.notes[i].clone()),
-            Self::Figure(i) => Item::Figure(s.graphics[i]),
+            Self::Figure(i) => Item::Figure(s.graphics[i].clone()),
         }
     }
 }
@@ -26,15 +26,23 @@ fn reverse(a: &mut TextAnchor) {
         TextAnchor::End => TextAnchor::Start,
     };
 }
+pub(super) fn kind_name(kind: DrawingKind) -> &'static str {
+    match kind {
+        Line => "Line",
+        Rectangle => "Rectangle",
+        RoundRectangle => "Round Rectangle",
+        Polygon => "Polygon",
+        Ellipse => "Ellipse",
+        Circle => "Full Circle",
+        Arc => "Arc",
+        Bezier => "Bezier",
+    }
+}
 impl Item {
     pub(super) fn name(&self) -> &'static str {
         match self {
             Self::Text(_) => "Text String",
-            Self::Figure(g) => match g.kind {
-                Line => "Line",
-                Rectangle => "Rectangle",
-                Ellipse => "Ellipse",
-            },
+            Self::Figure(g) => kind_name(g.kind),
         }
     }
     pub(super) fn valid(&self) -> bool {
@@ -52,7 +60,7 @@ impl Item {
     pub(super) fn anchor(&self) -> Point {
         match self {
             Self::Text(t) => t.position,
-            Self::Figure(g) => Point::new(g.start.x.min(g.end.x), g.start.y.min(g.end.y)),
+            Self::Figure(g) => sheet_art::bounds(g)[0],
         }
     }
     pub(super) fn put(&self, s: &mut Sheet, key: Option<Key>) -> Key {
@@ -62,7 +70,7 @@ impl Item {
                 Key::Text(i)
             }
             (Some(Key::Figure(i)), Self::Figure(g)) => {
-                s.graphics[i] = *g;
+                s.graphics[i] = g.clone();
                 Key::Figure(i)
             }
             (None, Self::Text(t)) => {
@@ -70,7 +78,7 @@ impl Item {
                 Key::Text(s.notes.len() - 1)
             }
             (None, Self::Figure(g)) => {
-                s.graphics.push(*g);
+                s.graphics.push(g.clone());
                 Key::Figure(s.graphics.len() - 1)
             }
             _ => unreachable!("drawing type is immutable"),
@@ -112,6 +120,18 @@ impl Item {
             Self::Figure(g) => {
                 map(&mut g.start)?;
                 map(&mut g.end)?;
+                for p in &mut g.controls {
+                    map(p)?;
+                }
+                if !turn.is_multiple_of(180) ^ flip[0] ^ flip[1]
+                    && let Some(fill) = &mut g.style.fill
+                {
+                    fill.style = match fill.style {
+                        FillStyle::Hatch => FillStyle::ReverseHatch,
+                        FillStyle::ReverseHatch => FillStyle::Hatch,
+                        x => x,
+                    }
+                }
             }
         }
         Some(())
@@ -138,42 +158,56 @@ pub(super) fn text_rect(p: &egui::Painter, v: &View, t: &SymbolText) -> Rect {
         Color32::WHITE,
     )
 }
-fn overlaps(g: SheetGraphic, v: &View, r: Rect, cross: bool) -> bool {
-    let (a, b) = (v.screen(g.start), v.screen(g.end));
-    let bounds = Rect::from_two_pos(a, b);
-    let half = (g.width_um as f32 * v.camera.scale / 2000.).max(0.25);
+fn overlaps(g: &SheetGraphic, v: &View, r: Rect, cross: bool) -> bool {
+    let mut points = render::outline(g, v);
+    let half = if g.style.border {
+        (g.width_mm() as f32 * v.camera.scale / 2.).max(0.25)
+    } else {
+        0.
+    };
+    let bounds = render::region_bounds(&points, g, v).expand(half);
     if !cross {
-        return r.contains_rect(bounds.expand(half));
+        return r.contains_rect(bounds);
     }
-    let outer = r.expand(half);
-    if !outer.intersects(bounds) {
+    if !r.intersects(bounds) {
         return false;
     }
-    match g.kind {
-        Rectangle => !bounds.shrink(0.001).contains_rect(outer),
-        Line => {
-            let pt = |p: Pos2| P {
-                x: p.x.into(),
-                y: p.y.into(),
-            };
-            separation(
-                Shape::Capsule(pt(a), pt(b), half.into()),
-                Shape::Rect(pt(r.min), pt(r.max)),
-            ) <= 0.
-        }
-        Ellipse => {
-            let center = bounds.center();
-            let radius = bounds.size() * 0.5;
-            if radius.min_elem() <= 0. {
-                return true;
-            }
-            let distance = |q: Pos2| ((q - center) / radius).length_sq();
-            distance(outer.clamp(center)) <= 1.
-                && [outer.min, outer.max, outer.right_top(), outer.left_bottom()]
-                    .into_iter()
-                    .any(|p| distance(p) >= 1.)
-        }
+    let pt = |p: Pos2| P {
+        x: p.x.into(),
+        y: p.y.into(),
+    };
+    let inside = |a, b, half: f32| {
+        separation(
+            Shape::Capsule(pt(a), pt(b), half.into()),
+            Shape::Rect(pt(r.min), pt(r.max)),
+        ) <= 0.
+    };
+    if points.array_windows().any(|&[a, b]| inside(a, b, half)) {
+        return true;
     }
+    if g.kind == Arc
+        && g.style.fill.is_some()
+        && g.start != g.end
+        && let Some(s) = sweep(g)
+    {
+        let center = v.screen(s.center_point());
+        if inside(*points.last().unwrap(), center, 0.) {
+            return true;
+        }
+        points.push(center);
+    }
+    if g.style.fill.is_none() || points.len() < 3 {
+        return false;
+    }
+    let q = r.center();
+    inside(points[0], *points.last().unwrap(), 0.)
+        || points
+            .iter()
+            .zip(points.iter().cycle().skip(1))
+            .fold(false, |odd, (a, b)| {
+                odd ^ ((a.y > q.y) != (b.y > q.y)
+                    && q.x < (b.x - a.x) * (q.y - a.y) / (b.y - a.y) + a.x)
+            })
 }
 pub(super) fn matching(
     s: &Sheet,
@@ -194,46 +228,164 @@ pub(super) fn matching(
                         r.contains_rect(bounds)
                     }
             }
-            Key::Figure(i) => overlaps(s.graphics[i], v, r, cross),
+            Key::Figure(i) => overlaps(&s.graphics[i], v, r, cross),
         })
         .collect()
 }
-// Bit 0/1 controls start X/Y and bit 2/3 end X/Y.
-pub(super) fn resize(g: &mut SheetGraphic, mask: u8, q: Point) {
-    if mask & 1 != 0 {
-        g.start.x = q.x;
-    }
-    if mask & 2 != 0 {
-        g.start.y = q.y;
-    }
-    if mask & 4 != 0 {
-        g.end.x = q.x;
-    }
-    if mask & 8 != 0 {
-        g.end.y = q.y;
-    }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Handle {
+    Bounds(u8),
+    Vertex(usize),
+    Edge(usize),
+    Center,
+    Radius,
+    Angle(bool),
+    Insert(usize),
+    Remove(usize),
 }
-pub(super) fn handles(v: &View, g: &SheetGraphic) -> Vec<(Pos2, u8)> {
-    let (a, b) = (v.screen(g.start), v.screen(g.end));
+pub(super) fn edge_at(v: &View, g: &SheetGraphic, q: Pos2) -> Option<usize> {
+    if !matches!(g.kind, Line | Polygon) {
+        return None;
+    }
+    let pts = g.points().map(|p| v.screen(p)).collect::<Vec<_>>();
+    pts.iter()
+        .zip(pts.iter().cycle().skip(1))
+        .take(pts.len() - usize::from(g.kind == Line))
+        .enumerate()
+        .map(|(i, (&a, &b))| {
+            let d = b - a;
+            let t = ((q - a).dot(d) / d.length_sq().max(1e-10)).clamp(0., 1.);
+            (i, q.distance(a + d * t))
+        })
+        .filter(|(_, d)| *d <= 5. + g.width_mm() as f32 * v.camera.scale / 2.)
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|t| t.0)
+}
+pub(super) fn sweep(g: &SheetGraphic) -> Option<Sweep> {
+    Sweep::through(g.start, *g.controls.first()?, g.end)
+}
+pub(super) fn edit_row(g: &mut SheetGraphic, i: usize, add: Option<Point>) -> bool {
+    let mut pts = g.points().collect::<Vec<_>>();
+    if i >= pts.len() {
+        return false;
+    }
+    if let Some(point) = add {
+        pts.insert(i + 1, point);
+    } else if pts.len() > 2 {
+        pts.remove(i);
+    } else {
+        return false;
+    }
+    let mut next = g.clone();
+    next.set_points(&pts);
+    if !next.valid() {
+        return false;
+    }
+    *g = next;
+    true
+}
+pub(super) fn resize(g: &mut SheetGraphic, h: Handle, origin: Point, q: Point, ctrl: bool) -> bool {
+    let shift = |p: &mut Point| {
+        p.x += q.x - origin.x;
+        p.y += q.y - origin.y
+    };
+    match h {
+        Handle::Vertex(i) => *g.point_mut(i) = q,
+        Handle::Edge(i) => {
+            let next = (i + 1) % (g.controls.len() + 2);
+            shift(g.point_mut(i));
+            shift(g.point_mut(next));
+        }
+        Handle::Center => {
+            shift(&mut g.start);
+            shift(&mut g.end);
+            for p in &mut g.controls {
+                shift(p)
+            }
+        }
+        Handle::Insert(i) => return edit_row(g, i, Some(q)),
+        Handle::Remove(i) => return edit_row(g, i, None),
+        Handle::Radius if g.kind == Circle => g.end = q,
+        Handle::Angle(_) | Handle::Radius => {
+            let Some(mut s) = sweep(g) else { return false };
+            let (r, a) = s.vector(q);
+            if ctrl && h == Handle::Radius {
+                if Sweep::through(g.start, q, g.end).is_none() {
+                    return false;
+                }
+                g.controls[0] = q;
+            } else {
+                if let Handle::Angle(first) = h
+                    && !ctrl
+                {
+                    let end = if first { s.start + s.angle } else { a };
+                    if first {
+                        s.start = a;
+                    }
+                    s.angle = Sweep::sweep(s.start, end, s.angle > 0.);
+                } else {
+                    s.radius = r;
+                }
+                s.apply(g)
+            }
+        }
+        Handle::Bounds(mask) => {
+            if mask & 1 != 0 {
+                g.start.x = q.x;
+            }
+            if mask & 2 != 0 {
+                g.start.y = q.y;
+            }
+            if mask & 4 != 0 {
+                g.end.x = q.x;
+            }
+            if mask & 8 != 0 {
+                g.end.y = q.y;
+            }
+            g.corner_radius = g.corner_radius.map(|r| r.min(g.max_corner()));
+        }
+    }
+    if g.collapsed {
+        g.collapsed = match g.kind {
+            Rectangle => g.start.x == g.end.x || g.start.y == g.end.y,
+            _ => g.points().all(|p| p == g.start),
+        };
+    }
+    true
+}
+pub(super) fn handles(v: &View, g: &SheetGraphic) -> Vec<(Pos2, Handle)> {
+    use Handle::*;
+    let a = v.screen(g.start);
+    let b = v.screen(g.end);
     let m = a.lerp(b, 0.5);
-    let mut h = vec![];
-    if g.kind != Ellipse {
-        h.extend([(a, 3), (b, 12)]);
+    match g.kind {
+        Circle => vec![(a, Center), (b, Radius)],
+        Arc => sweep(g).map_or_else(Vec::new, |s| {
+            vec![
+                (v.screen(s.center_point()), Center),
+                (a, Angle(true)),
+                (b, Angle(false)),
+                (v.screen(s.point(0.5)), Radius),
+            ]
+        }),
+        Line | Polygon | Bezier => g
+            .points()
+            .enumerate()
+            .map(|(i, p)| (v.screen(p), Vertex(i)))
+            .collect(),
+        _ => vec![
+            (a, Bounds(3)),
+            (b, Bounds(12)),
+            (Pos2::new(a.x, b.y), Bounds(9)),
+            (Pos2::new(b.x, a.y), Bounds(6)),
+            (Pos2::new(a.x, m.y), Bounds(1)),
+            (Pos2::new(m.x, a.y), Bounds(2)),
+            (Pos2::new(b.x, m.y), Bounds(4)),
+            (Pos2::new(m.x, b.y), Bounds(8)),
+        ],
     }
-    if g.kind == Rectangle {
-        h.extend([(Pos2::new(a.x, b.y), 9), (Pos2::new(b.x, a.y), 6)]);
-    }
-    if g.kind != Line {
-        h.extend([
-            (Pos2::new(a.x, m.y), 1),
-            (Pos2::new(m.x, a.y), 2),
-            (Pos2::new(b.x, m.y), 4),
-            (Pos2::new(m.x, b.y), 8),
-        ]);
-    }
-    h
 }
-pub(super) fn highlight(p: &egui::Painter, v: &View, s: &Sheet, k: Key) {
+pub(super) fn highlight(p: &egui::Painter, v: &View, s: &Sheet, k: Key, edge: Option<usize>) {
     let green = Color32::from_rgb(12, 155, 77);
     match k {
         Key::Text(i) => {
@@ -248,7 +400,25 @@ pub(super) fn highlight(p: &egui::Painter, v: &View, s: &Sheet, k: Key) {
             }
         }
         Key::Figure(i) => {
-            for (at, _) in handles(v, &s.graphics[i]) {
+            let g = &s.graphics[i];
+            if g.kind == Bezier {
+                for (a, b) in [(g.start, g.controls[0]), (g.end, g.controls[1])] {
+                    p.line_segment([v.screen(a), v.screen(b)], Stroke::new(1., green));
+                }
+            }
+            for (at, h) in handles(v, g) {
+                if !v.rect.expand(4.).contains(at) {
+                    continue;
+                }
+                let green = if g.style.locked {
+                    Color32::GRAY
+                } else if edge.is_some_and(|e| {
+                    h == Handle::Vertex(e) || h == Handle::Vertex((e + 1) % (g.controls.len() + 2))
+                }) {
+                    Color32::RED
+                } else {
+                    green
+                };
                 let r = Rect::from_center_size(at, Vec2::splat(7.));
                 p.rect_filled(r, 0., green);
                 p.rect_stroke(

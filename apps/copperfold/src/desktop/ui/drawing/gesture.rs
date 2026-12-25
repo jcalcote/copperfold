@@ -1,6 +1,6 @@
 use super::*;
 use egui::Key as K;
-const BENDS: [(&str, CornerStyle, bool); 5] = [
+pub(super) const BENDS: [(&str, CornerStyle, bool); 5] = [
     ("Any Angle", CornerStyle::AnyAngle, true),
     ("Horizontal first", CornerStyle::Orthogonal, true),
     ("Vertical first", CornerStyle::Orthogonal, false),
@@ -24,6 +24,30 @@ pub(super) fn transform_key(ui: &egui::Ui) -> Option<(u16, [bool; 2])> {
         }
     })
 }
+// A later hover can be delivered with the click in one frame. Both
+// hover_pos and interact_pointer_pos then point at the next target.
+fn release_position(
+    ui: &egui::Ui,
+    r: &egui::Response,
+    button: egui::PointerButton,
+) -> Option<Pos2> {
+    let pos = ui.input(|i| {
+        i.events.iter().rev().find_map(|event| match event {
+            egui::Event::PointerButton {
+                pos,
+                button: b,
+                pressed: false,
+                ..
+            } if *b == button => Some(*pos),
+            _ => None,
+        })
+    })?;
+    Some(
+        ui.ctx()
+            .layer_transform_from_global(r.layer_id)
+            .map_or(pos, |t| t * pos),
+    )
+}
 impl DesktopApp {
     fn drawing_pick(
         &mut self,
@@ -38,14 +62,23 @@ impl DesktopApp {
         {
             return false;
         }
-        let drag = r.drag_started_by(egui::PointerButton::Primary);
+        let vertex_key = ui.input(|i| {
+            i.pointer.primary_down() && (i.key_pressed(K::Insert) || i.key_pressed(K::Delete))
+        }) && self.drawing.selected()
+            && r.contains_pointer();
+        let drag = r.drag_started_by(egui::PointerButton::Primary) || vertex_key;
         if !drag && !r.clicked_by(egui::PointerButton::Primary) && !r.secondary_clicked() {
             return false;
         }
         let Some(pos) = (if drag {
             ui.input(|i| i.pointer.press_origin())
         } else {
-            r.interact_pointer_pos()
+            let button = if r.secondary_clicked() {
+                egui::PointerButton::Secondary
+            } else {
+                egui::PointerButton::Primary
+            };
+            release_position(ui, r, button).or_else(|| r.interact_pointer_pos())
         }) else {
             return false;
         };
@@ -61,18 +94,32 @@ impl DesktopApp {
         );
         let e = &self.drawing;
         let mut handle = None;
-        if drag && let [Key::Figure(i)] = e.selected.as_slice() {
+        if let [Key::Figure(i)] = e.selected.as_slice() {
             handle = handles(v, &s.graphics[*i])
                 .into_iter()
                 .filter(|(q, _)| q.distance(pos) <= 6.)
                 .min_by(|a, b| a.0.distance(pos).total_cmp(&b.0.distance(pos)))
                 .map(|(_, m)| m);
+            let g = &s.graphics[*i];
+            if handle.is_none() && drag {
+                let near = render::outline(g, v).array_windows().any(|&[a, b]| {
+                    let d = b - a;
+                    (a + d * ((pos - a).dot(d) / d.length_sq().max(1e-8)).clamp(0., 1.))
+                        .distance(pos)
+                        <= 5. + g.width_mm() as f32 * v.camera.scale / 2.
+                });
+                handle = match g.kind {
+                    Arc | Circle if near => Some(Handle::Radius),
+                    Polygon | Line => edge_at(v, g, pos).map(Handle::Edge),
+                    _ => None,
+                };
+            }
         }
         let shift = ui.input(|i| i.modifiers.shift);
         let circuit = self.selection.circuit_hit(pos)
             || self.sch_filter.wires && wire_at(state, v, pos).is_some()
             || self.sch_filter.components && schematic_component_at(state, v, pos, 4.).is_some();
-        if ks.is_empty() && handle.is_none() {
+        if ks.is_empty() && (!drag || handle.is_none()) {
             if !shift && !drag {
                 self.drawing = Editor::default();
             }
@@ -96,6 +143,13 @@ impl DesktopApp {
             }
             let step = self.snap_step();
             let e = &mut self.drawing;
+            if e.selected
+                .iter()
+                .any(|k| matches!(k,Key::Figure(i) if s.graphics[*i].style.locked))
+            {
+                self.status = "Unlock drawing in Properties first".into();
+                return true;
+            }
             e.gesture = Some(Gesture {
                 origin: Some(v.native(pos, step)),
                 items: e.selected.iter().map(|k| k.read(s)).collect(),
@@ -108,6 +162,22 @@ impl DesktopApp {
             if selected.is_none() {
                 self.select_drawings(s, vec![ks[0]]);
             }
+            self.drawing.panel.context = match self.drawing.selected.as_slice() {
+                [Key::Figure(i)] if matches!(s.graphics[*i].kind, Line | Polygon) => {
+                    handles(v, &s.graphics[*i])
+                        .into_iter()
+                        .filter(|(q, _)| q.distance(pos) <= 6.)
+                        .min_by(|a, b| a.0.distance(pos).total_cmp(&b.0.distance(pos)))
+                        .and_then(|(_, h)| {
+                            if let Handle::Vertex(j) = h {
+                                Some(j)
+                            } else {
+                                None
+                            }
+                        })
+                }
+                _ => None,
+            };
             return false;
         }
         let now = ui.input(|i| i.time);
@@ -120,8 +190,20 @@ impl DesktopApp {
             }
             self.select_drawings(s, picked);
         } else if r.double_clicked() && selected.is_some() {
-            self.select_drawings(s, vec![ks[selected.unwrap()]]);
+            let k = ks[selected.unwrap()];
+            self.select_drawings(s, vec![k]);
+            if let Key::Figure(i) = k {
+                self.drawing.edge = edge_at(v, &s.graphics[i], pos);
+            }
             self.reveal(PanelTab::Properties);
+        } else if let [Key::Figure(i)] = e.selected.as_slice()
+            && selected.is_some()
+            && let Some(edge) = edge_at(v, &s.graphics[*i], pos)
+            && e.edge != Some(edge)
+        {
+            self.drawing.edge = Some(edge);
+            self.status =
+                "Segment selected · hold and Insert to add a vertex · click again to cycle".into();
         } else if ks.len() == 1
             && !circuit
             && matches!(ks[0], Key::Text(_))
@@ -178,7 +260,7 @@ impl DesktopApp {
                 Key::Figure(i) => i < s.graphics.len(),
                 Key::Text(i) => i < s.notes.len(),
             } {
-                highlight(p, v, s, k);
+                highlight(p, v, s, k, e.edge);
             }
         }
         if let (Some(g), Some(q)) = (&e.gesture, e.cursor) {
@@ -194,19 +276,10 @@ impl DesktopApp {
                 v.rect.y_range(),
                 Stroke::new(1., color.gamma_multiply(0.55)),
             );
-            if let Mode::Place { bend, .. } = g.mode
-                && let Some(a) = g.origin
-                && matches!(&g.items[0],Item::Figure(f) if f.kind==Line)
+            if let Mode::Place { previous, bend, .. } = &g.mode
+                && let Item::Figure(f) = &g.items[0]
             {
-                let (_, style, forward) = BENDS[bend];
-                if let [mid, _] = corner_path(a, q, style, forward).as_slice() {
-                    p.extend(egui::Shape::dashed_line(
-                        &[v.screen(*mid), pos],
-                        Stroke::new(1.5, color),
-                        4.,
-                        3.,
-                    ));
-                }
+                placement::preview(p, v, f, previous, *bend, q);
             }
             if e.paused {
                 p.rect_filled(v.rect, 0., Color32::from_black_alpha(70));
@@ -238,20 +311,49 @@ impl DesktopApp {
         let held = matches!(g.mode, Mode::Move { held: true, .. });
         let cancel = r.secondary_clicked()
             || key(K::Escape)
-            || held && ui.input(|i| !i.focused || !i.pointer.primary_down() && !r.drag_stopped());
+            || held
+                && ui.input(|i| {
+                    !i.focused || !i.pointer.primary_down() && !i.pointer.primary_released()
+                });
         if cancel {
             if !e.paused
                 && let Mode::Place {
-                    redraw: false,
-                    previous,
-                    ..
+                    redraw, previous, ..
                 } = &mut g.mode
-                && g.origin.is_some()
-                && matches!(g.items[0],Item::Figure(f) if f.kind==Line)
+                && !previous.is_empty()
+                && let Item::Figure(f) = &g.items[0]
+                && (matches!(f.kind, Line | Polygon) || f.kind == Bezier && r.secondary_clicked())
             {
+                let needed = match f.kind {
+                    Line => 2,
+                    Polygon => 3,
+                    _ => usize::MAX,
+                };
+                if previous.len() >= needed {
+                    let mut item = f.clone();
+                    item.collapsed = false;
+                    item.set_points(previous);
+                    if !item.valid() {
+                        self.status = "Invalid vertices · Backspace retracts".into();
+                        return true;
+                    }
+                    let k =
+                        Item::Figure(item).put(s, if *redraw { Some(e.selected[0]) } else { None });
+                    if !self.commit_drawing(e, s) {
+                        return false;
+                    }
+                    if *redraw {
+                        e.select(s, vec![k]);
+                        return false;
+                    }
+                } else if *redraw {
+                    *e = Editor::default();
+                    self.status = "Redraw canceled".into();
+                    return false;
+                }
                 previous.clear();
                 g.origin = None;
-                self.status = "Line finished · click to start another · Esc exits".into();
+                self.status = format!("{} · click to start another · Esc exits", kind_name(f.kind));
                 return true;
             }
             self.status = "Drawing canceled".into();
@@ -278,28 +380,17 @@ impl DesktopApp {
         if r.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
         }
-        if let Mode::Place {
-            previous,
-            redraw: false,
-            ..
-        } = &mut g.mode
-            && matches!(g.items[0],Item::Figure(f) if f.kind==Line)
+        if let Mode::Place { previous, .. } = &mut g.mode
+            && let Item::Figure(f) = &g.items[0]
             && (key(K::Backspace) || key(K::Delete))
         {
-            if let Some(a) = previous.pop() {
-                s.graphics.pop();
-                if !self.commit_drawing(e, s) {
-                    return false;
-                }
-                g.origin = Some(a);
-            } else {
-                g.origin = None;
-            }
-            self.status = "Line · last vertex removed".into();
+            previous.pop();
+            g.origin = previous.last().copied();
+            self.status = format!("{} · last point removed", kind_name(f.kind));
             return true;
         }
-        let pos = r
-            .hover_pos()
+        let pos = release_position(ui, r, egui::PointerButton::Primary)
+            .or_else(|| r.hover_pos())
             .or_else(|| r.interact_pointer_pos())
             .filter(|p| v.rect.contains(*p));
         if held && r.drag_stopped() && pos.is_none() {
@@ -309,6 +400,29 @@ impl DesktopApp {
         let Some(mut q) = pos.map(|p| v.native(p, self.snap_step())).or(e.cursor) else {
             return true;
         };
+        // Capture precise off-grid drawing vertices without creating an
+        // electrical attachment. Explicit grid override disables capture too.
+        if let Some(pos) = pos
+            && self.snap_step() > 0.
+            && matches!(
+                g.mode,
+                Mode::Place { .. }
+                    | Mode::Move {
+                        handle: Some(Handle::Vertex(_) | Handle::Insert(_)),
+                        ..
+                    }
+            )
+            && matches!(g.items[0], Item::Figure(_))
+        {
+            let mut best = 5.;
+            for p in s.graphics.iter().flat_map(SheetGraphic::points) {
+                let d = v.screen(p).distance(pos);
+                if d < best {
+                    best = d;
+                    q = p;
+                }
+            }
+        }
         if ui.input(|i| i.modifiers.alt)
             && let Some(a) = g.origin.or(e.cursor)
         {
@@ -323,13 +437,13 @@ impl DesktopApp {
         }
         e.cursor = Some(q);
         let click = if held {
-            r.drag_stopped_by(egui::PointerButton::Primary)
+            ui.input(|i| i.pointer.primary_released())
         } else {
             r.clicked_by(egui::PointerButton::Primary) || key(K::Enter)
         };
         if !focus && let Some((turn, flip)) = transform_key(ui) {
             if let Mode::Place { bend, .. } = &mut g.mode
-                && matches!(g.items[0],Item::Figure(f) if f.kind==Line)
+                && matches!(&g.items[0],Item::Figure(f) if f.kind==Line)
             {
                 if turn != 0 {
                     *bend = (*bend + if turn == 90 { 4 } else { 1 }) % 5;
@@ -353,40 +467,48 @@ impl DesktopApp {
         }
         let mut items = g.items.clone();
         match &mut g.mode {
-            Mode::Place { bend, .. } => match &mut items[0] {
+            Mode::Place { previous, bend, .. } => match &mut items[0] {
                 Item::Text(t) => t.position = q,
                 Item::Figure(f) => {
-                    let Some(a) = g.origin else {
-                        if click {
-                            g.origin = Some(q);
-                            self.status = if f.kind == Line {
-                                format!(
-                                    "Line · {} · Space mode · Backspace retract · Esc finish",
-                                    BENDS[*bend].0
-                                )
-                            } else {
-                                "Click opposite corner · Esc cancels".into()
-                            };
-                        }
+                    if !placement::place(f, previous, *bend, q, click, &mut self.status) {
+                        g.origin = previous.last().copied();
                         return true;
-                    };
-                    f.start = a;
-                    let (_, style, forward) = BENDS[*bend];
-                    f.end = if f.kind == Line {
-                        corner_path(a, q, style, forward)
-                            .first()
-                            .copied()
-                            .unwrap_or(q)
-                    } else {
-                        q
-                    };
+                    }
                 }
             },
             Mode::Move {
-                handle: Some(mask), ..
+                handle: Some(handle),
+                ..
             } => {
                 if let Item::Figure(f) = &mut items[0] {
-                    resize(f, *mask, q);
+                    if matches!(f.kind, Line | Polygon) {
+                        if let Handle::Vertex(i) = *handle
+                            && key(K::Delete)
+                        {
+                            *handle = Handle::Remove(i);
+                        }
+                        if let Handle::Edge(i) = *handle
+                            && key(K::Insert)
+                        {
+                            *handle = Handle::Insert(i);
+                        }
+                        e.edge = if let Handle::Edge(i) = *handle {
+                            Some(i)
+                        } else {
+                            None
+                        };
+                    }
+                    if !resize(
+                        f,
+                        *handle,
+                        g.origin.unwrap(),
+                        q,
+                        ui.input(|i| i.modifiers.ctrl),
+                    ) {
+                        self.status =
+                            "Invalid edit · check minimum vertices or arc geometry".into();
+                        return !click;
+                    }
                 }
             }
             _ => {
@@ -429,12 +551,14 @@ impl DesktopApp {
                 redraw: false,
                 ..
             } => {
-                if let Item::Figure(f) = items[0]
-                    && f.kind == Line
+                previous.clear();
+                if let Item::Figure(f) = &items[0]
+                    && f.kind == Bezier
                 {
-                    previous.push(f.start);
+                    previous.push(f.end);
                     g.origin = Some(f.end);
-                    self.status = "Line · continue · Backspace retract · Esc finish".into();
+                    self.status =
+                        "Bezier · choose next control · right-click to restart · Esc exits".into();
                 } else {
                     g.origin = None;
                     self.status = "Click to place another · Tab Properties · Esc exits".into();

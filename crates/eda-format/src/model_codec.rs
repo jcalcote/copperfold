@@ -226,7 +226,7 @@ fn known_fields(kind: u8, stream: &str, tag: u16) -> Option<&'static [u16]> {
     match (kind, stream, tag) {
         (1, "Main", 1) => Some(&[
             1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24,
-            25, 26, 27, 28,
+            25, 26, 27, 28, 29,
         ]),
         (1, "Main", 7) => Some(&[1, 2, 3, 4, 5, 6, 7, 8]),
         (1, "Main", 8 | 9) => Some(&[1, 2, 3, 4, 5, 6, 7]),
@@ -422,7 +422,15 @@ pub fn encode_schematic(model: &Schematic) -> Result<NativeDocument, FormatError
             fields.push(visible);
         }
         if !sheet.graphics.is_empty() {
-            appearance(&mut fields, 25, &sheet.graphics)?;
+            if sheet.graphics.iter().all(|g| g.legacy()) {
+                appearance(&mut fields, 25, &sheet.graphics)?;
+            } else {
+                fields.push(text(
+                    29,
+                    &serde_json::to_string(&sheet.graphics)
+                        .map_err(|e| FormatError::Invalid(e.to_string()))?,
+                ));
+            }
         }
         if !sheet.notes.is_empty() {
             appearance(&mut fields, 24, &sheet.notes)?;
@@ -655,7 +663,7 @@ pub fn decode_sheet_template(doc: &NativeDocument) -> Result<Sheet, FormatError>
         for field in &row.fields {
             let expected = match field.id {
                 24 => serde_json::to_value(&sheet.notes),
-                25 => serde_json::to_value(&sheet.graphics),
+                25 | 29 => serde_json::to_value(&sheet.graphics),
                 _ => continue,
             };
             if serde_json::from_slice::<serde_json::Value>(&field.bytes).ok() != expected.ok() {
@@ -724,7 +732,25 @@ pub fn decode_schematic(doc: &NativeDocument) -> Result<Schematic, FormatError> 
                     return Err(FormatError::Invalid("sheet page options".into()));
                 }
                 model.sheets.push(Sheet {
-                    graphics: read_appearance(row, 25)?,
+                    graphics: {
+                        let extended = row.fields.iter().find(|f| f.id == 29);
+                        if extended.is_some_and(|f| {
+                            !f.required || row.fields.iter().any(|other| other.id == 25)
+                        }) {
+                            return Err(FormatError::Invalid(
+                                "Extended sheet artwork must be required and unique".into(),
+                            ));
+                        }
+                        let drawings: Vec<eda_model::schematic::SheetGraphic> =
+                            read_appearance(row, if extended.is_some() { 29 } else { 25 })?;
+                        if drawings
+                            .iter()
+                            .any(|g| !g.valid() || extended.is_none() && !g.legacy())
+                        {
+                            return Err(FormatError::Invalid("Invalid sheet artwork".into()));
+                        }
+                        drawings
+                    },
                     notes: read_appearance(row, 24)?,
                     buses: read_appearance(row, 23)?,
                     masks: read_appearance(row, 28)?,

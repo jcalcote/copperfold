@@ -35,10 +35,11 @@ fn decorative_shapes_cross_wires_without_changing_the_design() {
         end: Point::new(start.x + 1000000, start.y + 2000000),
         width_um: 250,
         color: [21, 43, 91],
+        ..Default::default()
     })
     .collect();
     let mut e = Engine::new(s.clone());
-    let mut bad = graphics[0];
+    let mut bad = graphics[0].clone();
     bad.end = start;
     assert!(
         e.execute(

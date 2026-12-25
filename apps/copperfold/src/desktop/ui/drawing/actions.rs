@@ -24,6 +24,42 @@ impl DesktopApp {
         if !self.drawing.selected() {
             return false;
         }
+        if let ([Key::Figure(i)], Some(Item::Figure(g))) =
+            (self.drawing.selected.as_slice(), &self.drawing.draft)
+        {
+            let i = *i;
+            if let Some(j) = self.drawing.panel.context
+                && ui
+                    .button(format!("Edit {} Vertex {}", kind_name(g.kind), j + 1))
+                    .clicked()
+            {
+                self.drawing.panel.search.clear();
+                self.drawing.panel.focus = Some(j);
+                self.reveal(PanelTab::Properties);
+                ui.close();
+                return true;
+            }
+            let mut s = self.page().unwrap().clone();
+            for (name, to) in [
+                ("Bring to Front", s.graphics.len() - 1),
+                ("Send to Back", 0),
+            ] {
+                if ui
+                    .add_enabled(!g.style.locked && to != i, egui::Button::new(name))
+                    .clicked()
+                {
+                    let item = s.graphics.remove(i);
+                    s.graphics.insert(to, item);
+                    let mut e = std::mem::take(&mut self.drawing);
+                    if self.commit_drawing(&mut e, &s) {
+                        e.select(&s, vec![Key::Figure(to)]);
+                    }
+                    self.drawing = e;
+                    ui.close();
+                    return true;
+                }
+            }
+        }
         for (action, name, key) in [
             (Cut, "Cut", "Ctrl+X"),
             (Copy, "Copy", "Ctrl+C"),
@@ -85,6 +121,15 @@ impl DesktopApp {
         }
         let mut e = std::mem::take(&mut self.drawing);
         let items: Vec<_> = e.selected.iter().map(|k| k.read(&s)).collect();
+        if matches!(action, Cut | Delete | Move)
+            && items
+                .iter()
+                .any(|i| matches!(i,Item::Figure(g) if g.style.locked))
+        {
+            self.status = "Unlock drawing in Properties first".into();
+            self.drawing = e;
+            return;
+        }
         if matches!(action, Cut | Delete) {
             let mut i = 0;
             s.notes.retain(|_| {
@@ -146,6 +191,13 @@ impl DesktopApp {
             return false;
         }
         let selected = self.drawing.selected();
+        if selected
+            && ui.input(|i| {
+                i.pointer.primary_down() && (i.key_pressed(K::Delete) || i.key_pressed(K::Insert))
+            })
+        {
+            return true;
+        }
         let action = ui.input(|i| {
             let ctrl = i.modifiers.command || i.modifiers.ctrl;
             let paste = i.events.iter().find_map(|e| match e {
@@ -189,6 +241,14 @@ impl DesktopApp {
                 let mut e = std::mem::take(&mut self.drawing);
                 let mut s = self.page().unwrap().clone();
                 let mut items: Vec<_> = e.selected.iter().map(|k| k.read(&s)).collect();
+                if items
+                    .iter()
+                    .any(|i| matches!(i,Item::Figure(g) if g.style.locked))
+                {
+                    self.status = "Unlock drawing in Properties first".into();
+                    self.drawing = e;
+                    return true;
+                }
                 let from = anchor(&items);
                 for (k, item) in e.selected.iter().zip(&mut items) {
                     if item.transform(from, from, turn, flip).is_none() {

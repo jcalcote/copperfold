@@ -6270,6 +6270,23 @@ fn apply_reporting(
                 .iter_mut()
                 .find(|p| p.id == sheet_id)
                 .ok_or(EngineError::UnknownId)?;
+            // Drawings are revision-bound, ordered records. Require an explicit
+            // unlock before an edit or deletion, including via whole-sheet MCP.
+            let mut remaining = graphics.iter();
+            for old in sheet.graphics.iter().filter(|g| g.style.locked) {
+                if !remaining.any(|g| {
+                    if g.style.locked {
+                        return g == old;
+                    }
+                    let mut unlocked = old.clone();
+                    unlocked.style.locked = false;
+                    g == &unlocked
+                }) {
+                    return Err(EngineError::InvalidParameters(
+                        "Unlock drawing in Properties before editing".into(),
+                    ));
+                }
+            }
             sheet.notes = notes;
             sheet.graphics = graphics;
             Ok((vec![sheet_id], vec![state.schematic.id], vec![]))

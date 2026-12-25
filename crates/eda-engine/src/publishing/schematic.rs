@@ -1,7 +1,9 @@
 use super::*;
 use eda_model::{
     Component,
-    schematic::{DrawingKind, PortFacing, PowerStyle, SymbolText, TextAnchor, ZoneOrigin},
+    schematic::{
+        DrawingKind, FillStyle, PortFacing, PowerStyle, SymbolText, TextAnchor, ZoneOrigin,
+    },
 };
 const NET: &str = "#132a9c";
 pub fn schematics(s: &ProjectState, print: &Print) -> Result<Vec<Page>> {
@@ -67,25 +69,76 @@ fn render(s: &ProjectState, print: &Print, only: Option<usize>) -> Result<Vec<Pa
             sheet.page.document_number.is_empty(),
         );
         for g in &sheet.graphics {
-            let [x, y] = xy(g.start);
-            let [a, b] = xy(g.end);
-            let c = p.tint(&rgb(g.color));
-            let w = g.width_um as f64 / 1000.;
-            match g.kind {
-                DrawingKind::Line => p.line([x, y], [a, b], &c, w),
-                DrawingKind::Rectangle => {
-                    p.path(&[[x, y], [a, y], [a, b], [x, b], [x, y]], &c, w, "none")
-                }
-                DrawingKind::Ellipse => {
+            use crate::sheet_art;
+            // Keep the original analytic ellipse in plain sheet templates.
+            if g.kind == DrawingKind::Ellipse && g.legacy() {
+                let [x, y] = xy(g.start);
+                let [a, b] = xy(g.end);
+                let c = p.tint(&rgb(g.color));
+                let w = g.width_mm();
+                let _ = write!(
+                    p.svg,
+                    r#"<ellipse cx="{}" cy="{}" rx="{}" ry="{}" fill="none" stroke="{c}" stroke-width="{w}"/>"#,
+                    (x + a) / 2.,
+                    (y + b) / 2.,
+                    (a - x).abs() / 2.,
+                    (b - y).abs() / 2.
+                );
+                continue;
+            }
+            if let Some(fill) = g.style.fill {
+                let path = sheet_art::region(g);
+                let data = path.to_svg();
+                let color = p.tint(&rgb(fill.color));
+                let alpha = f64::from(fill.alpha) / 255.;
+                if fill.style == FillStyle::Solid {
                     let _ = write!(
                         p.svg,
-                        r#"<ellipse cx="{}" cy="{}" rx="{}" ry="{}" fill="none" stroke="{c}" stroke-width="{w}"/>"#,
-                        (x + a) / 2.,
-                        (y + b) / 2.,
-                        (a - x).abs() / 2.,
-                        (b - y).abs() / 2.
+                        r#"<path d="{data}" fill="{color}" fill-rule="evenodd" fill-opacity="{alpha}" stroke="none"/>"#
                     );
+                } else {
+                    let opacity = alpha * 0.4;
+                    let width = g.width_mm() / 2.;
+                    let _ = write!(
+                        p.svg,
+                        r#"<path fill="none" stroke="{color}" stroke-width="{width}" stroke-opacity="{opacity}" d=""#
+                    );
+                    for [[x, y], [u, v]] in sheet_art::hatches(g, &sheet_art::flatten(&path, 0.001))
+                    {
+                        let _ = write!(p.svg, "M{x},{y}L{u},{v}");
+                    }
+                    p.svg.push_str("\"/>");
                 }
+            }
+            if g.style.border {
+                let data = sheet_art::path(g).to_svg();
+                let c = p.tint(&rgb(g.color));
+                let w = g.width_mm();
+                let alpha = f64::from(g.style.alpha) / 255.;
+                // SVG/PDF consumers may discard zero-length strokes even with
+                // round caps. A collapsed pen mark is a disc at the vertex.
+                if g.collapsed && g.kind != DrawingKind::Circle && g.start == g.end {
+                    let [x, y] = xy(g.start);
+                    let _ = write!(
+                        p.svg,
+                        r#"<circle cx="{x}" cy="{y}" r="{}" fill="{c}" fill-opacity="{alpha}" stroke="none"/>"#,
+                        w / 2.
+                    );
+                    continue;
+                }
+                let dash = sheet_art::dash(g);
+                let dash = if dash.is_empty() {
+                    "none".into()
+                } else {
+                    dash.iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                };
+                let _ = write!(
+                    p.svg,
+                    r#"<path d="{data}" fill="none" stroke="{c}" stroke-opacity="{alpha}" stroke-width="{w}" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="{dash}"/>"#
+                );
             }
         }
         for t in &sheet.notes {

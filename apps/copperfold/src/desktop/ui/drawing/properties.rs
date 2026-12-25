@@ -2,18 +2,21 @@ use super::*;
 
 pub(super) fn placement_valid(item: &Item) -> bool {
     match item {
-        Item::Figure(f) => (10..=5000).contains(&f.width_um),
+        Item::Figure(f) => {
+            (0.0001..=100.).contains(&f.width_mm()) && f.corner_radius.is_none_or(|r| r > 0)
+        }
         _ => item.valid(),
     }
 }
-fn number(ui: &mut egui::Ui, label: &str, x: &mut i64, divisor: f64) -> bool {
+pub(super) fn number(ui: &mut egui::Ui, label: &str, x: &mut i64, divisor: f64) -> bool {
     let mut mm = *x as f64 * 0.00000254 / divisor;
     ui.label(label);
     let changed = ui
         .add(
             egui::DragValue::new(&mut mm)
                 .speed(0.1)
-                .max_decimals(3)
+                .max_decimals(6)
+                .update_while_editing(false)
                 .suffix(" mm"),
         )
         .changed();
@@ -23,7 +26,7 @@ fn number(ui: &mut egui::Ui, label: &str, x: &mut i64, divisor: f64) -> bool {
     ui.end_row();
     changed
 }
-fn axis(
+pub(super) fn axis(
     ui: &mut egui::Ui,
     name: &str,
     dimension: &str,
@@ -60,7 +63,7 @@ fn axis(
         };
     }
 }
-fn fields(ui: &mut egui::Ui, item: &mut Item, placing: bool) {
+fn fields(panel: &mut panel::Panel, ui: &mut egui::Ui, item: &mut Item, placing: bool) {
     ui.strong(item.name());
     ui.separator();
     match item {
@@ -103,46 +106,7 @@ fn fields(ui: &mut egui::Ui, item: &mut Item, placing: bool) {
                 });
             }
         }
-        Item::Figure(f) => {
-            if !placing {
-                ui.strong(match f.kind {
-                    Line => "Vertices",
-                    Ellipse => "Center and radii",
-                    Rectangle => "Location and size",
-                });
-                egui::Grid::new("figure geometry").show(ui, |ui| {
-                    axis(
-                        ui,
-                        "X",
-                        if f.kind == Ellipse {
-                            "X Radius"
-                        } else {
-                            "Width"
-                        },
-                        &mut f.start.x,
-                        &mut f.end.x,
-                        f.kind,
-                    );
-                    axis(
-                        ui,
-                        "Y",
-                        if f.kind == Ellipse {
-                            "Y Radius"
-                        } else {
-                            "Height"
-                        },
-                        &mut f.start.y,
-                        &mut f.end.y,
-                        f.kind,
-                    );
-                });
-            }
-            ui.horizontal_wrapped(|ui| {
-                ui.label(if f.kind == Line { "Line" } else { "Border" });
-                ui.add(egui::DragValue::new(&mut f.width_um).suffix(" µm"));
-                ui.color_edit_button_srgb(&mut f.color);
-            });
-        }
+        Item::Figure(f) => panel.fields(ui, f, placing),
     }
 }
 fn string_edit(ui: &mut egui::Ui, t: &mut SymbolText) {
@@ -167,13 +131,15 @@ impl DesktopApp {
         let mut e = std::mem::take(&mut self.drawing);
         if let Some(g) = &mut e.gesture {
             if matches!(g.mode, Mode::Place { .. }) {
-                ui.add_enabled_ui(e.paused, |ui| fields(ui, &mut g.items[0], true));
+                ui.add_enabled_ui(e.paused, |ui| {
+                    fields(&mut e.panel, ui, &mut g.items[0], true)
+                });
                 if e.paused {
                     let valid = placement_valid(&g.items[0]);
                     if !valid {
                         ui.colored_label(
                             Color32::LIGHT_RED,
-                            "Check text, positive height or stroke (10–5000 µm).",
+                            "Check text, positive height or stroke (0.0001–100 mm).",
                         );
                     }
                     if ui.add_enabled(valid, egui::Button::new("Resume")).clicked() {
@@ -193,16 +159,19 @@ impl DesktopApp {
             ui.strong("Editing Text String · Enter to apply");
         } else if let (Some(item), [k]) = (&mut e.draft, e.selected.as_slice()) {
             let k = *k;
-            fields(ui, item, false);
-            if !item.valid() {
+            ui.push_id((s.id, k), |ui| fields(&mut e.panel, ui, item, false));
+            if !item.valid() || !e.panel.valid() {
                 ui.colored_label(
                     Color32::LIGHT_RED,
-                    "Check text, height, endpoints, dimensions and stroke (10–5000 µm).",
+                    "Check text, height, endpoints, dimensions and stroke (0.0001–100 mm).",
                 );
             }
             let changed = *item != k.read(&s);
             if ui
-                .add_enabled(changed && item.valid(), egui::Button::new("Apply"))
+                .add_enabled(
+                    changed && item.valid() && e.panel.valid(),
+                    egui::Button::new("Apply"),
+                )
                 .clicked()
             {
                 item.put(&mut s, Some(k));
@@ -255,7 +224,7 @@ impl DesktopApp {
                         }
                         ui.label(match item {
                             Item::Text(t) => t.value,
-                            Item::Figure(g) => format!("{:?}", g.kind),
+                            Item::Figure(g) => kind_name(g.kind).to_owned(),
                         });
                     })
                 });

@@ -242,7 +242,6 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-179 | Style schematic typography | Schematic | Usability | Desirable | Medium | M16 · Schematic presentation | - |
 | DC-180 | Configure schematic locks | Schematic | Usability | Desirable | Medium | M16 · Schematic presentation | - |
 | DC-316 | Edit polyline vertices | Schematic | Usability | Desirable | Medium | M16 · Schematic presentation | - |
-| DC-317 | Fill closed schematic shapes | Schematic | Usability | Desirable | Small | M16 · Schematic presentation | - |
 | DC-318 | Resize rich notes | Schematic | Usability | Desirable | Medium | M16 · Schematic presentation | - |
 | DC-319 | Transform styled text | Schematic | Usability | Desirable | Medium | M16 · Schematic presentation | - |
 | DC-320 | Evaluate text parameters | Schematic | Advanced | Desirable | Medium | M16 · Schematic presentation | - |

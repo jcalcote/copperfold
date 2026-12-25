@@ -427,7 +427,9 @@ fn label_style(
     })
 }
 
+mod art;
 fn drawing(
+    defaults: art::Defaults,
     state: &mut ProjectState,
     id: Id,
     doc: &Node,
@@ -437,7 +439,7 @@ fn drawing(
         doc.children("netclass_flag").next().is_none(),
         "Unsupported schematic object netclass_flag"
     );
-    for tag in ["text_box", "rectangle", "image", "rule_area"] {
+    for tag in ["text_box", "table", "image", "rule_area"] {
         if doc.children(tag).next().is_some() {
             notices.insert(format!("Omitted schematic {tag} objects"));
         }
@@ -450,32 +452,7 @@ fn drawing(
         .context("missing native sheet")?;
     page.auto_net_names = true;
     page.port_label_links = true;
-    for line in doc.children("polyline") {
-        let stroke = line.one("stroke")?;
-        let width = stroke.scalar("width")?.parse::<f64>()?;
-        ensure!(width.is_finite() && width >= 0., "Invalid drawing width");
-        let width_um = if width == 0. {
-            150
-        } else {
-            (width * 1000.).round() as u32
-        };
-        let points = line
-            .one("pts")?
-            .children("xy")
-            .map(xy)
-            .collect::<Result<Vec<_>>>()?;
-        ensure!(points.len() > 1, "Empty schematic polyline");
-        notices.insert("Schematic polylines use native solid lines, default color and 0.15 mm for unspecified widths. Dash patterns and fills are omitted.".into());
-        for pair in points.windows(2) {
-            page.graphics.push(eda_model::schematic::SheetGraphic {
-                kind: eda_model::schematic::DrawingKind::Line,
-                start: pair[0],
-                end: pair[1],
-                width_um,
-                color: [0, 0, 128],
-            });
-        }
-    }
+    page.graphics = art::read(doc, defaults, notices)?;
     for n in doc.children("text") {
         match kicad::sheet_note(n) {
             Ok(Some(note)) => page.notes.push(note),
@@ -974,6 +951,7 @@ impl Source {
 
     fn populate(
         &self,
+        defaults: art::Defaults,
         state: &mut ProjectState,
         sheet: &SheetInstance,
         id: Id,
@@ -983,7 +961,7 @@ impl Source {
         let label_start = state.schematic.labels.len();
         let mut markers = net_labels(doc).collect::<Vec<_>>();
         let mut anchors = PinAnchors::default();
-        drawing(state, id, doc, notices)?;
+        drawing(defaults, state, id, doc, notices)?;
         let mut packages = BTreeMap::new();
         for node in doc.children("symbol") {
             let uuid = node.value("uuid")?.parse::<Id>()?;
@@ -1636,11 +1614,17 @@ pub fn convert_schematic_with_prior(
         notices.insert(note.clone());
         notice_sources.insert(note.clone(), files.clone());
     }
+    let defaults = if loose {
+        art::Defaults::default()
+    } else {
+        art::Defaults::project(&project)
+            .with_context(|| format!("Reading {}", project.display()))?
+    };
     let mut populate =
         |state: &mut ProjectState, sheet: &SheetInstance, id, notices: &mut BTreeSet<String>| {
             let mut local = BTreeSet::new();
             let parts = source
-                .populate(state, sheet, id, &mut local)
+                .populate(defaults, state, sheet, id, &mut local)
                 .with_context(|| format!("Reading {}", sheet.file.display()))?;
             for note in local {
                 notice_sources
@@ -2043,7 +2027,7 @@ mod paper_tests {
  (label "D1" (at 2 5)))"#,
         )
         .unwrap();
-        drawing(&mut s, id, &doc, &mut BTreeSet::new()).unwrap();
+        drawing(Default::default(), &mut s, id, &doc, &mut BTreeSet::new()).unwrap();
         let buses = &s.schematic.sheets[0].buses;
         assert_eq!(buses.len(), 3);
         assert_eq!(
@@ -2072,6 +2056,7 @@ mod paper_tests {
         let mut notices = BTreeSet::new();
         let mut read = |spec| {
             drawing(
+                Default::default(),
                 &mut state,
                 id,
                 &Node::parse(&format!("(kicad_sch (paper {spec}))")).unwrap(),

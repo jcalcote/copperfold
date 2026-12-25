@@ -850,12 +850,16 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
         properties.insert("portable".into(),json!({"type":"boolean","description":"Include referenced symbols, footprint definitions and embedded models for cross-project paste."}));
     }
     if tool == "eda.schematic_set_drawing" {
-        for name in ["notes", "graphics"] {
-            properties.insert(
-                name.into(),
-                json!({"type":"array","items":{"type":"object"}}),
-            );
-        }
+        let mut settings = schemars::generate::SchemaSettings::default();
+        settings.inline_subschemas = true;
+        let graphic = settings
+            .into_generator()
+            .into_root_schema_for::<eda_model::schematic::SheetGraphic>();
+        properties.insert("graphics".into(), json!({"type":"array","items":graphic}));
+        properties.insert(
+            "notes".into(),
+            json!({"type":"array","items":{"type":"object"}}),
+        );
     }
     if tool == "eda.schematic_set_bus" {
         properties.insert(
@@ -1011,7 +1015,7 @@ fn definitions() -> Vec<Tool> {
         ("eda.schematic_copy_selection","Capture components, wires, labels, junctions and component pin bindings for paste.",vec!["object_ids"]),
         ("eda.schematic_paste_selection","Place a captured block in its project with fresh identities. Use a portable snippet to cross projects.",vec!["expected_revision","sheet_id","block","transform","reset_designators"]),
         ("eda.schematic_move_component", "Move or rotate a placed schematic component and stretch attached wire vertices.", vec!["expected_revision", "component_id", "position", "rotation"]),
-        ("eda.schematic_set_drawing","Replace the complete notes and graphics lists on one sheet. Read both by document_get first. Graphics take kind line, rectangle or ellipse, start and end native points, width_um and RGB color. No electrical connections.",vec!["expected_revision","sheet_id","notes","graphics"]),
+        ("eda.schematic_set_drawing","Replace the complete notes and graphics lists on one sheet. Read both by document_get first. Preserve list order. Use native points, width_um and RGB. Controls are the interior vertices, arc through-point or two Bezier controls. Polygon closure is implicit. Circle takes center and radius point. Unlock separately before editing. No electrical connections.",vec!["expected_revision","sheet_id","notes","graphics"]),
         ("eda.schematic_set_page", "Set a sheet’s physical size in native units and its page style. Read the sheet with document_get and edit its page object.", vec!["expected_revision","sheet_id","width_native","height_native","page"]),
         ("eda.schematic_set_grid", "Set a schematic sheet's snap interval and visible grid; persists with the document.", vec!["expected_revision", "sheet_id", "snap_grid_native", "visible_grid"]),
         ("eda.schematic_delete_component", "Delete a placed schematic component and its pin bindings.", vec!["expected_revision", "component_id"]),

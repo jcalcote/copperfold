@@ -112,6 +112,10 @@ impl SchematicReview {
                 .filter(|b| b.entry == entry && b.color.is_some())
                 .count()
         };
+        let figures = schematic.sheets.iter().flat_map(|s| &s.graphics);
+        let borders = figures.clone().filter(|g| g.style.border).count();
+        let fills = figures.clone().filter(|g| g.style.fill.is_some()).count();
+        let total = figures.count();
         let on = |v| if v { "On" } else { "Off" };
         let mut lines = vec![
             format!("Force passive pin types · {} · {} of {} eligible definition pins changed", on(options.force_passive), if options.force_passive {pins.len()} else {0}, pins.len()),
@@ -120,6 +124,9 @@ impl SchematicReview {
             format!("Use KiCad colors · {} · RGB {} on {wires} wires, {labels} labels, {} buses and {} entries",on(options.use_colors), if options.use_colors {"retained"} else {"reset to native defaults"}, buses(false), buses(true)),
             "External themes, symbol artwork colors and unsupported per-object styling are omitted. A power name color applies to the entire glyph.".into()
         ];
+        if total > 0 {
+            lines.push(format!("{total} editable drawings · RGB {} on {borders} borders and {fills} fills including hatches. Opacity retained.",if options.use_colors{"retained"}else{"reset to native defaults"}));
+        }
         if options.force_passive {
             lines.push("Warning · Passive pins can suppress ERC conflicts and change driver checks. Validate the project before PCB update.".into());
         }
@@ -190,6 +197,16 @@ pub fn configure_schematic(
         }
     }
     if !options.use_colors {
+        for g in schematic.sheets.iter_mut().flat_map(|s| &mut s.graphics) {
+            g.color = [34, 58, 107];
+            if let Some(fill) = &mut g.style.fill {
+                fill.color = if fill.style == eda_model::schematic::FillStyle::Solid {
+                    [255, 244, 181]
+                } else {
+                    g.color
+                };
+            }
+        }
         for sym in &mut state.symbols.symbols {
             for f in &mut sym.display.fields {
                 f.font.color = None;

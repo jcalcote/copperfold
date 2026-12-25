@@ -21,6 +21,7 @@ mod package_routes;
 pub mod placement;
 pub mod planning;
 pub mod publishing;
+pub mod sheet_art;
 pub mod signals;
 pub use component_drag::drag_component;
 pub mod connectivity;

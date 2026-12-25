@@ -9500,6 +9500,12 @@ fn schematic_object_bounds(state: &ProjectState) -> Option<(Point, Point)> {
             .flat_map(|w| w.vertices.iter().copied()),
     );
     for sheet in &state.schematic.sheets {
+        points.extend(
+            sheet
+                .graphics
+                .iter()
+                .flat_map(eda_engine::sheet_art::bounds),
+        );
         points.extend(sheet.buses.iter().flat_map(|b| b.vertices.iter().copied()));
         points.extend(sheet.ports.iter().map(|t| t.position));
         for sym in &sheet.symbols {

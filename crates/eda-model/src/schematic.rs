@@ -2099,30 +2099,8 @@ impl Bus {
     }
 }
 
-/// Decorative sheet geometry. These coordinates never enter the net graph.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum DrawingKind {
-    Line,
-    Rectangle,
-    Ellipse,
-}
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SheetGraphic {
-    pub kind: DrawingKind,
-    pub start: Point,
-    pub end: Point,
-    pub width_um: u32,
-    pub color: Rgb,
-}
-impl SheetGraphic {
-    pub fn valid(self) -> bool {
-        (10..=5000).contains(&self.width_um)
-            && self.start != self.end
-            && (self.kind == DrawingKind::Line
-                || (self.start.x != self.end.x && self.start.y != self.end.y))
-    }
-}
+mod graphic;
+pub use graphic::*;
 
 #[derive(Default, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
