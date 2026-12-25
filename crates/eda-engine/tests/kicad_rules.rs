@@ -488,7 +488,12 @@ fn plot_options_and_aux_origin_do_not_move_board() {
     .unwrap();
     let (state, report) = convert_project(&path).unwrap();
     assert!(report.notices.iter().any(|n| n.contains("drill origin")));
-    assert!(state.output_job.registration.is_none());
+    assert!(
+        state
+            .output_job
+            .registration
+            .is_some_and(|r| !r.absolute && r.origin_nm[0] != 0)
+    );
     let native = d.path().join("dual.edaproj");
     save_all(&native, &state).unwrap();
     let after = load_project(&native).unwrap().pcb;
@@ -2040,7 +2045,9 @@ fn stack_import_preserves_distinct_mask_and_foil_assignments() -> anyhow::Result
     assert_eq!(b.stack_details.masks[0].material, "Top coat");
     assert_eq!(b.stack_details.masks[1].material, "Bottom coat");
     assert_eq!(
-        b.stack_details.masks.map(|m| m.thickness_um),
+        b.stack_details
+            .masks
+            .map(|m| m.thickness_um.map(|x| x.nm() / 1000)),
         [Some(12), Some(15)]
     );
     Ok(())
@@ -4778,4 +4785,57 @@ fn minus_one_nm_solid_silk_polygons_are_fills_only() {
             assert_eq!(plot.matches("G36*").count(), 1);
         }
     }
+}
+
+#[test]
+fn isolated_plated_hardware_keeps_physical_number_and_rejects_a_net() -> anyhow::Result<()> {
+    use eda_engine::{assembly, eco, export, geometry};
+    use eda_model::ProjectRevision;
+    let d = tempfile::tempdir()?;
+    let p = mounting_pair(d.path());
+    let b = p.with_extension("kicad_pcb");
+    let pcb=fs::read_to_string(&b)?
+        .replace("(attr exclude_from_pos_files exclude_from_bom dnp)","(attr)")
+        .replace(r#"(pad "" np_thru_hole circle(at 0 0)(size 2.7 2.7)(drill 2.7)(layers "F&B.Cu" "*.Mask")"#,r#"(pad "1" thru_hole circle(at 0 0)(size 4.5 4.5)(drill 2.95)(layers "*.Cu" "*.Mask")"#);
+    fs::write(&b, &pcb)?;
+    let (state, _) = convert_project(&p)?;
+    let offline = d.path().join("out/Pair.cfproj");
+    save_all(&offline, &state)?;
+    let state = load_project(&offline)?;
+    assert!(geometry::nonplated_holes(&state).is_empty());
+    for c in state
+        .pcb
+        .components
+        .iter()
+        .filter(|c| c.designator.starts_with('X'))
+    {
+        assert!(c.hardware.is_some() && c.placement.as_ref().unwrap().source_uuid.is_some());
+        let pads = state
+            .pcb
+            .pads
+            .iter()
+            .filter(|pad| pad.component_id == c.id)
+            .collect::<Vec<_>>();
+        assert_eq!(pads.len(), 1);
+        assert!(pads[0].net_id.is_none() && pads[0].number == "1");
+        assert!(assembly::pick_place(&state).contains(&c.designator));
+    }
+    assert!(
+        eco::propose(&state, ProjectRevision::new_session())
+            .rows
+            .is_empty()
+    );
+    let plots = d.path().join("plots");
+    export::generate(&state, ProjectRevision::new_session(), &plots)?;
+    assert!(fs::read_to_string(plots.join("plated.drl"))?.contains("C2.950"));
+    fs::write(
+        &b,
+        pcb.replacen("(drill 2.95)", "(drill 2.95)(net 1 VCC)", 1),
+    )?;
+    let msg = format!("{:#}", convert_project(&p).err().unwrap());
+    assert!(
+        msg.contains("X1") && msg.contains("Remove pad nets"),
+        "{msg}"
+    );
+    Ok(())
 }

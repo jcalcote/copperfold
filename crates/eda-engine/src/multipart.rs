@@ -203,6 +203,8 @@ pub fn packing_review(
                 || owner.footprint_id != first.footprint_id
                 || owner.part_options.on_board() != first.part_options.on_board()
                 || owner.part_options.dnp != first.part_options.dnp
+                || owner.part_options.exclude_from_pos_files
+                    != first.part_options.exclude_from_pos_files
                 || owner.part_options.exclude_from_bom != first.part_options.exclude_from_bom
                 || owner.value != first.value
                 || owner.part_options.matching_id != first.part_options.matching_id

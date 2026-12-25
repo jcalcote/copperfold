@@ -343,7 +343,21 @@ fn class_source_and_native_names_expand_independently() {
 #[test]
 fn area_effects_follow_board_and_model_outputs() {
     let mut e = Engine::new(fixture(AREA, true).unwrap());
+    let include_no_bom = |s: &ProjectState| {
+        let pick = eda_engine::export::DirectReport {
+            generator: eda_model::outputs::Generator::PickPlace,
+            report: eda_model::outputs::Report {
+                no_bom: true,
+                ..Default::default()
+            },
+            flags: vec![],
+            variant: None,
+        };
+        assembly::pick_place(&pick.snapshot(s).unwrap())
+    };
+    let board = e.snapshot().pcb.clone();
     assert!(assembly::pick_place(e.snapshot()).contains("R1"));
+    assert!(include_no_bom(e.snapshot()).contains("R1"));
     let mut d = e.snapshot().schematic.sheets[0].directives[0].clone();
     if let Kind::Blanket(b) = &mut d.kind {
         b.exclude.board = true;
@@ -357,6 +371,9 @@ fn area_effects_follow_board_and_model_outputs() {
     )
     .unwrap();
     assert!(!assembly::pick_place(e.snapshot()).contains("R1"));
+    let direct = include_no_bom(&reopen(e.snapshot()));
+    assert!(!direct.contains("R1") && direct.contains("R2"));
+    assert_eq!(e.snapshot().pcb, board);
     assert!(assembly::bom_csv(e.snapshot()).contains("R1"));
     let proposal = eco::propose(e.snapshot(), e.revision());
     assert!(
@@ -374,6 +391,8 @@ fn area_effects_follow_board_and_model_outputs() {
     e.execute(e.revision(), Command::SetDirective { directive: d })
         .unwrap();
     assert!(assembly::pick_place(e.snapshot()).contains("R1"));
+    assert!(include_no_bom(e.snapshot()).contains("R1"));
+    assert_eq!(e.snapshot().pcb, board);
     assert_eq!(simulation::catalog(e.snapshot()).len(), 2);
     assert!(eco::propose(e.snapshot(), e.revision()).rows.is_empty());
 }

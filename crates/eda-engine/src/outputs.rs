@@ -88,6 +88,12 @@ pub enum Edit {
         report: eda_model::outputs::Report,
         flags: Vec<eda_model::project::AssemblyOutput>,
     },
+    ConfigureReviewedPlots {
+        registration: eda_model::outputs::Registration,
+        layers: Vec<String>,
+        #[serde(default)]
+        all_copper: Option<bool>,
+    },
     ConfigureCopper {
         registration: eda_model::outputs::Registration,
         layers: Vec<String>,
@@ -100,6 +106,13 @@ pub enum Edit {
     SetLinks {
         links: Vec<G>,
     },
+}
+pub(crate) const SOURCE_REVIEW: &str = "extension.kicad_plot";
+pub fn pending_plot_review(j: &OutputJob, drill: bool) -> bool {
+    j.extensions.get(SOURCE_REVIEW).is_some_and(|flags| {
+        flags.get("pending").is_none_or(|v| v != "0")
+            && (!drill || flags.get("registration").is_none_or(|v| v != "0"))
+    })
 }
 pub const FAB: [F; 6] = [
     F::DrillDrawingTop,
@@ -214,7 +227,9 @@ pub(crate) fn edit(s: &mut ProjectState, edit: Edit) -> Result<Vec<Id>, String> 
         edit,
         DuplicateJob { .. } | DuplicatePdf { .. } | DuplicateFolder { .. }
     );
+    let reviewed = matches!(edit, ConfigureReviewedPlots { .. });
     let intent = match &edit {
+        ConfigureReviewedPlots { all_copper, .. } => *all_copper,
         ConfigureCopper { all_copper, .. } => Some(*all_copper),
         _ => None,
     };
@@ -436,7 +451,12 @@ pub(crate) fn edit(s: &mut ProjectState, edit: Edit) -> Result<Vec<Id>, String> 
             }
             crate::assembly::configure(j, p, generator, report, &flags)?;
         }
-        ConfigureCopper {
+        ConfigureReviewedPlots {
+            registration,
+            layers,
+            ..
+        }
+        | ConfigureCopper {
             registration,
             layers,
             ..
@@ -474,6 +494,22 @@ pub(crate) fn edit(s: &mut ProjectState, edit: Edit) -> Result<Vec<Id>, String> 
                 p.all_copper = Some(all);
             } else if layers != j.gerber_layers && p.all_copper.is_some() {
                 p.all_copper = Some(false);
+            }
+            if reviewed {
+                if !layers.iter().any(|k| k == "board_outline")
+                    || s.pcb
+                        .board
+                        .layers()
+                        .iter()
+                        .any(|l| !layers.contains(&l.gerber()))
+                {
+                    return Err("Review requires every copper layer and the board outline.".into());
+                }
+                let flags = j
+                    .extensions
+                    .get_mut(SOURCE_REVIEW)
+                    .ok_or("No imported preset to review")?;
+                flags.insert("pending".into(), "0".into());
             }
             j.registration = Some(registration);
             j.gerber_layers = layers;

@@ -158,7 +158,7 @@ impl LibraryPart {
                     fp.valid_mounting_hole(&self.symbol)
                         && self.other_units.is_empty()
                         && self.alternates.is_empty(),
-                    "pinless artwork requires a nonplated hole without pads, copper or paste"
+                    "pinless artwork requires nonplated holes or one isolated round plated hole"
                 );
             } else {
                 ensure!(!numbers.is_empty(), "part has no electrical pads");

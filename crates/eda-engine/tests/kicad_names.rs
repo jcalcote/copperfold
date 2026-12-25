@@ -541,11 +541,14 @@ fn role_pair() -> String {
     text + "(label LINK(at 63.5 63.5 0))(label LINK(at 55.88 63.5 0)))"
 }
 fn role_project(sch: &str) -> anyhow::Result<ProjectState> {
+    role_board(sch, BOARD)
+}
+fn role_board(sch: &str, board: &str) -> anyhow::Result<ProjectState> {
     let dir = tempfile::tempdir()?;
     let pro = dir.path().join("Pair.kicad_pro");
     fs::write(&pro, PROJECT)?;
     fs::write(pro.with_extension("kicad_sch"), sch)?;
-    fs::write(pro.with_extension("kicad_pcb"), BOARD)?;
+    fs::write(pro.with_extension("kicad_pcb"), board)?;
     let (state, report) = convert_project(&pro)?;
     assert_eq!(
         (
@@ -649,11 +652,16 @@ fn base_not_fitted_has_an_explicit_resettable_refit() -> anyhow::Result<()> {
         assembly, geometry::copper, simulation, solder_mask::variant_paste_openings,
         variants::VariationEdit,
     };
-    let mut e = Engine::new(role_project(&role_pair().replacen(
-        "(on_board yes)",
-        "(dnp yes)",
-        1,
-    ))?);
+    let text = role_pair().replacen("(on_board yes)", "(dnp yes)", 1);
+    // A paired board without a DNP attribute remains fitted for placement.
+    assert_eq!(
+        assembly::placement_table(&role_project(&text)?).rows.len(),
+        2
+    );
+    let mut e = Engine::new(role_board(
+        &text,
+        &BOARD.replacen("(at 50 50)", "(at 50 50)(attr dnp)", 1),
+    )?);
     let id = e.snapshot().schematic.components[0].id;
     assert!(simulation::catalog(e.snapshot()).contains_key("R1"));
     assert_eq!(assembly::placement_table(e.snapshot()).rows.len(), 1);
@@ -704,7 +712,14 @@ fn placement_can_include_standard_no_bom_but_never_schematic_only() -> anyhow::R
     use eda_engine::{assembly, export};
     use eda_model::outputs::{Generator, Report};
     let text = role_pair().replacen("(on_board yes)", "(in_bom no)", 1);
-    let s = role_project(&text)?;
+    assert_eq!(
+        assembly::placement_table(&role_project(&text)?).rows.len(),
+        2
+    );
+    let s = role_board(
+        &text,
+        &BOARD.replacen("(at 50 50)", "(at 50 50)(attr exclude_from_bom)", 1),
+    )?;
     let settings = export::DirectReport {
         generator: Generator::PickPlace,
         report: Report {
@@ -717,7 +732,13 @@ fn placement_can_include_standard_no_bom_but_never_schematic_only() -> anyhow::R
     assert_eq!(assembly::placement_table(&s).rows.len(), 1);
     let direct = settings.snapshot(&s).map_err(anyhow::Error::msg)?;
     assert_eq!(assembly::placement_table(&direct).rows.len(), 2);
-    for field in ["on_board", "dnp", "in_bom", "exclude_from_sim"] {
+    for field in [
+        "on_board",
+        "dnp",
+        "in_bom",
+        "in_pos_files",
+        "exclude_from_sim",
+    ] {
         for flag in ["maybe", "yes no", ""] {
             let bad = text.replacen("(in_bom no)", &format!("({field} {flag})"), 1);
             assert!(pair(&bad).is_err(), "{field} {flag}");

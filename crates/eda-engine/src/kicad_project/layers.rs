@@ -305,6 +305,39 @@ fn references(n: &Node, map: &mut LayerMapping) -> Result<()> {
     Ok(())
 }
 
+fn thickness(node: &Node) -> Result<Option<eda_model::Microns>> {
+    if node.children("thickness").next().is_none() {
+        return Ok(None);
+    }
+    let n = node.one("thickness")?;
+    ensure!(
+        n.items().len() == 2 || n.items().len() == 3 && n.atom(2)? == "locked",
+        "Invalid thickness"
+    );
+    let raw = n.atom(1)?;
+    let value = eda_model::Microns::parse(raw, "mm")
+        .filter(|v| *v <= eda_model::Microns::MAX)
+        .with_context(|| format!("Invalid thickness {raw}"))?;
+    ensure!(
+        (raw.parse::<f64>()? * 1e6 - value.nm() as f64).abs() < 0.00001,
+        "Use nm precision in stack thickness"
+    );
+    Ok(Some(value))
+}
+fn sublayers(layer: &Node) -> Result<Vec<Node>> {
+    let mut out = vec![];
+    let name = layer.atom(1)?;
+    for fields in layer.items()[2..].split(|v| matches!(v,Node::Atom(s) if s=="addsublayer")) {
+        ensure!(
+            !fields.is_empty() && (out.is_empty() || name.starts_with("dielectric ")),
+            "Invalid sublayer on {name}"
+        );
+        let mut items = layer.items()[..2].to_vec();
+        items.extend_from_slice(fields);
+        out.push(Node::List(items));
+    }
+    Ok(out)
+}
 pub(super) fn analyze(doc: &Node, board: &mut Board, report: &mut Conversion) -> Result<()> {
     let map = &mut report.layers;
     map.rows = declarations(doc)?;
@@ -319,6 +352,13 @@ pub(super) fn analyze(doc: &Node, board: &mut Board, report: &mut Conversion) ->
     }
     let count = map.rows.iter().filter(|r| r.copper.is_some()).count();
     let setup = doc.one("setup")?;
+    let source = board.stack_details.source.get_or_insert_default();
+    if let Some(general) = doc.children("general").next()
+        && general.children("thickness").next().is_some()
+    {
+        thickness(general)?;
+        source.board_mm = Some(general.value("thickness")?.into());
+    }
     for field in setup.items().iter().skip(1) {
         if matches!(
             field.atom(0),
@@ -345,115 +385,183 @@ pub(super) fn analyze(doc: &Node, board: &mut Board, report: &mut Conversion) ->
             );
         }
         let mut rows = preset(count as u8);
+        for field in stack.items().iter().skip(1) {
+            let key = field.atom(0)?;
+            if key != "layer" {
+                let v = stack.scalar(key)?;
+                ensure!(!v.chars().any(char::is_control), "Invalid process value");
+                source.stack.push(format!("{key} · {v}"));
+                if key == "copper_finish" {
+                    board.stack_details.finish = v.to_owned();
+                }
+            }
+        }
         let mut i = 0;
         let mut seen = BTreeSet::new();
         for l in stack.children("layer") {
             let name = l.atom(1)?;
             ensure!(seen.insert(name), "Duplicate stack layer {name}");
-            for field in l.items().iter().skip(2) {
-                ensure!(
-                    matches!(
-                        field.atom(0)?,
-                        "type" | "thickness" | "material" | "epsilon_r" | "loss_tangent" | "color"
-                    ),
-                    "Unsupported field {} on stack layer {name}",
-                    field.atom(0)?
-                );
-            }
-            let optional = |key: &str| -> Result<Option<&str>> {
-                l.children(key).next().map(|_| l.scalar(key)).transpose()
-            };
-            for key in ["loss_tangent", "epsilon_r"] {
-                if let Some(raw) = optional(key)? {
-                    let value = raw.parse::<f64>()?;
+            let pieces = sublayers(l)?;
+            for (sub, l) in pieces.iter().enumerate() {
+                let mut facts = vec![];
+                for field in l.items().iter().skip(2) {
                     ensure!(
-                        value.is_finite() && (value > 0. || (key == "loss_tangent" && value == 0.)),
-                        "Invalid {key} on {name}"
+                        matches!(
+                            field.atom(0)?,
+                            "type"
+                                | "thickness"
+                                | "material"
+                                | "epsilon_r"
+                                | "loss_tangent"
+                                | "color"
+                        ),
+                        "Unsupported field {} on stack layer {name}",
+                        field.atom(0)?
                     );
-                }
-            }
-            optional("color")?;
-            let material = optional("material")?.filter(|s| !s.trim().is_empty());
-            let kind = optional("type")?;
-            if let Some(layer) = copper_layer(name) {
-                ensure!(
-                    rows.get(i).is_some_and(|r| r.layer == layer)
-                        && canonical(layer) == name
-                        && kind.is_none_or(|k| k == "copper"),
-                    "Unexpected copper stack order or type at {name}"
-                );
-                if let Some(m) = material {
-                    board.stack_details.foils.insert(layer.key(), m.into());
-                }
-                rows[i].copper_um = microns(l, "thickness")
-                    .with_context(|| format!("Invalid thickness on {name}"))?;
-                rows[i].dielectric_um = 0;
-                i += 1;
-            } else if matches!(
-                name,
-                "F.Mask" | "B.Mask" | "F.Paste" | "B.Paste" | "F.SilkS" | "B.SilkS"
-            ) {
-                let expected = match name {
-                    "F.SilkS" => "Top Silk Screen",
-                    "B.SilkS" => "Bottom Silk Screen",
-                    "F.Mask" => "Top Solder Mask",
-                    "B.Mask" => "Bottom Solder Mask",
-                    "F.Paste" => "Top Solder Paste",
-                    "B.Paste" => "Bottom Solder Paste",
-                    _ => unreachable!(),
-                };
-                ensure!(
-                    i == if name.starts_with('F') { 0 } else { count }
-                        && kind.is_none_or(|k| k == expected),
-                    "Unexpected stack surface {name}. Expected {expected} on its own side"
-                );
-                let thickness = optional("thickness")?
-                    .map(|_| microns(l, "thickness"))
-                    .transpose()
-                    .with_context(|| format!("Invalid thickness on {name}"))?;
-                if !map.rows.iter().any(|r| r.name == name) {
-                    map.rows.push(MappingRow::new(name, None, "user", None));
-                }
-                if name.ends_with(".Mask") {
-                    let mask = &mut board.stack_details.masks[usize::from(name == "B.Mask")];
-                    if let Some(m) = material {
-                        mask.material = m.into()
-                    }
-                    mask.thickness_um = thickness;
-                } else {
-                    report.notices.insert(format!(
-                        "Unsupported stack surface {name}. Material and thickness omitted."
+                    let key = field.atom(0)?;
+                    let value = field.atom(1)?;
+                    ensure!(
+                        !value.chars().any(char::is_control),
+                        "Invalid stack field on {name}"
+                    );
+                    facts.push(format!(
+                        "{key} {value}{}",
+                        if field.atom(2).ok() == Some("locked") {
+                            " locked"
+                        } else {
+                            ""
+                        }
                     ));
                 }
-            } else {
-                ensure!(
-                    (1..count).contains(&i)
-                        && name
-                            .strip_prefix("dielectric ")
-                            .is_some_and(|s| s.parse::<u16>().is_ok())
-                        && kind.is_none_or(|k| matches!(k, "core" | "prepreg" | "dielectric")),
-                    "Unknown foil or dielectric {name}"
-                );
-                let row = &mut rows[i - 1];
-                if row.dielectric_um > 0 {
-                    report.notices.insert("Multiple dielectrics combined into one gap. Review effective material and permittivity.".into());
+                let optional = |key: &str| -> Result<Option<&str>> {
+                    l.children(key).next().map(|_| l.scalar(key)).transpose()
+                };
+                for key in ["loss_tangent", "epsilon_r"] {
+                    if let Some(raw) = optional(key)? {
+                        let value = raw.parse::<f64>()?;
+                        ensure!(
+                            value.is_finite()
+                                && (value > 0. || (key == "loss_tangent" && value == 0.)),
+                            "Invalid {key} on {name}"
+                        );
+                    }
                 }
-                row.dielectric_um = row
-                    .dielectric_um
-                    .checked_add(microns(l, "thickness")?)
-                    .context("Invalid dielectric")?;
-                if let Some(m) = material {
-                    row.material = m.into()
+                optional("color")?;
+                let material = optional("material")?.filter(|s| !s.trim().is_empty());
+                let kind = optional("type")?;
+                let depth = thickness(l)?;
+                if depth.is_none() {
+                    facts.push("thickness unspecified".into());
                 }
-                if optional("epsilon_r")?.is_some() {
-                    row.dk_milli = microns(l, "epsilon_r")?;
+                source.stack.push(format!(
+                    "{name}{} · {}",
+                    if pieces.len() > 1 {
+                        format!(" sublayer {}", sub + 1)
+                    } else {
+                        String::new()
+                    },
+                    facts.join(" · ")
+                ));
+                if let Some(layer) = copper_layer(name) {
+                    ensure!(
+                        rows.get(i).is_some_and(|r| r.layer == layer)
+                            && canonical(layer) == name
+                            && kind.is_none_or(|k| k == "copper"),
+                        "Unexpected copper stack order or type at {name}"
+                    );
+                    if let Some(m) = material {
+                        board.stack_details.foils.insert(layer.key(), m.into());
+                    }
+                    if let Some(d) = depth {
+                        ensure!(d.valid(), "Zero copper thickness on {name}");
+                        rows[i].copper_um = d;
+                    } else {
+                        report
+                            .notices
+                            .insert(format!("{name} thickness absent. Review estimated copper."));
+                    }
+                    rows[i].dielectric_um = Default::default();
+                    i += 1;
+                } else if matches!(
+                    name,
+                    "F.Mask" | "B.Mask" | "F.Paste" | "B.Paste" | "F.SilkS" | "B.SilkS"
+                ) {
+                    let expected = match name {
+                        "F.SilkS" => "Top Silk Screen",
+                        "B.SilkS" => "Bottom Silk Screen",
+                        "F.Mask" => "Top Solder Mask",
+                        "B.Mask" => "Bottom Solder Mask",
+                        "F.Paste" => "Top Solder Paste",
+                        "B.Paste" => "Bottom Solder Paste",
+                        _ => unreachable!(),
+                    };
+                    ensure!(
+                        i == if name.starts_with('F') { 0 } else { count }
+                            && kind.is_none_or(|k| k == expected),
+                        "Unexpected stack surface {name}. Expected {expected} on its own side"
+                    );
+                    if !map.rows.iter().any(|r| r.name == name) {
+                        map.rows.push(MappingRow::new(name, None, "user", None));
+                    }
+                    if name.ends_with(".Mask") {
+                        let mask = &mut board.stack_details.masks[usize::from(name == "B.Mask")];
+                        if let Some(m) = material {
+                            mask.material = m.into()
+                        }
+                        mask.thickness_um = depth;
+                    } else {
+                        report.notices.insert(format!("{name} retained as a source process row. No effect on board thickness or openings."));
+                    }
+                } else {
+                    ensure!(
+                        (1..count).contains(&i)
+                            && name
+                                .strip_prefix("dielectric ")
+                                .is_some_and(|s| s.parse::<u16>().is_ok())
+                            && kind.is_none_or(|k| matches!(k, "core" | "prepreg" | "dielectric")),
+                        "Unknown foil or dielectric {name}"
+                    );
+                    let row = &mut rows[i - 1];
+                    if row.dielectric_um.valid() {
+                        report.notices.insert("Multiple dielectrics combined into one gap. Review effective material and permittivity.".into());
+                    }
+                    let value = depth.unwrap_or_else(|| {
+                        report.notices.insert(format!(
+                            "{name} thickness absent. Review estimated dielectric."
+                        ));
+                        preset(count as u8)[i - 1].dielectric_um
+                    });
+                    ensure!(value.valid(), "Zero dielectric thickness on {name}");
+                    row.dielectric_um =
+                        eda_model::Microns::from_nm(row.dielectric_um.nm() + value.nm())
+                            .context("Invalid dielectric")?;
+                    if let Some(m) = material {
+                        row.material = m.into()
+                    }
+                    if optional("epsilon_r")?.is_some() {
+                        row.dk_milli = microns(l, "epsilon_r")?;
+                    }
                 }
             }
         }
         ensure!(
-            i == count && rows[..count - 1].iter().all(|r| r.dielectric_um > 0),
+            i == count && rows[..count - 1].iter().all(|r| r.dielectric_um.valid()),
             "Incomplete copper stack or missing dielectric"
         );
+        let rigid = rows
+            .iter()
+            .map(|r| r.copper_um.nm() + r.dielectric_um.nm())
+            .sum::<u64>();
+        if let Some(mm) = &source.board_mm
+            && eda_model::Microns::parse(mm, "mm").is_some_and(|v| v.nm() != rigid)
+        {
+            let text = format!(
+                "Source board {mm} mm differs from {:.6} mm copper and dielectric total. Masks, paste and inks excluded. Review with fabricator.",
+                rigid as f64 / 1e6
+            );
+            report.notices.insert(text.clone());
+            source.stack.push(text);
+        }
         board.stack = rows;
         board.copper_layers = count as u8;
     } else {
@@ -533,7 +641,7 @@ pub(super) fn describe(state: &ProjectState, report: &mut Conversion) {
                 .get(&r.layer.key())
                 .map(String::as_str)
                 .unwrap_or("copper");
-            let gap = if r.dielectric_um == 0 {
+            let gap = if !r.dielectric_um.valid() {
                 String::new()
             } else {
                 format!(" · {} µm {} below", r.dielectric_um, r.material)

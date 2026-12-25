@@ -171,7 +171,7 @@ fn section(p: &mut Page, s: &ProjectState, o: &Object) -> Result<()> {
     let stack = s.pcb.board.stackup();
     let thickness = stack
         .iter()
-        .map(|l| l.copper_um as f64 + l.dielectric_um as f64)
+        .map(|l| l.copper_um.um() + l.dielectric_um.um())
         .sum::<f64>();
     ensure!(thickness > 0., "Missing board stack");
     let mut hits = vec![];
@@ -198,7 +198,7 @@ fn section(p: &mut Page, s: &ProjectState, o: &Object) -> Result<()> {
                 (layer.copper_um, "#c58044"),
                 (layer.dielectric_um, "#e3e8c2"),
             ] {
-                let t = d as f64 * height / thickness;
+                let t = d.um() * height / thickness;
                 if t > 0. {
                     p.rect(
                         [x + part[0] * z, v],

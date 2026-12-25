@@ -239,7 +239,7 @@ fn header(s: &ProjectState, g: Settings, layers: &[String; 2]) -> Result<String>
         ("Core", stack[0].material.as_str(), stack[0].dielectric_um),
         (bottom.as_str(), "Copper", stack[1].copper_um),
     ] {
-        let size = g.ticks(i128::from(um) * 1_000_000)?;
+        let size = g.ticks(i128::from(um.nm()) * 1_000)?;
         ensure!(size > 0, "Collapsed layer thickness. Increase precision");
         total += size;
         writeln!(

@@ -78,7 +78,7 @@ pub(crate) fn mapping_issue(state: &ProjectState, source: &eda_model::Component)
         }
         if part.part_options.linked_hardware && !fp.valid_mounting_hole(sym) {
             return Some(format!(
-                "{} needs a pinless footprint with nonplated holes",
+                "{} needs a pinless footprint with nonplated holes or one isolated plated hole",
                 part.designator
             ));
         }

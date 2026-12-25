@@ -3398,3 +3398,10 @@ DC-373–376 retain table editing, generated schedules, controlled templates and
 | --- | --- |
 | Design result | Both ecc83 projects reopen with 3,156 triangles per valve. Directed boundary match on all source faces. All six local Minima files retained in isolated controls. Seven-solid connector independently checked in both orientations. Four approximate Hailo surface patches, no solid exchange for sheets or VRML. Seven negative-width logos preserved within 1 µm. Intact Minima remains blocked at DC-462 and DC-465. See also DC-464 for fine plot quantization and M8Q for default stack differences. |
 | Interaction | [Altium body properties](https://www.altium.com/documentation/altium-designer/pcb/3d-bodies), REF-81. Private X11 and native Wayland File → Import Wizard, cancel analysis and retry, Finish, retire sources, PCB → 3 → Components → 3D Body, Show, opacity, offset, cancel, Apply, measure, undo/redo, Save All and reopen. Scroll for Apply. Local embedded placement editor. Linked source options, full snap table, lock, Layer, color override and free placement outside this check. See DC-463 for revision latency. |
+
+## M8Q fabrication and placement
+
+2026-12-25 · IO-001/002/004/005 · [Public sources and checks](013-m08q.md) · [Independent evidence](../verification/013-m08q.md)
+
+- Result. Paired and loose placement controls, physical-only solder nuts, independent eligibility and area exclusion, stack declarations, common plot registration, asymmetric rear placement, X2 aperture classes and fine overlays checked after source retirement. CM5 IO group and STEP checks passed. Stock Minima J701 and sub-grid patterns, PIC naming and large-job IPC remain release checks under M9, M8U and M10.
+- Interaction. X11 and native Wayland Import Wizard Back and Finish, Design → Layer Stack Manager, Pad Stacks, Save All, Undo/Redo, OutJob setup, invalid origin recovery, cancellation, filters and F9. REF-82 differences and unverified variants, alternate entries and editing paths in the evidence. Public-reference comparison only.

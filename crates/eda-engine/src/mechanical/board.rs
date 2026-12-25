@@ -239,7 +239,7 @@ pub(super) fn build(s: &ProjectState, t: f64) -> Result<(Vec<Surface>, Vec<Area>
                 triangles,
             });
         }
-        z -= f64::from(row.copper_um + row.dielectric_um) / 1000.;
+        z -= row.copper_um.mm() + row.dielectric_um.mm();
     }
     Ok((out, board))
 }

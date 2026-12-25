@@ -117,6 +117,20 @@ pub(super) fn describe(
         EcoOperation::AddComponent { component, .. } => {
             ("Add component", component.designator.clone())
         }
+        EcoOperation::Assembly {
+            pcb_component_id,
+            flags,
+            ..
+        } => (
+            "Change PCB assembly choices",
+            format!(
+                "{} · BOM {} · Positions {} · {}",
+                part(*pcb_component_id),
+                !flags.exclude_from_bom,
+                !flags.exclude_from_pos_files,
+                if flags.dnp { "Not Fitted" } else { "Fitted" }
+            ),
+        ),
         EcoOperation::Connections {
             pcb_component_id,
             settings,
@@ -672,6 +686,9 @@ impl DesktopApp {
         let board = match &row.operation {
             EcoOperation::AddComponent { component, .. } => Some(component.id),
             EcoOperation::UpdateFootprint {
+                pcb_component_id, ..
+            }
+            | EcoOperation::Assembly {
                 pcb_component_id, ..
             }
             | EcoOperation::Connections {

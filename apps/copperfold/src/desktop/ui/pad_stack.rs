@@ -275,6 +275,12 @@ pub(super) fn paint(
     }
 }
 pub(super) fn process(ui: &mut egui::Ui, p: &FootprintPad) {
+    if let Some(f) = p.frame.function {
+        ui.small(format!("Gerber X2 · {f:?} pad (source)"));
+    }
+    if p.footprint_only {
+        ui.small("Physical pad only · no schematic terminal");
+    }
     let expansion =
         |v: Option<i64>| v.map_or("rule".to_string(), |n| format!("{:.5} mm", length(n)));
     if p.custom.is_some() {
@@ -451,7 +457,7 @@ pub(super) fn participation(
     c: &eda_model::BoardComponent,
     opts: Option<&eda_model::schematic::PartOptions>,
 ) {
-    let Some(h) = c.hardware.as_ref().or(c.standalone.as_ref()) else {
+    let Some(h) = c.assembly_flags() else {
         return;
     };
     ui.strong(format!("PCB · {}", c.designator));
@@ -472,8 +478,11 @@ pub(super) fn participation(
                 "Already placed. Review removal in ECO before changing the board.",
             );
         }
-        if o.hardware().as_ref() != Some(h) {
-            ui.colored_label(Color32::ORANGE,"Schematic and PCB assembly choices differ. Changes here do not update this placement.");
+        if o.assembly_flags() != *h {
+            ui.colored_label(
+                Color32::ORANGE,
+                "Schematic and PCB assembly choices differ. Review changes in Update PCB Document.",
+            );
         }
     } else {
         ui.small("Board only · no linked schematic purchase");

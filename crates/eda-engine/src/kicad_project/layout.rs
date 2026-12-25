@@ -6,7 +6,7 @@ use eda_model::{Layer, Point, ProjectState, Track, Via, pcb::MountingHole};
 
 // Syntax and declaration consistency are checked before materialization.
 // A quoted scalar "0" is a name. Legacy (net 0 "") is unassigned.
-fn pad_key(pad: &Node) -> Option<&str> {
+pub(super) fn pad_key(pad: &Node) -> Option<&str> {
     let net = pad.one("net").ok()?;
     net.atom(1)
         .ok()
@@ -302,13 +302,6 @@ pub fn convert_project_with_prior(
         report.inputs.insert(rules.clone(), "Custom rules".into());
     }
     let doc = document(&path.with_extension("kicad_pcb"), "kicad_pcb")?;
-    if doc.children("setup").any(|n| {
-        ["aux_axis_origin", "pcbplotparams", "plot_params"]
-            .iter()
-            .any(|k| n.children(k).next().is_some())
-    }) {
-        report.notices.insert("KiCad plot settings or drill origin are not imported. Review Gerber and NC registration, layers and file options before production.".into());
-    }
     layers::analyze(&doc, &mut state.pcb.board, &mut report).with_context(|| {
         format!(
             "Check layer mapping in {}",
@@ -683,6 +676,16 @@ pub fn convert_project_with_prior(
             .iter()
             .find(|f| f.id == c.footprint_id)
             .context("Unknown footprint")?;
+        if let Some(policy) = &mut c.placement {
+            let flags = super::hardware(fp)?;
+            policy.source_uuid = Some(fp.scalar("uuid")?.parse()?);
+            if flags != policy.schematic {
+                report.notices.insert(format!("{name} · Schematic BOM {}, positions {}, fitted {}. PCB BOM {}, positions {}, fitted {}. Purchasing follows schematic, placement follows PCB. Reconcile in Properties and review Update PCB.",!policy.schematic.exclude_from_bom,!policy.schematic.exclude_from_pos_files,!policy.schematic.dnp,!flags.exclude_from_bom,!flags.exclude_from_pos_files,!flags.dnp));
+            }
+            if !lib.details.mounting_hole {
+                policy.electrical = Some(flags);
+            }
+        }
         if lib.details.mounting_hole {
             let h = super::hardware(fp)?;
             if loose || c.source_component_id == c.id {
@@ -1297,6 +1300,7 @@ pub fn convert_project_with_prior(
     }
     joins.check_contacts(&state)?;
     state.output_job.registration = crate::export::effective_registration(&state);
+    process::import(&mut state, &doc, origin, &mut report)?;
     state.output_job.gerber_layers = [
         "top_copper",
         "bottom_copper",
@@ -1320,7 +1324,7 @@ pub fn convert_project_with_prior(
             .map(Layer::gerber),
     );
     report.notices.retain(|s| !s.starts_with("Schematic only."));
-    report.notices.insert("Review custom rules, net classes, keepouts and regenerated thermal reliefs. Output uses Copperfold fabrication defaults.".into());
+    report.notices.insert("Review custom rules, net classes, keepouts and regenerated thermal reliefs. Review the imported job before production.".into());
     eda_format::project_io::validate_project(&state)?;
     if !loose {
         let pending = eco::propose(&state, rev);
@@ -1945,6 +1949,7 @@ mod tests {
     #[test]
     fn reference_uses_plotted_angle_and_preserves_center_on_both_sides() {
         let mut component = BoardComponent {
+            placement: None,
             standalone: None,
             hardware: None,
             kicad_id: None,

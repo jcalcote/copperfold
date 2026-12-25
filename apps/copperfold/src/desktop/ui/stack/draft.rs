@@ -217,7 +217,8 @@ impl Editor {
     }
     #[cfg(test)]
     pub(in crate::desktop::ui) fn change_thickness(&mut self) {
-        self.draft.rows[0].copper_um += 10;
+        self.draft.rows[0].copper_um =
+            eda_model::Microns::from_nm(self.draft.rows[0].copper_um.nm() + 10_000).unwrap();
         self.reviewed = true;
     }
     #[cfg(test)]
@@ -289,7 +290,7 @@ impl Editor {
         self.draft
             .rows
             .iter()
-            .map(|r| (r.copper_um as f64 + r.dielectric_um as f64) / 1000.)
+            .map(|r| (r.copper_um.um() + r.dielectric_um.um()) / 1000.)
             .sum()
     }
     pub(super) fn review_z(&self) -> bool {
@@ -306,7 +307,7 @@ impl Editor {
         } else {
             self.total()
         };
-        format!("{} copper · {:.3} mm", self.draft.rows.len(), mm)
+        format!("{} copper · {:.6} mm", self.draft.rows.len(), mm)
     }
     pub(super) fn cycle(&mut self) {
         if self.draft.invalid.is_empty() {
@@ -494,7 +495,7 @@ impl Editor {
                         self.error = BOUND.into();
                         return;
                     };
-                    foil.dielectric_um = 200;
+                    foil.dielectric_um = eda_model::Microns::whole(200);
                     next.insert(
                         if !sym {
                             at
@@ -554,18 +555,26 @@ impl Editor {
         let i = r.index();
         let gap = matches!(r, Role::Gap(_));
         let row = &mut self.draft.rows[i];
-        let value = if dk {
-            &mut row.dk_milli
+        let mask = if let Role::Mask(k) = r { Some(k) } else { None };
+        let value = if let Some(k) = mask {
+            self.draft.details.masks[k]
+                .thickness_um
+                .map_or(-1., eda_model::Microns::um)
+        } else if dk {
+            f64::from(row.dk_milli)
         } else if gap {
-            &mut row.dielectric_um
+            row.dielectric_um.um()
         } else {
-            &mut row.copper_um
+            row.copper_um.um()
         };
-        let key = (2 * i + usize::from(gap), dk);
+        let key = (mask.map_or(2 * i + usize::from(gap), |k| 128 + k), dk);
         let scale = native_scale(self.unit, dk);
         let id = ui.make_persistent_id((key, self.unit));
         let formatted = || {
-            format!("{:.7}", *value as f64 / scale)
+            if value < 0. {
+                return String::new();
+            }
+            format!("{:.7}", value / scale)
                 .trim_end_matches('0')
                 .trim_end_matches('.')
                 .to_owned()
@@ -593,20 +602,39 @@ impl Editor {
             ui.data_mut(|d| d.insert_temp(id, text.clone()));
         }
         if f.changed() {
+            if let Some(k) = mask
+                && text.trim().is_empty()
+            {
+                self.draft.details.masks[k].thickness_um = None;
+                self.draft.invalid.remove(&key);
+                self.draft.pair(r);
+                return;
+            }
             if let Some(n) = text
                 .trim()
                 .parse::<f64>()
                 .ok()
-                .map(|v| (v * scale).round())
+                .map(|v| (v * scale * if dk { 1. } else { 1000. }).round())
                 .filter(|n| {
                     if dk {
                         (1000.0..=100000.).contains(n)
                     } else {
-                        (1.0..=50000.).contains(n)
+                        (1.0..=50_000_000.).contains(n) || mask.is_some() && *n == 0.
                     }
                 })
             {
-                *value = n as u32;
+                if dk {
+                    row.dk_milli = n as u32;
+                } else {
+                    let thickness = eda_model::Microns::from_nm(n as u64).unwrap();
+                    if let Some(k) = mask {
+                        self.draft.details.masks[k].thickness_um = Some(thickness);
+                    } else if gap {
+                        row.dielectric_um = thickness;
+                    } else {
+                        row.copper_um = thickness;
+                    }
+                }
                 self.draft.invalid.remove(&key);
                 self.draft.pair(r);
             } else {
@@ -649,17 +677,7 @@ impl Editor {
             ui.end_row();
             ui.label(UNITS[self.unit].0);
         }
-        if let Role::Mask(k) = r {
-            ui.label(
-                self.draft.details.masks[k]
-                    .thickness_um
-                    .map_or("–".into(), |x| {
-                        format!("{:.6}", x as f64 / UNITS[self.unit].1)
-                    }),
-            );
-        } else {
-            self.numeric(ui, r, false)
-        }
+        self.numeric(ui, r, false);
         if panel {
             ui.end_row();
             ui.label("Material");
@@ -708,6 +726,45 @@ impl Editor {
             ui.label("Implicit stack · provisional foil and gap values. Mechanical thickness governs until confirmed.");
         }
         ui.label("Thickness excludes masks and overlays. Labels do not set physical values.");
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Surface finish");
+            egui::ComboBox::from_id_salt("board_finish")
+                .selected_text(if self.draft.details.finish.is_empty() {
+                    "Unspecified"
+                } else {
+                    &self.draft.details.finish
+                })
+                .show_ui(ui, |ui| {
+                    for value in [
+                        "",
+                        "None",
+                        "ENIG",
+                        "HASL",
+                        "Lead-free HASL",
+                        "OSP",
+                        "Immersion tin",
+                        "Immersion silver",
+                        "Hard gold",
+                    ] {
+                        ui.selectable_value(
+                            &mut self.draft.details.finish,
+                            value.to_owned(),
+                            if value.is_empty() {
+                                "Unspecified"
+                            } else {
+                                value
+                            },
+                        );
+                    }
+                });
+            ui.label("Fabrication instruction only");
+        });
+        if let Some(source) = &self.draft.details.source {
+            ui.collapsing("Original KiCad stack and process · read only",|ui|{
+                ui.strong("Source order and values before mapping and edits. Use the current grid for manufacture.");
+                for row in source.summary(){ui.label(row);}
+            });
+        }
         egui::Grid::new("stack-grid")
             .min_col_width(105.)
             .striped(true)
@@ -942,18 +999,18 @@ mod tests {
             ..Default::default()
         };
         d.rows[1].material = "center".into();
-        d.rows[0].dielectric_um = 230;
-        d.rows[2].dielectric_um = 270;
-        d.rows[3].copper_um = 18;
+        d.rows[0].dielectric_um = eda_model::Microns::whole(230);
+        d.rows[2].dielectric_um = eda_model::Microns::whole(270);
+        d.rows[3].copper_um = eda_model::Microns::whole(18);
         d.assign(Role::Mask(0), "SM-001".into());
         d.assign(Role::Foil(0), "CF-004".into());
         let mut up = d.clone();
         d.reflect(true);
         up.reflect(false);
-        assert_eq!(up.rows[0].dielectric_um, 270);
-        assert_eq!(d.rows[2].dielectric_um, 230);
-        assert_eq!(up.rows[0].copper_um, 18);
-        assert_eq!(d.rows[3].copper_um, 35);
+        assert_eq!(up.rows[0].dielectric_um, eda_model::Microns::whole(270));
+        assert_eq!(d.rows[2].dielectric_um, eda_model::Microns::whole(230));
+        assert_eq!(up.rows[0].copper_um, eda_model::Microns::whole(18));
+        assert_eq!(d.rows[3].copper_um, eda_model::Microns::whole(35));
         assert_eq!(d.material(Role::Mask(1)), "SM-001");
         assert_eq!(d.material(Role::Foil(3)), "CF-004");
         for draft in [up, d] {
@@ -971,7 +1028,10 @@ mod tests {
         e.alter("Insert Layer Below", 1);
         assert_eq!(e.draft.rows[1], old[1]);
         assert_eq!(e.draft.rows[3], old[2]);
-        assert_eq!(e.draft.rows[2].dielectric_um, 200);
+        assert_eq!(
+            e.draft.rows[2].dielectric_um,
+            eda_model::Microns::whole(200)
+        );
         e.alter("Delete Layer", 2);
         assert_eq!(e.draft.rows, old);
         let v = ViaType {

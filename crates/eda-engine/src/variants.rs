@@ -101,7 +101,12 @@ pub(crate) fn edit_parts(
                 part.refit = !value
                     && s.schematic.components.iter().any(|c| {
                         c.physical_id() == *id
-                            && (c.part_options.dnp || c.part_options.linked_hardware)
+                            && (c.part_options.dnp
+                                || c.part_options.linked_hardware
+                                || s.pcb.components.iter().any(|p| {
+                                    p.source_component_id == *id
+                                        && p.assembly_flags().is_some_and(|h| h.dnp)
+                                }))
                     });
             }
             VariationEdit::Comment(value) => part.comment = value.clone(),
@@ -417,7 +422,10 @@ pub(crate) fn physical_problems(
         .filter(|c| c.part_options.on_board() && seen.insert(c.physical_id()))
     {
         let pcb = physical.remove(&p.physical_id());
-        if !population(v, p.physical_id(), &p.value, p.part_options.dnp).0 && !include_absent {
+        let base = pcb
+            .and_then(|c| c.assembly_flags())
+            .map_or(p.part_options.dnp, |h| h.dnp);
+        if !population(v, p.physical_id(), &p.value, base).0 && !include_absent {
             continue;
         }
         match pcb {

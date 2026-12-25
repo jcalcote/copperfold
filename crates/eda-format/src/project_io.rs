@@ -791,6 +791,8 @@ pub fn validate_project(state: &ProjectState) -> Result<(), FormatError> {
                     item.part_options.schematic_only,
                     item.part_options.dnp,
                     item.part_options.exclude_from_bom,
+                    item.part_options.exclude_from_pos_files,
+                    item.part_options.reconcile_assembly,
                     item.footprint_id,
                 );
                 if let Some(previous) = package_members.insert(id, properties) {

@@ -702,6 +702,7 @@ pub(crate) fn apply(s: &mut ProjectState, mut edit: Edit) -> Result<ApplyEffects
             }
             let id = Id::new_v4();
             let mut b = BoardComponent {
+                placement: None,
                 standalone: None,
                 hardware: None,
                 id,

@@ -123,6 +123,7 @@ impl Board {
                 radius,
                 at,
                 angle,
+                ..
             } => {
                 if angle != 0. {
                     let [x, y] = self.point(at);
@@ -196,6 +197,7 @@ impl Board {
                 height,
                 radius,
                 angle,
+                ..
             } => {
                 let (s, c) = angle.to_radians().sin_cos();
                 let (w, h) = (width - 2. * radius, height - 2. * radius);

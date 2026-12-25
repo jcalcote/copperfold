@@ -170,6 +170,7 @@ pub(crate) enum Item {
     Region(Vec<P>),
     Clear(Vec<P>),
     Flash {
+        function: Option<&'static str>,
         exact: bool,
         shape: &'static str,
         width: f64,
@@ -177,6 +178,7 @@ pub(crate) enum Item {
         at: P,
     },
     RoundedFlash {
+        function: Option<&'static str>,
         angle: f64,
         width: f64,
         height: f64,
@@ -192,6 +194,18 @@ pub(crate) enum Item {
 }
 
 impl Item {
+    fn key(&self, cam: Cam) -> Result<(String, Option<&'static str>), ExportError> {
+        let function = match self {
+            Self::Flash { function, .. } | Self::RoundedFlash { function, .. }
+                if cam.settings().x2 =>
+            {
+                *function
+            }
+            _ => None,
+        };
+        Ok((self.aperture(cam)?, function))
+    }
+
     fn aperture(&self, cam: Cam) -> Result<String, ExportError> {
         let size_text = |x| cam.size(x).map(|n| cam.decimal(n));
         match self {
@@ -372,6 +386,45 @@ fn foil_copper(
     }
     shapes
 }
+/// Classification belongs to the installed land, independent of the
+/// physical aperture dimensions. Use the same mask override as plotting.
+fn flash_functions(s: &ProjectState, bit: u64) -> std::collections::HashMap<Id, &'static str> {
+    use eda_model::schematic::PadFunction;
+    let margins = crate::solder_mask::margins(s, bit, false);
+    let rules = crate::checks::constraints(s);
+    let inherited = if bit == 1 {
+        rules.top_mask_expansion
+    } else {
+        rules.bottom_mask_expansion
+    }
+    .unwrap_or_default();
+    let library: std::collections::HashMap<_, _> = s
+        .footprints
+        .footprints
+        .iter()
+        .flat_map(|f| &f.pads)
+        .map(|p| (p.id, p))
+        .collect();
+    s.pcb
+        .pads
+        .iter()
+        .filter_map(|p| {
+            let pad = library.get(&p.footprint_pad_id)?;
+            let mask = margins
+                .get(&p.id)
+                .is_some_and(|m| m.unwrap_or(inherited) < 0);
+            let function = match pad.frame.function {
+                Some(PadFunction::Heatsink) => "HeatsinkPad",
+                Some(PadFunction::Bga) if mask => "BGAPad,SMDef",
+                Some(PadFunction::Bga) => "BGAPad,CuDef",
+                None if pad.drill != 0 => "ComponentPad",
+                None if mask => "SMDPad,SMDef",
+                None => "SMDPad,CuDef",
+            };
+            Some((p.id, function))
+        })
+        .collect()
+}
 fn items_for_layer(
     state: &ProjectState,
     layer: &str,
@@ -491,11 +544,17 @@ fn items_for_layer(
         let custom = crate::solder_mask::custom_ids(state);
         shapes.retain(|c| !custom.contains(&c.object_id));
     }
+    let functions = if layer.ends_with("_copper") && grid.is_some_and(|cam| cam.settings().x2) {
+        flash_functions(state, bit)
+    } else {
+        Default::default()
+    };
     let mut items: Vec<_> = shapes
         .into_iter()
         .filter(|s| s.layers & bit != 0)
         .map(|shape| match shape.shape {
             Shape::Circle(at, radius) => Item::Flash {
+                function: functions.get(&shape.object_id).copied(),
                 exact: precise.contains(&shape.object_id),
                 shape: "C",
                 width: 2.0 * radius,
@@ -503,6 +562,7 @@ fn items_for_layer(
                 at,
             },
             Shape::Oriented(min, max, radius, angle) => Item::RoundedFlash {
+                function: functions.get(&shape.object_id).copied(),
                 angle,
                 width: max.x - min.x,
                 height: max.y - min.y,
@@ -510,6 +570,7 @@ fn items_for_layer(
                 at: shape.shape.midpoint(),
             },
             Shape::RoundedRect(min, max, radius) => Item::RoundedFlash {
+                function: functions.get(&shape.object_id).copied(),
                 angle: 0.,
                 width: max.x - min.x,
                 height: max.y - min.y,
@@ -520,6 +581,7 @@ fn items_for_layer(
                 },
             },
             Shape::Rect(min, max) => Item::Flash {
+                function: functions.get(&shape.object_id).copied(),
                 exact: false,
                 shape: "R",
                 width: max.x - min.x,
@@ -609,6 +671,104 @@ fn cancel_retraces(contour: &mut Vec<eda_model::Point>) {
         contour.remove(i);
     }
 }
+// A derived pour offset can contain a very narrow jog B-C-D-E. Rounding
+// both mouths to one point creates a spurious self-contact even though
+// the tip C-D still spans one nanometre. On the finest grid only, use the
+// nearest *distinct* rounding of a single mouth coordinate. Never apply
+// this to authored copper, exact pinches, crossings or collapsed tips.
+fn round_pour_jogs(cam: Cam, raw: &[[f64; 2]], grid: &mut [eda_model::Point]) -> bool {
+    let n = raw.len();
+    if cam.nm() != 1 || n < 6 {
+        return false;
+    }
+    let [ox, oy] = cam.settings().origin_nm;
+    let in_nm = |i: usize| [raw[i][0] * 2.54 - ox as f64, raw[i][1] * 2.54 - oy as f64];
+    let turn = |a: [f64; 2], b: [f64; 2], c: [f64; 2]| {
+        let z = (b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1]);
+        if z == 0. { 0. } else { z.signum() }
+    };
+    // Decide against the unmodified nearest grid. Overlapping proposals
+    // are ambiguous, never feed one endpoint's correction to another.
+    let mut proposals = vec![];
+    let mut occupied = BTreeSet::new();
+    for b in 0..n {
+        let ids = [b, (b + 1) % n, (b + 2) % n, (b + 3) % n];
+        let [_, c, d, e] = ids;
+        if grid[b] != grid[e] || (grid[c].x - grid[d].x).abs() + (grid[c].y - grid[d].y).abs() != 1
+        {
+            continue;
+        }
+        let source = ids.map(in_nm);
+        let short = |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).hypot(a[1] - b[1]) < 1.;
+        let sign = turn(source[0], source[1], source[2]);
+        let convex =
+            |p: [[f64; 2]; 4]| (0..4).all(|i| turn(p[i], p[(i + 1) % 4], p[(i + 2) % 4]) == sign);
+        if sign == 0.
+            || !short(source[0], source[3])
+            || !short(source[1], source[2])
+            || !convex(source)
+        {
+            continue;
+        }
+        let mut q = ids.map(|i| [grid[i].x as f64, grid[i].y as f64]);
+        // Moving one tick toward the unrounded point increases squared
+        // error by 1 - 2*|residual|. Reject ties including numeric noise.
+        let mut choices =
+            [(0, 0), (0, 1), (3, 0), (3, 1)].map(|(i, k)| (source[i][k] - q[i][k], i, k));
+        choices.sort_by(|a, b| b.0.abs().total_cmp(&a.0.abs()));
+        let [(delta, i, k), (next, ..), ..] = choices;
+        if delta.abs() - next.abs() <= 1e-5 {
+            continue;
+        }
+        let neighbor = if i == 0 { (b + n - 1) % n } else { (e + 1) % n };
+        if grid[neighbor] == grid[b] {
+            continue;
+        }
+        q[i][k] += delta.signum();
+        if !convex(q) || (q[i][0] - source[i][0]).hypot(q[i][1] - source[i][1]) > 1. {
+            continue;
+        }
+        let adjacent = [grid[neighbor].x as f64, grid[neighbor].y as f64];
+        let outer = turn(
+            in_nm(neighbor),
+            source[i],
+            source[if i == 0 { 1 } else { 2 }],
+        );
+        if outer == 0. || turn(adjacent, q[i], q[if i == 0 { 1 } else { 2 }]) != outer {
+            continue;
+        }
+        if (0..6).any(|j| !occupied.insert((b + n - 1 + j) % n)) {
+            return false;
+        }
+        proposals.push((
+            ids[i],
+            eda_model::Point::new(q[i][0] as i64, q[i][1] as i64),
+        ));
+    }
+    for &(index, point) in &proposals {
+        grid[index] = point;
+    }
+    !proposals.is_empty()
+}
+
+/// Shared film contour in output ticks for contact checks and Gerber.
+/// Only request reconstruction when normalization changes the boundary.
+fn pour_contour(cam: Cam, ring: &[[f64; 2]]) -> Result<(Vec<eda_model::Point>, bool), ExportError> {
+    let mut grid = ring
+        .iter()
+        .map(|&[x, y]| cam.point(P { x, y }))
+        .collect::<Result<Vec<_>, _>>()?;
+    let adjusted = round_pour_jogs(cam, ring, &mut grid);
+    grid.dedup();
+    if grid.first() == grid.last() {
+        grid.pop();
+    }
+    let before = grid.len();
+    cancel_retraces(&mut grid);
+    let changed = adjusted || grid.len() != before;
+    Ok((grid, changed))
+}
+
 fn gerber(
     cam: Cam,
     state: &ProjectState,
@@ -617,7 +777,7 @@ fn gerber(
 ) -> Result<Vec<u8>, ExportError> {
     let mut keys = BTreeSet::new();
     for item in items {
-        keys.insert(item.aperture(cam)?);
+        keys.insert(item.key(cam)?);
     }
     let aperture_ids: BTreeMap<_, _> = keys
         .into_iter()
@@ -639,15 +799,21 @@ fn gerber(
             "1,1,$3x2,$4,0-$5*\n1,1,$3x2,0-$4,0-$5*%\n"
         ));
     }
-    if aperture_ids.keys().any(|key| key.starts_with("Turn")) {
+    if aperture_ids.keys().any(|(key, _)| key.starts_with("Turn")) {
         output.push_str(crate::cam::TURN_MACROS);
     }
-    for (key, id) in &aperture_ids {
+    for ((key, function), id) in &aperture_ids {
+        if let Some(name) = function {
+            output.push_str(&format!("%TA.AperFunction,{name}*%\n"));
+        }
         output.push_str(&format!("%ADD{id}{key}*%\n"));
+        if function.is_some() {
+            output.push_str("%TD*%\n");
+        }
     }
     output.push_str("G01*\n");
     for item in items {
-        let id = aperture_ids[&item.aperture(cam)?];
+        let id = aperture_ids[&item.key(cam)?];
         output.push_str(&format!("D{id}*\n"));
         match item {
             Item::Region(points) | Item::Clear(points) => {
@@ -943,7 +1109,13 @@ pub(crate) fn plot_items(
     layer: &str,
     art: &crate::artwork::Artwork,
 ) -> Result<Vec<Item>, ExportError> {
-    plot_for(Cam::default(), state, layer, art, false)
+    plot_for(
+        Cam(Some(default_registration(state))),
+        state,
+        layer,
+        art,
+        false,
+    )
 }
 pub fn used_layers(state: &ProjectState, layers: &[String]) -> Result<Vec<String>, ExportError> {
     let art = crate::artwork::placed(state);
@@ -1037,6 +1209,7 @@ fn plot_for(
             .map(|s| {
                 if s.from.x == s.to.x && s.from.y == s.to.y {
                     Item::Flash {
+                        function: None,
                         exact: false,
                         shape: "C",
                         width: s.width,
@@ -1083,18 +1256,14 @@ fn plot_for(
         }
     }
     if silk {
+        items = silkscreen::clip(cam, items, &state.pcb.board.outline)?;
         for fill in &state.pcb.board.graphics {
             if fill.material == eda_model::pcb::GraphicMaterial::Overlay
                 && fill.bottom == (bit == 2)
             {
-                items.extend(
-                    fill.triangles.iter().map(|&[a, b, c]| {
-                        Item::Region(vec![a.into(), b.into(), c.into(), a.into()])
-                    }),
-                );
+                items.extend(silkscreen::graphic(cam, fill, &state.pcb.board.outline)?);
             }
         }
-        items = silkscreen::clip(cam, items, &state.pcb.board.outline)?;
         for cut in state.pcb.board.primitives.iter().filter(|o| o.cut()) {
             let mut path = cut.path();
             path.push(path[0]);
@@ -1117,17 +1286,8 @@ fn plot_for(
                 .map(|&[x, y]| P { x, y })
                 .collect();
             if gerber_grid {
-                let mut contour = points
-                    .iter()
-                    .map(|p| cam.point(*p))
-                    .collect::<Result<Vec<_>, _>>()?;
-                contour.dedup();
-                if contour.first() == contour.last() {
-                    contour.pop();
-                }
-                let before = contour.len();
-                cancel_retraces(&mut contour);
-                if contour.len() != before {
+                let (contour, changed) = pour_contour(cam, r)?;
+                if changed {
                     points = contour
                         .iter()
                         .chain(contour.first())
@@ -1448,6 +1608,23 @@ fn stage_set(
             .require(required)
             .map_err(ExportError::Input)?;
     }
+    if direct.is_none()
+        && ((order.contains(&G::Gerber) && crate::outputs::pending_plot_review(job, false))
+            || (order.contains(&G::Drill) || order.contains(&G::Fabrication))
+                && crate::outputs::pending_plot_review(job, true))
+    {
+        let issues = state
+            .pcb
+            .board
+            .stack_details
+            .source
+            .as_ref()
+            .map(|s| s.review.join(" "))
+            .unwrap_or_default();
+        return Err(ExportError::Input(format!(
+            "{issues} Review Gerber and NC job Setup and explicitly accept the native replacement before generation."
+        )));
+    }
     let destination = &actual;
     reject_links(destination)?;
     let variant = crate::assembly::job_variant(state);
@@ -1588,6 +1765,48 @@ fn stage_set(
                     let notes = crate::captions::notes(&state.pcb, &state.output_job.gerber_layers);
                     if !notes.is_empty() {
                         add("fabrication-notes.txt", notes.as_bytes())?;
+                    }
+                    let details = &state.pcb.board.stack_details;
+                    if details.source.is_some() || !details.finish.is_empty() {
+                        let mut text = format!(
+                            "Current finish (instruction only) · {}\n",
+                            if details.finish.is_empty() {
+                                "Unspecified"
+                            } else {
+                                &details.finish
+                            }
+                        );
+                        for (i, m) in details.masks.iter().enumerate() {
+                            text.push_str(&format!(
+                                "{} mask · {} · {}\n",
+                                if i == 0 { "Top" } else { "Bottom" },
+                                if m.material.is_empty() {
+                                    "material unspecified"
+                                } else {
+                                    &m.material
+                                },
+                                m.thickness_um
+                                    .map_or_else(|| "unspecified".into(), |t| format!("{t} µm"))
+                            ));
+                        }
+                        for row in state.pcb.board.stackup() {
+                            text.push_str(&format!(
+                                "{} · {} · {} µm · gap below {} µm {}\n",
+                                row.name,
+                                details
+                                    .foils
+                                    .get(&row.layer.key())
+                                    .map_or("copper", String::as_str),
+                                row.copper_um,
+                                row.dielectric_um,
+                                row.material
+                            ));
+                        }
+                        if let Some(src) = &details.source {
+                            text.push_str("\nOriginal KiCad data before mapping or edits (informational only, thickness in mm)\n");
+                            text.push_str(&src.summary().join("\n"));
+                        }
+                        add("process-notes.txt", text.as_bytes())?;
                     }
                     if !state.pcb.board.stack.is_empty()
                         && !state.output_job.gerber_layers.is_empty()
@@ -1894,6 +2113,105 @@ fn add_manifest(directory: &Path, manifest: &OutputManifest) -> Result<(), Expor
     file.write_all(&bytes)?;
     file.sync_all()?;
     Ok(())
+}
+
+#[test]
+fn one_nanometre_pour_jog_keeps_its_tip_and_unique_nearest_mouth() {
+    use eda_model::outputs::Grid;
+    let cam = Cam(Some(Registration {
+        format: Grid::Mm46,
+        absolute: false,
+        origin_nm: [42_000_000, -11_000_000],
+        ..Default::default()
+    }));
+    // Half a grid step off a long diagonal. Both endpoints round to
+    // (0,0), but the two sides are distinct in the generated offset.
+    let nm = [
+        [-1000., -1000.],
+        [-0.14, -0.35],
+        [-185.39, 184.91],
+        [-184.92, 185.54],
+        [0.497, 0.122],
+        [1000., 1000.],
+        [-1000., 1000.],
+    ];
+    let grid = |raw: &[[f64; 2]]| {
+        raw.iter()
+            .map(|&[x, y]| cam.point(P { x, y }).unwrap())
+            .collect::<Vec<_>>()
+    };
+    for rotation in 0..4 {
+        for reverse in [false, true] {
+            let mut raw = nm.map(|[mut x, mut y]| {
+                for _ in 0..rotation {
+                    (x, y) = (-y, x);
+                }
+                [(x + 42e6) / 2.54, (y - 11e6) / 2.54]
+            });
+            if reverse {
+                raw.reverse();
+            }
+            raw.rotate_left(3);
+            let mut result = grid(&raw);
+            let before = result.clone();
+            assert!(!crate::board_shape::valid_outline(&result));
+            assert!(round_pour_jogs(cam, &raw, &mut result));
+            assert!(crate::board_shape::valid_outline(&result));
+            let corrections = result
+                .iter()
+                .zip(before)
+                .filter(|(a, b)| **a != *b)
+                .collect::<Vec<_>>();
+            assert_eq!(corrections.len(), 1);
+            let (q, original) = corrections[0];
+            assert_eq!((q.x - original.x).abs() + (q.y - original.y).abs(), 1);
+            for (at, &[x, y]) in result.iter().zip(&raw) {
+                let (u, v) = cam.physical(*at);
+                assert!((x * 2.54 - u as f64).abs() <= 1. && (y * 2.54 - v as f64).abs() <= 1.);
+            }
+        }
+    }
+    // Two candidate jogs share their best endpoint. A sequential pass
+    // could move the same coordinate twice or depend on traversal order.
+    let mut shared = nm[..5].to_vec();
+    shared.extend([
+        [185.39, -100.91],
+        [184.92, -101.54],
+        [-0.28, -0.07],
+        nm[5],
+        nm[6],
+    ]);
+    for p in &mut shared {
+        *p = p.map(|x| x / 2.54);
+    }
+    for _ in 0..2 {
+        let mut result = grid(&shared);
+        assert!(!round_pour_jogs(cam, &shared, &mut result));
+        assert_eq!(result, grid(&shared));
+        shared.reverse();
+    }
+    for kind in ["pinch", "crossing", "ambiguous", "collapsed", "coarse"] {
+        let mut raw = nm;
+        match kind {
+            "pinch" => raw[1] = raw[4],
+            "crossing" => raw.swap(2, 3),
+            "ambiguous" => {
+                raw[1] = [-0.4, -0.1];
+                raw[4] = [0.4, 0.1];
+            }
+            "collapsed" => raw[3] = raw[2],
+            _ => (),
+        }
+        let raw = raw.map(|[x, y]| [x / 2.54, y / 2.54]);
+        let mut result = grid(&raw);
+        let selected = if kind == "coarse" {
+            Cam::default()
+        } else {
+            cam
+        };
+        assert!(!round_pour_jogs(selected, &raw, &mut result), "{kind}");
+        assert!(!crate::board_shape::valid_outline(&result));
+    }
 }
 
 #[test]

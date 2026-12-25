@@ -315,17 +315,37 @@ fn pad(node: &Node, owner: &str, notices: &mut Vec<String>, bottom: bool) -> Res
     } else {
         None
     };
+    let mut function = None;
     for n in node.items().iter().skip(4) {
         let tag = n.atom(0)?;
         if custom && matches!(tag, "primitives" | "options") {
             continue;
         }
         if tag == "property" && matches!(n.atom(1)?, "pad_prop_bga" | "pad_prop_heatsink") {
+            use eda_model::schematic::PadFunction;
+            ensure!(
+                function.is_none() && n.items().len() == 2,
+                "Ambiguous pad property on {number}"
+            );
+            function = Some(if n.atom(1)? == "pad_prop_bga" {
+                ensure!(
+                    node.atom(2)? == "smd",
+                    "Pad {number}: BGA requires an SMD pad. Remove BGA or convert to SMD and retry"
+                );
+                PadFunction::Bga
+            } else {
+                PadFunction::Heatsink
+            });
             notice(
                 notices,
                 &format!(
-                    "KiCad pad classification {} is not exported as a fabrication attribute.",
-                    n.atom(1)?
+                    "{} retained. {} Native clearance and courtyard checks still apply.",
+                    n.atom(1)?,
+                    if custom {
+                        "Custom regions have no X2 flash classification."
+                    } else {
+                        "Enable Gerber X2 for copper flash classification."
+                    }
                 ),
             );
             continue;
@@ -486,6 +506,7 @@ fn pad(node: &Node, owner: &str, notices: &mut Vec<String>, bottom: bool) -> Res
         source_tenting,
         mask_side,
         frame: eda_model::schematic::PadFrame {
+            function,
             max_error_nm: None,
             reverse_joins: custom && bottom,
             rotation: rotation as u32 % 360_000_000,

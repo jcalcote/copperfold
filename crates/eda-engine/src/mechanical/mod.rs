@@ -6,6 +6,7 @@ pub use exchange::{STEP_LIMITS, save_new};
 mod oriented;
 mod package;
 mod sheet;
+mod subdivision;
 mod vrml;
 use crate::library::authoring::{length, mesh};
 use anyhow::{Context, Result, ensure};
@@ -172,6 +173,9 @@ pub(crate) fn read_source(path: &Path, kicad: bool) -> Result<StepModel> {
 #[derive(Clone, Default)]
 pub struct Model {
     pub solids: Vec<Vec<Tri>>,
+    // Each indexed STEP solid retains its original topological identity.
+    // Separate vertices can coincide, even before placement or rounding.
+    indices: Vec<Vec<[u32; 3]>>,
     sheets: Vec<Vec<Tri>>,
     styles: Vec<([u8; 3], f64)>,
     notes: Vec<String>,
@@ -429,7 +433,7 @@ fn solid_model(contents: &[u8]) -> Result<Model> {
             },
         )
     };
-    let parsed = match parse(0.04, 0.5) {
+    let mut parsed = match parse(0.04, 0.5) {
         Err(stepmesh::Error::NotWatertight { .. }) => match parse(0.01, 0.2) {
             Err(stepmesh::Error::NotWatertight { .. }) => return oriented::recover(contents),
             r => r?,
@@ -445,19 +449,21 @@ fn solid_model(contents: &[u8]) -> Result<Model> {
                     .all(|x| x.is_finite() && x.abs() < 1e6)),
         "Missing or invalid STEP solid"
     );
-    Ok(Model {
-        solids: parsed
-            .solids
-            .into_iter()
-            .map(|s| {
-                s.triangles
-                    .into_iter()
-                    .map(|t| t.map(|i| s.positions[i as usize]))
-                    .collect()
-            })
-            .collect(),
-        ..Default::default()
-    })
+    for solid in &mut parsed.solids {
+        subdivision::resolve(solid)?;
+    }
+    let mut model = Model::default();
+    for solid in parsed.solids {
+        model.solids.push(
+            solid
+                .triangles
+                .iter()
+                .map(|t| t.map(|i| solid.positions[i as usize]))
+                .collect(),
+        );
+        model.indices.push(solid.triangles);
+    }
+    Ok(model)
 }
 pub(crate) fn possible_conflict(a: Bounds, b: Bounds, gap: f64) -> bool {
     let d: V = std::array::from_fn(|i| (a[0][i] - b[1][i]).max(b[0][i] - a[1][i]));
@@ -546,7 +552,7 @@ pub fn rules(s: &ProjectState) -> V {
                 .board
                 .stack
                 .iter()
-                .map(|r| f64::from(r.copper_um + r.dielectric_um))
+                .map(|r| r.copper_um.um() + r.dielectric_um.um())
                 .sum::<f64>()
                 / 1000.;
         }

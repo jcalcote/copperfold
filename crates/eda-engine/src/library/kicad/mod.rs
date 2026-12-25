@@ -1191,6 +1191,7 @@ mod placement_tests {
         let model =
             Node::parse("(model audit.step (offset (xyz 3 -3 1)) (rotate (xyz 0 0 90)))").unwrap();
         let mut c = eda_model::BoardComponent {
+            placement: None,
             standalone: None,
             hardware: None,
             kicad_id: None,

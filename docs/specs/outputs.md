@@ -191,3 +191,11 @@ Each confirmed exterior note on a requested copper layer goes into the separate 
 DRC, routing obstacles, pours, 3D and films use the same unassigned strokes. Glyph joins within one string are exempt from self-clearance. For the supported clearance matrix these strokes use the track category. At an internal cutout or routed slot apply the greater of unassigned electrical clearance and edge clearance. The outer perimeter uses edge clearance. This local mapping does not model the full Text matrix, cavities or negative planes. Run DRC separately for positive gaps below the applicable minimum.
 
 Select Used retains a layer whose only output is a proposed or confirmed exterior note. Pending review still blocks generation. Contact checks include rounded region outlines, artwork pens and polygon fills on the chosen Gerber grid.
+
+## Process notes and copper pad functions
+
+[M8Q Q1, Q2 and Q8](013-m08q.md) · 2026-12-25. Inspect `process-notes.txt` with the Gerber set for current stack and finish data and separately labeled original process declarations. Original settings are historical, even after accepting a replacement. Only the effective construction and selected job determine current geometry and registration.
+
+X2 copper flashes distinguish ordinary SMD pads, BGA pads, heatsink pads and component pads in the aperture key, even where dimensions match. A reduced effective mask opening yields `SMDef` instead of `CuDef` on applicable surface pads. KiCad 10.0.6 still emitted `CuDef` for the negative 0.05 mm mask control. Copperfold uses the effective mask geometry. Region artwork has no corresponding flash attribute. This classification never changes pad geometry, electrical type, relief or clearance checks. Classic output carries no X2 classification.
+
+Overlay graphics recover connected contours before rounding and clip to the board. Regions with internal voids use positive pieces to avoid clearing other ink. Unconfigured complex overlay plots default to metric 4:6. If a requested coarse grid collapses a contour or displaces a complex boundary beyond 0.1 µm, select 4:6 and retry before publication.

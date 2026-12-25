@@ -30,7 +30,8 @@ fn shape() -> Board {
     b.stack.swap(1, 2);
     b.stack[1].name = "GND".into();
     b.stack[1].material = "Custom".into();
-    b.stack[1].dielectric_um += 300;
+    b.stack[1].dielectric_um =
+        eda_model::Microns::from_nm(b.stack[1].dielectric_um.nm() + 300_000).unwrap();
     b.stack[1].dk_milli = 3100;
     b.stack[0].via_types.push(ViaType {
         end: Layer::Inner(2),

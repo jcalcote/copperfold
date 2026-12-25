@@ -18,11 +18,14 @@ pub fn default_registration(state: &ProjectState) -> Registration {
         .collect();
     let b = &state.pcb.board;
     let precise = b
-        .drawings
-        .outline
+        .graphics
         .iter()
-        .chain(b.primitives.iter().flat_map(|p| &p.profile))
-        .any(|s| s.join)
+        .any(|g| g.material == eda_model::pcb::GraphicMaterial::Overlay && g.triangles.len() > 1)
+        || b.drawings
+            .outline
+            .iter()
+            .chain(b.primitives.iter().flat_map(|p| &p.profile))
+            .any(|s| s.join)
         || state.pcb.components.iter().any(|c| !c.rotation.cardinal())
         || state.footprints.footprints.iter().any(|fp| {
             placed.contains(&fp.id)
@@ -236,10 +239,8 @@ impl Cam {
         state: &ProjectState,
         bit: u64,
         lettering: &[(Shape, Shape)],
+        areas: &[Vec<Vec<[f64; 2]>>],
     ) -> Result<(), ExportError> {
-        if lettering.is_empty() {
-            return Ok(());
-        }
         let contact = |rings: &[Vec<P>], width: f64, filled: bool, plotted: bool| {
             let Some(first) = rings.first() else {
                 return false;
@@ -296,24 +297,12 @@ impl Cam {
                 ));
             }
         }
-        for area in crate::pours::film(state, bit) {
+        for area in areas {
             let mut native = vec![];
             let mut plotted = vec![];
             for ring in area {
-                let points = ring
-                    .into_iter()
-                    .map(|[x, y]| P { x, y })
-                    .collect::<Vec<_>>();
-                let mut contour = points
-                    .iter()
-                    .map(|&p| self.point(p))
-                    .collect::<Result<Vec<_>, _>>()?;
-                contour.dedup();
-                if contour.first() == contour.last() {
-                    contour.pop();
-                }
-                cancel_retraces(&mut contour);
-                native.push(points);
+                let (contour, _) = pour_contour(self, ring)?;
+                native.push(ring.iter().map(|&[x, y]| P { x, y }).collect());
                 plotted.push(contour.into_iter().map(P::from).collect());
             }
             if contact(&native, 0., true, false) || contact(&plotted, 0., true, true) {
@@ -391,7 +380,14 @@ impl Cam {
                 .filter(|(c, _, _)| text.contains(&c.object_id))
                 .map(|(c, plotted, _)| (c.shape, *plotted))
                 .collect::<Vec<_>>();
-            self.check_lettering_regions(state, bit, &lettering)?;
+            if !lettering.is_empty() {
+                self.check_lettering_regions(
+                    state,
+                    bit,
+                    &lettering,
+                    &crate::pours::film(state, bit),
+                )?;
+            }
         }
         foil.sort_unstable_by(|a, b| a.2.0.x.total_cmp(&b.2.0.x));
         // Center, dimensions and corner radius can each move up to half
@@ -587,6 +583,62 @@ pub(crate) fn checked_footprints(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn lettering_contact_uses_the_adjusted_gerber_jog() {
+        let cam = Cam(Some(Registration {
+            format: eda_model::outputs::Grid::Mm46,
+            ..Default::default()
+        }));
+        let raw = [
+            [-1000., -1000.],
+            [-0.14, -0.35],
+            [-185.39, 184.91],
+            [-184.92, 185.54],
+            [0.497, 0.122],
+            [1000., 1000.],
+            [-1000., 1000.],
+        ]
+        .map(|p| p.map(|x| x / 2.54));
+        let s = crate::fixture::empty_project("lettering");
+        let check = |x: f64| {
+            let p = P { x, y: 0. };
+            let native = Shape::Circle(P { x: x / 2.54, y: 0. }, 1. / 2.54);
+            cam.check_lettering_regions(
+                &s,
+                1,
+                &[(native, Shape::Circle(p, 1.))],
+                &[vec![raw.to_vec()]],
+            )
+        };
+        // The nearest independent rounding would miss this stroke.
+        let old = raw.map(|[x, y]| P::from(cam.point(P { x, y }).unwrap()));
+        let at = P { x: 2., y: 0. };
+        assert!(!crate::geometry::inside_polygon(at, &old));
+        for ring in [
+            raw.map(|[x, y]| P {
+                x: x * 2.54,
+                y: y * 2.54,
+            }),
+            old,
+        ] {
+            assert!(
+                ring.iter()
+                    .zip(ring.iter().cycle().skip(1))
+                    .all(|(&a, &b)| crate::geometry::separation(
+                        Shape::Circle(at, 1.),
+                        Shape::Capsule(a, b, 0.)
+                    ) > 0.)
+            );
+        }
+        assert!(
+            check(2.)
+                .unwrap_err()
+                .to_string()
+                .contains("touches a polygon")
+        );
+        assert!(check(3.).is_ok());
+    }
+
     #[test]
     fn nearest_away_from_zero_and_carry_at_every_width() {
         for format in eda_model::outputs::Grid::ALL {

@@ -191,9 +191,13 @@ pub fn run(arguments: &[String]) -> Result<()> {
                     "schematic_only" => &mut options.schematic_only,
                     "exclude_from_sim" => &mut options.exclude_from_sim,
                     "exclude_from_bom" => &mut options.exclude_from_bom,
+                    "exclude_from_pos_files" => &mut options.exclude_from_pos_files,
+                    "reconcile_assembly" => &mut options.reconcile_assembly,
                     "dnp" => &mut options.dnp,
                     _ => {
-                        bail!("Expected schematic_only, exclude_from_sim, exclude_from_bom or dnp")
+                        bail!(
+                            "Expected schematic_only, exclude_from_sim, exclude_from_bom, exclude_from_pos_files, reconcile_assembly or dnp"
+                        )
                     }
                 };
                 *field = value.parse()?;

@@ -4073,14 +4073,33 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                                     );
                                 },
                             );
-                            if options.linked_hardware
-                                && let Some(c) = state
-                                    .pcb
-                                    .components
-                                    .iter()
-                                    .find(|c| c.source_component_id == component.physical_id())
+                            if let Some(c) = state
+                                .pcb
+                                .components
+                                .iter()
+                                .find(|c| c.source_component_id == component.physical_id())
                             {
                                 pad_stack::participation(ui, c, Some(&options));
+                                if c.assembly_flags()
+                                    .is_some_and(|h| h != &options.assembly_flags())
+                                {
+                                    let pending = c.placement.as_ref().is_some_and(|choice| {
+                                        choice.reconcile != options.reconcile_assembly
+                                    });
+                                    let text = if pending {
+                                        "Cancel assembly reconciliation"
+                                    } else {
+                                        "Reconcile PCB from schematic…"
+                                    };
+                                    if ui.add_enabled(
+                                        !options.locked && self.sch_filter.components && self.allows(component.id),
+                                        egui::Button::new(text),
+                                    ).on_hover_text(
+                                        "Request all three choices in Update PCB. Review and execute the ECO to apply."
+                                    ).clicked() {
+                                        options.reconcile_assembly = !options.reconcile_assembly;
+                                    }
+                                }
                             }
                             if let Some(fp) = &options.source_footprint {
                                 ui.small(format!(
@@ -4829,7 +4848,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                         if component.standalone.is_some() {
                             pad_stack::participation(ui, component, None);
                         }
-                        if component.hardware.is_some() {
+                        if component.standalone.is_none() {
                             let source = state
                                 .schematic
                                 .components
@@ -4840,7 +4859,8 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                                 component,
                                 source.map(|p| &p.part_options),
                             );
-                        } else {
+                        }
+                        if component.hardware.is_none() {
                             self.pad_connections(ui, &state, component.id, None);
                         }
                         if let Some(fp) = state
@@ -5399,6 +5419,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                 || opts.exclude_from_sim
                 || opts.exclude_from_bom
                 || opts.dnp
+                || opts.exclude_from_pos_files
                 || !opts.symbol_mode.is_default()
                 || !opts.pin_assignments.is_empty()
                 || !opts.fields.is_empty()
@@ -12274,6 +12295,7 @@ mod workspace_tests {
         let (first, last) = (pin("1"), pin("8"));
         let middle = Point::new((first.x + last.x) / 2, (first.y + last.y) / 2);
         let mut placed = eda_model::BoardComponent {
+            placement: None,
             standalone: None,
             hardware: None,
             kicad_id: None,

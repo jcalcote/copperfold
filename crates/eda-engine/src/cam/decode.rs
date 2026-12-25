@@ -389,7 +389,33 @@ fn gerber(l: &mut Layer, lines: &[&str]) -> Result<()> {
             )
         }
     }
-    while let Some(s) = lines.peek().and_then(|s| s.strip_prefix("%ADD")) {
+    loop {
+        let attr = lines
+            .peek()
+            .is_some_and(|s| s.starts_with("%TA.AperFunction,"));
+        if attr {
+            let value = lines
+                .next()
+                .unwrap()
+                .trim_start_matches("%TA.AperFunction,");
+            ensure!(
+                l.x2.is_some()
+                    && matches!(
+                        value,
+                        "HeatsinkPad*%"
+                            | "ComponentPad*%"
+                            | "BGAPad,CuDef*%"
+                            | "BGAPad,SMDef*%"
+                            | "SMDPad,CuDef*%"
+                            | "SMDPad,SMDef*%"
+                    ),
+                "unsupported aperture function"
+            );
+        }
+        let Some(s) = lines.peek().and_then(|s| s.strip_prefix("%ADD")) else {
+            ensure!(!attr, "missing classified aperture");
+            break;
+        };
         let (n, a) = aperture(
             s.strip_suffix("*%").context("bad aperture")?,
             l.format,
@@ -398,6 +424,12 @@ fn gerber(l: &mut Layer, lines: &[&str]) -> Result<()> {
         )?;
         ensure!(l.tools.insert(n, a).is_none(), "duplicate aperture");
         lines.next();
+        if attr {
+            ensure!(
+                lines.next() == Some("%TD*%"),
+                "missing aperture attribute reset"
+            );
+        }
     }
     ensure!(lines.next() == Some("G01*"), "expected G01");
     let mut selected = None;

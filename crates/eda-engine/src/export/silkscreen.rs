@@ -120,8 +120,11 @@ pub(super) fn clip(
             path.push(path[0]);
             if path
                 .windows(2)
-                .map(|p| p[0][0] * p[1][1] - p[0][1] * p[1][0])
-                .sum::<i64>()
+                .map(|p| {
+                    i128::from(p[0][0]) * i128::from(p[1][1])
+                        - i128::from(p[0][1]) * i128::from(p[1][0])
+                })
+                .sum::<i128>()
                 == 0
             {
                 continue;
@@ -134,6 +137,89 @@ pub(super) fn clip(
                     })
                     .collect(),
             ));
+        }
+    }
+    Ok(out)
+}
+
+/// Recover connected contours before rounding, including internal voids.
+/// Clipping a mesh one triangle at a time can leave islands at T junctions.
+/// Hole-bearing shapes need positive pieces so they never clear other ink.
+pub(super) fn graphic(
+    cam: Cam,
+    fill: &eda_model::pcb::BoardGraphic,
+    outline: &[Point],
+) -> Result<Vec<Item>, ExportError> {
+    const LOST: ExportError = ExportError::Layout(
+        "Overlay contour collapses at this precision. Select metric 4:6 and retry",
+    );
+    let mesh: Vec<_> = fill
+        .triangles
+        .iter()
+        .map(|t| {
+            let mut r = t.map(|p| [p.x as f64, p.y as f64]).to_vec();
+            if crate::pours::area(&r) < 0. {
+                r.reverse();
+            }
+            r
+        })
+        .collect();
+    let board: Vec<_> = outline.iter().map(|p| [p.x as f64, p.y as f64]).collect();
+    let mut out = vec![];
+    for shape in mesh.overlay(&board, OverlayRule::Intersect, FillRule::NonZero) {
+        let mut xy = vec![];
+        let mut holes = vec![];
+        let mut vertices = vec![];
+        for path in shape {
+            let mut grid = path
+                .into_iter()
+                .map(|p| {
+                    let q = cam.point(point(p))?;
+                    let (x, y) = cam.physical(q);
+                    if cam.nm() > 100
+                        && fill.triangles.len() > 1
+                        && (p[0] * 2.54 - x as f64).hypot(p[1] * 2.54 - y as f64) > 100.
+                    {
+                        return Err(LOST);
+                    }
+                    Ok(q)
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            grid.dedup();
+            if grid.first() == grid.last() {
+                grid.pop();
+            }
+            if !crate::board_shape::valid_outline(&grid) {
+                return Err(LOST);
+            }
+            if !vertices.is_empty() {
+                holes.push(vertices.len());
+            }
+            for q in grid {
+                xy.extend([q.x as f64, q.y as f64]);
+                let (x, y) = cam.physical(q);
+                vertices.push(P {
+                    x: x as f64 / 2.54,
+                    y: y as f64 / 2.54,
+                });
+            }
+        }
+        if holes.is_empty() {
+            vertices.push(vertices[0]);
+            out.push(Item::Region(vertices));
+        } else {
+            let indices = earcutr::earcut(&xy, &holes, 2).map_err(|_| LOST)?;
+            if indices.is_empty() || earcutr::deviation(&xy, &holes, 2, &indices) > 1e-8 {
+                return Err(LOST);
+            }
+            for &[a, b, c] in indices.as_chunks::<3>().0 {
+                out.push(Item::Region(vec![
+                    vertices[a],
+                    vertices[b],
+                    vertices[c],
+                    vertices[a],
+                ]));
+            }
         }
     }
     Ok(out)
@@ -259,6 +345,7 @@ mod tests {
     #[test]
     fn clips_dots_fills_and_overhanging_width_without_changing_interior_strokes() {
         let dot = |x| Item::Flash {
+            function: None,
             exact: false,
             at: p(x, 100.),
             shape: "C",

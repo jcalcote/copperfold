@@ -282,7 +282,7 @@ fn known_fields(kind: u8, stream: &str, tag: u16) -> Option<&'static [u16]> {
         (2, "Board/Data", 49) => Some(&[1, 2, 3, 4, 5]),
         (2, "Board/Data", 48) => Some(&[1, 2, 3, 4, 5]),
         (2, "Components/Data", 41) => Some(&[
-            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23,
+            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24,
         ]),
         (2, "Pads/Data", 42) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]),
         (2, "Nets/Data", 43) => Some(&[1, 2, 3, 4]),
@@ -2189,6 +2189,9 @@ pub fn encode_pcb(model: &Pcb) -> Result<NativeDocument, FormatError> {
                 serde_json::to_vec(refs).map_err(|e| FormatError::Invalid(e.to_string()))?,
             ));
         }
+        if let Some(policy) = &component.placement {
+            fields.push(process_field(24, policy)?);
+        }
         if let Some(flags) = &component.standalone {
             fields.push(process_field(23, flags)?);
         }
@@ -2573,6 +2576,7 @@ pub fn decode_pcb(doc: &NativeDocument) -> Result<Pcb, FormatError> {
             None
         };
         components.push(BoardComponent {
+            placement: process_value(row, 24)?,
             standalone: process_value(row, 23)?,
             hardware: process_value(row, 20)?,
             connections: process_value(row, 19)?.unwrap_or_default(),

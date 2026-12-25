@@ -194,8 +194,8 @@ fn walk(
         let mut z = 0.;
         let mut last = None;
         for row in b.stackup() {
-            let axis = z + row.copper_um as f64 / 2.;
-            z += row.copper_um as f64 + row.dielectric_um as f64;
+            let axis = z + row.copper_um.um() / 2.;
+            z += row.copper_um.um() + row.dielectric_um.um();
             if row.layer.bit() & b.expand(v.layer_mask) == 0 {
                 continue;
             }

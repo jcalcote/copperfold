@@ -661,6 +661,12 @@ pub struct PartOptions {
     pub linked_hardware: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub exclude_from_pos_files: bool,
+    /// Original KiCad symbol choice. Absence remains distinguishable from yes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_in_pos_files: Option<bool>,
+    /// Toggling this requests explicit reconciliation even when flags did not change.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reconcile_assembly: bool,
     /// Pinless mechanical hardware carries parameters without a PCB library link.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mechanical: Option<std::collections::BTreeMap<String, String>>,
@@ -711,11 +717,14 @@ impl PartOptions {
         !self.exclude_from_sim && self.mechanical.is_none() && !self.linked_hardware
     }
     pub fn hardware(&self) -> Option<crate::pcb::Hardware> {
-        self.linked_hardware.then_some(crate::pcb::Hardware {
+        self.linked_hardware.then(|| self.assembly_flags())
+    }
+    pub fn assembly_flags(&self) -> crate::pcb::Hardware {
+        crate::pcb::Hardware {
             exclude_from_bom: self.exclude_from_bom,
             exclude_from_pos_files: self.exclude_from_pos_files,
             dnp: self.dnp,
-        })
+        }
     }
     pub fn component_type(&self) -> &'static str {
         if self.linked_hardware {
@@ -1924,8 +1933,12 @@ impl Footprint {
             && symbol.unit.is_none()
             && symbol.pins.is_empty()
             && !symbol.artwork.is_empty()
-            && !self.holes.is_empty()
-            && self.pads.is_empty()
+            && ((!self.holes.is_empty() && self.pads.is_empty())
+                || (self.holes.is_empty()
+                    && self.details.slots.is_empty()
+                    && matches!(self.pads.as_slice(), [p] if p.footprint_only && !p.number.is_empty()
+                    && p.layer_mask == 3 && p.drill > 0 && p.drill < p.width
+                    && p.shape == PadShape::Circle && p.width==p.height && p.frame.offset==Point::default())))
             && self.details.copper.is_empty()
             && self.paste_artwork.is_empty()
             && self.mask_artwork.is_empty()
@@ -2064,10 +2077,18 @@ pub struct FootprintPad {
     pub shape: PadShape,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PadFunction {
+    Bga,
+    Heatsink,
+}
+
 /// Pad axes relative to the footprint. CCW angles are millionths of a
 /// degree. Copper offset is measured in pad axes from the plated hole.
 #[derive(Default, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PadFrame {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub function: Option<PadFunction>,
     /// Handedness of fixed-angle chord joins in the imported pad frame.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub reverse_joins: bool,
@@ -2089,8 +2110,9 @@ impl PadFrame {
 }
 impl FootprintPad {
     pub fn valid_apertures(&self) -> bool {
-        (self.mask_side.is_none()
-            || self.drill > 0 && self.layer_mask == 3 && self.process.is_none())
+        (self.frame.function != Some(PadFunction::Bga) || self.drill == 0)
+            && (self.mask_side.is_none()
+                || self.drill > 0 && self.layer_mask == 3 && self.process.is_none())
             && self.corner_radius.is_none_or(|r| {
                 self.shape == PadShape::RoundedRectangle
                     && (0..=self.width.min(self.height) / 2).contains(&r)

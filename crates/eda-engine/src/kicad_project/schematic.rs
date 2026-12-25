@@ -1138,8 +1138,9 @@ impl Source {
                 package_id.is_none()
                     || (opts.dnp == dnp
                         && opts.exclude_from_bom == exclude
+                        && opts.exclude_from_pos_files != part.in_pos_files
                         && opts.on_board() == part.on_board),
-                "{} {} unit {}: conflicting package roles. Match on_board, dnp and in_bom for all units and retry.",
+                "{} {} unit {}: conflicting package roles. Match on_board, dnp, in_pos_files and in_bom for all units and retry.",
                 part.sheet_file.display(),
                 part.reference,
                 part.unit
@@ -1152,6 +1153,11 @@ impl Source {
                 .collect::<Result<_>>()?;
             opts.dnp = dnp;
             opts.exclude_from_bom = exclude;
+            opts.exclude_from_pos_files = !part.in_pos_files;
+            opts.source_in_pos_files = node
+                .children("in_pos_files")
+                .next()
+                .map(|_| part.in_pos_files);
             opts.exclude_from_sim = part.exclude_from_sim;
             opts.source_footprint = node
                 .children("property")
@@ -1229,7 +1235,6 @@ impl Source {
                 {
                     notices.insert(format!("{} · Electrical model cannot run without terminals. Restore pins or remove the model.",part.reference));
                 }
-                opts.exclude_from_pos_files = !part.in_pos_files;
             }
             if footprint_id.is_none() {
                 let mut fields = parameters(self.definition(part)?);

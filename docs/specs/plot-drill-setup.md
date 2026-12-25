@@ -36,3 +36,15 @@
 ### Legacy layer intent · 2026-12-22
 
 [V08](retro-v08-stack.md) resolves an ambiguous shrink. If a four-foil job selected only Top and Bottom and the stack shrinks to two, record the inferred subset before the removed foils disappear. On a later expansion that job must still plot only the original two sides. Apply the same rule to inactive jobs. Retain explicit choices and preserve all-copper behavior for complete legacy jobs. Exercise with a disk save and reopen at two foils.
+
+## Imported reference and film review
+
+[M8Q Q3–Q4](013-m08q.md) · 2026-12-25. Explicit `useauxorigin` seeds the first job's shared Gerber and NC origin. Yes selects the drill/place reference and no selects the source page. An absent choice retains native registration. **Source page**, **Drill/place** and **Copy PCB origin** copy numeric snapshots. Re-select to copy again. Grid coordinates are informational. These controls neither set a live origin marker nor change editor preferences. Direct fabrication retains its own settings and placement reports have separate references.
+
+Inspect original KiCad plot and process settings in Setup. Plot format 1 or absent denotes Gerber. Recognized non-Gerber formats leave film preferences inactive. Gerber attributes select X2 and explicit Gerber precision maps to matched metric 4:6. Native films use layer keys with .gbr, separate outline, board-clipped legend and separate drill programs by plating and span. External paths, callbacks and source destinations are ignored. Composite or nonportable options are labeled where they cannot be carried over.
+
+A missing requested origin blocks both affected outputs. Unknown format, incomplete active copper selection and unsupported active film transformations require Gerber review. Choose a valid origin, include all copper and the outline, review substitutions, accept the native replacement and confirm. Ordinary edits leave a pending review in place. Registration, geometry and release checks still run. Independent direct inspection keeps native defaults until configured.
+
+### Derived pour precision · 2026-12-25
+
+[CM5 IO replay](../verification/013-m08q.md#cm5-io). Retain the half-grid oracle above for authored features, registration, aperture sizes, drills and ordinary contour points. On the finest metric grid alone, independently rounding the two sides of a sub-nanometre jog in a regenerated pour can turn a simple boundary into a self-contact. Allow a unique least-error one-tick adjustment of one coordinate at its entrance, toward its distinct original point. Limit the resulting displacement from that unrounded coordinate to 1 nm. Keep the tip distinct, preserve local winding, verify a simple final ring and reject unresolved collapses and contacts. No change to design geometry or source file. Recheck the four known contours against the pre-plot offsets, including placement on both faces. This allowance does not extend to coarser output, authored regions, or manufactured clearance tolerances.

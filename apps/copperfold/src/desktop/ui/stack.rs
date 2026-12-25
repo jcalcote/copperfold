@@ -572,7 +572,11 @@ fn electrical(ui: &mut egui::Ui, rows: &[StackLayer], width: &mut String, length
         let inner = i > 0 && i + 1 < rows.len();
         let d = if i == rows.len() - 1 { &rows[i - 1] } else { r };
         if inner
-            && (rows[i - 1].dielectric_um.abs_diff(r.dielectric_um) > 1
+            && (rows[i - 1]
+                .dielectric_um
+                .nm()
+                .abs_diff(r.dielectric_um.nm())
+                > 1000
                 || rows[i - 1].dk_milli != r.dk_milli)
         {
             ui.label(format!(
@@ -583,9 +587,9 @@ fn electrical(ui: &mut egui::Ui, rows: &[StackLayer], width: &mut String, length
         }
         if let Some((z, delay)) = estimate(
             f64::from(d.dk_milli) / 1000.,
-            d.dielectric_um.into(),
+            d.dielectric_um.um(),
             width,
-            r.copper_um.into(),
+            r.copper_um.um(),
             inner,
         ) {
             ui.label(format!(

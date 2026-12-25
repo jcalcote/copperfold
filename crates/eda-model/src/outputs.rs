@@ -366,6 +366,9 @@ pub struct Publication {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Report {
+    /// Snapshot in the native output frame. Placement never follows CAM edits.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub placement_origin_nm: Option<[i64; 2]>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub probe_mils: bool,
     /// Snapshot the PCB work origin in native coordinates for repeatable output.

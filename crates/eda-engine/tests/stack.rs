@@ -131,7 +131,8 @@ fn same_position_is_isolated_until_a_matching_drill_joins_the_layers() {
     let mut s = board().snapshot().clone();
     s.pcb.board.stack = preset(4);
     s.pcb.board.copper_layers = 4;
-    s.pcb.board.stack[1].dielectric_um += 100;
+    s.pcb.board.stack[1].dielectric_um =
+        eda_model::Microns::from_nm(s.pcb.board.stack[1].dielectric_um.nm() + 100_000).unwrap();
     s.pcb.tracks.clear();
     let mut v = s.pcb.vias[0].clone();
     v.layer_mask = 5;
@@ -333,7 +334,7 @@ fn stack_labels_preserve_implicit_z_roundtrip_and_symmetry() -> anyhow::Result<(
         reopened.snapshot().pcb.board.stack_details,
         e.snapshot().pcb.board.stack_details
     );
-    stack[0].copper_um += 1;
+    stack[0].copper_um = eda_model::Microns::from_nm(stack[0].copper_um.nm() + 1_000).unwrap();
     assert!(
         e.execute(e.revision(), Command::SetStack { stack })
             .is_err()

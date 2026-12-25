@@ -3603,9 +3603,7 @@ fn apply_reporting(
             });
             let opts = &mut state.schematic.components[n].part_options;
             if !sibling {
-                if (opts.linked_hardware && jumper)
-                    || (!opts.linked_hardware && exclude_from_pos_files)
-                {
+                if opts.linked_hardware && jumper {
                     return Err(EngineError::InvalidGeometry);
                 }
                 opts.exclude_from_pos_files = exclude_from_pos_files;
@@ -4837,7 +4835,10 @@ fn apply_reporting(
             state.pcb.board.routing = policy;
             Ok((vec![state.pcb.board.id], vec![state.pcb.id], vec![]))
         }
-        Command::PublishStack { stack, details } => {
+        Command::PublishStack { stack, mut details } => {
+            details
+                .source
+                .clone_from(&state.pcb.board.stack_details.source);
             state.pcb.board.stack_details = details;
             apply_with_binding(state, Command::SetStack { stack }, optimize_wires, bind)
         }
@@ -5949,14 +5950,13 @@ fn apply_reporting(
             if old.linked_hardware != options.linked_hardware
                 || old.mechanical != options.mechanical
                 || (options.linked_hardware && options.jumper)
-                || (!options.linked_hardware
-                    && options.exclude_from_pos_files != old.exclude_from_pos_files)
             {
                 return Err(EngineError::LibraryImport(
                     "Keep the original electrical or pinless binding".into(),
                 ));
             }
             let package_changed = old.exclude_from_pos_files != options.exclude_from_pos_files
+                || old.reconcile_assembly != options.reconcile_assembly
                 || old.schematic_only != options.schematic_only
                 || old.dnp != options.dnp
                 || old.exclude_from_bom != options.exclude_from_bom;
@@ -6022,6 +6022,7 @@ fn apply_reporting(
             c.part_options.schematic_only = options.schematic_only;
             c.part_options.exclude_from_sim = options.exclude_from_sim;
             c.part_options.exclude_from_pos_files = options.exclude_from_pos_files;
+            c.part_options.reconcile_assembly = options.reconcile_assembly;
             c.part_options.exclude_from_bom = options.exclude_from_bom;
             c.part_options.dnp = options.dnp;
             c.part_options.locked = options.locked;
@@ -6071,6 +6072,8 @@ fn apply_reporting(
                 p.part_options.pin_connections = options.pin_connections.clone();
                 p.part_options.schematic_only = options.schematic_only;
                 p.part_options.exclude_from_bom = options.exclude_from_bom;
+                p.part_options.exclude_from_pos_files = options.exclude_from_pos_files;
+                p.part_options.reconcile_assembly = options.reconcile_assembly;
                 p.part_options.dnp = options.dnp;
                 p.part_options.lock_designator = options.lock_designator;
                 p.part_options.matching_id.clone_from(&options.matching_id);

@@ -93,7 +93,7 @@ fn board_solid_roundtrip_and_bad_model_rollback() {
             .any(|surf| surf.layer == Layer::Silk && !surf.triangles.is_empty())
     );
     let (exported, approx) = scene.step(&s).unwrap();
-    assert!(!approx.is_empty());
+    assert!(approx.is_empty());
     let out = decode(&StepModel {
         additional_placements: vec![],
         contents: exported,
@@ -1691,5 +1691,6 @@ fn placed_mesh_must_survive_output_precision() {
         assert!(mesh.package_step("invalid").is_err());
     }
     mesh.solids[0][0] = [[0.; 3], [1., 1., 0.], [2., 2., 1e-10]];
-    assert!(mesh.package_step("resolvable").is_ok());
+    // The decimal triangle is resolvable, but changing it alone breaks the indexed solid.
+    assert!(mesh.package_step("inconsistent").is_err());
 }

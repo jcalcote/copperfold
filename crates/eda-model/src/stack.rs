@@ -1,6 +1,6 @@
 //! Copper identities are independent of physical stack order. The two original
 //! outside faces keep their file codes and bits. Inner slots start at one.
-use crate::{Id, Layer, Pcb, pcb::Board};
+use crate::{Id, Layer, Microns, Pcb, pcb::Board};
 use serde::{Deserialize, Serialize};
 impl Layer {
     pub fn bit(self) -> u64 {
@@ -75,9 +75,9 @@ pub struct StackLayer {
     pub via_types: Vec<ViaType>,
     pub layer: Layer,
     pub name: String,
-    pub copper_um: u32,
+    pub copper_um: Microns,
     /// Dielectric below this foil. Zero only for the last row.
-    pub dielectric_um: u32,
+    pub dielectric_um: Microns,
     pub material: String,
     pub dk_milli: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -102,12 +102,12 @@ pub fn preset(count: u8) -> Vec<StackLayer> {
                 via_types: vec![],
                 layer,
                 name,
-                copper_um: 35,
-                dielectric_um: if i == count - 1 {
+                copper_um: Microns::whole(35),
+                dielectric_um: Microns::whole(if i == count - 1 {
                     0
                 } else {
                     gap / n + u32::from((i as u32) < gap % n)
-                },
+                }),
                 material: "FR-4".into(),
                 dk_milli: 4200,
                 plane: None,
@@ -115,9 +115,60 @@ pub fn preset(count: u8) -> Vec<StackLayer> {
         })
         .collect()
 }
+/// Read-only import record. Layer names and order describe the original
+/// document only, independent of subsequent layer or artwork edits.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourceProcess {
+    pub stack: Vec<String>,
+    pub board_mm: Option<String>,
+    pub page_nm: [i64; 2],
+    pub auxiliary_nm: Option<[i64; 2]>,
+    pub grid_nm: Option<[i64; 2]>,
+    pub plot: std::collections::BTreeMap<String, String>,
+    pub setup: Vec<String>,
+    pub review: Vec<String>,
+}
+impl SourceProcess {
+    pub fn reference(&self, auxiliary: bool) -> Option<[i64; 2]> {
+        let [x, y] = self.page_nm;
+        if auxiliary {
+            let [dx, dy] = self.auxiliary_nm?;
+            Some([x.checked_add(dx)?, y.checked_sub(dy)?])
+        } else {
+            Some([x, y])
+        }
+    }
+    pub fn summary(&self) -> Vec<String> {
+        let mut rows = vec![format!(
+            "Original board thickness {}",
+            self.board_mm
+                .as_ref()
+                .map_or_else(|| "unspecified".into(), |t| format!("{t} mm"))
+        )];
+        rows.extend(self.stack.iter().cloned());
+        rows.extend(self.setup.iter().cloned());
+        for (name, value) in [("Grid", self.grid_nm), ("Drill/place", self.auxiliary_nm)] {
+            rows.push(match value {
+                Some([x, y]) => format!(
+                    "{name} from page (Y down) · {}, {} mm",
+                    x as f64 / 1e6,
+                    y as f64 / 1e6
+                ),
+                None => format!("{name} · absent or invalid"),
+            });
+        }
+        rows.extend(self.plot.iter().map(|(k, v)| format!("Plot · {k} = {v}")));
+        rows.extend(self.review.iter().cloned());
+        rows
+    }
+}
 /// Physical labels are independent of electrical definitions and of explicit Z.
 #[derive(Default, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StackDetails {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<SourceProcess>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub finish: String,
     pub symmetry: bool,
     pub masks: [Mask; 2],
     pub foils: std::collections::BTreeMap<String, String>,
@@ -126,7 +177,7 @@ pub struct StackDetails {
 #[derive(Default, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Mask {
     pub material: String,
-    pub thickness_um: Option<u32>,
+    pub thickness_um: Option<Microns>,
 }
 impl StackDetails {
     pub fn empty(&self) -> bool {
@@ -302,11 +353,13 @@ impl Pcb {
         let s = &b.stack;
         let d = &b.stack_details;
         let valid = |x: &str| !x.trim().is_empty() && !x.contains(['\n', '\r']);
-        if d.implicit_gap
-            .as_ref()
-            .is_some_and(|x| !s.is_empty() || !valid(x))
+        if d.finish.chars().any(char::is_control)
+            || d.implicit_gap
+                .as_ref()
+                .is_some_and(|x| !s.is_empty() || !valid(x))
             || d.masks.iter().any(|m| {
-                (!m.material.is_empty() && !valid(&m.material)) || m.thickness_um == Some(0)
+                (!m.material.is_empty() && !valid(&m.material))
+                    || m.thickness_um.is_some_and(|v| v > Microns::MAX)
             })
             || d.foils
                 .iter()
@@ -357,8 +410,8 @@ impl Pcb {
                     || r.name.contains(['\n', '\r'])
                     || r.material.trim().is_empty()
                     || r.material.contains(['\n', '\r'])
-                    || r.copper_um == 0
-                    || (r.dielectric_um == 0) != (bit == 2)
+                    || r.copper_um.nm() == 0
+                    || (r.dielectric_um.nm() == 0) != (bit == 2)
                     || !(1000..=100000).contains(&r.dk_milli)
                     || r.plane
                         .is_some_and(|n| bit < 4 || !self.nets.iter().any(|net| net.id == n))
@@ -366,9 +419,9 @@ impl Pcb {
                     return false;
                 }
                 seen |= bit;
-                thickness += u64::from(r.copper_um) + u64::from(r.dielectric_um);
+                thickness += r.copper_um.nm() + r.dielectric_um.nm();
             }
-            if !(10..=50000).contains(&thickness) {
+            if !(10_000..=50_000_000).contains(&thickness) {
                 return false;
             }
         } else if b.copper_layers != 2 {

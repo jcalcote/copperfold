@@ -169,6 +169,7 @@ fn rotated_slot_caps_and_both_foils() {
     });
     let id = Id::new_v4();
     s.pcb.components.push(eda_model::BoardComponent {
+        placement: None,
         standalone: None,
         hardware: None,
         kicad_id: None,

@@ -990,10 +990,22 @@ pub(super) fn participation(
             let mut on_board = !opts.schematic_only;
             ui.checkbox(&mut on_board, "On board");
             opts.schematic_only = !on_board;
+        }
+        if opts.mechanical.is_none() {
             ui.checkbox(
                 &mut opts.exclude_from_pos_files,
                 "Exclude from position files",
             );
+            if opts.source_footprint.is_some() {
+                ui.small(format!(
+                    "Source in_pos_files · {}",
+                    match opts.source_in_pos_files {
+                        Some(true) => "yes",
+                        Some(false) => "no",
+                        None => "absent (included)",
+                    }
+                ));
+            }
         }
         if opts.schematic_only || opts.linked_hardware {
             ui.checkbox(&mut opts.exclude_from_bom, "Exclude from BOM");

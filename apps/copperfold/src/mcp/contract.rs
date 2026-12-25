@@ -248,7 +248,7 @@ pub(super) fn complete(tool: &str, p: &mut Map<String, Value>) -> bool {
             p["options"] = json!({"type":"object","properties":{
                 "class_name":text,"pin_assignments":{"type":"object","additionalProperties":assignment},
                 "locked":flag,"lock_part":flag,"lock_designator":flag,"lock_value":flag,"matching_id":text,
-                "hide_designator":flag,"hide_value":flag,"hide_comment":flag,"exclude_from_bom":flag,"dnp":flag,"exclude_from_sim":flag,"schematic_only":flag,
+                "hide_designator":flag,"hide_value":flag,"hide_comment":flag,"exclude_from_bom":flag,"exclude_from_pos_files":flag,"reconcile_assembly":flag,"dnp":flag,"exclude_from_sim":flag,"schematic_only":flag,
                 "comment":{"type":["string","null"]},"library_revision":{"type":["object","null"],"required":["family_id","number","digest"],"properties":{"family_id":id,"number":uint,"digest":text}},
                 "swap_groups":{"type":["object","null"],"properties":{"part":text,"pins":obj}},
                 "symbol_mode":{"enum":["inherit","ansi","iec"]},
@@ -480,6 +480,17 @@ fn first_release_inputs_are_closed_and_guarded() {
     ] {
         let args = json!({"expected_revision":rev,"component_id":id,"options":{"pin_assignments":{"1":invalid}}});
         assert!(validate("eda.schematic_set_part_options", args.as_object().unwrap()).is_err());
+    }
+    for (value, valid) in [
+        (json!(true), true),
+        (json!(0), false),
+        (json!("false"), false),
+    ] {
+        let args = json!({"expected_revision":rev,"component_id":id,"options":{"exclude_from_pos_files":value,"reconcile_assembly":false}});
+        assert_eq!(
+            validate("eda.schematic_set_part_options", args.as_object().unwrap()).is_ok(),
+            valid
+        );
     }
     let name = "eda.schematic_set_symbol_mode";
     for mode in ["inherit", "ansi", "iec"] {

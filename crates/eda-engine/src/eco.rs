@@ -51,6 +51,11 @@ pub enum EcoOperation {
         pcb_component_id: Id,
         settings: eda_model::connections::BoardConnections,
     },
+    Assembly {
+        pcb_component_id: Id,
+        policy: eda_model::pcb::PlacementPolicy,
+        flags: eda_model::pcb::Hardware,
+    },
     UpdateDesignator {
         pcb_component_id: Id,
         designator: String,
@@ -631,6 +636,48 @@ fn propose_with_id(state: &ProjectState, revision: ProjectRevision, id: Id) -> E
                     },
                 });
             }
+            let opts = &source.part_options;
+            let schematic = opts.assembly_flags();
+            let baseline = existing.placement.as_ref();
+            let changed = baseline.map_or(
+                opts.exclude_from_pos_files || opts.reconcile_assembly,
+                |p| p.schematic != schematic || p.reconcile != opts.reconcile_assembly,
+            );
+            if changed {
+                let mut flags = schematic.clone();
+                if let Some(prior) = baseline
+                    && prior.reconcile == opts.reconcile_assembly
+                    && let Some(board) = existing.assembly_flags()
+                {
+                    if prior.schematic.exclude_from_bom == schematic.exclude_from_bom {
+                        flags.exclude_from_bom = board.exclude_from_bom;
+                    }
+                    if prior.schematic.exclude_from_pos_files == schematic.exclude_from_pos_files {
+                        flags.exclude_from_pos_files = board.exclude_from_pos_files;
+                    }
+                    if prior.schematic.dnp == schematic.dnp {
+                        flags.dnp = board.dnp;
+                    }
+                }
+                let policy = eda_model::pcb::PlacementPolicy {
+                    schematic,
+                    reconcile: opts.reconcile_assembly,
+                    electrical: existing.hardware.is_none().then(|| flags.clone()),
+                    source_uuid: baseline.and_then(|p| p.source_uuid),
+                };
+                rows.push(EcoRow {
+                    id: next_id(),
+                    enabled: true,
+                    valid: true,
+                    reason: None,
+                    dependencies: vec![],
+                    operation: EcoOperation::Assembly {
+                        pcb_component_id: existing.id,
+                        policy,
+                        flags,
+                    },
+                });
+            }
             let mut settings = crate::connections::transfer(state, source);
             // A paired import keeps the as-read board until the user
             // accepts this row. Explicit choices still win per setting.
@@ -703,6 +750,13 @@ fn propose_with_id(state: &ProjectState, revision: ProjectRevision, id: Id) -> E
         column_width = column_width.max(hi.x - lo.x);
         next_y += height + GAP;
         let component = BoardComponent {
+            placement: Some(eda_model::pcb::PlacementPolicy {
+                schematic: source.part_options.assembly_flags(),
+                reconcile: source.part_options.reconcile_assembly,
+                electrical: (!source.part_options.linked_hardware)
+                    .then(|| source.part_options.assembly_flags()),
+                source_uuid: None,
+            }),
             standalone: None,
             hardware: source.part_options.hardware(),
             kicad_id: footprint.and_then(|f| f.details.kicad_id.clone()),
@@ -1460,6 +1514,23 @@ pub(crate) fn execute_verified(
                 }
                 seed_lengths(state, component.footprint_id, pads);
                 state.pcb.pads.extend(pads.iter().cloned());
+            }
+            EcoOperation::Assembly {
+                pcb_component_id,
+                policy,
+                flags,
+            } => {
+                if let Some(c) = state
+                    .pcb
+                    .components
+                    .iter_mut()
+                    .find(|c| c.id == *pcb_component_id)
+                {
+                    c.placement = Some(policy.clone());
+                    if c.hardware.is_some() {
+                        c.hardware = Some(flags.clone());
+                    }
+                }
             }
             EcoOperation::Connections {
                 pcb_component_id,

@@ -792,10 +792,11 @@ fn validate_hole(instance: &Node, placed: &Node, symbol: &PlacedSymbol) -> Resul
     ensure!(
         placed
             .children("pad")
-            .all(|p| p.atom(2).ok() == Some("np_thru_hole")
+            .all(|p| matches!(p.atom(2), Ok("np_thru_hole" | "thru_hole"))
+                && layout::pad_key(p).is_none()
                 && p.children("pinfunction").next().is_none()
                 && p.children("pintype").next().is_none()),
-        "only non-electrical round holes are supported"
+        "only non-electrical round holes are supported. Remove pad nets and pin claims or supply a matching electrical symbol and retry"
     );
     layout::copper_locked(placed)?;
     let at = placed.one("at")?;
@@ -1572,6 +1573,7 @@ mod options;
 pub use options::{SchematicOptions, SchematicReview, configure_schematic};
 mod layout;
 pub(crate) mod marks;
+mod process;
 pub use layers::{LayerMapping, MappingRow, remap_layers};
 mod policy;
 mod probes;

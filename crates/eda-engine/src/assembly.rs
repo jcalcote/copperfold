@@ -49,8 +49,8 @@ pub fn placements(state: &ProjectState) -> Vec<Placement<'_>> {
                     .get(&c.source_component_id)
                     .map_or("", |p| p.value.as_str())
             }),
-            hardware: c.hardware.as_ref().or(c.standalone.as_ref()),
-            dnp: c.hardware.as_ref().or(c.standalone.as_ref()).map_or_else(
+            hardware: c.assembly_flags(),
+            dnp: c.assembly_flags().map_or_else(
                 || {
                     parts
                         .get(&c.source_component_id)
@@ -116,6 +116,10 @@ pub fn placement_table(state: &ProjectState) -> PlacementTable {
     let mils = enabled(AssemblyOutput::PlacementMils);
     let unit = if mils { "mil" } else { "mm" };
     let report = state.output_job.report(G::PickPlace);
+    let [ox, oy] = report
+        .and_then(|r| r.placement_origin_nm)
+        .unwrap_or_default()
+        .map(|n| n as f64 / 2.54);
     let suffix = if report.is_some_and(|r| r.show_units) {
         format!("{}{unit}", if report.unwrap().space { " " } else { "" })
     } else {
@@ -165,12 +169,17 @@ pub fn placement_table(state: &ProjectState) -> PlacementTable {
     let mut rows = Vec::new();
     for p in placements(state) {
         let include_excluded = report.is_some_and(|r| r.no_bom);
+        // A schematic-only role or active Board exclusion removes a linked
+        // part from placement scope even while its removal ECO is pending.
+        // A loose PCB has no source and retains its own assembly choices.
+        let source = sources.get(&p.source_id);
+        if source.is_some_and(|c| !c.part_options.on_board()) {
+            continue;
+        }
         let excluded = if let Some(h) = p.hardware {
             h.exclude_from_pos_files || (h.exclude_from_bom && !include_excluded)
         } else {
-            sources.get(&p.source_id).is_none_or(|c| {
-                !c.part_options.on_board() || (c.part_options.exclude_from_bom && !include_excluded)
-            })
+            source.is_none_or(|c| c.part_options.exclude_from_bom && !include_excluded)
         };
         if excluded
             || report.is_some_and(|r| {
@@ -198,8 +207,8 @@ pub fn placement_table(state: &ProjectState) -> PlacementTable {
             p.designator.into(),
             value.into(),
             p.footprint.into(),
-            format(p.position.x as f64),
-            format(p.position.y as f64 * y_factor),
+            format(p.position.x as f64 - ox),
+            format((p.position.y as f64 - oy) * y_factor),
             p.rotation.to_string(),
             if p.bottom {
                 "Bottom".into()
@@ -223,7 +232,11 @@ pub fn placement_table(state: &ProjectState) -> PlacementTable {
                 lo.y = lo.y.min(at.y);
                 hi.x = hi.x.max(at.x);
                 hi.y = hi.y.max(at.y);
-                if pad.number == "1" {
+                if pad.number == "1"
+                    || (p.hardware.is_some()
+                        && footprints[&p.footprint_id].details.mounting_hole
+                        && footprints[&p.footprint_id].pads.len() == 1)
+                {
                     first = Some(at);
                     ones += 1;
                 }
@@ -231,16 +244,19 @@ pub fn placement_table(state: &ProjectState) -> PlacementTable {
             if centers {
                 let center = extents.map(|(lo, hi)| {
                     [
-                        format(f64::midpoint(lo.x as f64, hi.x as f64)),
-                        format(f64::midpoint(lo.y as f64, hi.y as f64)),
+                        format(f64::midpoint(lo.x as f64, hi.x as f64) - ox),
+                        format(f64::midpoint(lo.y as f64, hi.y as f64) - oy),
                     ]
                 });
                 row.extend(center.unwrap_or_default());
             }
             if pad_one {
-                let pad = first
-                    .filter(|_| ones == 1)
-                    .map(|at| [format(at.x as f64), format(at.y as f64 * y_factor)]);
+                let pad = first.filter(|_| ones == 1).map(|at| {
+                    [
+                        format(at.x as f64 - ox),
+                        format((at.y as f64 - oy) * y_factor),
+                    ]
+                });
                 row.extend(pad.unwrap_or_default());
             }
         }
@@ -387,6 +403,7 @@ fn grouped<'a>(
                 .any(|s| s.id == part.symbol_id && s.simulation_only())
             || flags.exclude_from_bom
             || (!flags.linked_hardware
+                && flags.source_footprint.is_none()
                 && part.footprint_id.is_some_and(|id| excluded.contains(&id)))
             || (!fitted && !include_not_fitted)
         {
@@ -796,6 +813,11 @@ pub fn configure(
     Ok(())
 }
 pub fn validate(g: G, r: &Report) -> Result<(), String> {
+    if r.placement_origin_nm.is_some_and(|xy| {
+        g != G::PickPlace || xy.iter().any(|n| n.unsigned_abs() > 1_000_000_000_000)
+    }) {
+        return Err("Invalid Pick and Place origin".into());
+    }
     if matches!(g, G::FabTests | G::AssemblyTests) {
         let valid = Report {
             bottom: r.bottom,

@@ -88,6 +88,12 @@ fn options(g: G) -> bool {
 fn planned(s: &ProjectState, g: G) -> String {
     let mut files = vec![];
     match g {
+        G::Gerber
+            if s.pcb.board.stack_details.source.is_some()
+                || !s.pcb.board.stack_details.finish.is_empty() =>
+        {
+            return format!("{}, process-notes.txt", row(g).2);
+        }
         G::PickPlace if s.output_job.report(g).is_some_and(|r| r.text) => {
             return if s.output_job.report(g).unwrap().omit_csv {
                 "pick-place.txt"

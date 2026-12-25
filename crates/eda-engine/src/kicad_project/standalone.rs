@@ -442,7 +442,7 @@ pub(super) fn board<'a>(
             )
         })
     }) {
-        report.notices.insert("Additional board setup preferences omitted. Review mask, paste, routing, origins and output options.".into());
+        report.notices.insert("Additional board preferences require review. Inspect source setup, mask, paste, origins and plot options in Layer Stack Manager.".into());
     }
     report.components = state.pcb.components.len();
     report.board_components = report.components;
@@ -492,6 +492,7 @@ pub(super) fn owner(
             .transpose()?
     };
     state.pcb.components.push(eda_model::BoardComponent {
+        placement: None,
         standalone,
         hardware: None,
         kicad_id: library.details.kicad_id.clone(),

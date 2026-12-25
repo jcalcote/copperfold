@@ -59,7 +59,7 @@ fn changed_artwork_reopens_without_source_and_preserves_stack() -> anyhow::Resul
             .iter()
             .map(|r| r.copper_um)
             .collect::<Vec<_>>(),
-        [35, 18, 35, 35]
+        [35, 18, 35, 35].map(eda_model::Microns::whole)
     );
     let file = dir.path().join("offline/Native.edaproj");
     save_all(&file, &mapped)?;

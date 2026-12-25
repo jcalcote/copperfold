@@ -183,3 +183,4 @@ Each dated ADR records a decision, its reason, consequences, and the specificati
 | [0178](0178-component-angles.md) | Preserve placed component orientation and local geometry. |
 | [0179](0179-board-profiles.md) | Preserve source controls and distinguish machining from markings. |
 | [0180](0180-import-models.md) | Separate model custody, display and solid exchange. |
+| [0181](0181-migration-process.md) | Keep source manufacturing choices separate from effective output. |

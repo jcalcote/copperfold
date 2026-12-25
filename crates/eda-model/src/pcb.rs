@@ -107,8 +107,28 @@ pub struct Hardware {
     pub exclude_from_pos_files: bool,
     pub dnp: bool,
 }
+/// Per-occurrence transfer baseline. An unrelated ECO must preserve any
+/// independent board choices, including the absence of KiCad exclusion flags.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlacementPolicy {
+    pub schematic: Hardware,
+    pub reconcile: bool,
+    /// Electrical components only. Linked hardware uses its existing PCB flags.
+    pub electrical: Option<Hardware>,
+    pub source_uuid: Option<Id>,
+}
+impl BoardComponent {
+    pub fn assembly_flags(&self) -> Option<&Hardware> {
+        self.hardware
+            .as_ref()
+            .or(self.standalone.as_ref())
+            .or_else(|| self.placement.as_ref()?.electrical.as_ref())
+    }
+}
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BoardComponent {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placement: Option<PlacementPolicy>,
     /// Board-owned assembly choices of an imported standalone electrical placement.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub standalone: Option<Hardware>,

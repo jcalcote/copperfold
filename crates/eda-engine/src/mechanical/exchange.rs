@@ -18,6 +18,11 @@ pub fn save_new(path: &Path, data: &str) -> Result<()> {
 }
 const OUTPUT_LIMIT: usize = 256 * 1024 * 1024;
 type Product = (usize, usize);
+#[derive(Eq, PartialEq, Hash)]
+enum Vertex {
+    Index(u32),
+    Cartesian([u64; 3]),
+}
 struct Writer {
     text: String,
     n: usize,
@@ -54,16 +59,9 @@ pub(super) fn usable([a, b, c]: Tri) -> bool {
         return true;
     }
     // Near the boundary compare the actual decimal products exactly.
-    let mut q = [[0i128; 3]; 3];
-    for (row, point) in q.iter_mut().zip([a, b, c]) {
-        for (out, x) in row.iter_mut().zip(point) {
-            let Ok(k) = format!("{x:.10}").replace('.', "").parse::<i128>() else {
-                return false;
-            };
-            *out = k;
-        }
-    }
-    let [o, p, r] = q;
+    let Some([o, p, r]) = decimal_points([a, b, c]) else {
+        return false;
+    };
     let Some(u) = decimal_edge(p, o) else {
         return false;
     };
@@ -74,6 +72,18 @@ pub(super) fn usable([a, b, c]: Tri) -> bool {
         let j = (i + 1) % 3;
         matches!((u[i].checked_mul(v[j]), u[j].checked_mul(v[i])), (Some(x),Some(y)) if x!=y)
     })
+}
+pub(super) fn decimal_points([a, b, c]: Tri) -> Option<[[i128; 3]; 3]> {
+    let mut q = [[0i128; 3]; 3];
+    for (row, point) in q.iter_mut().zip([a, b, c]) {
+        for (out, x) in row.iter_mut().zip(point) {
+            let Ok(k) = format!("{x:.10}").replace('.', "").parse::<i128>() else {
+                return None;
+            };
+            *out = k;
+        }
+    }
+    Some(q)
 }
 fn decimal_edge([x, y, z]: [i128; 3], [a, b, c]: [i128; 3]) -> Option<[i128; 3]> {
     Some([x.checked_sub(a)?, y.checked_sub(b)?, z.checked_sub(c)?])
@@ -127,13 +137,13 @@ impl Writer {
             "CONTEXT_DEPENDENT_SHAPE_REPRESENTATION(#{rel},#{shape})"
         ));
     }
-    fn facets(&mut self, loops: &[Vec<Vec<V>>]) -> usize {
+    fn facets(&mut self, loops: &[Vec<Vec<V>>], topology: Option<&[[u32; 3]]>) -> usize {
         let mut vertices = HashMap::new();
         let mut edges = HashMap::new();
         let mut faces = Vec::new();
         let norm = |v: V| v.iter().map(|a| a * a).sum::<f64>().sqrt();
         let unit = |v: V| v.map(|x| x / norm(v));
-        for face in loops {
+        for (face_id, face) in loops.iter().enumerate() {
             let ring = &face[0];
             let x = unit(diff(ring[1], ring[0]));
             let normal = unit(ring.iter().zip(ring.iter().cycle().skip(1)).fold(
@@ -148,14 +158,18 @@ impl Writer {
             let mut bounds = Vec::new();
             for (idx, r) in face.iter().enumerate() {
                 let mut oriented = Vec::new();
-                for (a, b) in r.iter().zip(r.iter().cycle().skip(1)) {
-                    let [(pa, va), (_, vb)] = [*a, *b].map(|v| {
-                        *vertices
-                            .entry(v.map(|x| if x == 0. { 0 } else { x.to_bits() }))
-                            .or_insert_with(|| {
-                                let p = self.xyz("CARTESIAN_POINT", v);
-                                (p, self.add(&format!("VERTEX_POINT('',#{p})")))
-                            })
+                for (corner, (a, b)) in r.iter().zip(r.iter().cycle().skip(1)).enumerate() {
+                    let [(pa, va), (_, vb)] = [(corner, *a), (corner + 1, *b)].map(|(k, v)| {
+                        let key = match topology {
+                            Some(t) => Vertex::Index(t[face_id][k % 3]),
+                            None => {
+                                Vertex::Cartesian(v.map(|x| if x == 0. { 0 } else { x.to_bits() }))
+                            }
+                        };
+                        *vertices.entry(key).or_insert_with(|| {
+                            let p = self.xyz("CARTESIAN_POINT", v);
+                            (p, self.add(&format!("VERTEX_POINT('',#{p})")))
+                        })
                     });
                     let (e, forward) = if let Some(e) = edges.get(&(vb, va)) {
                         (*e, "F")
@@ -192,7 +206,7 @@ impl Writer {
         let shell = self.add(&format!("CLOSED_SHELL('',({}))", faces.join(",\n")));
         self.add(&format!("MANIFOLD_SOLID_BREP('',#{shell})"))
     }
-    // Copy a single product's exact B-rep. Renumber entity tokens only outside literals.
+    // Copy one product tree and its exact B-reps. Renumber entity tokens only outside literals.
     fn embed(&mut self, source: &str) -> Option<Product> {
         let (_, rest) = source.split_once("\nDATA;")?;
         let (data, _) = rest.rsplit_once("ENDSEC;")?;
@@ -202,7 +216,9 @@ impl Writer {
         let mut chars = data.chars().peekable();
         let mut record = String::new();
         let mut ids = Vec::new();
-        let mut refs = None;
+        let mut refs = vec![];
+        let mut uses = vec![];
+        let mut occurrences = std::collections::HashSet::new();
         let mut links = HashMap::new();
         while let Some(c) = chars.next() {
             if c == '\'' {
@@ -235,10 +251,11 @@ impl Writer {
             }
             if c == ';' && !quoted {
                 if record.starts_with("=SHAPE_DEFINITION_REPRESENTATION(") {
-                    if refs.is_some() {
-                        return None;
-                    }
-                    refs = Some((*ids.get(1)?, *ids.get(2)?))
+                    refs.push((*ids.get(1)?, *ids.get(2)?))
+                }
+                if record.starts_with("=NEXT_ASSEMBLY_USAGE_OCCURRENCE(") {
+                    occurrences.insert(*ids.first()?);
+                    uses.push((*ids.get(1)?, *ids.get(2)?))
                 }
                 if record.starts_with("=PRODUCT_DEFINITION_SHAPE(") {
                     links.insert(*ids.first()?, *ids.get(1)?);
@@ -253,8 +270,48 @@ impl Writer {
         if quoted || !record.is_empty() {
             return None;
         }
-        let (shape, rep) = refs?;
-        let def = *links.get(&shape)?;
+        // Select only a unique connected assembly root. Preserve repeated
+        // uses and shared subassemblies. Ambiguous graphs fall back to mesh.
+        let mut reps = HashMap::new();
+        for (shape, rep) in refs {
+            let product = *links.get(&shape)?;
+            // Repeated occurrences can carry a placement-only shape of
+            // their own. Keep it verbatim, but it isn't another product.
+            if occurrences.contains(&product) {
+                continue;
+            }
+            if reps.insert(product, rep).is_some() {
+                return None;
+            }
+        }
+        let mut parents = HashMap::<usize, usize>::new();
+        let mut children = HashMap::<usize, Vec<usize>>::new();
+        for (parent, child) in uses {
+            reps.get(&parent)?;
+            reps.get(&child)?;
+            *parents.entry(child).or_default() += 1;
+            children.entry(parent).or_default().push(child);
+        }
+        let mut roots = reps.keys().filter(|k| !parents.contains_key(k));
+        let def = *roots.next()?;
+        if roots.next().is_some() {
+            return None;
+        }
+        let rep = reps[&def];
+        let mut pending = vec![def];
+        while let Some(id) = pending.pop() {
+            reps.remove(&id)?;
+            for child in children.get(&id).into_iter().flatten() {
+                let count = parents.get_mut(child)?;
+                *count -= 1;
+                if *count == 0 {
+                    pending.push(*child);
+                }
+            }
+        }
+        if !reps.is_empty() {
+            return None;
+        }
         if self.text.len() <= OUTPUT_LIMIT {
             self.text.push_str(&result);
         }
@@ -292,12 +349,36 @@ DATA;
         }
         w
     }
-    fn triangles(&mut self, faces: &[Tri]) -> Result<usize> {
+    fn triangles(&mut self, faces: &[Tri], topology: Option<&[[u32; 3]]>) -> Result<usize> {
         ensure!(
             !faces.is_empty() && faces.iter().copied().all(usable),
             "Invalid or degenerate STEP facet"
         );
-        Ok(self.facets(&faces.iter().map(|t| vec![t.to_vec()]).collect::<Vec<_>>()))
+        if let Some(indices) = topology {
+            ensure!(indices.len() == faces.len(), "Changed STEP facet count");
+            let mut points = HashMap::new();
+            let mut edges = std::collections::HashSet::new();
+            for (tri, t) in faces.iter().zip(indices) {
+                for i in 0..3 {
+                    ensure!(
+                        *points.entry(t[i]).or_insert(tri[i]) == tri[i],
+                        "Inconsistent indexed STEP vertex"
+                    );
+                    ensure!(
+                        edges.insert((t[i], t[(i + 1) % 3])),
+                        "Duplicate directed STEP edge"
+                    );
+                }
+            }
+            ensure!(
+                edges.iter().all(|&(a, b)| edges.contains(&(b, a))),
+                "Open indexed STEP solid"
+            );
+        }
+        Ok(self.facets(
+            &faces.iter().map(|t| vec![t.to_vec()]).collect::<Vec<_>>(),
+            topology,
+        ))
     }
 }
 
@@ -310,7 +391,8 @@ impl Model {
         let items = self
             .solids
             .iter()
-            .map(|s| w.triangles(s))
+            .enumerate()
+            .map(|(i, s)| w.triangles(s, self.indices.get(i).map(Vec::as_slice)))
             .collect::<Result<Vec<_>>>()?;
         w.product(name, &items);
         w.text.push_str("ENDSEC;\nEND-ISO-10303-21;\n");
@@ -350,7 +432,7 @@ impl Scene {
                     faces.push(vec![vec![a, bottom(a), bottom(b), b]])
                 }
             }
-            let solid = w.facets(&faces);
+            let solid = w.facets(&faces, None);
             let board = w.product("PCB", &[solid]);
             w.place(root, board, "PCB", identity)
         }
@@ -405,7 +487,11 @@ impl Scene {
                     .surfaces
                     .iter()
                     .filter(|s| s.owner == Some(part.id) && s.occurrence + 1 == body.number)
-                    .map(|a| w.triangles(&a.triangles))
+                    .enumerate()
+                    .map(|(i, a)| {
+                        let topology = body.model.as_ref().and_then(|m| m.indices.get(i));
+                        w.triangles(&a.triangles, topology.map(Vec::as_slice))
+                    })
                     .collect::<Result<Vec<_>>>()?;
                 let child = w.product(&label, &solids);
                 w.place(root, child, &label, identity)
@@ -426,6 +512,63 @@ impl Scene {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn decimal_separation_survives_at_the_written_threshold() {
+        for (z, valid) in [(1e-12, false), (1e-10, true)] {
+            assert_eq!(usable([[0.; 3], [1., 1., 0.], [2., 2., z]]), valid);
+        }
+    }
+
+    #[test]
+    fn indexed_edges_stay_distinct_at_shared_coordinates() {
+        let tetra = [[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]];
+        let points = [[0.; 3], [1., 0., 0.], [0., 1., 0.], [0., 0., 1.]];
+        let mut faces = tetra.map(|t| t.map(|i| points[i as usize])).to_vec();
+        let mut indices = tetra.to_vec();
+        // The second fan meets the first exactly along one edge in XYZ.
+        // Its source edge and vertices are nevertheless distinct.
+        faces.extend(tetra.map(|t| {
+            t.map(|i| {
+                let [x, y, z] = points[i as usize];
+                [x, -y, -z]
+            })
+        }));
+        indices.extend(tetra.map(|t| t.map(|i| i + 4)));
+        let mut w = Writer::header("seams");
+        w.triangles(&faces, Some(&indices)).unwrap();
+        assert_eq!(w.text.matches("VERTEX_POINT(").count(), 8);
+        assert_eq!(w.text.matches("EDGE_CURVE(").count(), 12);
+        assert_eq!(w.text.matches("ORIENTED_EDGE(").count(), 24);
+        assert!(w.triangles(&faces[1..], Some(&indices[1..])).is_err());
+    }
+
+    #[test]
+    fn assembly_root_is_independent_of_placement_representations() {
+        let data = "HEADER;
+DATA;
+#1=SHAPE_DEFINITION_REPRESENTATION(#2,#3);
+#2=PRODUCT_DEFINITION_SHAPE('','',#4);
+#3=SHAPE_REPRESENTATION('',(),$);
+#4=PRODUCT_DEFINITION('','','','');
+#5=SHAPE_DEFINITION_REPRESENTATION(#6,#7);
+#6=PRODUCT_DEFINITION_SHAPE('','',#8);
+#7=SHAPE_REPRESENTATION('',(),$);
+#8=PRODUCT_DEFINITION('','','','');
+#9=NEXT_ASSEMBLY_USAGE_OCCURRENCE('','','',#8,#4,$);
+#10=NEXT_ASSEMBLY_USAGE_OCCURRENCE('','','',#8,#4,$);
+#11=PRODUCT_DEFINITION_SHAPE('','',#10);
+#12=SHAPE_DEFINITION_REPRESENTATION(#11,#13);
+#13=SHAPE_REPRESENTATION('',(),$);
+ENDSEC;";
+        let mut w = Writer {
+            text: String::new(),
+            n: 0,
+        };
+        assert_eq!(w.embed(data), Some((8, 7)));
+        assert!(w.embed(&data.replace("#8,#4,$", "#4,#8,$")).is_some());
+        assert!(w.embed(&data.replacen("#8,#4,$", "#4,#8,$", 1)).is_none());
+    }
+
     #[test]
     fn exact_products_rebase_ids_without_rewriting_quoted_names() {
         let mut w = Writer {

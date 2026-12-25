@@ -90,6 +90,8 @@
 
 [M8P supplied 3D models](../verification/013-m08p.md) · [Acceptance](../specs/workflow-matrix.md#m8p-supplied-3d-models) · 2026-12-25. IO-001/002/004/005. Offline WRL and STEP control geometry and assembly export. Open stock stops, latency and plot precision tracked separately.
 
+[M8Q fabrication and placement](../verification/013-m08q.md) · [Acceptance](../specs/workflow-matrix.md#m8q-fabrication-and-placement) · 2026-12-25. IO-001/002/004/005. Preserved process facts, registration, placement flags, X2 classifications and fine overlay contacts. CM5 IO STEP verified separately from timed-out job transport.
+
 ## Tasks
 
 | ID and user task | Altium source and date | Required for 1.0 | Status | Counterpart | Design evidence | Interaction evidence | Gap, next release or deferral reason |

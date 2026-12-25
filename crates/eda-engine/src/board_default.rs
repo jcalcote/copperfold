@@ -12,7 +12,10 @@ pub fn configuration(source: &Board) -> Result<Board> {
         id: source.id,
         outline: source.outline.clone(),
         stack: source.stack.clone(),
-        stack_details: source.stack_details.clone(),
+        stack_details: eda_model::stack::StackDetails {
+            source: None,
+            ..source.stack_details.clone()
+        },
         copper_layers: source.copper_layers,
         via_tenting: source.via_tenting,
         via_process: source.via_process,
