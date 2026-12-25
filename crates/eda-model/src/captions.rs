@@ -30,6 +30,13 @@ impl Parameters {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Caption {
+    /// Signed sub-degree portion of Primitive::rotation, in microdegrees.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub rotation_residual: i32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copper_source: Option<Box<CopperSource>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review: Option<Review>,
     pub owner: Option<Id>,
     /// Empty for independent user strings, including literal copies.
     pub field: String,
@@ -44,10 +51,16 @@ pub struct Caption {
     pub unsupported: Option<String>,
     pub display: Result<String, String>,
 }
+fn is_zero(value: &i32) -> bool {
+    *value == 0
+}
 impl Default for Caption {
     fn default() -> Self {
         Self {
             owner: None,
+            rotation_residual: 0,
+            copper_source: None,
+            review: None,
             field: String::new(),
             original: None,
             kicad: false,
@@ -61,7 +74,60 @@ impl Default for Caption {
         }
     }
 }
+/// Original KiCad node, including unrounded dimensions, signed source
+/// angle and optional cached drawing data. Footprint anchors are local.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CopperSource {
+    pub face: Face,
+    pub record: String,
+    pub resolved: Result<String, String>,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Disposition {
+    Metal,
+    ExteriorNote,
+    Exclude,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Review {
+    pub disposition: Disposition,
+    pub digest: String,
+}
+
+impl Face {
+    pub fn signal_layer(self) -> Option<crate::Layer> {
+        match self {
+            Self::Top => Some(crate::Layer::TopCopper),
+            Self::Bottom => Some(crate::Layer::BottomCopper),
+            Self::Inner(n) if crate::Layer::Inner(n).bit() != 0 => Some(crate::Layer::Inner(n)),
+            _ => None,
+        }
+    }
+}
 impl Primitive {
+    pub fn text_angle(&self) -> f64 {
+        let fraction = self.caption.as_deref().map_or(0, |c| c.rotation_residual);
+        (i32::from(self.rotation % 360) * 1_000_000 + fraction).rem_euclid(360_000_000) as f64
+            / 1_000_000.
+    }
+    pub fn set_text_angle(&mut self, degrees: f64) {
+        if let Some(c) = &mut self.caption {
+            let micro = ((degrees % 360.) * 1_000_000.).round() as i32;
+            self.rotation = (micro / 1_000_000).rem_euclid(360) as u16;
+            c.rotation_residual = micro % 1_000_000;
+        }
+    }
+    pub fn copper_text(&self) -> bool {
+        self.kind == Kind::Text && self.face.signal_layer().is_some()
+    }
+    pub fn migrated_metal(&self) -> bool {
+        self.caption.as_ref().is_some_and(|c| {
+            c.copper_source.is_some() || self.copper_text() && c.original.is_some()
+        })
+    }
     pub fn caption_owner(&self) -> Option<Id> {
         self.caption.as_ref()?.owner
     }
@@ -75,7 +141,16 @@ impl Primitive {
     }
     pub fn valid_caption(&self) -> bool {
         self.caption.as_ref().is_none_or(|c| {
-            self.kind == Kind::Text
+            c.rotation_residual.unsigned_abs() < 1_000_000
+                && c.review
+                    .as_ref()
+                    .is_none_or(|r| self.migrated_metal() && r.digest.len() == 64)
+                && c.copper_source.as_ref().is_none_or(|src| {
+                    c.original.is_some()
+                        && src.face.signal_layer().is_some()
+                        && !src.record.is_empty()
+                })
+                && self.kind == Kind::Text
                 && !matches!(self.face, Face::Drawing(_))
                 && c.display.as_ref().ok().is_none_or(|v| v.len() <= 4096)
                 && c.unsupported.as_ref().is_none_or(|s| !s.is_empty())
@@ -91,14 +166,21 @@ impl Primitive {
         })
     }
 }
-pub fn layer(face: Face, kicad: bool) -> &'static str {
+pub fn layer(face: Face, kicad: bool) -> String {
     match (face, kicad) {
+        (Face::Top, true) => "F.Cu",
+        (Face::Bottom, true) => "B.Cu",
+        (Face::Inner(n), true) => return format!("In{n}.Cu"),
+        (Face::Top, false) => "Top Layer",
+        (Face::Bottom, false) => "Bottom Layer",
+        (Face::Inner(n), false) => return format!("Mid-Layer {n}"),
         (Face::TopOverlay, true) => "F.Silkscreen",
         (Face::BottomOverlay, true) => "B.Silkscreen",
         (Face::TopOverlay, false) => "Top Overlay",
         (Face::BottomOverlay, false) => "Bottom Overlay",
         _ => "Mechanical 1",
     }
+    .into()
 }
 
 pub struct Context<'a> {
@@ -180,7 +262,7 @@ impl<'a> Context<'a> {
         }
         if !c.kicad {
             if s.eq_ignore_ascii_case(".Layer_Name") {
-                return append(out, layer(p.face, false));
+                return append(out, &layer(p.face, false));
             }
             if s.eq_ignore_ascii_case(".Designator") {
                 return append(
@@ -225,7 +307,7 @@ impl<'a> Context<'a> {
             stack.push(name.into());
             let owner = c.owner.and_then(|id| self.owners.get(&id));
             if name == "LAYER" {
-                append(out, layer(p.face, true))?
+                append(out, &layer(p.face, true))?
             } else if owner.is_some()
                 && (matches!(name, "FOOTPRINT_NAME" | "FOOTPRINT_LIBRARY")
                     || ["NET_NAME(", "SHORT_NET_NAME(", "NET_CLASS(", "PIN_NAME("]
@@ -294,7 +376,8 @@ impl Pcb {
         let mut fields = std::collections::HashSet::new();
         self.board.primitives.iter().all(|p| {
             p.caption.as_ref().is_none_or(|c| {
-                c.owner.is_none_or(|id| ctx.owners.contains_key(&id))
+                p.face.signal_layer().is_none_or(|l| self.board.signal(l))
+                    && c.owner.is_none_or(|id| ctx.owners.contains_key(&id))
                     && (c.field.is_empty()
                         || c.owner.is_some() && fields.insert((c.owner, &c.field)))
                     && c.display == ctx.resolve(p)

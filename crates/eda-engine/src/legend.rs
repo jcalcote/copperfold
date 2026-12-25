@@ -155,7 +155,11 @@ fn turn(x: f64, y: f64, rotation: u16) -> (f64, f64) {
         90 => (-y, x),
         180 => (-x, -y),
         270 => (y, -x),
-        _ => (x, y),
+        0 => (x, y),
+        _ => {
+            let (s, c) = f64::from(rotation).to_radians().sin_cos();
+            (x * c - y * s, x * s + y * c)
+        }
     }
 }
 

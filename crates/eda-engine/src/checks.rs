@@ -1062,6 +1062,14 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
         .copied()
         .map(P::from)
         .collect();
+    let lettering: HashSet<_> = state
+        .pcb
+        .board
+        .primitives
+        .iter()
+        .filter(|p| p.copper_text())
+        .map(|p| p.id)
+        .collect();
     let track_ids: HashSet<_> = state.pcb.tracks.iter().map(|track| track.id).collect();
     let via_ids: HashSet<_> = state.pcb.via_ids().collect();
     let measured = shapes
@@ -1647,6 +1655,29 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
             }
         }
         use crate::board_shape::Edge;
+        if lettering.contains(&shape.object_id) {
+            let electrical = physical::gap(
+                &state.pcb,
+                None,
+                None,
+                shape.layers,
+                rules.copper_clearance.max(
+                    state
+                        .pcb
+                        .board
+                        .routing
+                        .profile()
+                        .map_or(0, |p| p.clearance.native()),
+                ),
+            )
+            .0;
+            if electrical > rules.board_edge_clearance {
+                let gap = crate::board_shape::cut_gap(state, shape.shape);
+                if gap > 0. && gap < electrical as f64 {
+                    findings.push(located(measured_finding("DRC_BOARD_EDGE",document_id,vec![shape.object_id],gap,electrical,"Copper text at cutout uses the larger electrical and outline clearance"),shape.shape.center()));
+                }
+            }
+        }
         let edge = crate::board_shape::edge(
             state,
             &outline,
@@ -2080,7 +2111,7 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
         .board
         .primitives
         .iter()
-        .filter(|o| o.kind == eda_model::primitive::Kind::Arc)
+        .filter(|o| o.kind == eda_model::primitive::Kind::Arc || o.copper_text())
         .map(|o| o.id)
         .collect();
     if !arcs.is_empty() {

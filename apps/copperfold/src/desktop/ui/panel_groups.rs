@@ -311,14 +311,42 @@ impl DockState {
             .filter(|h| !self.hidden && !h.hidden && !h.passthrough)
             .filter_map(|h| h.local)
     }
+    fn overlays(&self) -> impl Iterator<Item = Rect> + '_ {
+        self.local_frames()
+            .chain(self.popups.iter().enumerate().filter_map(|(i, popup)| {
+                if !self.full && popup.open && !self.layout.hosts[i].pinned {
+                    popup.area
+                } else {
+                    None
+                }
+            }))
+    }
     pub(super) fn covers(&self, pos: Pos2) -> bool {
-        self.local_frames().any(|r| r.contains(pos))
-            || (!self.full
-                && self.popups.iter().enumerate().any(|(i, popup)| {
-                    popup.open
-                        && !self.layout.hosts[i].pinned
-                        && popup.area.is_some_and(|area| area.contains(pos))
-                }))
+        self.overlays().any(|area| area.contains(pos))
+    }
+    /// Fit explicit navigation targets beside open panel flyouts. Continue
+    /// using the original canvas rect for hit testing and manual navigation.
+    pub(super) fn unobscured(&self, mut rect: Rect) -> Rect {
+        for area in self.overlays() {
+            let crop = rect.intersect(area);
+            if !crop.is_positive() {
+                continue;
+            }
+            let options = [
+                Rect::from_min_max(rect.min, Pos2::new(crop.left(), rect.bottom())),
+                Rect::from_min_max(Pos2::new(crop.right(), rect.top()), rect.max),
+                Rect::from_min_max(rect.min, Pos2::new(rect.right(), crop.top())),
+                Rect::from_min_max(Pos2::new(rect.left(), crop.bottom()), rect.max),
+            ];
+            if let Some(best) = options
+                .into_iter()
+                .filter(|r| r.is_positive())
+                .max_by(|a, b| a.area().total_cmp(&b.area()))
+            {
+                rect = best;
+            }
+        }
+        rect
     }
     pub fn projects_floating(&self) -> bool {
         self.layout.index(Projects) >= 4

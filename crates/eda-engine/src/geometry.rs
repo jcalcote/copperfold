@@ -413,6 +413,7 @@ pub(crate) fn footprint_bores(state: &ProjectState) -> Vec<PlacedBore> {
 
 pub fn copper(state: &ProjectState) -> Vec<Copper> {
     let mut out = build_copper(state, &state.pcb.tracks);
+    crate::captions::append_copper(&state.pcb, &mut out);
     for o in state
         .pcb
         .board

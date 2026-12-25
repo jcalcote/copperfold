@@ -687,12 +687,19 @@ pub(super) fn footprint(
                 }
                 details.drawings.push(d)
             }
-            "property" | "fp_text" if matches!(node.value("layer"), Ok("F.SilkS" | "B.SilkS")) => {
+            "property" | "fp_text" if super::silk::caption_layer(node) => {
                 if let Some(label) = super::silk::template(node, placement).with_context(|| {
                     format!("Invalid {tag} {:?} on overlay", node.atom(2).unwrap_or("?"))
                 })? {
+                    notice(
+                        notices,
+                        if label.copper_text() {
+                            super::silk::COPPER
+                        } else {
+                            super::silk::FONT
+                        },
+                    );
                     details.captions.push(label);
-                    notice(notices, super::silk::FONT);
                 }
             }
             "property" if node.children("hide").any(|h| h.atom(1).ok() == Some("yes")) => (),

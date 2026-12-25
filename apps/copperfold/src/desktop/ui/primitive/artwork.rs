@@ -91,6 +91,7 @@ impl DesktopApp {
     pub(super) fn artwork_keys(&mut self, ui: &egui::Ui) {
         let key = |k| ui.input(|i| i.key_pressed(k));
         let shift = ui.input(|i| i.modifiers.shift);
+        let layers = self.visible_signals();
         let Some(o) = self.primitive.draft.as_mut() else {
             return;
         };
@@ -120,6 +121,28 @@ impl DesktopApp {
             };
             o.mirror_x ^= x;
             o.mirror_y ^= y;
+        }
+        if o.copper_text() {
+            let mut next = None;
+            if key(egui::Key::L) {
+                next = match o.face {
+                    Face::Top => Some(Layer::BottomCopper),
+                    Face::Bottom => Some(Layer::TopCopper),
+                    _ => None,
+                };
+            } else if key(egui::Key::Plus) || key(egui::Key::Equals) || key(egui::Key::Minus) {
+                let n = layers.len();
+                if n > 0 {
+                    let i = layers.iter().position(|&l| face(l) == o.face).unwrap_or(0);
+                    next = Some(layers[(i + if key(egui::Key::Minus) { n - 1 } else { 1 }) % n]);
+                }
+            }
+            if let Some(l) = next {
+                o.mirror_x ^= (o.face == Face::Bottom) != (l == Layer::BottomCopper);
+                o.face = face(l);
+                self.activate_layer(l);
+            }
+            return;
         }
         let Some(i) = LAYERS
             .iter()
@@ -312,6 +335,13 @@ fn text_size(o: &Primitive) -> (i64, i64) {
     };
     (w, o.height - o.width)
 }
+fn local_turn(mut p: Point, angle: f64, mirror: bool) -> Point {
+    if mirror {
+        p.x = -p.x;
+    }
+    let q = eda_engine::geometry::P::from(p).around(Point::default().into(), angle);
+    Point::new(q.x.round() as i64, q.y.round() as i64)
+}
 pub(super) fn size_handles(o: &Primitive) -> Vec<Point> {
     let a = o.points[0];
     let (w, h) = if o.aperture() {
@@ -321,7 +351,7 @@ pub(super) fn size_handles(o: &Primitive) -> Vec<Point> {
     };
     let mut out = vec![a];
     for (x, y) in [(w, 0), (0, h), (w, h)] {
-        let d = eda_engine::geometry::rotate(
+        let d = local_turn(
             Point::new(x, if o.mirror_y { -y } else { y }),
             eda_engine::legend::lettering::rotation(o),
             o.mirror_x,
@@ -332,9 +362,9 @@ pub(super) fn size_handles(o: &Primitive) -> Vec<Point> {
 }
 pub(super) fn resize(o: &mut Primitive, i: usize, at: Point) {
     let a = o.points[0];
-    let d = eda_engine::geometry::rotate(
+    let d = local_turn(
         Point::new(at.x - a.x, at.y - a.y),
-        (360 - eda_engine::legend::lettering::rotation(o)) % 360,
+        -eda_engine::legend::lettering::rotation(o),
         false,
     );
     if o.aperture() {

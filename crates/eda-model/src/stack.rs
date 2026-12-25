@@ -386,7 +386,9 @@ impl Pcb {
                             let l = Layer::Inner(n);
                             l.bit() & mask != 0
                                 && (o.keepout()
-                                    || ((o.stroke() || o.kind == crate::primitive::Kind::Pad)
+                                    || ((o.stroke()
+                                        || o.copper_text()
+                                        || o.kind == crate::primitive::Kind::Pad)
                                         && b.signal(l)))
                         }
                         _ => true,

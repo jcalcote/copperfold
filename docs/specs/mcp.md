@@ -384,3 +384,9 @@ For a new image use a fresh UUID and append to the list. For replacement keep it
 ## Live PCB strings · 2026-12-25
 
 For [M8M](013-m08m.md) read the board primitives with `eda.document_get`. When calling `eda.pcb_edit_primitive` to replace live text, round-trip the `caption` object. Preserve owner, field and original. Edit the current expression in `text`. Horizontal and vertical anchors take Start, Center or End, with vertical Start at the top. Character advance is in native units, zero follows height. The engine recomputes `display` and updates dependent strings. Review errors prevent plotting an affected visible film. Edit the offline project and board maps through desktop **PCB text parameters**.
+
+## Copper lettering · 2026-12-25
+
+[M8M2](013-m08m2.md) adds `eda.pcb_copper_text` with no arguments. It returns `project_revision` and one row per signal string or retained copper source. Inspect `item`, `proposal`, `pending` and `disposition`. Compare the replacement glyphs against the intended source in the PCB editor before deciding. The command `eda.pcb_review_copper_text` requires `expected_revision`, `object_id` and the current `disposition`. Choose `metal` for a replacement, `exterior_note` for a separate fabrication instruction, or `exclude` for a hidden, blank or reassigned source. Null means repair is required. A revision mismatch or incompatible decision rejects the edit.
+
+For `eda.pcb_edit_primitive` use text with a single top, bottom or inner signal face and no net. On replacement preserve `caption.copper_source` and `caption.review` exactly. The engine invalidates stale reviews. Re-read before the next operation and rerun `eda.drc_run` before release.

@@ -133,7 +133,11 @@ pub(super) fn complete(tool: &str, p: &mut Map<String, Value>) -> bool {
     if !CLOSED.contains(&tool)
         && !matches!(
             tool,
-            "eda.pcb_edit_primitive" | "eda.drc_set_waiver" | "eda.pcb_unroute_room"
+            "eda.pcb_review_copper_text"
+                | "eda.pcb_copper_text"
+                | "eda.pcb_edit_primitive"
+                | "eda.drc_set_waiver"
+                | "eda.pcb_unroute_room"
         )
     {
         return false;
@@ -325,7 +329,11 @@ pub(super) fn validate(name: &str, args: &Map<String, Value>) -> Result<(), Stri
     if !CLOSED.contains(&name)
         && !matches!(
             name,
-            "eda.pcb_edit_primitive" | "eda.drc_set_waiver" | "eda.pcb_unroute_room"
+            "eda.pcb_review_copper_text"
+                | "eda.pcb_copper_text"
+                | "eda.pcb_edit_primitive"
+                | "eda.drc_set_waiver"
+                | "eda.pcb_unroute_room"
         )
     {
         return Ok(());

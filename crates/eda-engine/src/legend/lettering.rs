@@ -1,6 +1,6 @@
 //! Copperfold's single-line lettering. Each digit pair is a pen position
 //! (x, y), cap line 8, baseline 2, descenders 0. Spaces lift the pen.
-use super::{LegendStroke, P, Primitive, turn};
+use super::{LegendStroke, P, Primitive};
 use eda_model::schematic::TextAnchor;
 
 fn paths(ch: char) -> &'static str {
@@ -133,11 +133,12 @@ pub fn size(p: &Primitive) -> (f64, f64) {
         p.height as f64 * (1. + 1.61 * (lines.count() - 1) as f64),
     )
 }
-pub fn rotation(p: &Primitive) -> u16 {
-    if p.caption.as_ref().is_some_and(|c| c.upright) {
-        p.rotation % 180
+pub fn rotation(p: &Primitive) -> f64 {
+    let angle = p.text_angle();
+    if p.caption.as_ref().is_some_and(|c| c.upright) && angle > 90. && angle <= 270. {
+        (angle + 180.) % 360.
     } else {
-        p.rotation
+        angle
     }
 }
 pub(super) fn marks(p: &Primitive) -> Vec<LegendStroke> {
@@ -150,6 +151,14 @@ pub(super) fn marks(p: &Primitive) -> Vec<LegendStroke> {
     }
     let c = p.caption.as_deref().unwrap();
     let (width, height) = size(p);
+    let angle = rotation(p);
+    let (sin, cos) = match angle {
+        0. => (0., 1.),
+        90. => (1., 0.),
+        180. => (0., -1.),
+        270. => (-1., 0.),
+        _ => angle.to_radians().sin_cos(),
+    };
     let h = p.height as f64;
     let scale = width / p.lettering().split('\n').map(span).fold(0., f64::max);
     let y0 = match c.vertical {
@@ -168,11 +177,9 @@ pub(super) fn marks(p: &Primitive) -> Vec<LegendStroke> {
             let point = |v: &[u8; 2]| {
                 let x = (x0 + f64::from(v[0] - b'0') * (step - 0.27) / 6.) * scale;
                 let y = y0 + h * ((f64::from(v[1] - b'0') - 2.) / 6. - 1.61 * i as f64);
-                let (x, y) = turn(
-                    if p.mirror_x { -x } else { x },
-                    if p.mirror_y { -y } else { y },
-                    rotation(p),
-                );
+                let x = if p.mirror_x { -x } else { x };
+                let y = if p.mirror_y { -y } else { y };
+                let (x, y) = (x * cos - y * sin, x * sin + y * cos);
                 P {
                     x: origin.x as f64 + x,
                     y: origin.y as f64 + y,
@@ -185,7 +192,7 @@ pub(super) fn marks(p: &Primitive) -> Vec<LegendStroke> {
                         out.push(LegendStroke {
                             owner: p.id,
                             text: true,
-                            width: p.width as f64,
+                            width: eda_model::dimension::physical_ticks(p.width, p.width_nm),
                             from,
                             to,
                         });

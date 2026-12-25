@@ -530,3 +530,11 @@ Via fields 7 and 8 still express the effective tenting. Inherited faces must agr
 | Footprints/Data 30 | 7 | Footprint details can include local caption templates without an owner. Placing a component creates separate child UUIDs. Legacy fixed text and its legend strokes stay readable. |
 
 The PCB reader checks owner links, unique named fields on each component, valid geometry and the stored expansion against the current snapshot. Unknown caption members and captions in legacy field 9 fail. Expansion limits are 24 nested references, 1024 expression visits and 4096 UTF-8 bytes per result. A source too large for expansion remains available for review within the one MiB source text limit. No source file, environment or service lookup is needed.
+
+## Copper string review · 2026-12-25
+
+[M8M2](013-m08m2.md) extends Board/Data 40 required field 18. Signal text requires a caption, one anchor and a valid signal layer with no net or drill. Legacy overlay captions need no new fields. The optional `copper_source` holds the original face, decoded KiCad record including source styling, and the import-time resolved value or diagnostic. The record is inert. Footprint anchors in it use the source local frame. Current placement and expression remain separately editable. Older readers reject unknown caption members or unsupported signal text.
+
+The optional `review` holds a per-item disposition and SHA-256 digest over the Stroke revision, choice, UUID, source and active text, geometry, visibility, owner placement and identity, layer order, outline and internal profiles. Changing the lock alone preserves review. A mismatched digest or incompatible disposition is pending even after reopen. A copied primitive cannot inherit approval. Ordinary PCB history restores both text and the matching decision.
+
+Editable PCB captions optionally store a signed `rotation_residual` of less than one degree in microdegrees. Add it to the primitive’s whole-degree rotation before normalizing and applying Keep Upright. Legacy captions default to zero.

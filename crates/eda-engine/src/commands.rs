@@ -383,6 +383,14 @@ pub enum Command {
         id: Id,
         position: Point,
     },
+    MoveCopperText {
+        ids: Vec<Id>,
+        delta: Point,
+    },
+    ReviewCopperText {
+        object_id: Id,
+        disposition: eda_model::captions::Disposition,
+    },
     TextParameters {
         previous: eda_model::captions::Parameters,
         parameters: eda_model::captions::Parameters,
@@ -4028,6 +4036,40 @@ fn apply_reporting(
             vec![state.pcb.id],
             vec![],
         )),
+        Command::MoveCopperText { ids, delta } => {
+            let mut remaining = ids
+                .iter()
+                .copied()
+                .collect::<std::collections::HashSet<_>>();
+            if ids.is_empty() || remaining.len() != ids.len() {
+                return Err(EngineError::InvalidGeometry);
+            }
+            for o in &mut state.pcb.board.primitives {
+                if o.copper_text() && remaining.remove(&o.id) {
+                    if o.locked {
+                        return Err(crate::copper_lock::LOCKED);
+                    }
+                    let a = &mut o.points[0];
+                    a.x =
+                        a.x.checked_add(delta.x)
+                            .ok_or(EngineError::InvalidGeometry)?;
+                    a.y =
+                        a.y.checked_add(delta.y)
+                            .ok_or(EngineError::InvalidGeometry)?;
+                }
+            }
+            if !remaining.is_empty() {
+                return Err(EngineError::UnknownId);
+            }
+            Ok((ids, vec![state.pcb.id], vec![]))
+        }
+        Command::ReviewCopperText {
+            object_id,
+            disposition,
+        } => {
+            crate::captions::review(&mut state.pcb, object_id, disposition)?;
+            Ok((vec![object_id], vec![state.pcb.id], vec![]))
+        }
         Command::TextParameters {
             previous,
             parameters,

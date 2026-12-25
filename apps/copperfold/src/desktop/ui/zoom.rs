@@ -48,6 +48,7 @@ fn fine_step(depth: i32, up: bool) -> (f32, i32) {
 
 #[derive(Default)]
 pub(super) struct Navigation {
+    pub(super) pcb_rect: Option<Rect>,
     pages: Vec<PageZoom>,
     home: bool,
     absolute: Option<f32>,
@@ -456,6 +457,9 @@ impl DesktopApp {
             *camera = v;
         }
         let nav = &mut self.navigation;
+        if pcb {
+            nav.pcb_rect = Some(rect);
+        }
         let continuous = self.fit_view.is_none()
             && self.focused.is_none()
             && self.zoom_request.is_none()
@@ -464,7 +468,21 @@ impl DesktopApp {
             && nav.region.is_none();
         let object_bounds = || {
             if pcb {
-                bounds(state, self.tab)
+                let (mut lo, mut hi) = bounds(state, self.tab);
+                for p in state
+                    .pcb
+                    .board
+                    .primitives
+                    .iter()
+                    .filter(|p| p.copper_text() && !p.hidden_text())
+                {
+                    let (a, b) = primitive::captions::extents(p);
+                    lo.x = lo.x.min(a.x);
+                    lo.y = lo.y.min(a.y);
+                    hi.x = hi.x.max(b.x);
+                    hi.y = hi.y.max(b.y);
+                }
+                (lo, hi)
             } else {
                 schematic_object_bounds(state).unwrap_or_else(|| bounds(state, self.tab))
             }
@@ -472,6 +490,7 @@ impl DesktopApp {
         let mut reset_fine = false;
         if let Some(target) = self.fit_view.take() {
             let extents = match target {
+                FitTarget::Lettering(points) => Some(points),
                 FitTarget::Filtered => self
                     .documents
                     .filters
@@ -495,8 +514,14 @@ impl DesktopApp {
             }
             if let Some(extents) = extents {
                 reset_fine = true;
-                *camera = Camera::fit(rect, extents);
+                let visible = if matches!(target, FitTarget::Lettering(_)) {
+                    self.free.docks.unobscured(rect)
+                } else {
+                    rect
+                };
+                *camera = Camera::fit(visible, extents);
                 camera.vertical = old.vertical;
+                camera.pan(visible.center() - rect.center());
             }
         }
         if let Some((tab, p)) = self.focused

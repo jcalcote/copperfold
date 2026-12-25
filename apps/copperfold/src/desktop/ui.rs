@@ -3895,6 +3895,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                 }
             } else if board {
                 ui.strong("Board");
+                self.copper_reviews(ui, &state);
                 if ui.button("Board Information…").clicked() {
                     self.show_board_report = true;
                 }
@@ -9522,6 +9523,7 @@ impl View {
 
 #[derive(Clone, Copy)]
 enum FitTarget {
+    Lettering((Point, Point)),
     Filtered,
     Selected,
     Document,

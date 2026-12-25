@@ -76,6 +76,7 @@ pub(super) fn fields(ui: &mut egui::Ui, s: &ProjectState, o: &mut Primitive) {
     if !o.hidden_text()
         && !o.points.is_empty()
         && o.valid()
+        && !o.copper_text()
         && o.face != Face::Mechanical
         && eda_engine::legend::clipped(&s.pcb, o)
     {
@@ -111,7 +112,7 @@ impl DesktopApp {
                     }
                     let preview = p.lettering().chars().take(32).collect::<String>();
                     if ui.link(format!("{} · {preview}", name(p))).clicked() {
-                        self.picked_primitive(p.id);
+                        self.locate_text(ui, p);
                     }
                     if p.locked {
                         ui.small("Locked");
@@ -206,4 +207,289 @@ pub(super) fn parent(ui: &mut egui::Ui, s: &ProjectState, p: &Primitive) -> Opti
         );
     }
     link.clicked().then_some(id)
+}
+
+use eda_engine::captions::{pending, proposal};
+use eda_model::captions::{Disposition, layer};
+
+pub(in crate::desktop::ui) fn extents(p: &Primitive) -> (Point, Point) {
+    let mut lo = p.points[0];
+    let mut hi = lo;
+    for q in artwork::size_handles(p) {
+        lo.x = lo.x.min(q.x);
+        lo.y = lo.y.min(q.y);
+        hi.x = hi.x.max(q.x);
+        hi.y = hi.y.max(q.y);
+    }
+    for l in eda_engine::legend::marks(p) {
+        for q in [l.from, l.to] {
+            lo.x = lo.x.min(q.x.floor() as i64);
+            lo.y = lo.y.min(q.y.floor() as i64);
+            hi.x = hi.x.max(q.x.ceil() as i64);
+            hi.y = hi.y.max(q.y.ceil() as i64);
+        }
+    }
+    let d = p.width + p.height.max(39370);
+    (
+        Point::new(lo.x - d, lo.y - d),
+        Point::new(hi.x + d, hi.y + d),
+    )
+}
+impl DesktopApp {
+    fn lettering_in_view(&self, p: &Primitive) -> bool {
+        let (Some(rect), Some(camera)) = (self.navigation.pcb_rect, self.pcb_camera) else {
+            return false;
+        };
+        if self.pick_mask() & p.layers() == 0 {
+            return false;
+        }
+        let visible = self.free.docks.unobscured(rect);
+        let view = View {
+            rect,
+            camera,
+            pcb_origin: None,
+        };
+        let (lo, hi) = extents(p);
+        let pad = p.height.max(39370);
+        visible.contains(view.screen(Point::new(lo.x + pad, lo.y + pad)))
+            && visible.contains(view.screen(Point::new(hi.x - pad, hi.y - pad)))
+    }
+    fn locate_text(&mut self, ui: &egui::Ui, p: &Primitive) {
+        self.reset_editor_interaction();
+        if let Some(l) = p.face.signal_layer() {
+            self.activate_layer(l)
+        } else {
+            self.annotation_visible[artwork::annotation(p)] = true;
+        }
+        self.picked_primitive(p.id);
+        self.focused = None;
+        self.fit_view = Some(FitTarget::Lettering(extents(p)));
+        self.primitive.show_review = true;
+        ui.memory_mut(|m| {
+            if let Some(id) = m.focused() {
+                m.surrender_focus(id)
+            }
+        });
+        self.status = format!(
+            "String · {} · {}",
+            layer(p.face, false),
+            p.lettering().lines().next().unwrap_or_default()
+        );
+    }
+    pub(in crate::desktop::ui) fn copper_reviews(&mut self, ui: &mut egui::Ui, s: &ProjectState) {
+        let pending: Vec<_> = s
+            .pcb
+            .board
+            .primitives
+            .iter()
+            .filter(|p| pending(&s.pcb, p))
+            .collect();
+        if pending.is_empty() {
+            return;
+        }
+        ui.colored_label(
+            Color32::YELLOW,
+            format!("Copper text review ({})", pending.len()),
+        );
+        for p in pending {
+            let owner = p
+                .caption_owner()
+                .and_then(|id| s.pcb.components.iter().find(|c| c.id == id))
+                .map_or("", |c| c.designator.as_str());
+            let label = format!(
+                "Locate · {} · {owner} {}",
+                layer(p.face, false),
+                p.lettering().chars().take(36).collect::<String>()
+            );
+            if ui
+                .push_id(p.id, |ui| ui.add(egui::Link::new(label)).clicked())
+                .inner
+            {
+                self.locate_text(ui, p);
+            }
+        }
+    }
+
+    pub(super) fn review_controls(&mut self, ui: &mut egui::Ui, s: &ProjectState) -> bool {
+        let Some(p) = self
+            .primitive
+            .original
+            .as_ref()
+            .filter(|p| p.copper_text() || p.migrated_metal())
+        else {
+            return false;
+        };
+        let current = proposal(&s.pcb, p);
+        let header = ui.strong(format!("String · {}", layer(p.face, false)));
+        if std::mem::take(&mut self.primitive.show_review) {
+            header.scroll_to_me(Some(egui::Align::Min));
+        }
+        let dirty = self.primitive.pending_edit();
+        if !dirty && ui.link("Locate on board").clicked() {
+            let p = p.clone();
+            self.locate_text(ui, &p);
+            return true;
+        }
+        if p.migrated_metal() {
+            ui.colored_label(Color32::YELLOW,"Independent Stroke glyphs. Exact source shape unknown. Metal may be added or lost.");
+            if let Some(src) = p.caption.as_ref().and_then(|c| c.copper_source.as_ref()) {
+                ui.collapsing(format!("Source · {}", layer(src.face, true)), |ui| {
+                    ui.label(match &src.resolved {
+                        Ok(v) => v,
+                        Err(e) => e,
+                    });
+                    ui.label("KiCad source in mm · component anchors are local");
+                    ui.label(&src.record);
+                });
+            }
+        }
+        if !p.migrated_metal() && current == eda_engine::captions::Proposal::Exterior {
+            ui.label("Outside board · move inside or reassign before plotting");
+        } else {
+            ui.label(current.message());
+        }
+        if dirty {
+            ui.label("Apply or cancel edits before review");
+            return false;
+        }
+        if pending(&s.pcb, p) {
+            if let Some(disposition) = current.decision() {
+                let label = match disposition {
+                    Disposition::Metal => "Use replacement copper",
+                    Disposition::ExteriorNote => "Exclude metal and send as fabrication note",
+                    Disposition::Exclude => "Confirm removal from copper",
+                };
+                let visible = disposition == Disposition::Exclude || self.lettering_in_view(p);
+                if !visible {
+                    ui.colored_label(
+                        Color32::YELLOW,
+                        "Use Locate on board to reveal the full string before review.",
+                    );
+                }
+                if ui
+                    .add_enabled(visible, egui::Button::new(label).wrap())
+                    .clicked()
+                {
+                    let object_id = p.id;
+                    if self.execute_result(Command::ReviewCopperText {
+                        object_id,
+                        disposition,
+                    }) {
+                        self.picked_primitive(object_id);
+                        self.status = "Lettering reviewed · run DRC before release".into();
+                    }
+                    return true;
+                }
+            }
+            ui.small("Plot blocked · review does not waive clearance");
+        } else if p.migrated_metal() {
+            ui.small("Reviewed · rerun DRC after edits");
+        }
+        self.copper_reviews(ui, s);
+        false
+    }
+}
+
+impl DesktopApp {
+    /// Keep string grips independent of routed-copper selection. A multi-
+    /// selection moves rigidly and never resizes just one member by accident.
+    pub(super) fn text_group_gesture(
+        &mut self,
+        ui: &egui::Ui,
+        r: &egui::Response,
+        painter: &egui::Painter,
+        v: &View,
+        s: &ProjectState,
+    ) -> bool {
+        let Some(first) = self.primitive.original.as_ref().filter(|p| p.copper_text()) else {
+            return false;
+        };
+        if self.primitive.drag.is_some() || self.primitive.original != self.primitive.draft {
+            return false;
+        }
+        let mask = self.pick_mask();
+        let enabled = |o: &Primitive| {
+            o.copper_text()
+                && !o.hidden_text()
+                && o.layers() & mask != 0
+                && self.pcb_ui.filter.string
+                && self.allows(o.id)
+        };
+        if !enabled(first)
+            || self
+                .primitive
+                .group
+                .iter()
+                .any(|o| !enabled(o) || !s.pcb.board.primitives.contains(o))
+        {
+            self.primitive.group.clear();
+            self.primitive.group_drag = None;
+            return false;
+        }
+        if r.clicked()
+            && ui.input(|i| i.modifiers.shift)
+            && let Some(pos) = r.hover_pos()
+            && let Some(o) = s
+                .pcb
+                .board
+                .primitives
+                .iter()
+                .rev()
+                .find(|o| enabled(o) && o.id != first.id && hit(o, v, pos))
+        {
+            if let Some(i) = self.primitive.group.iter().position(|p| p.id == o.id) {
+                self.primitive.group.remove(i);
+            } else {
+                self.primitive.group.push(o.clone())
+            }
+            return true;
+        }
+        if self.primitive.group.is_empty() {
+            return false;
+        }
+        if r.secondary_clicked() {
+            self.primitive = Editor::default();
+            return true;
+        }
+        let members = std::iter::once(first).chain(self.primitive.group.iter());
+        if r.drag_started_by(egui::PointerButton::Primary)
+            && let Some(pos) = ui.input(|i| i.pointer.press_origin())
+            && members.clone().any(|o| hit(o, v, pos))
+        {
+            if members.clone().any(|o| o.locked) {
+                self.status = "Unlock all selected strings before moving".into();
+                return true;
+            }
+            self.primitive.group_drag = Some(v.native(pos, self.grid));
+        }
+        let Some(anchor) = self.primitive.group_drag else {
+            for o in &self.primitive.group {
+                paint_annotation(painter, v, o, Color32::YELLOW);
+            }
+            return false;
+        };
+        if let Some(pos) = r.interact_pointer_pos() {
+            let at = v.native(pos, self.grid);
+            let delta = Point::new(at.x - anchor.x, at.y - anchor.y);
+            let mut ids = Vec::new();
+            for o in members {
+                let mut preview = o.clone();
+                ids.push(o.id);
+                preview.points[0].x += delta.x;
+                preview.points[0].y += delta.y;
+                paint_annotation(painter, v, &preview, Color32::YELLOW);
+            }
+            if r.drag_stopped() {
+                self.primitive.group_drag = None;
+                if delta != Point::default()
+                    && self.execute_result(Command::MoveCopperText { ids, delta })
+                {
+                    self.primitive = Editor::default();
+                }
+            }
+        } else if r.drag_stopped() {
+            self.primitive.group_drag = None;
+        }
+        true
+    }
 }

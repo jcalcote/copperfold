@@ -221,6 +221,101 @@ impl Cam {
         header.push_str("%LPD*%\n");
         header
     }
+    /// Check both the native and plotted paths. In particular a G36 edge
+    /// can move into a stroke even though the two design objects are apart.
+    fn check_lettering_regions(
+        self,
+        state: &ProjectState,
+        bit: u64,
+        lettering: &[(Shape, Shape)],
+    ) -> Result<(), ExportError> {
+        if lettering.is_empty() {
+            return Ok(());
+        }
+        let contact = |rings: &[Vec<P>], width: f64, filled: bool, plotted: bool| {
+            let Some(first) = rings.first() else {
+                return false;
+            };
+            lettering.iter().any(|&(native, film)| {
+                let stroke = if plotted { film } else { native };
+                let center = stroke.midpoint();
+                let (lo, hi) = stroke.bounds();
+                let radius = width / 2.;
+                let overlap = |&a: &P, &b: &P| {
+                    a.x.min(b.x) <= hi.x + radius
+                        && a.x.max(b.x) >= lo.x - radius
+                        && a.y.min(b.y) <= hi.y + radius
+                        && a.y.max(b.y) >= lo.y - radius
+                        && crate::geometry::separation(stroke, Shape::Capsule(a, b, radius)) <= 1e-7
+                };
+                filled
+                    && crate::geometry::inside_polygon(center, first)
+                    && !rings[1..]
+                        .iter()
+                        .any(|hole| crate::geometry::inside_polygon(center, hole))
+                    || rings.iter().any(|r| {
+                        r.iter()
+                            .zip(r.iter().cycle().skip(1))
+                            .take(if filled {
+                                r.len()
+                            } else {
+                                r.len().saturating_sub(1)
+                            })
+                            .any(|(a, b)| overlap(a, b))
+                    })
+            })
+        };
+        for r in crate::artwork::placed(state)
+            .regions
+            .iter()
+            .filter(|r| !r.legend && r.bit == bit)
+        {
+            let points = r.points.iter().copied().map(P::from).collect::<Vec<_>>();
+            let plotted = points
+                .iter()
+                .map(|&p| self.point(p).map(P::from))
+                .collect::<Result<Vec<_>, _>>()?;
+            let width = if r.width > 0 {
+                self.size(r.width as f64)? as f64
+            } else {
+                0.
+            };
+            if contact(&[points], r.width as f64, r.filled, false)
+                || contact(&[plotted], width, r.filled, true)
+            {
+                return Err(ExportError::Layout(
+                    "Copper text touches copper artwork. Separate it or select a finer grid and rerun DRC",
+                ));
+            }
+        }
+        for area in crate::pours::film(state, bit) {
+            let mut native = vec![];
+            let mut plotted = vec![];
+            for ring in area {
+                let points = ring
+                    .into_iter()
+                    .map(|[x, y]| P { x, y })
+                    .collect::<Vec<_>>();
+                let mut contour = points
+                    .iter()
+                    .map(|&p| self.point(p))
+                    .collect::<Result<Vec<_>, _>>()?;
+                contour.dedup();
+                if contour.first() == contour.last() {
+                    contour.pop();
+                }
+                cancel_retraces(&mut contour);
+                native.push(points);
+                plotted.push(contour.into_iter().map(P::from).collect());
+            }
+            if contact(&native, 0., true, false) || contact(&plotted, 0., true, true) {
+                return Err(ExportError::Layout(
+                    "Copper text touches a polygon. Separate it or select a finer grid and rerun DRC",
+                ));
+            }
+        }
+        Ok(())
+    }
     /// Compare physical contacts on the selected foil before and after
     /// rounding. A multi-segment track is one object. It may contact a land
     /// on more than one segment or miss that land on purpose.
@@ -229,13 +324,33 @@ impl Cam {
         shapes: &[crate::geometry::Copper],
         bit: u64,
         precise: &std::collections::HashSet<Id>,
+        text: &std::collections::HashSet<Id>,
+        state: &ProjectState,
     ) -> Result<(), ExportError> {
+        let board = &state.pcb.board;
         let affected = |c: &crate::geometry::Copper| {
-            matches!(c.shape, Shape::Oriented(..))
+            text.contains(&c.object_id)
+                || matches!(c.shape, Shape::Oriented(..))
                 || c.drill.is_some_and(|(p, _)| c.shape.midpoint() != p)
         };
         if !shapes.iter().any(|c| c.layers & bit != 0 && affected(c)) {
             return Ok(());
+        }
+        let mut boundaries = Vec::new();
+        if !text.is_empty() {
+            for path in std::iter::once(board.outline.clone()).chain(
+                board
+                    .primitives
+                    .iter()
+                    .filter(|p| p.cut())
+                    .map(|p| p.path()),
+            ) {
+                boundaries.push(
+                    path.into_iter()
+                        .map(|q| self.point(q.into()).map(P::from))
+                        .collect::<Result<Vec<_>, _>>()?,
+                );
+            }
         }
         let mut foil = Vec::new();
         for c in shapes.iter().filter(|c| c.layers & bit != 0) {
@@ -250,7 +365,25 @@ impl Cam {
                 }
                 shape => self.paste_shape(shape)?,
             };
+            if text.contains(&c.object_id)
+                && boundaries.iter().enumerate().any(|(i, ring)| {
+                    let (inside, gap) = crate::geometry::board_distance(plotted, ring);
+                    gap <= 0. || inside != (i == 0)
+                })
+            {
+                return Err(ExportError::Layout(
+                    "Output rounding brings copper lettering to the board edge. Move it or choose a finer grid",
+                ));
+            }
             foil.push((c, plotted, c.shape.bounds()));
+        }
+        if !text.is_empty() {
+            let lettering = foil
+                .iter()
+                .filter(|(c, _, _)| text.contains(&c.object_id))
+                .map(|(c, plotted, _)| (c.shape, *plotted))
+                .collect::<Vec<_>>();
+            self.check_lettering_regions(state, bit, &lettering)?;
         }
         foil.sort_unstable_by(|a, b| a.2.0.x.total_cmp(&b.2.0.x));
         // Center, dimensions and corner radius can each move up to half
@@ -268,6 +401,14 @@ impl Cam {
                     || !(affected(a) || affected(b))
                 {
                     continue;
+                }
+                if (text.contains(&a.object_id) || text.contains(&b.object_id))
+                    && (crate::geometry::separation(a.shape, b.shape) == 0.
+                        || crate::geometry::separation(pa, pb) == 0.)
+                {
+                    return Err(ExportError::Layout(
+                        "Copper text touches another copper object. Separate it and rerun DRC",
+                    ));
                 }
                 let pair = (a.object_id.min(b.object_id), a.object_id.max(b.object_id));
                 let status = contacts.entry(pair).or_default();

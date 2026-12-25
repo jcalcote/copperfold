@@ -583,6 +583,9 @@ impl DesktopApp {
             SetBoardGraphic {
                 previous: Some(g), ..
             } => self.allows(g.id),
+            MoveCopperText { ids, .. } => {
+                self.pcb_ui.filter.string && ids.iter().all(|id| self.allows(*id))
+            }
             DragFreePad { id, .. }
             | EditPrimitive {
                 object_id: Some(id),

@@ -233,6 +233,33 @@ pub(crate) fn translate_board(
         if item.kind == Kind::Dimension {
             continue;
         }
+        if item.copper_text() && !item.hidden_text() {
+            let mut on_board = None;
+            for pen in crate::legend::marks(item) {
+                let stroke = Shape::Capsule(pen.from, pen.to, pen.width / 2.);
+                let (inside, gap) = geometry::board_distance(stroke, &polygon);
+                if gap <= 0. || on_board.is_some_and(|b| b != inside) {
+                    return Err(EngineError::Signal(
+                        "Copper text crosses the board perimeter".into(),
+                    ));
+                }
+                let (enclosed, remaining) = geometry::board_distance(stroke, &target);
+                if !inside && (enclosed || remaining <= 0.) {
+                    return Err(EngineError::Signal(
+                        "Move would enclose staged copper lettering".into(),
+                    ));
+                }
+                on_board = Some(inside);
+            }
+            if on_board == Some(true) {
+                if item.locked && offset != Point::default() {
+                    return Err(crate::copper_lock::LOCKED);
+                }
+                translate(&mut item.points[0])?;
+                changed.push(item.id);
+            }
+            continue;
+        }
         let (path, closed, width) =
             if matches!(item.kind, Kind::Via | Kind::Pad | Kind::Mask | Kind::Paste) {
                 let p = item.points[0];

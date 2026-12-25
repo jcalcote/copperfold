@@ -213,7 +213,7 @@ pub(super) fn items(s: &ProjectState, id: Id, pcb: bool) -> Vec<Primitive<'_>> {
         let Some(c) = &p.caption else { continue };
         let mut item = primitive(
             "String",
-            eda_model::captions::layer(p.face, false),
+            &eda_model::captions::layer(p.face, false),
             &p.points,
             format!(
                 "{} · {}° · Height {:.5} mm · Stroke {:.5} mm\nKiCad · {}",

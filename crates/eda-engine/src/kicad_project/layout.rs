@@ -213,7 +213,7 @@ pub fn convert_project_with_prior(
         )
     })?;
     let (origin, outline, profiles) = edges::outline(&doc)?;
-    review::inspect(&doc, origin, &outline, &mut report.notices)?;
+    review::inspect(&doc, &mut report.notices)?;
     ensure!(
         report.matching_groups == report.schematic_groups
             && report.matching_groups == report.pcb_groups,
@@ -349,7 +349,7 @@ pub fn convert_project_with_prior(
     let mut objects = BTreeMap::<String, Vec<Id>>::new();
     for n in doc
         .children("gr_text")
-        .filter(|n| matches!(n.value("layer"), Ok("F.SilkS" | "B.SilkS")))
+        .filter(|n| kicad::silk::caption_layer(n))
     {
         let mut p = kicad::silk::read(n, "", true)?;
         p.points[0] = world(n.one("at")?)?;
@@ -378,6 +378,12 @@ pub fn convert_project_with_prior(
         if (loose && fp.children("pad").next().is_none())
             || (!loose && fp.children("path").next().is_none())
         {
+            ensure!(
+                !fp.children("fp_text")
+                    .chain(fp.children("property"))
+                    .any(|n| n.value("layer").is_ok_and(|l| l.ends_with(".Cu"))),
+                "Unlinked copper lettering on {name} needs an owner"
+            );
             drawings::free(
                 &mut board.board,
                 fp,
@@ -567,7 +573,7 @@ pub fn convert_project_with_prior(
         c.legend = reference_style(fp, c, &mut report.notices)?;
         let mut labels = vec![];
         for n in fp.children("property").chain(fp.children("fp_text")) {
-            if matches!(n.value("layer"), Ok("F.SilkS" | "B.SilkS"))
+            if kicad::silk::caption_layer(n)
                 && let Some(t) = kicad::silk::template(n, Some((c.rotation.into(), c.bottom)))?
             {
                 labels.push(t);
@@ -963,16 +969,37 @@ pub fn convert_project_with_prior(
         );
     }
     state.pcb.refresh_captions();
+    for p in &mut state.pcb.board.primitives {
+        if let Some(c) = &mut p.caption
+            && let Some(src) = &mut c.copper_source
+        {
+            src.resolved.clone_from(&c.display);
+        }
+    }
     let ctx = eda_model::captions::Context::new(&state.pcb);
     for p in &state.pcb.board.primitives {
         let Some(c) = &p.caption else { continue };
-        report.notices.insert(kicad::silk::FONT.into());
+        if let Some(layer) = p.face.signal_layer() {
+            ensure!(
+                state.pcb.board.signal(layer),
+                "Missing or plane layer for copper lettering"
+            );
+            report.notices.insert(kicad::silk::COPPER.into());
+            report.notices.insert(format!(
+                "{} · {} · {}",
+                eda_model::captions::layer(p.face, false),
+                crate::captions::proposal(&state.pcb, p).message(),
+                p.text
+            ));
+        } else {
+            report.notices.insert(kicad::silk::FONT.into());
+        }
         if loose && p.text.contains("${") {
             report.notices.insert("Standalone PCB · Only board and footprint text values are available. Import the project for project variables.".into());
         }
         if let Err(reason) = &c.display {
             report.notices.insert(ctx.describe(p, reason));
-        } else if !c.hidden && crate::legend::clipped(&state.pcb, p) {
+        } else if !p.copper_text() && !c.hidden && crate::legend::clipped(&state.pcb, p) {
             report
                 .notices
                 .insert(ctx.describe(p, "Overlay crosses board edge and will be clipped"));
@@ -1178,10 +1205,17 @@ fn reference_style(
     let Some(n) = fp
         .children("property")
         .find(|v| v.atom(1).ok() == Some("Reference"))
+        .or_else(|| {
+            fp.children("fp_text")
+                .find(|v| v.atom(1).ok() == Some("reference"))
+        })
     else {
         return Ok(None);
     };
-    if hidden(n) || !matches!(n.value("layer"), Ok("F.SilkS" | "B.SilkS")) {
+    if hidden(n)
+        || !matches!(n.value("layer"), Ok("F.SilkS" | "B.SilkS"))
+        || kicad::silk::reference_caption(n)?
+    {
         return Ok(Some(DesignatorStyle {
             visible: false,
             ..Default::default()

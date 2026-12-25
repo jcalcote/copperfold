@@ -282,7 +282,6 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-119 | Configure import reporting | Project | Usability | Desirable | Medium | M21 · Migration | - |
 | DC-175 | Translate custom power symbols | Schematic | Specialized | Post-1.0 | Large | M21 · Migration | - |
 | DC-412 | Explain mismatched source connectivity before writing | Project | Fundamental | Required | Medium | M21 · Migration | - |
-| DC-427 | Keep board text and variables | PCB | Fundamental | Required | Large | M21 · Migration | - |
 | DC-428 | Resolve footprint library identity | Library | Fundamental | Required | Large | M21 · Migration | - |
 | DC-429 | Retain board annotations and geometry | Drawings | Fundamental | Required | Large | M21 · Migration | - |
 | DC-430 | Retain supplied external 3D models | Library | Fundamental | Required | Large | M21 · Migration | - |

@@ -3326,3 +3326,12 @@ DC-373–376 retain table editing, generated schedules, controlled templates and
 | --- | --- |
 | Design result | Compare paired and standalone imports after source retirement against KiCad 10.0.6. Alpha and literal agree, title changes replot, hidden fields remain absent. Gerbonara confirms opposite film assignment, RV2 and RV5 position with measurable font differences. All 80 mixer pin groups match. Copper lettering remains M8M2. |
 | Interaction | [Text objects](https://www.altium.com/documentation/altium-designer/pcb/text-objects), REF-73. X11 and native Wayland File → Import Wizard, double-click String, F11 owner, hidden Comment, visibility, edit, move, parameters, undo/redo, Ctrl+S, restart, failed F9 on unknown variable, Restore source and successful Output Job. No live Altium comparison. X2 and per-film Mirror unverified. |
+
+## M8M2 copper lettering
+
+2026-12-25 · IO-001/002 · DC-427 · [Contract](013-m08m2.md) · [Checks](../verification/013-m08m2.md) · [Decision](../adr/0173-copper-text.md)
+
+| Check | Evidence |
+| --- | --- |
+| Design result | Unmodified complex_hierarchy, paired and standalone controls, top, bottom and inner plots, gaps, contact, cutouts, exterior CM5 IO note, reopen after source removal. Substituted strokes require review. Physical measurements and limits in the linked checks. Internal mesh verified, 3D display scaling DC-165. Full edge rule matrix DC-285. |
+| Interaction | [PCB text](https://www.altium.com/documentation/altium-designer/pcb/text-objects), REF-73/74. X11 and native Wayland File → Import Wizard, PCB1, F11, Locate, review, move, L, repeat, Space, Shift+Space, keypad +, Esc, Shift-click across faces, drag, undo and reopen. Per-string migration review is a Copperfold decision. |

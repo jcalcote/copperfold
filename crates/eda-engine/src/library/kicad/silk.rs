@@ -44,15 +44,41 @@ fn alignment(effects: &Node) -> Result<(TextAnchor, TextAnchor, bool)> {
     Ok((x, y, mirror))
 }
 
+pub(crate) fn caption_layer(n: &Node) -> bool {
+    n.value("layer")
+        .is_ok_and(|s| matches!(s, "F.SilkS" | "B.SilkS") || s.ends_with(".Cu"))
+}
+pub(crate) const COPPER: &str = "Copper strings use independent Stroke glyphs. Exact source copper is uncertain. Review possible added or lost metal in PCB Properties before plotting.";
+
+// A traditional designator stores quarter turns. Keep an oblique reference
+// on the ordinary editable caption path with the designator disabled.
+pub(crate) fn reference_caption(n: &Node) -> Result<bool> {
+    if n.value("layer")?.ends_with(".Cu") {
+        return Ok(true);
+    }
+    let raw = optional(n, "at")?
+        .and_then(|at| at.atom(3).ok())
+        .unwrap_or("0");
+    Ok(raw != "unlocked" && raw.parse::<f64>()? % 90. != 0.)
+}
+
 pub(crate) fn template(n: &Node, placement: Option<(f64, bool)>) -> Result<Option<Primitive>> {
     let field = match (n.atom(0)?, n.atom(1)?) {
-        ("property", "Reference") | ("fp_text", "reference") => return Ok(None),
+        ("property", "Reference") | ("fp_text", "reference") => {
+            if !reference_caption(n)? {
+                return Ok(None);
+            }
+            "Reference"
+        }
         ("fp_text", "value") => "Value",
         ("fp_text", "user") => "",
         ("property", key) => key,
         _ => bail!("Unknown footprint text type"),
     };
     let mut o = read(n, field, false)?;
+    if field == "Reference" {
+        o.text = "${REFERENCE}".into();
+    }
     let (parent, back) = placement.unwrap_or_default();
     let parent = quarter(&parent.to_string())? as u16 * 90;
     o.rotation = (360 + o.rotation - parent) % 360;
@@ -138,6 +164,25 @@ pub(crate) fn dimensions<'a>(
     Ok((height, advance, pen(font, height, advance, custom)?))
 }
 
+// Retain the decoded source record for inspection after source retirement.
+// Quote data atoms so embedded whitespace cannot look like a new field.
+fn describe(n: &Node) -> String {
+    match n {
+        Node::Atom(s) | Node::QuotedNet(s)
+            if !s.is_empty()
+                && s.chars()
+                    .all(|ch| ch.is_ascii_alphanumeric() || "-_+.".contains(ch)) =>
+        {
+            s.clone()
+        }
+        Node::Atom(s) | Node::QuotedNet(s) => format!("{s:?}"),
+        Node::List(items) => format!(
+            "({})",
+            items.iter().map(describe).collect::<Vec<_>>().join(" ")
+        ),
+    }
+}
+
 pub(crate) fn read(n: &Node, field: &str, free: bool) -> Result<Primitive> {
     let i = if free { 1 } else { 2 };
     let text = n.atom(i)?;
@@ -164,14 +209,22 @@ pub(crate) fn read(n: &Node, field: &str, free: bool) -> Result<Primitive> {
     let (position, rotation, inline) = if let Some(at) = optional(n, "at")? {
         let inline = at.items().len() > 3 && at.atom(at.items().len() - 1)? == "unlocked";
         let rotation = match at.items().len() - usize::from(inline) {
-            3 => 0,
-            4 => quarter(at.atom(3)?)? as u16 * 90,
+            3 => 0.,
+            4 => {
+                let deg = at.atom(3)?.parse::<f64>()?;
+                let micro = (deg % 360.) * 1e6;
+                ensure!(
+                    (micro.round() - micro).abs() < 1e-5,
+                    "Invalid text angle or more than six decimal places"
+                );
+                deg
+            }
             _ => bail!("Invalid overlay text angle"),
         };
         (coord(at)?, rotation, inline)
     } else {
         ensure!(n.atom(0)? == "property", "Missing overlay text position");
-        (Default::default(), 0, false)
+        (Default::default(), 0., false)
     };
     let layer = n.one("layer")?;
     if layer.items().len() > 2 {
@@ -180,19 +233,54 @@ pub(crate) fn read(n: &Node, field: &str, free: bool) -> Result<Primitive> {
     let face = match layer.atom(1)? {
         "B.SilkS" => Face::BottomOverlay,
         "F.SilkS" => Face::TopOverlay,
-        _ => bail!("Expected an overlay layer"),
+        "F.Cu" => Face::Top,
+        "B.Cu" => Face::Bottom,
+        s => {
+            let Some(num) = s.strip_prefix("In").and_then(|s| s.strip_suffix(".Cu")) else {
+                bail!("Unsupported text layer {s}")
+            };
+            let layer = num.parse::<u8>()?;
+            ensure!(
+                (1..=62).contains(&layer) && num == layer.to_string(),
+                "Invalid copper layer"
+            );
+            Face::Inner(layer)
+        }
     };
-    let p = Primitive {
+    let copper_source = if face.signal_layer().is_some() {
+        Some(Box::new(eda_model::captions::CopperSource {
+            face,
+            record: describe(n),
+            resolved: Err("Unplaced source".into()),
+        }))
+    } else {
+        None
+    };
+    let width_nm = copper_source.as_ref().and_then(|_| {
+        let raw = n
+            .one("effects")
+            .ok()?
+            .one("font")
+            .ok()?
+            .scalar("thickness")
+            .ok()?;
+        eda_model::dimension::retained_nm(
+            width,
+            Some(eda_model::Microns::parse(raw, "mm")?.nm() as i64),
+        )
+    });
+    let mut p = Primitive {
+        width_nm,
         kind: Kind::Text,
         points: vec![position],
         width,
         height,
-        rotation,
         face,
         mirror_x: mirror,
         locked: flag(n, "locked", locked)?,
         text: text.into(),
         caption: Some(Box::new(Caption {
+            copper_source,
             field: field.into(),
             original: Some(text.into()),
             kicad: true,
@@ -207,6 +295,7 @@ pub(crate) fn read(n: &Node, field: &str, free: bool) -> Result<Primitive> {
         })),
         ..Default::default()
     };
+    p.set_text_angle(rotation);
     ensure!(p.valid(), "Invalid overlay geometry");
     Ok(p)
 }
@@ -219,9 +308,7 @@ pub(crate) fn sources(fp: &Node, labels: &mut Vec<Primitive>) -> Result<()> {
     }
     for n in fp.children("property") {
         let key = n.atom(1)?;
-        if matches!(key, "Reference" | "ki_fp_filters")
-            || matches!(n.value("layer"), Ok("F.SilkS" | "B.SilkS"))
-        {
+        if matches!(key, "Reference" | "ki_fp_filters") || caption_layer(n) {
             continue;
         }
         let text = n.atom(2)?;
@@ -322,7 +409,7 @@ mod tests {
             ("hide no", "hide maybe"),
             ("hide no", "hide yes no"),
             ("B.SilkS", "B.SilkS)(layer B.SilkS"),
-            ("-2 0", "-2 45"),
+            ("-2 0", "-2 45.0000001"),
             ("-2 0", "-2 NaN"),
             ("-2 0", "-2 90 0"),
             ("-2 0", "-2 (angle 0)"),

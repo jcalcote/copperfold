@@ -331,3 +331,109 @@ fn no_hidden_scope_land_override_or_invalid_surface_in_identity() -> anyhow::Res
     }
     Ok(())
 }
+
+#[test]
+fn copper_lettering_oblique_reference_and_inner_swap_preserve_angle() -> anyhow::Result<()> {
+    use eda_engine::{captions::pending, legend};
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("Text.kicad_pcb");
+    let source = FOUR
+        .replace(
+            "(property Reference D1 (layer F.SilkS))",
+            r#"(property Reference D1 (at 0 2 127.500001)(layer F.SilkS))
+    (fp_text user "Owner" (at 0 4 22.5)(layer F.Cu))"#,
+        )
+        .replace(
+            "(gr_rect",
+            r#"(gr_text "T" (at 55 55 -15.125) (layer In1.Cu))
+    (gr_text "Overlay" (at 55 45 45) (layer F.SilkS))
+    (gr_rect"#,
+        );
+    fs::write(&path, source)?;
+    let (s, r) = convert_project(&path)?;
+    fs::remove_file(path)?;
+    let (s, _) = remap_layers(&s, &r, &SWAP)?;
+    let native = dir.path().join("offline/Text.cfproj");
+    save_all(&native, &s)?;
+    let s = load_project(&native)?;
+    let find = |text: &str| {
+        s.pcb
+            .board
+            .primitives
+            .iter()
+            .find(|p| p.lettering() == text)
+            .unwrap()
+    };
+    let p = find("T");
+    assert_eq!(p.face, Face::Inner(2));
+    assert!(pending(&s.pcb, p));
+    let c = p.caption.as_ref().unwrap();
+    assert_eq!(c.copper_source.as_ref().unwrap().face, Face::Inner(1));
+    assert_eq!(c.rotation_residual, -125_000);
+    assert_eq!(p.text_angle(), 344.875);
+    let stroke = &legend::marks(p)[0];
+    let angle = (stroke.to.y - stroke.from.y)
+        .atan2(stroke.to.x - stroke.from.x)
+        .to_degrees();
+    assert!((angle + 15.125).abs() < 1e-7, "{angle}");
+    assert_eq!(find("Overlay").text_angle(), 45.);
+    assert_eq!(find("Owner").text_angle(), 22.5);
+    let component = s
+        .pcb
+        .components
+        .iter()
+        .find(|c| c.designator == "D1")
+        .unwrap();
+    assert!(!component.legend.unwrap().visible);
+    assert_eq!(find("D1").caption_owner(), Some(component.id));
+    assert_eq!(find("D1").text_angle(), 127.500001);
+    Ok(())
+}
+
+#[test]
+fn copper_lettering_layer_expression_regenerates_during_swap() -> anyhow::Result<()> {
+    use eda_engine::{captions::pending, legend};
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("Live.kicad_pcb");
+    let source = FOUR.replace(
+        "(gr_rect",
+        r#"(gr_text "${LAYER}" (at 55 55 -15.125)(layer In1.Cu)(effects(font(size 1 1)(thickness 0.15)))) (gr_rect"#,
+    );
+    fs::write(&path, &source)?;
+    let (state, report) = convert_project(&path)?;
+    let (mapped, _) = remap_layers(&state, &report, &SWAP)?;
+    let text = |s: &eda_model::ProjectState| {
+        s.pcb
+            .board
+            .primitives
+            .iter()
+            .find(|p| p.copper_text())
+            .unwrap()
+            .clone()
+    };
+    let before = text(&state);
+    let after = text(&mapped);
+    assert_eq!(before.lettering(), "In1.Cu");
+    assert_eq!(after.lettering(), "In2.Cu");
+    assert_ne!(legend::marks(&before).len(), legend::marks(&after).len());
+    assert_eq!(after.text_angle(), 344.875);
+    assert_eq!(before.id, after.id);
+    assert!(pending(&mapped.pcb, &after));
+
+    // A separate short dash touches the shoulder of the new 2, but misses
+    // the original 1. Changing that contact must still reject the swap.
+    let contact = source.replace(
+        "(gr_rect",
+        r#"(gr_text "-" (at 54.935 54.59)(layer In1.Cu)(effects(font(size 0.1 0.1)(thickness 0.02)))) (gr_rect"#,
+    );
+    fs::write(&path, contact)?;
+    let (state, report) = convert_project(&path)?;
+    let Err(error) = remap_layers(&state, &report, &SWAP) else {
+        panic!("swap changed copper contact");
+    };
+    assert!(
+        error.to_string().contains("changes copper connectivity"),
+        "{error}"
+    );
+    Ok(())
+}

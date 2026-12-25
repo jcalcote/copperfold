@@ -3,13 +3,16 @@ use eda_model::primitive::{Face, Kind, Primitive};
 use fixed::dimension;
 mod artwork;
 mod border;
-mod captions;
+pub(super) mod captions;
 mod placement;
 use placement::ArcMode;
 
 #[derive(Default)]
 pub(super) struct Editor {
     pub(super) placing: bool,
+    show_review: bool,
+    group: Vec<Primitive>,
+    group_drag: Option<Point>,
     unplated: bool,
     auto: bool,
     assigning: bool,
@@ -57,13 +60,22 @@ impl Editor {
     pub(super) fn set_layer(&mut self, layer: Layer) {
         if self.placing
             && let Some(p) = &mut self.draft
-            && (p.keepout() || p.stroke() || p.kind == Kind::Pad)
+            && (p.keepout() || p.stroke() || p.kind == Kind::Pad || p.caption.is_some())
         {
+            if p.caption.is_some()
+                && matches!(p.face, Face::Bottom | Face::BottomOverlay)
+                    != (layer == Layer::BottomCopper)
+            {
+                p.mirror_x ^= true;
+            }
             p.face = face(layer);
         }
     }
     pub(super) fn pending_edit(&self) -> bool {
-        self.placing || self.drag.is_some() || self.draft != self.original
+        self.placing
+            || self.drag.is_some()
+            || self.group_drag.is_some()
+            || self.draft != self.original
     }
 }
 impl Editor {
@@ -229,6 +241,22 @@ fn fields(ui: &mut egui::Ui, s: &ProjectState, o: &mut Primitive, mut auto: Opti
     if o.annotation() || o.aperture() {
         if o.kind == Kind::Text {
             captions::fields(ui, s, o);
+            ui.horizontal_wrapped(|ui| {
+                for l in s
+                    .pcb
+                    .board
+                    .layers()
+                    .into_iter()
+                    .filter(|l| s.pcb.board.signal(*l))
+                {
+                    if ui
+                        .selectable_value(&mut o.face, face(l), s.pcb.board.title(l))
+                        .changed()
+                    {
+                        o.mirror_x = l == Layer::BottomCopper;
+                    }
+                }
+            });
             let mut custom = o.text_width != 0;
             if ui.checkbox(&mut custom, "Custom text width").changed() {
                 o.text_width = if custom { o.height.max(o.width + 1) } else { 0 }
@@ -251,9 +279,32 @@ fn fields(ui: &mut egui::Ui, s: &ProjectState, o: &mut Primitive, mut auto: Opti
                 ui.checkbox(&mut o.mirror_x, "Mirror X");
                 ui.checkbox(&mut o.mirror_y, "Mirror Y");
             });
-            if ui.button(format!("Rotate · {}°", o.rotation)).clicked() {
-                o.rotation = (o.rotation + 90) % 360;
-            }
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("Rotate").clicked() {
+                    o.rotation = (o.rotation + 90) % 360;
+                }
+                if o.caption.is_none() {
+                    ui.add(
+                        egui::DragValue::new(&mut o.rotation)
+                            .range(0..=359)
+                            .suffix("°"),
+                    );
+                    return;
+                }
+                let mut angle = o.text_angle();
+                if ui
+                    .add(
+                        egui::DragValue::new(&mut angle)
+                            .range(-360.0..=360.0)
+                            .max_decimals(6)
+                            .suffix("°"),
+                    )
+                    .changed()
+                    && angle.is_finite()
+                {
+                    o.set_text_angle(angle);
+                }
+            });
         } else if o.aperture() {
             ui.horizontal(|ui| {
                 ui.selectable_value(&mut o.face, Face::Top, "Top");
@@ -788,7 +839,7 @@ pub(super) fn draw(p: &egui::Painter, s: &ProjectState, v: &View, options: PcbVi
         .board
         .primitives
         .iter()
-        .filter(|o| o.stroke() || o.keepout() || o.cut())
+        .filter(|o| o.stroke() || o.keepout() || o.cut() || o.copper_text())
     {
         if o.cut() {
             let pts = o
@@ -822,7 +873,11 @@ pub(super) fn draw(p: &egui::Painter, s: &ProjectState, v: &View, options: PcbVi
 
             _ => continue,
         };
-        paint(p, v, o, color);
+        if o.copper_text() {
+            paint_annotation(p, v, o, color)
+        } else {
+            paint(p, v, o, color);
+        }
     }
 }
 impl DesktopApp {
@@ -931,14 +986,14 @@ impl DesktopApp {
             item.height = 393701;
             item.face = if k == Kind::Dimension {
                 Face::Mechanical
-            } else if self.layer == Layer::TopCopper {
-                Face::TopOverlay
             } else {
-                Face::BottomOverlay
+                face(self.layer)
             };
             self.placement_layer(&mut item);
-            self.annotation_visible[artwork::annotation(&item)] = true;
-            item.mirror_x = item.face == Face::BottomOverlay;
+            if item.layers() == 0 {
+                self.annotation_visible[artwork::annotation(&item)] = true;
+            }
+            item.mirror_x = matches!(item.face, Face::BottomOverlay | Face::Bottom);
             if k == Kind::Text {
                 item.text = "String".into();
                 if !matches!(item.face, Face::Drawing(_)) {
@@ -981,15 +1036,29 @@ impl DesktopApp {
     }
     pub(super) fn primitive_properties(&mut self, ui: &mut egui::Ui, s: &ProjectState) -> bool {
         let style = self.primitive.style();
-        let Some(o) = self.primitive.draft.as_mut() else {
+        if self.primitive.draft.is_none() {
             return false;
-        };
+        }
         if let Some(old) = &self.primitive.original
             && !s.pcb.board.primitives.contains(old)
         {
             self.primitive = Editor::default();
             return false;
         }
+        if !self.primitive.group.is_empty() {
+            ui.strong(format!("{} copper strings", 1 + self.primitive.group.len()));
+            ui.label("Drag a selected string to move the group. Shift+click to change selection.");
+            if ui.button("Clear selection").clicked() {
+                self.primitive = Editor::default();
+            }
+            return true;
+        }
+        if self.review_controls(ui, s) {
+            return true;
+        }
+        let Some(o) = self.primitive.draft.as_mut() else {
+            return false;
+        };
         if let Some(id) = captions::parent(ui, s, o) {
             self.primitive = Default::default();
             self.selection.replace(Some(id));
@@ -1151,7 +1220,14 @@ impl DesktopApp {
             self.status = "Invalid geometry · check dimensions, hole and layer".into();
             return false;
         }
+        let text_layer = item
+            .as_ref()
+            .filter(|p| p.copper_text())
+            .and_then(|p| p.face.signal_layer());
         if self.execute_result(Command::EditPrimitive { object_id, item }) {
+            if let Some(l) = text_layer {
+                self.activate_layer(l);
+            }
             if !self.primitive.placing {
                 self.primitive = Editor::default();
             }
@@ -1180,6 +1256,9 @@ impl DesktopApp {
             } else {
                 self.finish_primitive();
             }
+            return true;
+        }
+        if !self.primitive.group.is_empty() {
             return true;
         }
         let shift = ui.input(|i| i.modifiers.shift);
@@ -1491,7 +1570,7 @@ impl DesktopApp {
                         "{} · {:?} · {}° · L flip · ± layers · Tab properties",
                         label(item.kind),
                         item.face,
-                        item.rotation
+                        item.text_angle()
                     );
                 }
                 preview(p, v, &item);
@@ -1536,6 +1615,7 @@ impl DesktopApp {
                     _ if matches!(o.face, Face::Drawing(_)) => !drawing_visible(s, o),
                     Kind::Mask => !self.mask_visible[side],
                     Kind::Paste => !self.paste_visible[side],
+                    Kind::Text if o.copper_text() => o.layers() & self.pick_mask() == 0,
                     Kind::Text | Kind::Dimension => {
                         !self.annotation_visible[artwork::annotation(o)]
                     }
@@ -1550,6 +1630,9 @@ impl DesktopApp {
                     p.circle_filled(v.screen(o.points[i]), 5., Color32::RED);
                 }
             }
+        }
+        if self.text_group_gesture(ui, r, p, v, s) {
+            return true;
         }
         let drag = r.drag_started_by(egui::PointerButton::Primary);
         if drag
@@ -1573,6 +1656,9 @@ impl DesktopApp {
                 }
                 let side = usize::from(o.face == Face::Bottom);
                 match o.kind {
+                    Kind::Text if o.copper_text() => {
+                        !o.hidden_text() && o.layers() & self.pick_mask() != 0
+                    }
                     Kind::Text | Kind::Dimension => {
                         !o.hidden_text() && self.annotation_visible[artwork::annotation(o)]
                     }

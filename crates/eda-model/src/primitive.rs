@@ -244,15 +244,20 @@ impl Primitive {
                     && self.text.len() <= 1048576
             }
             Kind::Text | Kind::Dimension => {
-                matches!(
+                (matches!(
                     self.face,
                     Face::TopOverlay | Face::BottomOverlay | Face::Mechanical
-                ) && self.drill == 0
+                ) || self.copper_text()
+                    && self.caption.is_some()
+                    && self.mask_expansion.is_none()
+                    && self.paste_expansion.is_none())
+                    && self.drill == 0
                     && self.net_id.is_none()
                     && self.points.len() == self.anchors()
                     && size.contains(&self.height)
                     && self.height > self.width
-                    && matches!(self.rotation, 0 | 90 | 180 | 270)
+                    && (matches!(self.rotation, 0 | 90 | 180 | 270)
+                        || self.caption.is_some() && self.rotation < 360)
                     && if self.kind == Kind::Text {
                         self.caption.is_some()
                             || !self.text.trim().is_empty()

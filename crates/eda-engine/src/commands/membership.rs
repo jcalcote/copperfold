@@ -788,6 +788,8 @@ impl Command {
             | Self::SetViaDimensions { .. }
             | Self::DragFreePad { .. }
             | Self::DrawStroke { .. }
+            | Self::MoveCopperText { .. }
+            | Self::ReviewCopperText { .. }
             | Self::TextParameters { .. }
             | Self::DrawingVisibility { .. }
             | Self::DrawingLayer { .. }

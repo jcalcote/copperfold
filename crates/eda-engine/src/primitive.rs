@@ -45,6 +45,9 @@ pub(crate) fn edit(
     let id = object_id.unwrap_or_else(Id::new_v4);
     if let Some(p) = &mut item {
         p.id = id;
+        if p.copper_text() && p.caption.is_none() {
+            p.caption = Some(Default::default());
+        }
         p.joined_from = s
             .pcb
             .board
@@ -61,7 +64,9 @@ pub(crate) fn edit(
             if old.caption_owner() != p.caption_owner()
                 || old.caption.as_deref().is_some_and(|a| {
                     p.caption.as_deref().is_none_or(|b| {
-                        a.field != b.field
+                        a.copper_source != b.copper_source
+                            || a.review != b.review
+                            || a.field != b.field
                             || a.original != b.original
                             || (a.unsupported != b.unsupported
                                 && !(b.unsupported.is_none() && !b.kicad))
@@ -73,6 +78,7 @@ pub(crate) fn edit(
         } else if let Some(c) = &mut p.caption {
             // Copies remain independent even when made from a named parameter.
             c.field.clear();
+            c.review = None;
         }
         if !p.valid()
             || matches!(p.face,eda_model::primitive::Face::Inner(n) if !s.pcb.board.signal(eda_model::Layer::Inner(n)))

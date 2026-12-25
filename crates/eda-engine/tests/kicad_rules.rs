@@ -1831,16 +1831,30 @@ fn curved_outline_uses_arc_extrema_for_routes_and_zone_registration() {
         ("mid 55 70", "mid 55 40"),
         ("start 40 40)(mid", "start 41 40)(mid"),
         ("target plus", "gr_rect(start 45 44)(end 48 48)"),
+    ] {
+        fs::write(&file, data.replace(from, to)).unwrap();
+        assert!(convert_project(&project).is_err(), "{to}");
+    }
+    for (from, to) in [
         ("55 10 0", "55 45 0"),
         ("55 10 0", "55 39 0"),
         ("55 10 0", "55 10 90"),
         ("(effects(font", "(effects(justify left)(font"),
         ("(size 1 1)", "(size 15 15)"),
-        ("gr_text", "gr_line"),
     ] {
         fs::write(&file, data.replace(from, to)).unwrap();
-        assert!(convert_project(&project).is_err(), "{to}");
+        let (s, _) = convert_project(&project).unwrap();
+        let text = s
+            .pcb
+            .board
+            .primitives
+            .iter()
+            .find(|p| p.copper_text())
+            .unwrap();
+        assert!(eda_engine::captions::pending(&s.pcb, text));
     }
+    fs::write(&file, data.replace("gr_text", "gr_line")).unwrap();
+    assert!(convert_project(&project).is_err());
 }
 
 #[test]
@@ -3473,4 +3487,519 @@ fn owner_tokens_cannot_be_shadowed_by_project_variables() {
             .filter(|p| p.text == "${Foo}")
             .all(|p| p.lettering() == "Filled")
     );
+}
+
+fn text_board(records: &str) -> eda_model::ProjectState {
+    let dir = tempfile::tempdir().unwrap();
+    let pro = copy(dir.path());
+    let path = pro.with_extension("kicad_pcb");
+    let source = fs::read_to_string(&path).unwrap().replace(
+        "(net 1 VCC) (footprint",
+        &format!("{records} (net 1 VCC) (footprint"),
+    );
+    fs::write(&path, source).unwrap();
+    convert_project(&pro).unwrap().0
+}
+
+#[test]
+fn copper_lettering_review_is_per_item_and_follows_undo_and_saved_geometry() {
+    use eda_engine::{
+        Command, Engine,
+        captions::{Proposal, pending, proposal},
+        export,
+    };
+    use eda_model::captions::Disposition;
+    let s = text_board(
+        r#"(title_block(title "Test"))
+        (gr_text "${TITLE} µ\nA" (at 55 45 -90)(layer B.Cu)(effects(font(size 1 1)(thickness 0.15))(justify mirror)))
+        (gr_text "      I" (at 39 55)(layer In1.Cu)(effects(font(size 1 1)(thickness 0.15))))"#,
+    );
+    let mut e = Engine::new(s);
+    let back = e
+        .snapshot()
+        .pcb
+        .board
+        .primitives
+        .iter()
+        .find(|p| p.face == Face::Bottom && p.copper_text())
+        .unwrap()
+        .clone();
+    let inner = e
+        .snapshot()
+        .pcb
+        .board
+        .primitives
+        .iter()
+        .find(|p| p.face == Face::Inner(1))
+        .unwrap();
+    assert_eq!(proposal(&e.snapshot().pcb, inner), Proposal::Metal);
+    assert!(inner.points[0].x < 0);
+    assert!(back.mirror_x && back.rotation == 270);
+    assert_eq!(back.lettering(), "Test µ\nA");
+    let bottom = |e: &Engine| export::used_layers(e.snapshot(), &["bottom_copper".into()]).is_ok();
+    assert!(!bottom(&e));
+    let cmd = |disposition| Command::ReviewCopperText {
+        object_id: back.id,
+        disposition,
+    };
+    let rev = e.revision();
+    assert!(e.execute(rev, cmd(Disposition::ExteriorNote)).is_err());
+    e.execute(rev, cmd(Disposition::Metal)).unwrap();
+    assert!(bottom(&e));
+    assert!(export::used_layers(e.snapshot(), &["inner_1_copper".into()]).is_err());
+    assert!(e.execute(rev, cmd(Disposition::Metal)).is_err());
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("offline/Test.cfproj");
+    save_all(&path, e.snapshot()).unwrap();
+    let mut e = Engine::new(load_project(&path).unwrap());
+    assert!(bottom(&e));
+    let previous = e.snapshot().pcb.board.parameters.clone();
+    let mut parameters = previous.clone();
+    parameters.board.insert("TITLE".into(), "New".into());
+    e.execute(
+        e.revision(),
+        Command::TextParameters {
+            previous,
+            parameters,
+        },
+    )
+    .unwrap();
+    assert!(!bottom(&e));
+    e.execute(
+        e.revision(),
+        Command::Undo {
+            transaction_id: e.undo_tip().unwrap(),
+        },
+    )
+    .unwrap();
+    assert!(bottom(&e));
+    e.execute(
+        e.revision(),
+        Command::Redo {
+            transaction_id: e.redo_tip().unwrap(),
+        },
+    )
+    .unwrap();
+    assert!(!bottom(&e));
+    let mut repair = e
+        .snapshot()
+        .pcb
+        .board
+        .primitives
+        .iter()
+        .find(|p| p.id == back.id)
+        .unwrap()
+        .clone();
+    assert!(pending(&e.snapshot().pcb, &repair));
+    assert_eq!(
+        repair
+            .caption
+            .as_ref()
+            .unwrap()
+            .copper_source
+            .as_ref()
+            .unwrap()
+            .resolved
+            .as_deref(),
+        Ok("Test µ\nA")
+    );
+    repair.text = "Fixed".into();
+    repair.face = Face::Mechanical;
+    e.execute(
+        e.revision(),
+        Command::EditPrimitive {
+            object_id: Some(back.id),
+            item: Some(repair),
+        },
+    )
+    .unwrap();
+    assert!(!bottom(&e));
+    e.execute(e.revision(), cmd(Disposition::Exclude)).unwrap();
+    assert!(bottom(&e));
+}
+
+#[test]
+fn copper_lettering_exterior_job_handoff_excludes_ink_and_rechecks_motion() {
+    use eda_engine::{
+        Command, Engine,
+        captions::{Proposal, proposal},
+        export,
+    };
+    use eda_model::captions::Disposition;
+    let s = text_board(
+        r#"(gr_text "Fab instruction\n\n100R 2GHz" (at 55 10)(layer B.Cu)(effects(font(size 1.5 1.5)(thickness 0.3))))"#,
+    );
+    let films = ["top_copper".to_owned(), "bottom_copper".to_owned()];
+    assert_eq!(
+        export::used_layers(&text_board(""), &films).unwrap(),
+        ["top_copper"]
+    );
+    assert_eq!(export::used_layers(&s, &films).unwrap(), films);
+    let mut e = Engine::new(s);
+    let p = e
+        .snapshot()
+        .pcb
+        .board
+        .primitives
+        .iter()
+        .find(|p| p.copper_text())
+        .unwrap();
+    let id = p.id;
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("CAM");
+    assert_eq!(proposal(&e.snapshot().pcb, p), Proposal::Exterior);
+    assert!(export::generate(e.snapshot(), e.revision(), &out).is_err());
+    assert!(!out.join("bottom_copper.gbr").exists());
+    e.execute(
+        e.revision(),
+        Command::ReviewCopperText {
+            object_id: id,
+            disposition: Disposition::ExteriorNote,
+        },
+    )
+    .unwrap();
+    let file = dir.path().join("native/Test.cfproj");
+    save_all(&file, e.snapshot()).unwrap();
+    let mut e = Engine::new(load_project(&file).unwrap());
+    assert_eq!(export::used_layers(e.snapshot(), &films).unwrap(), films);
+    let m = export::generate(e.snapshot(), e.revision(), &out).unwrap();
+    let note = m
+        .files
+        .iter()
+        .find(|f| f.path == "fabrication-notes.txt")
+        .unwrap()
+        .inspect(&out)
+        .unwrap();
+    assert!(note.matches_manifest && note.preview.contains("Fab instruction\n\n100R 2GHz"));
+    let mut changed = e
+        .snapshot()
+        .pcb
+        .board
+        .primitives
+        .iter()
+        .find(|p| p.id == id)
+        .unwrap()
+        .clone();
+    assert!(
+        !eda_engine::geometry::copper(e.snapshot())
+            .iter()
+            .any(|c| c.object_id == id)
+    );
+    changed.points[0].y = native_um(20000);
+    assert_eq!(proposal(&e.snapshot().pcb, &changed), Proposal::Crossing);
+    e.execute(
+        e.revision(),
+        Command::EditPrimitive {
+            object_id: Some(id),
+            item: Some(changed),
+        },
+    )
+    .unwrap();
+    assert!(export::used_layers(e.snapshot(), &["bottom_copper".into()]).is_err());
+    assert!(
+        e.execute(
+            e.revision(),
+            Command::ReviewCopperText {
+                object_id: id,
+                disposition: Disposition::ExteriorNote
+            }
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn copper_lettering_unassigned_strokes_obstruct_routes_and_pours_without_self_clearance() {
+    use eda_engine::{Command, Engine, export, geometry};
+    use eda_model::{Point, captions::Disposition};
+    let s = text_board(
+        r#"(gr_text "TEST" (at 55 55)(layer In1.Cu)(effects(font(size 1 1)(thickness 0.15))))"#,
+    );
+    let mut e = Engine::new(s);
+    let id = e
+        .snapshot()
+        .pcb
+        .board
+        .primitives
+        .iter()
+        .find(|p| p.copper_text())
+        .unwrap()
+        .id;
+    e.execute(
+        e.revision(),
+        Command::ReviewCopperText {
+            object_id: id,
+            disposition: Disposition::Metal,
+        },
+    )
+    .unwrap();
+    let s = e.snapshot();
+    let letters: Vec<_> = geometry::copper(s)
+        .into_iter()
+        .filter(|c| c.object_id == id)
+        .collect();
+    assert_eq!(letters.len(), 19);
+    assert!(
+        letters
+            .iter()
+            .all(|c| c.layers == 4 && c.net_id.is_none() && c.drill.is_none())
+    );
+    assert!(
+        !checks::drc(s)
+            .iter()
+            .any(|f| f.rule_id == "DRC_CLEARANCE" && f.object_ids.contains(&id))
+    );
+    let route = |x, y| Point::new(native_um(x), native_um(y));
+    let net = s.pcb.nets[0].id;
+    assert_eq!(
+        checks::route_preview_warning(
+            s,
+            net,
+            Layer::Inner(1),
+            native_um(400),
+            route(12000, 5000),
+            &[route(18000, 5000)]
+        ),
+        Some("Copper clearance")
+    );
+    let fill = pours::fill(s);
+    assert!(fill.iter().any(|i| i.bit == 4));
+    assert!(
+        fill.iter()
+            .filter(|i| i.bit == 4)
+            .all(|i| letters.iter().all(|c| !i.contains(c.shape.center())))
+    );
+    let mut track = s.pcb.tracks[0].clone();
+    track.id = eda_model::Id::new_v4();
+    track.layer = Layer::Inner(1);
+    let mut s = s.clone();
+    let dir = tempfile::tempdir().unwrap();
+    for (y, touches) in [(5820, false), (5000, true)] {
+        track.vertices = vec![route(12000, y), route(18000, y)];
+        s.pcb.tracks.push(track.clone());
+        let issues = checks::drc(&s);
+        let f = issues
+            .iter()
+            .find(|f| {
+                f.rule_id == "DRC_CLEARANCE"
+                    && f.object_ids.contains(&id)
+                    && f.object_ids.contains(&track.id)
+            })
+            .unwrap();
+        assert_eq!(f.measured == Some(0), touches);
+        if touches {
+            let err = export::direct(
+                &s,
+                e.revision(),
+                &dir.path().join("CAM"),
+                export::default_registration(&s),
+                vec!["inner_1_copper".into()],
+                false,
+            )
+            .unwrap_err();
+            assert!(err.to_string().contains("Copper text touches"), "{err}");
+        }
+        s.pcb.tracks.pop();
+    }
+}
+
+#[test]
+fn copper_lettering_cutout_uses_maximum_clearance_and_distinguishes_mixed_ink() {
+    use eda_engine::captions::{Proposal, proposal};
+    use eda_model::{Point, primitive::Primitive};
+    let mut s = text_board(
+        r#"(gr_text "-"(at 55 45)(layer B.Cu)(effects(font(size 1 1)(thickness 0.15))))"#,
+    );
+    let p = s
+        .pcb
+        .board
+        .primitives
+        .iter()
+        .find(|p| p.copper_text())
+        .unwrap()
+        .clone();
+    let mark = eda_engine::legend::marks(&p).pop().unwrap();
+    let x = (mark.to.x + mark.width / 2.).round() as i64 + native_um(200);
+    let at = p.points[0];
+    let cut = |x| Primitive {
+        id: eda_model::Id::new_v4(),
+        kind: Kind::Cutout,
+        face: Face::Mechanical,
+        points: eda_model::pcb::FixedCopper::rectangle(
+            Point::new(x, at.y - native_um(1000)),
+            Point::new(at.x + native_um(2000), at.y + native_um(1000)),
+        ),
+        width: 1,
+        ..Default::default()
+    };
+    s.pcb.board.primitives.push(cut(x));
+    s.pcb.board.routing = Default::default();
+    s.pcb.applied_constraints.clear();
+    for (edge, electrical, invalid) in [(150, 250, true), (250, 150, true), (150, 150, false)] {
+        let r = s.pcb.board.pours.imported_rules.as_mut().unwrap();
+        r.minima = None;
+        r.edge = native_um(edge);
+        r.clearance = native_um(electrical);
+        let findings = checks::drc(&s);
+        let hit = findings
+            .iter()
+            .find(|f| f.rule_id == "DRC_BOARD_EDGE" && f.object_ids.contains(&p.id));
+        assert_eq!(hit.is_some(), invalid, "{edge} {electrical}");
+        if let Some(f) = hit {
+            assert!(f.measured.unwrap().abs_diff(native_um(200)) < 3);
+            assert_eq!(f.required, Some(native_um(250)));
+        }
+    }
+    for (x, expected) in [
+        (at.x, Proposal::Crossing),
+        (at.x - native_um(1000), Proposal::Cutout),
+    ] {
+        *s.pcb.board.primitives.last_mut().unwrap() = cut(x);
+        assert_eq!(proposal(&s.pcb, &p), expected);
+    }
+}
+
+#[test]
+fn copper_lettering_group_translation_is_atomic_and_invalidates_reviews() {
+    use eda_engine::{Command, Engine, captions::pending};
+    use eda_model::{Point, captions::Disposition};
+    let s = text_board(
+        r#"(gr_text "X" (at 55 45)(layer F.Cu)(effects(font(size 1 1)(thickness 0.15))))
+        (gr_text "Y" (at 55 55)(layer In1.Cu)(effects(font(size 1 1)(thickness 0.15))))"#,
+    );
+    let mut e = Engine::new(s);
+    let strings = |e: &Engine| {
+        e.snapshot()
+            .pcb
+            .board
+            .primitives
+            .iter()
+            .filter(|p| p.copper_text())
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    let ids = strings(&e).iter().map(|p| p.id).collect::<Vec<_>>();
+    assert_eq!(ids.len(), 2);
+    for &object_id in &ids {
+        e.execute(
+            e.revision(),
+            Command::ReviewCopperText {
+                object_id,
+                disposition: Disposition::Metal,
+            },
+        )
+        .unwrap();
+    }
+    let before = strings(&e);
+    let translate = || Command::MoveCopperText {
+        ids: ids.clone(),
+        delta: Point { x: 1_000_000, y: 0 },
+    };
+    e.execute(e.revision(), translate()).unwrap();
+    for (p, q) in strings(&e).iter().zip(&before) {
+        assert_eq!(p.points[0].x, q.points[0].x + 1_000_000);
+        assert!(pending(&e.snapshot().pcb, p));
+    }
+    e.execute(
+        e.revision(),
+        Command::Undo {
+            transaction_id: e.undo_tip().unwrap(),
+        },
+    )
+    .unwrap();
+    assert_eq!(strings(&e), before);
+    let mut lock = before[1].clone();
+    lock.locked = true;
+    e.execute(
+        e.revision(),
+        Command::EditPrimitive {
+            object_id: Some(lock.id),
+            item: Some(lock),
+        },
+    )
+    .unwrap();
+    let locked = strings(&e);
+    assert!(e.execute(e.revision(), translate()).is_err());
+    assert_eq!(strings(&e), locked);
+}
+
+#[test]
+fn copper_lettering_rounded_fill_tangent_and_overlap_block_output() {
+    use eda_engine::{Command, Engine, export};
+    use eda_model::{
+        Id, Point,
+        captions::Disposition,
+        pcb::{CopperKind, FixedCopper},
+    };
+    let pt = |x: f64, y: f64| {
+        Point::new(
+            (x / 0.00000254).round() as i64,
+            (y / 0.00000254).round() as i64,
+        )
+    };
+    for (shift, y) in [(0, 5.62041), (177, 5.62035)] {
+        let mut s = text_board(
+            r#"(gr_text "TEST"(at 55 55)(layer F.Cu)(effects(font(size 1 1)(thickness 0.15))))"#,
+        );
+        let p = s
+            .pcb
+            .board
+            .primitives
+            .iter_mut()
+            .find(|p| p.copper_text())
+            .unwrap();
+        let object_id = p.id;
+        if shift != 0 {
+            p.points[0].y -= shift;
+            p.width = 59449;
+            p.width_nm = None;
+        }
+        let fill = FixedCopper {
+            id: Id::new_v4(),
+            net_id: None,
+            layer: Layer::TopCopper,
+            kind: CopperKind::Fill,
+            vertices: FixedCopper::rectangle(pt(13.4, y), pt(14., 6.)),
+            locked: false,
+        };
+        s.pcb.board.fixed_copper.push(fill);
+        let mut e = Engine::new(s);
+        e.execute(
+            e.revision(),
+            Command::ReviewCopperText {
+                object_id,
+                disposition: Disposition::Metal,
+            },
+        )
+        .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("CAM");
+        let err = export::direct(
+            e.snapshot(),
+            e.revision(),
+            &out,
+            Default::default(),
+            vec!["top_copper".into()],
+            false,
+        )
+        .unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("Copper text touches copper artwork"),
+            "{err}"
+        );
+        assert!(!out.exists());
+        export::direct(
+            e.snapshot(),
+            e.revision(),
+            &out,
+            eda_model::outputs::Registration {
+                format: eda_model::outputs::Grid::Mm46,
+                ..Default::default()
+            },
+            vec!["top_copper".into()],
+            false,
+        )
+        .unwrap();
+    }
 }

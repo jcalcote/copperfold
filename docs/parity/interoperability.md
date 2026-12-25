@@ -74,6 +74,8 @@
 
 [M8M board strings](../verification/013-m08m.md) · [Acceptance](../specs/workflow-matrix.md#m8m-board-strings) · 2026-12-25. IO-001/002/005. Owner captions and board expressions, offline edits and both overlay films. Stroke font substitution. DC-427 stays open for copper in M8M2.
 
+[M8M2 copper lettering](../verification/013-m08m2.md) · [Acceptance](../specs/workflow-matrix.md#m8m2-copper-lettering) · 2026-12-25. IO-001/002. Physical lettering and review of substituted source strokes. Exterior note handoff. 3D display scaling DC-165, edge matrix DC-285.
+
 ## Tasks
 
 | ID and user task | Altium source and date | Required for 1.0 | Status | Counterpart | Design evidence | Interaction evidence | Gap, next release or deferral reason |

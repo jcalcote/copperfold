@@ -175,3 +175,4 @@ Each dated ADR records a decision, its reason, consequences, and the specificati
 | [0170](0170-schematic-images.md) | Preserve embedded schematic images independently of their original files. |
 | [0171](0171-via-process-intent.md) | Separate via processes from mask openings and retain override provenance. |
 | [0172](0172-board-captions.md) | Keep editable board strings and component captions independent of purchasing data. |
+| [0173](0173-copper-text.md) | Review substituted metal and exterior fabrication notes separately. |

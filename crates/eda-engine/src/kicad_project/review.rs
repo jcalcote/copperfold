@@ -1,62 +1,7 @@
 //! Classify source-only board objects before accepting a full conversion.
 use super::*;
-use eda_model::Point;
 
-fn exterior(n: &Node, origin: Point, outline: &[Point]) -> Result<()> {
-    let at = n.one("at")?;
-    let p = layout::xy(at)?;
-    let text = n.atom(1)?;
-    let effects = n.one("effects")?;
-    let font = effects.one("font")?;
-    let size = font.one("size")?;
-    let h = size.atom(1)?.parse::<f64>()?;
-    let w = size.atom(2)?.parse::<f64>()?;
-    let stroke = font.scalar("thickness")?.parse::<f64>()?;
-    // Only the centered, unrotated default stroke font with plain ASCII has
-    // a known envelope. Reject variables, markup, typefaces and justification.
-    ensure!(
-        matches!(at.items().len(), 3 | 4)
-            && (at.items().len() == 3 || at.atom(3)?.parse::<f64>()? == 0.)
-            && effects.items().len() == 2
-            && font.items().len() == 3
-            && size.items().len() == 3
-            && h == w
-            && (0.01..=100.).contains(&h)
-            && stroke > 0.
-            && stroke <= h / 2.
-            && text
-                .bytes()
-                .all(|b| b == b'\n' || b.is_ascii_graphic() || b == b' ')
-            && !text.contains(['{', '}', '$', '~'])
-            && n.items()
-                .iter()
-                .skip(2)
-                .all(|child| matches!(child.atom(0), Ok("at" | "layer" | "effects" | "uuid"))),
-        "Cannot bound copper text"
-    );
-    // Three em per ASCII glyph or line pitch, two extra em at either
-    // edge for bearings and overshoot, plus stroke and rounding allowance.
-    let extent = |count: usize| layout::mm((1.5 * count as f64 + 2.) * h + stroke + 0.001);
-    let dx = extent(text.split('\n').map(str::len).max().unwrap_or_default())?;
-    let dy = extent(text.split('\n').count())?;
-    let x = p.x - origin.x;
-    let y = p.y - origin.y;
-    ensure!(
-        x + dx < 0
-            || y + dy < 0
-            || outline.iter().all(|q| q.x < x - dx)
-            || outline.iter().all(|q| q.y < y - dy),
-        "Copper text may touch board"
-    );
-    Ok(())
-}
-
-pub(super) fn inspect(
-    doc: &Node,
-    origin: Point,
-    outline: &[Point],
-    notes: &mut BTreeSet<String>,
-) -> Result<()> {
+pub(super) fn inspect(doc: &Node, notes: &mut BTreeSet<String>) -> Result<()> {
     let mut omitted = BTreeMap::new();
     let mut routes = BTreeSet::new();
     for n in doc.items().iter().skip(1) {
@@ -85,7 +30,8 @@ pub(super) fn inspect(
                 }
                 if layer.ends_with(".Cu") {
                     ensure!(
-                        g.atom(0)? == "fp_poly" && matches!(layer, "F.Cu" | "B.Cu"),
+                        g.atom(0)? == "fp_poly" && matches!(layer, "F.Cu" | "B.Cu")
+                            || matches!(g.atom(0)?, "fp_text" | "property"),
                         "Unsupported footprint copper graphic on {layer}"
                     );
                 }
@@ -102,12 +48,7 @@ pub(super) fn inspect(
                 layout::xy(at)?;
                 notes.insert(format!("Alignment target {} at ({}, {}) mm on {layer}, size {} mm omitted. Check registration separately, no cut or mark fabricated.",n.atom(1)?,at.atom(1)?,at.atom(2)?,n.scalar("size")?));
             }
-            "gr_text" if copper => {
-                exterior(n, origin, outline)
-                    .context("Review unsupported copper text before importing")?;
-                let at = n.one("at")?;
-                notes.insert(format!("Exterior copper note on {layer} at ({}, {}) mm omitted from films. Transfer these fabrication instructions separately:\n{}",at.atom(1)?,at.atom(2)?,n.atom(1)?));
-            }
+            "gr_text" if copper => (),
             "gr_rect" if matches!(layer, "F.Mask" | "B.Mask" | "F.Paste" | "B.Paste") => (),
             "gr_poly" if matches!(layer, "F.Cu" | "B.Cu" | "F.Mask" | "B.Mask") => (),
             _ if copper || matches!(layer, "F.Mask" | "B.Mask" | "F.Paste" | "B.Paste") => {

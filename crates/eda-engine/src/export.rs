@@ -455,7 +455,15 @@ fn items_for_layer(
     if layer.ends_with("_copper")
         && let Some(cam) = grid
     {
-        cam.check_land_contacts(&shapes, bit, &precise)?;
+        let text = state
+            .pcb
+            .board
+            .primitives
+            .iter()
+            .filter(|p| p.copper_text() && p.layers() == bit && !p.hidden_text())
+            .map(|p| p.id)
+            .collect();
+        cam.check_land_contacts(&shapes, bit, &precise, &text, state)?;
     }
     let mut items: Vec<_> = shapes
         .into_iter()
@@ -915,7 +923,18 @@ pub fn used_layers(state: &ProjectState, layers: &[String]) -> Result<Vec<String
     let art = crate::artwork::placed(state);
     let mut used = vec![];
     for layer in layers {
+        // Select Used must retain intended note-only handoffs, even while
+        // confirmation is pending. Plotting still validates every decision.
+        let note = eda_model::Layer::from_plot(layer).is_some_and(|foil| {
+            state.pcb.board.primitives.iter().any(|p| {
+                p.face.signal_layer() == Some(foil)
+                    && p.migrated_metal()
+                    && crate::captions::proposal(&state.pcb, p)
+                        == crate::captions::Proposal::Exterior
+            })
+        });
         if layer == "board_outline"
+            || note
             || plot_for(
                 Cam(effective_registration(state)),
                 state,
@@ -939,6 +958,9 @@ fn plot_for(
     gerber_grid: bool,
 ) -> Result<Vec<Item>, ExportError> {
     use eda_model::primitive::Face;
+    if let Some(foil) = eda_model::Layer::from_plot(layer) {
+        crate::captions::check_film(&state.pcb, foil)?;
+    }
     let face = match layer {
         "mechanical_1" => Some(Face::Mechanical),
         "top_silkscreen" => Some(Face::TopOverlay),
@@ -1536,6 +1558,10 @@ fn stage_set(
                     for layer in &state.output_job.gerber_layers {
                         let items = plot_for(cam, state, layer, &art, true)?;
                         add(&format!("{layer}.gbr"), &gerber(cam, state, &items, layer)?)?;
+                    }
+                    let notes = crate::captions::notes(&state.pcb, &state.output_job.gerber_layers);
+                    if !notes.is_empty() {
+                        add("fabrication-notes.txt", notes.as_bytes())?;
                     }
                     if !state.pcb.board.stack.is_empty()
                         && !state.output_job.gerber_layers.is_empty()

@@ -581,6 +581,14 @@ pub(super) fn describe(state: &ProjectState, report: &mut Conversion) {
 // Compare the actual memberships of electrical islands, including regenerated
 // pours and fixed copper. Equal counts alone can hide a changed pad contact.
 fn islands(s: &ProjectState) -> Vec<Vec<Id>> {
+    let strings: BTreeSet<_> = s
+        .pcb
+        .board
+        .primitives
+        .iter()
+        .filter(|p| p.copper_text())
+        .map(|p| p.id)
+        .collect();
     let mut shapes = crate::geometry::copper(s);
     shapes.extend(crate::geometry::fixed_terminals(s));
     let mut by_net = BTreeMap::<_, Vec<_>>::new();
@@ -595,6 +603,13 @@ fn islands(s: &ProjectState) -> Vec<Vec<Id>> {
         }
         for mut ids in groups.into_values() {
             ids.sort_unstable();
+            // A live layer name can change the number of pen strokes and
+            // disjoint glyphs. Compare which objects touch each other, while
+            // retaining each distinct contact group and the full DRC below.
+            ids.dedup_by(|a, b| a == b && strings.contains(a));
+            if ids.len() == 1 && strings.contains(&ids[0]) {
+                continue;
+            }
             result.push(ids);
         }
     }
@@ -665,7 +680,10 @@ pub fn remap_layers(
     }
     for p in &mut pcb.board.primitives {
         if let Face::Inner(i) = p.face {
-            ensure!(p.arc() || p.keepout(), "Unsupported inner primitive");
+            ensure!(
+                p.arc() || p.keepout() || p.copper_text(),
+                "Unsupported inner primitive"
+            );
             p.face = zones::face(translate(Layer::Inner(i))?);
         }
     }
@@ -679,6 +697,7 @@ pub fn remap_layers(
         row.target = row.copper.map(translate).transpose()?;
     }
     report.layers.changed = true;
+    pcb.refresh_captions();
     eda_format::project_io::validate_project(&mapped)?;
     ensure!(
         original.input != Input::Project
