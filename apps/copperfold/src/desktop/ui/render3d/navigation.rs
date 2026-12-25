@@ -506,6 +506,7 @@ mod tests {
         ctx.run_ui(Default::default(), |ui| {
             let id = Id::new_v4();
             let surfaces = [Surface {
+                color: None,
                 occurrence: 0,
                 opacity: 1.,
                 layer: Layer::Body,

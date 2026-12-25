@@ -176,7 +176,7 @@ impl Frame {
                 {
                     [255., 168., 54.]
                 }
-                Layer::Body => [143., 161., 184.],
+                Layer::Body => surf.color.unwrap_or([143, 161, 184]).map(f64::from),
             };
             for tri in &surf.triangles {
                 let [a, b, d] = tri.map(|v| t.project(v));
@@ -391,6 +391,7 @@ mod tests {
         .unwrap();
         let owner = Some(Id::new_v4());
         let surfaces = [Surface {
+            color: None,
             occurrence: 0,
             opacity: 1.,
             layer: Layer::Body,
@@ -429,6 +430,7 @@ mod tests {
     fn transparent_sibling_does_not_steal_the_visible_pick() {
         let owner = Some(Id::new_v4());
         let surfaces = [0., 0.4].map(|opacity| Surface {
+            color: None,
             occurrence: usize::from(opacity > 0.),
             owner,
             opacity,

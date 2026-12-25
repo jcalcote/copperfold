@@ -22,6 +22,10 @@ struct Fragment {
 @fragment fn shade(f: Fragment) -> @location(0) vec4f {
     let normal = normalize(cross(dpdx(f.view),dpdy(f.view)));
     let light = 0.50 + 0.50 * abs(dot(normal,vec3f(-0.28,0.42,0.86)));
+    if ((f.material & 0x80000000u) != 0u) {
+        let color = unpack4x8unorm(f.material);
+        return vec4f(color.rgb * light, f32((f.material >> 24u) - 128u) / 126.0);
+    }
     var rgb = vec3f(143,161,184);
     var alpha = f32(f.material >> 3u) / 65535.0;
     switch (f.material & 7u) {

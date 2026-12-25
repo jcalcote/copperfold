@@ -7,6 +7,7 @@ use eframe::{
 const FORMAT: w::TextureFormat = w::TextureFormat::Rgba8Unorm;
 const DEPTH: w::TextureFormat = w::TextureFormat::Depth32Float;
 struct Batch {
+    color: Option<[u8; 3]>,
     layer: Layer,
     owner: Option<Id>,
     occurrence: usize,
@@ -66,6 +67,7 @@ impl Renderer {
                 vertices.push(v.map(|x| x as f32));
             }
             batches.push(Batch {
+                color: s.color,
                 range: start..vertices.len() as u32,
                 owner: s.owner,
                 occurrence: s.occurrence,
@@ -254,7 +256,20 @@ impl Renderer {
                         batch.layer as u32
                     };
                     let alpha = (batch.opacity * 65535.).round().max(1.) as u32;
-                    let instance = material | (alpha << 3);
+                    // A high byte of 128..254 identifies diffuse RGB plus
+                    // opacity. Reserve 255 so the draw range cannot wrap.
+                    let instance = if let Some([r, g, b]) = batch.color
+                        && material != 5
+                    {
+                        u32::from_le_bytes([
+                            r,
+                            g,
+                            b,
+                            128 + (batch.opacity * 126.).round().max(1.) as u8,
+                        ])
+                    } else {
+                        material | (alpha << 3)
+                    };
                     pass.draw(batch.range.clone(), instance..instance + 1);
                 }
             }

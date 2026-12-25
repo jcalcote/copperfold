@@ -289,6 +289,10 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-457 | Expose linked hardware placement exclusion in CLI and MCP | Schematic | Fundamental | Required | Medium | M21 · Migration | - |
 | DC-430 | Retain supplied external 3D models | Library | Fundamental | Required | Large | M21 · Migration | - |
 | DC-431 | Carry fabrication metadata | Manufacturing | Fundamental | Required | Large | M21 · Migration | - |
+| DC-462 | Import linked pinless plated solder nuts | PCB | Fundamental | Required | Medium | M21 · Migration | - |
+| DC-463 | Avoid repeated transfers of unchanged model data | Project | Usability | Required | Medium | M21 · Migration | - |
+| DC-464 | Preserve overlay connectivity through plot rounding | Manufacturing | Fundamental | Required | Medium | M21 · Migration | - |
+| DC-465 | Preserve tuning group references to sub-grid traces | PCB | Fundamental | Required | Medium | M21 · Migration | - |
 | DC-432 | Preserve zone semantics | PCB | Fundamental | Required | Large | M21 · Migration | - |
 | DC-449 | Resolve footprint zone connections | PCB | Fundamental | Required | Medium | M21 · Migration | DC-432 |
 | DC-433 | Keep referenced local documents offline | Library | Fundamental | Required | Large | M21 · Migration | - |

@@ -179,22 +179,27 @@ impl Package {
                 .or_insert(source);
             return Ok(());
         }
-        if ![".kicad_sym", ".kicad_mod", ".step", ".stp"]
+        if ![".kicad_sym", ".kicad_mod", ".step", ".stp", ".wrl"]
             .iter()
             .any(|e| name.to_ascii_lowercase().ends_with(e))
         {
             return Ok(());
         }
         let mut bytes = vec![];
-        let n = reader.take(FILE_LIMIT + 1).read_to_end(&mut bytes)? as u64;
-        let text = if models::is_step(name) {
+        let limit = if models::supported(name) {
+            crate::mechanical::STEP_BYTES as u64
+        } else {
+            FILE_LIMIT
+        };
+        let n = reader.take(limit + 1).read_to_end(&mut bytes)? as u64;
+        let text = if models::supported(name) {
             crate::mechanical::step_text(bytes)?
         } else {
             String::from_utf8(bytes)?
         };
         self.size += n;
         ensure!(
-            n <= FILE_LIMIT && self.size <= 32 * 1024 * 1024,
+            n <= limit && self.size <= 32 * 1024 * 1024,
             "package exceeds size limit"
         );
         ensure!(

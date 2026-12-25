@@ -182,3 +182,4 @@ Each dated ADR records a decision, its reason, consequences, and the specificati
 | [0177](0177-linked-hardware.md) | Synchronize pinless hardware without inventing contacts. |
 | [0178](0178-component-angles.md) | Preserve placed component orientation and local geometry. |
 | [0179](0179-board-profiles.md) | Preserve source controls and distinguish machining from markings. |
+| [0180](0180-import-models.md) | Separate model custody, display and solid exchange. |

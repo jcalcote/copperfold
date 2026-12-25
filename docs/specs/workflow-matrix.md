@@ -3389,3 +3389,12 @@ DC-373–376 retain table editing, generated schedules, controlled templates and
 | --- | --- |
 | Design result | Analytic contour and cutout tests, non-exact joins, mechanical PDFs, ownership, copper review, DRC and repour. 175 isolated footprints including J701 and eleven paired hardware film comparisons. Full CM5 IO 210 pin groups, 24 dimensions and one alignment mark. Unmodified Minima still blocked by DC-430 and PIC by DC-456. Independent lettering differs. |
 | Interaction | [Altium design details](https://www.altium.com/documentation/altium-designer/pcb/including-design-details), REF-80. X11 and native Wayland wizard, layer selection, dimension hover, witness and extension editing, numeric entry, repeated placement, cancellation and offline reopen. Library preview checked in source only. DC-218 retains wider native families, DC-077 general construction, DC-461 narrow layout and colors. |
+
+## M8P supplied 3D models
+
+2026-12-25 · IO-001/002/004/005 · [Contract](013-m08p.md) · [Evidence](../verification/013-m08p.md) · [Decision](../adr/0180-import-models.md)
+
+| Check | Evidence |
+| --- | --- |
+| Design result | Both ecc83 projects reopen with 3,156 triangles per valve. Directed boundary match on all source faces. All six local Minima files retained in isolated controls. Seven-solid connector independently checked in both orientations. Four approximate Hailo surface patches, no solid exchange for sheets or VRML. Seven negative-width logos preserved within 1 µm. Intact Minima remains blocked at DC-462 and DC-465. See also DC-464 for fine plot quantization and M8Q for default stack differences. |
+| Interaction | [Altium body properties](https://www.altium.com/documentation/altium-designer/pcb/3d-bodies), REF-81. Private X11 and native Wayland File → Import Wizard, cancel analysis and retry, Finish, retire sources, PCB → 3 → Components → 3D Body, Show, opacity, offset, cancel, Apply, measure, undo/redo, Save All and reopen. Scroll for Apply. Local embedded placement editor. Linked source options, full snap table, lock, Layer, color override and free placement outside this check. See DC-463 for revision latency. |

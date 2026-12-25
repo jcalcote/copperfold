@@ -71,9 +71,12 @@ fn body_details(ui: &mut egui::Ui, p: &mech::Part) {
             "#{} {} · {} · opacity {}",
             body.number, body.name, body.disposition, body.opacity
         ));
+        if let Some(note) = &body.note {
+            ui.label(note);
+        }
         if body.preview_only {
             ui.label(format!(
-                "{} trimmed faces · no solid clearance or STEP export",
+                "{} faces · no solid clearance or STEP export",
                 body.surface_faces
             ));
         }
@@ -261,6 +264,9 @@ impl DesktopApp {
                 if ui.button("3D Body…").clicked() {
                     let mut editor =
                         BodyEditor::new(p.footprint, mech::linked(s, p.footprint).cloned(), rev);
+                    if editor.model.is_some() && !p.bodies.is_empty() {
+                        editor.decoded = Some(p.bodies.clone());
+                    }
                     editor.index = v
                         .picked
                         .filter(|(id, _)| *id == p.id)
@@ -482,7 +488,7 @@ impl DesktopApp {
                         }
                         if ui
                             .add_enabled(
-                                editor.error.is_empty() && (editor.model.is_some() || editor.revert),
+                                editor.pending.is_none() && editor.error.is_empty() && (editor.model.is_some() || editor.revert),
                                 egui::Button::new("Apply to Footprint"),
                             )
                             .clicked()
@@ -645,7 +651,11 @@ fn distance(a: V, b: V) -> f64 {
         .sum::<f64>()
         .sqrt()
 }
+type LoadedBodies = anyhow::Result<(StepModel, Vec<mech::Body>)>;
 pub(super) struct BodyEditor {
+    pending: Option<std::thread::JoinHandle<LoadedBodies>>,
+    decoded: Option<Vec<mech::Body>>,
+    preview: Option<(Placement, mech::Bounds, Vec<Surface>)>,
     generated: PackagePreview,
     index: usize,
     revert: bool,
@@ -663,6 +673,9 @@ impl BodyEditor {
         Self {
             fp,
             generated: Default::default(),
+            pending: None,
+            decoded: None,
+            preview: None,
             index: 0,
             revert: false,
             model,
@@ -674,23 +687,59 @@ impl BodyEditor {
             error: String::new(),
         }
     }
-    fn replace(&mut self, replacement: StepModel) -> anyhow::Result<()> {
-        mech::decode(&replacement)?;
-        let next = if let Some(mut m) = self.model.clone() {
-            m.replace_asset(self.index, replacement);
-            mech::step_bodies(&m)?;
-            m
-        } else {
-            replacement
-        };
-        self.generated.invalidate();
-        self.model = Some(next);
-        self.frame = None;
-        self.anchor = None;
-        self.error.clear();
-        Ok(())
+    fn load(&mut self, ui: &egui::Ui, path: Option<std::path::PathBuf>) {
+        let mut draft = self.model.clone();
+        let index = self.index;
+        let ctx = ui.ctx().clone();
+        self.pending = Some(std::thread::spawn(move || {
+            let result = (|| {
+                if let Some(path) = path {
+                    let m = mech::read(&path)?;
+                    mech::decode(&m)?;
+                    if let Some(prev) = &mut draft {
+                        prev.replace_asset(index, m);
+                    } else {
+                        draft = Some(m);
+                    }
+                }
+                let m = draft.unwrap();
+                let bodies = mech::step_bodies(&m)?;
+                Ok((m, bodies))
+            })();
+            ctx.request_repaint();
+            result
+        }));
     }
     pub fn edit(&mut self, ui: &mut egui::Ui, fp: &eda_model::Footprint, board: bool) {
+        if self.model.is_some()
+            && self.decoded.is_none()
+            && self.pending.is_none()
+            && self.error.is_empty()
+        {
+            self.load(ui, None);
+        }
+        if let Some(handle) = &self.pending {
+            if !handle.is_finished() {
+                ui.spinner();
+                ui.label("Reading 3D model…");
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_millis(50));
+                return;
+            }
+            match self.pending.take().unwrap().join() {
+                Ok(Ok((model, bodies))) => {
+                    self.model = Some(model);
+                    self.decoded = Some(bodies);
+                    self.generated.invalidate();
+                    self.frame = None;
+                    self.preview = None;
+                    self.anchor = None;
+                    self.error.clear();
+                }
+                Ok(Err(e)) => self.error = format!("Load failed · {e} · previous body kept"),
+                Err(_) => self.error = "Model worker stopped · previous body kept".into(),
+            }
+        }
         if board && fp.details.step_before_override.is_some() {
             if ui
                 .checkbox(&mut self.revert, "Revert ALL bodies to library on Apply")
@@ -705,16 +754,7 @@ impl BodyEditor {
                 return;
             }
         }
-        let mut decoded = None;
-        if let Some(m) = self.model.as_ref() {
-            let Ok(mut bodies) = mech::step_bodies(m) else {
-                ui.colored_label(
-                    Color32::LIGHT_RED,
-                    "Invalid STEP collection. Check placement and attachment limits.",
-                );
-                self.error = "Invalid STEP collection".into();
-                return;
-            };
+        if let Some(bodies) = &mut self.decoded {
             self.index = self.index.min(bodies.len() - 1);
             let previous = self.index;
             let label = |b: &mech::Body| {
@@ -740,6 +780,7 @@ impl BodyEditor {
                         }
                     });
                 if previous != self.index {
+                    self.preview = None;
                     self.frame = None;
                     self.anchor = None;
                     self.camera = Camera::default();
@@ -767,6 +808,7 @@ impl BodyEditor {
                     .changed()
                 {
                     m.binding_mut(self.index).opacity = opacity.to_string();
+                    self.preview = None;
                     self.frame = None;
                 }
             });
@@ -785,7 +827,12 @@ impl BodyEditor {
                 ui.colored_label(Color32::LIGHT_RED, format!("{error} · Load STEP to repair"));
             }
             bodies[self.index].opacity = opacity;
-            decoded = Some(bodies);
+            bodies[self.index].hidden = !show;
+            bodies[self.index].disposition = if show {
+                bodies[self.index].source_status
+            } else {
+                "hidden"
+            };
         }
         ui.horizontal_wrapped(|ui| {
             if ui.button("Load STEP…").clicked()
@@ -793,16 +840,15 @@ impl BodyEditor {
                     .add_filter("STEP", &["step", "stp"])
                     .pick_file()
             {
-                match mech::read(&path).and_then(|m| self.replace(m)) {
-                    Ok(()) => decoded = None,
-                    Err(e) => self.error = format!("Load failed · {e} · previous body kept"),
-                }
+                self.load(ui, Some(path));
             }
             if !board
                 && self.model.as_ref().is_some_and(|m| m.count() == 1)
                 && ui.button("Remove STEP · restore primitives").clicked()
             {
                 self.model = None;
+                self.decoded = None;
+                self.preview = None;
                 self.frame = None;
                 self.error.clear();
             }
@@ -818,10 +864,16 @@ impl BodyEditor {
             self.generated.show(ui, fp, false);
             return;
         };
-        let Some(bodies) = decoded.or_else(|| mech::step_bodies(m).ok()) else {
+        let Some(bodies) = &mut self.decoded else {
             return;
         };
-        let body = &bodies[self.index];
+        let body = &mut bodies[self.index];
+        if let Some(note) = &body.note {
+            ui.small(note);
+        }
+        if body.sha256.is_some() {
+            ui.small(format!("Embedded · Scale XYZ {:?}", body.placement.scale));
+        }
         if body.preview_only {
             ui.label("Surface preview only · no solid clearance or STEP export");
         }
@@ -854,12 +906,43 @@ impl BodyEditor {
         };
         let Some(model) = &body.model else {
             if old != p {
+                body.placement = p;
                 *transform = serde_json::to_string(&p).unwrap();
             }
             return;
         };
         let points = || model.meshes().flatten().flatten().copied();
-        let b = mech::bounds(points().map(|v| p.apply(v)));
+        let build = |p: Placement| {
+            let surfaces = model
+                .meshes()
+                .enumerate()
+                .map(|(i, tris)| {
+                    let (color, alpha) = model.style(i);
+                    Surface {
+                        color,
+                        occurrence: self.index,
+                        opacity: body.opacity * alpha,
+                        owner: None,
+                        layer: Layer::Body,
+                        triangles: tris.iter().map(|t| t.map(|v| p.apply(v))).collect(),
+                    }
+                })
+                .collect::<Vec<_>>();
+            let bounds = mech::bounds(
+                surfaces
+                    .iter()
+                    .flat_map(|s| s.triangles.iter().flatten().copied()),
+            );
+            (p, bounds, surfaces)
+        };
+        if self
+            .preview
+            .as_ref()
+            .is_some_and(|(cached, _, _)| *cached != p)
+        {
+            self.preview = None;
+        }
+        let b = self.preview.get_or_insert_with(|| build(p)).1;
         ui.horizontal_wrapped(|ui| {
             if ui.button("Seat lowest face").clicked() {
                 p.offset[2] -= b[0][2]
@@ -922,10 +1005,18 @@ impl BodyEditor {
                 return;
             }
             self.error.clear();
+            body.placement = p;
             *transform = serde_json::to_string(&p).unwrap();
             self.frame = None
         }
-        let b = mech::bounds(points().map(|v| p.apply(v)));
+        if self
+            .preview
+            .as_ref()
+            .is_none_or(|(cached, _, _)| *cached != p)
+        {
+            self.preview = Some(build(p));
+        }
+        let (_, b, surfaces) = self.preview.as_ref().unwrap();
         ui.small(format!(
             "Z range {:.4} … {:.4} mm · Seat includes projecting leads",
             b[0][2], b[1][2]
@@ -942,25 +1033,14 @@ impl BodyEditor {
             .iter()
             .map(|pad| [length(pad.position.x), length(pad.position.y), 0.])
             .collect::<Vec<_>>();
-        let bounds = mech::bounds(points().map(|v| p.apply(v)).chain(pads.iter().copied()));
-        let surf = Surface {
-            occurrence: self.index,
-            opacity: body.opacity,
-            owner: None,
-            layer: Layer::Body,
-            triangles: model
-                .meshes()
-                .flatten()
-                .map(|t| t.map(|x| p.apply(x)))
-                .collect(),
-        };
+        let bounds = mech::bounds(b.iter().copied().chain(pads.iter().copied()));
         self.camera.embedded = true;
         let r = canvas(
             ui,
             &mut self.camera,
             &mut self.frame,
             bounds,
-            &[surf],
+            surfaces,
             Vec2::new(ui.available_width(), 245.),
             &mut render3d::Navigation::default(),
             None,
@@ -1268,6 +1348,7 @@ impl PackagePreview {
             .into_iter()
             .enumerate()
             .map(|(i, triangles)| Surface {
+                color: None,
                 occurrence: 0,
                 opacity: 1.,
                 layer: if i == 0 { Layer::Body } else { Layer::Copper },

@@ -548,6 +548,7 @@ pub fn convert_project_with_prior(
         "gr_poly",
         Point::new(-origin.x, -origin.y),
         0,
+        &mut report.notices,
     )?;
 
     let mut placed = BTreeSet::new();
@@ -624,6 +625,7 @@ pub fn convert_project_with_prior(
                         "fp_poly",
                         position,
                         placement_angle(at.atom(3).unwrap_or("0"))?,
+                        &mut report.notices,
                     )?
                 } else {
                     0
@@ -1368,6 +1370,7 @@ pub fn convert_project_with_prior(
         "Unassigned singleton pad touches other copper"
     );
     summarize_board(&state, &mut report, &findings);
+    crate::mechanical::check_placements(&state)?;
     state.manifest.set_workflow(false);
     Ok((state, report))
 }
@@ -1585,11 +1588,21 @@ fn graphic_polygons(
     tag: &str,
     offset: Point,
     rotation: impl Into<eda_model::Angle> + Copy,
+    notes: &mut BTreeSet<String>,
 ) -> Result<usize> {
     let mut count = 0;
     for poly in parent.children(tag) {
         use eda_model::pcb::GraphicMaterial::*;
-        let (bottom, material) = match poly.scalar("layer")? {
+        let layer = poly.scalar("layer")?;
+        if layer == "Edge.Cuts"
+            && let Some(stroke) = poly.children("stroke").next()
+        {
+            ensure!(
+                stroke.scalar("width")?.parse::<f64>()? >= 0.,
+                "Negative Edge.Cuts stroke"
+            );
+        }
+        let (bottom, material) = match layer {
             "F.SilkS" => (false, Overlay),
             "B.SilkS" => (true, Overlay),
             "F.Cu" => (false, Copper),
@@ -1614,7 +1627,20 @@ fn graphic_polygons(
         }
         ensure!(vertices.len() >= 3, "invalid graphic polygon");
         let stroke = poly.one("stroke")?;
-        let raw_width = stroke.scalar("width")?.parse::<f64>()?;
+        let text = stroke.scalar("width")?;
+        // KiCad 10 plots this specific filled silk polygon as a region
+        // with no stroke. Keep the exception independent of native rounding.
+        let raw_width = if tag == "gr_poly"
+            && material == Overlay
+            && text.trim_end_matches('0') == "-0.000001"
+            && matches!(poly.scalar("fill")?, "yes" | "solid")
+            && stroke.scalar("type")? == "solid"
+        {
+            notes.insert(format!("{layer} · Normalized −1 nm solid stroke on filled board polygons to no outline. Filled region retained."));
+            0.
+        } else {
+            text.parse::<f64>()?
+        };
         let width = mm(raw_width)?;
         ensure!(
             raw_width == 0. || width > 0,
@@ -1902,7 +1928,15 @@ mod tests {
             let doc = Node::parse(&format!("(board {broken})")).unwrap();
             let mut board = eda_model::pcb::Board::default();
             assert!(
-                graphic_polygons(&mut board, &doc, "gr_poly", Point::default(), 0).is_err(),
+                graphic_polygons(
+                    &mut board,
+                    &doc,
+                    "gr_poly",
+                    Point::default(),
+                    0,
+                    &mut BTreeSet::new()
+                )
+                .is_err(),
                 "{broken}"
             );
             assert!(board.graphics.is_empty());

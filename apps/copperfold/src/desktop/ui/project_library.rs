@@ -489,7 +489,7 @@ fn properties(s: &ProjectState, id: Id, pcb: bool) -> String {
                     );
                 }
                 if let Some(step) = &o.step_model {
-                    let _ = writeln!(text, "STEP {} · {}", step.name, step.placement);
+                    let _ = writeln!(text, "3D model {} · {}", step.name, step.placement);
                 }
                 for m in &o.spice_models {
                     let _ = writeln!(text, "Simulation · {} · {}", m.definition, m.source);
@@ -538,7 +538,7 @@ fn properties(s: &ProjectState, id: Id, pcb: bool) -> String {
         }
         let _ = writeln!(
             text,
-            "Footprint {} · {}\n{} pads · {} primitives · STEP {}\nFootprint description, type, height, area and parameters unavailable",
+            "Footprint {} · {}\n{} pads · {} primitives · 3D model {}\nFootprint description, type, height, area and parameters unavailable",
             f.name,
             f.id,
             geometry::count(f).0,

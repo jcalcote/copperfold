@@ -950,6 +950,17 @@ impl Source {
             .find(|c| c.footprint_id == footprint_id)
             .map(|c| c.physical_id());
         if package_id.is_none() {
+            if let Some(m) = library
+                .symbol
+                .import
+                .as_ref()
+                .and_then(|o| o.step_model.as_ref())
+            {
+                crate::mechanical::collection_bytes(
+                    state,
+                    [crate::mechanical::attachment_bytes(m)],
+                )?;
+            }
             notices.extend(library.notices.iter().cloned());
             apply(
                 state,

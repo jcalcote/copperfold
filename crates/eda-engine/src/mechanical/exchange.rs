@@ -16,6 +16,7 @@ pub fn save_new(path: &Path, data: &str) -> Result<()> {
         .with_context(|| format!("Cannot save {} · choose a new file", path.display()))?;
     Ok(())
 }
+const OUTPUT_LIMIT: usize = 256 * 1024 * 1024;
 type Product = (usize, usize);
 struct Writer {
     text: String,
@@ -26,10 +27,64 @@ fn label(s: &str) -> String {
         .filter(|c| c.is_ascii_alphanumeric() || " _-.".contains(*c))
         .collect()
 }
+fn diff(a: V, b: V) -> V {
+    std::array::from_fn(|i| a[i] - b[i])
+}
+fn cross([a, b, c]: V, [x, y, z]: V) -> V {
+    [b * z - c * y, c * x - a * z, a * y - b * x]
+}
+
+// STEP points use ten fractional digits in mm. Reject collapsed facets
+// both before normalizing directions and at the actual written precision.
+pub(super) fn usable([a, b, c]: Tri) -> bool {
+    let u = diff(b, a);
+    let v = diff(c, a);
+    let n = cross(u, v);
+    let area = n.iter().map(|x| x * x).sum::<f64>();
+    if !area.is_finite() || area == 0. {
+        return false;
+    }
+    // Each component of a rounded edge differs by at most one decimal
+    // unit plus floating-point error. For well separated points the two
+    // products in a determinant cannot cancel even at this error bound.
+    let peak = |[x, y, z]: V| x.abs().max(y.abs()).max(z.abs());
+    let edge = peak(u).max(peak(v));
+    let error = 1e-10 + 4. * f64::EPSILON * edge;
+    if peak(n) > 8. * error * (edge + error) {
+        return true;
+    }
+    // Near the boundary compare the actual decimal products exactly.
+    let mut q = [[0i128; 3]; 3];
+    for (row, point) in q.iter_mut().zip([a, b, c]) {
+        for (out, x) in row.iter_mut().zip(point) {
+            let Ok(k) = format!("{x:.10}").replace('.', "").parse::<i128>() else {
+                return false;
+            };
+            *out = k;
+        }
+    }
+    let [o, p, r] = q;
+    let Some(u) = decimal_edge(p, o) else {
+        return false;
+    };
+    let Some(v) = decimal_edge(r, o) else {
+        return false;
+    };
+    (0..3).any(|i| {
+        let j = (i + 1) % 3;
+        matches!((u[i].checked_mul(v[j]), u[j].checked_mul(v[i])), (Some(x),Some(y)) if x!=y)
+    })
+}
+fn decimal_edge([x, y, z]: [i128; 3], [a, b, c]: [i128; 3]) -> Option<[i128; 3]> {
+    Some([x.checked_sub(a)?, y.checked_sub(b)?, z.checked_sub(c)?])
+}
+
 impl Writer {
     fn add(&mut self, s: &str) -> usize {
         self.n += 1;
-        writeln!(self.text, "#{} = {s};", self.n).unwrap();
+        if self.text.len() <= OUTPUT_LIMIT {
+            writeln!(self.text, "#{} = {s};", self.n).unwrap();
+        }
         self.n
     }
     fn xyz(&mut self, kind: &str, [x, y, z]: V) -> usize {
@@ -76,8 +131,6 @@ impl Writer {
         let mut vertices = HashMap::new();
         let mut edges = HashMap::new();
         let mut faces = Vec::new();
-        let diff = |a: V, b: V| -> V { std::array::from_fn(|i| a[i] - b[i]) };
-        let cross = |[a, b, c]: V, [x, y, z]: V| [b * z - c * y, c * x - a * z, a * y - b * x];
         let norm = |v: V| v.iter().map(|a| a * a).sum::<f64>().sqrt();
         let unit = |v: V| v.map(|x| x / norm(v));
         for face in loops {
@@ -202,7 +255,9 @@ impl Writer {
         }
         let (shape, rep) = refs?;
         let def = *links.get(&shape)?;
-        self.text.push_str(&result);
+        if self.text.len() <= OUTPUT_LIMIT {
+            self.text.push_str(&result);
+        }
         self.text.push('\n');
         self.n += remap.len();
         Some((def, rep))
@@ -237,8 +292,12 @@ DATA;
         }
         w
     }
-    fn triangles(&mut self, faces: &[Tri]) -> usize {
-        self.facets(&faces.iter().map(|t| vec![t.to_vec()]).collect::<Vec<_>>())
+    fn triangles(&mut self, faces: &[Tri]) -> Result<usize> {
+        ensure!(
+            !faces.is_empty() && faces.iter().copied().all(usable),
+            "Invalid or degenerate STEP facet"
+        );
+        Ok(self.facets(&faces.iter().map(|t| vec![t.to_vec()]).collect::<Vec<_>>()))
     }
 }
 
@@ -252,7 +311,7 @@ impl Model {
             .solids
             .iter()
             .map(|s| w.triangles(s))
-            .collect::<Vec<_>>();
+            .collect::<Result<Vec<_>>>()?;
         w.product(name, &items);
         w.text.push_str("ENDSEC;\nEND-ISO-10303-21;\n");
         ensure!(
@@ -319,6 +378,12 @@ impl Scene {
                         body.model.as_ref().is_some_and(|m| !m.preview_only()),
                         "Refresh 3D view before export"
                     );
+                    use sha2::{Digest, Sha256};
+                    let digest = format!("{:x}", Sha256::digest(step_bytes(data)?));
+                    ensure!(
+                        body.sha256.as_ref() == Some(&digest),
+                        "Refresh 3D view before export"
+                    );
                     if p.scale == [1.; 3]
                         && let Some(child) = *cache
                             .entry((c.footprint_id, body.asset))
@@ -341,7 +406,7 @@ impl Scene {
                     .iter()
                     .filter(|s| s.owner == Some(part.id) && s.occurrence + 1 == body.number)
                     .map(|a| w.triangles(&a.triangles))
-                    .collect::<Vec<_>>();
+                    .collect::<Result<Vec<_>>>()?;
                 let child = w.product(&label, &solids);
                 w.place(root, child, &label, identity)
             }
@@ -350,6 +415,10 @@ impl Scene {
             }
         }
         w.text.push_str("ENDSEC;\nEND-ISO-10303-21;\n");
+        ensure!(
+            w.text.len() <= OUTPUT_LIMIT,
+            "STEP assembly exceeds 256 MiB output limit"
+        );
         Ok((w.text, approx))
     }
 }

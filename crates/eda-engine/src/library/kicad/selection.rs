@@ -220,6 +220,16 @@ impl Batch<'_> {
         }
         let (model, warnings) =
             local_models(node, None, path.parent().context("No library directory")?)?;
+        if let Some(m) = &model {
+            let other = self
+                .models
+                .values()
+                .filter_map(|m| m.definition.details.step.as_ref());
+            crate::mechanical::collection_bytes(
+                self.state,
+                other.chain([m]).map(crate::mechanical::attachment_bytes),
+            )?;
+        }
         fp.details.step = model;
         notes.extend(warnings);
         for note in notes {
@@ -621,6 +631,7 @@ pub fn convert_selection_with_prior(
             .with_context(|| format!("Check {} or remove it", path.display()))?;
     }
     batch.finish();
+    crate::mechanical::check_placements(&state)?;
     eda_format::project_io::validate_project(&state)
         .context("Check independent library definitions")?;
     Ok((state, report))

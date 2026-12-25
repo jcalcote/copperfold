@@ -271,7 +271,7 @@ pub(super) fn board<'a>(
     if doc.children("embedded_files").next().is_some()
         || doc.children("embedded_fonts").next().is_some()
     {
-        report.notices.insert("Only referenced embedded STEP models transfer. Other files and fonts are omitted. Review mechanical dependencies and text appearance.".into());
+        report.notices.insert("Only referenced embedded STEP and VRML models transfer. Other files and fonts are omitted. Review mechanical dependencies and text appearance.".into());
     }
     let mut table = BTreeMap::new();
     let mut names = BTreeSet::new();
@@ -468,6 +468,9 @@ pub(super) fn owner(
         fields.push(doc.one("version")?.clone());
     }
     let model = kicad::local_models(fp, Some(doc), path.parent().context("No board directory")?)?;
+    if let Some(m) = &model.0 {
+        crate::mechanical::collection_bytes(state, [crate::mechanical::attachment_bytes(m)])?;
+    }
     let mut notes = vec![];
     let library = kicad::board_footprint(&placed, &uuid.to_string(), model, &mut notes)
         .with_context(|| format!("Reading footprint {name}"))?;

@@ -1260,7 +1260,7 @@ fn library_embedded_scope_and_disallowed_paths() {
     };
     let embedded = embedded_step("case.step", &sheet().contents);
     assert!(convert(&embedded.repeat(2)).is_err());
-    let oversized = embedded_step("case.step", &" ".repeat(16 * 1024 * 1024 + 1));
+    let oversized = embedded_step("case.step", &" ".repeat(32 * 1024 * 1024 + 1));
     assert!(convert(&oversized).is_err());
     assert!(convert("(file(name case.step)(type model)(data |KLUv|))").is_err());
     let (s, r) = convert(&embedded).unwrap();
@@ -1284,14 +1284,14 @@ fn legacy_bindings_and_aggregate_step_limits() {
     m.replace_asset(0, sample());
     assert_eq!(m.binding(1).asset, 0);
     assert_eq!(m.asset(0).unwrap().1, Some(old.contents.as_str()));
-    m.assets[0].contents = Some(" ".repeat(16 * 1024 * 1024));
+    m.assets[0].contents = Some(" ".repeat(32 * 1024 * 1024));
     m.binding_mut(0).hidden = true;
     assert!(
         step_bodies(&m)
             .err()
             .unwrap()
             .to_string()
-            .contains("16 MiB")
+            .contains("32 MiB")
     );
     m.assets[0].contents = None;
     m.binding_mut(1).asset = 4;
@@ -1343,4 +1343,353 @@ fn legacy_8bit_step_preserves_exact_bytes_without_guessing_text_encoding() {
         .len(),
         instances + 1
     );
+}
+
+fn wrl(nodes: &str) -> StepModel {
+    StepModel {
+        name: "scene.wrl".into(),
+        contents: format!("#VRML V2.0 utf8\n{nodes}"),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn vrml_geometry_transforms_materials_and_winding() {
+    let source = wrl(r#"Group { children [
+        DEF part Shape { appearance Appearance { material DEF matte Material { diffuseColor 1 0 0 transparency 0.25 } }
+            geometry Box {size 2 1 1} }
+        Transform { translation 3 0 0 children Transform { center 1 0 0 scale 2 1 1 rotation 0 0 1 1.5707963267948966 children USE part } }
+        Shape { appearance Appearance { material USE matte }
+            geometry IndexedFaceSet { ccw FALSE colorPerVertex FALSE
+            color Color { color [0 1 0,0 0 1] } colorIndex [1 0]
+            coord Coordinate {point [0 0 0,1 0 0,1 1 0,0 1 0,2 0 0]}
+            coordIndex [0 1 2 3 -1,1 4 2] }}
+    ]}"#);
+    let decoded = decode(&source).unwrap();
+    assert!(decoded.preview_only() && decoded.solids.is_empty());
+    assert_eq!(
+        decoded.meshes().map(Vec::len).collect::<Vec<_>>(),
+        [24, 2, 1]
+    );
+    assert_eq!(decoded.style(0), (Some([255, 0, 0]), 0.75));
+    assert_eq!(decoded.style(1), (Some([0, 0, 255]), 0.75));
+    assert_eq!(decoded.style(2), (Some([0, 255, 0]), 0.75));
+    let bounds = decoded.bounds();
+    assert!((bounds[1][0] - 4.5 * 2.54).abs() < 1e-9);
+    assert!((bounds[0][1] + 4. * 2.54).abs() < 1e-9);
+    for &[a, b, c] in decoded.meshes().skip(1).flatten() {
+        assert!((b[0] - a[0]) * (c[1] - a[1]) < (c[0] - a[0]) * (b[1] - a[1]));
+    }
+    let concave = wrl(
+        "Shape {geometry IndexedFaceSet { convex FALSE coord Coordinate {point [0 0 0,2 0 0,2 2 0,1 1 0,0 2 0]} coordIndex [0 1 2 3 4 -1] }}",
+    );
+    assert_eq!(decode(&concave).unwrap().meshes().next().unwrap().len(), 3);
+    for (kind, n) in [
+        ("Box", 12),
+        ("Sphere", 960),
+        ("Cone", 64),
+        ("Cylinder", 128),
+    ] {
+        let shape = wrl(&format!("Shape {{ geometry {kind} {{}} }}"));
+        let mesh = decode(&shape).unwrap();
+        assert_eq!(mesh.meshes().next().unwrap().len(), n);
+        assert_eq!(mesh.bounds(), [[-2.54; 3], [2.54; 3]]);
+    }
+}
+
+#[test]
+fn vrml_invalid_scenes_and_expansion_limits() {
+    for bad in [
+        "Group {children [USE missing]}",
+        "DEF x Group {children [USE x]}",
+        "Shape {geometry Box {size NaN 1 1}}",
+        "Shape {geometry IndexedFaceSet {coord Coordinate {point [0 0 0,1 1 0,2 2 0]} coordIndex [0 1 2]}}",
+        "Shape {geometry IndexedFaceSet {coord Coordinate {point [0 0 0]} coordIndex [0 0 0 0]}}",
+        "Shape {geometry IndexedFaceSet {coord Coordinate {point [0 0 0]} coordIndex [0 1 2]}}",
+        "Shape {geometry Sphere { radius -1 }}",
+        "Shape {geometry Box {}} Script {url \"javascript:ignored\"}",
+        "Shape {geometry Box {}} Inline {url \"https://invalid.test/body\"}",
+        "Shape {geometry Box {}} Shape {geometry Cylinder {",
+    ] {
+        assert!(decode(&wrl(bad)).is_err(), "{bad}");
+    }
+    let deep = format!(
+        "{}Shape {{geometry Box {{}}}}{}",
+        "Group {children ".repeat(48),
+        "}".repeat(48)
+    );
+    assert!(
+        decode(&wrl(&deep))
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("depth")
+    );
+    let mut medium = wrl(&format!(
+        "DEF x Shape {{geometry Sphere {{}}}} {}",
+        "USE x ".repeat(9)
+    ));
+    medium.additional_placements = vec![String::new(); 51];
+    assert!(decode(&medium).is_ok());
+    medium.additional_placements.push(String::new());
+    assert!(
+        decode(&medium)
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("mesh limit")
+    );
+    let big = wrl(&format!(
+        "DEF x Shape {{geometry Sphere {{}}}} {}",
+        "USE x ".repeat(208)
+    ));
+    assert!(
+        decode(&big)
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("triangle count")
+    );
+}
+
+#[test]
+fn vrml_authorized_local_embedded_missing_and_offline_exchange() {
+    use eda_engine::{
+        kicad_project::convert_project,
+        mechanical::{linked, step_bodies},
+    };
+    use std::{fs, path::Path};
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("src");
+    fs::create_dir(&input).unwrap();
+    for file in
+        fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/kicad_rules"))
+            .unwrap()
+    {
+        let f = file.unwrap();
+        fs::copy(f.path(), input.join(f.file_name())).unwrap();
+    }
+    let pro = input.join("Dual.kicad_pro");
+    let board = pro.with_extension("kicad_pcb");
+    let source = wrl(
+        "Shape { appearance Appearance {material Material {diffuseColor 0 1 0 transparency 0.5} texture ImageTexture {url \"other.png\"}} geometry Box {}}",
+    );
+    let invalid = wrl("Shape {geometry Box {}} Shape {geometry Extrusion {}}");
+    fs::write(input.join("case.wrl"), &source.contents).unwrap();
+    fs::write(input.join("case.step"), sample().contents).unwrap();
+    fs::write(input.join("unsupported.wrl"), &invalid.contents).unwrap();
+    let mut extra = embedded_step(
+        "case.wrl",
+        &wrl("Shape { geometry Sphere { radius 2 }}").contents,
+    );
+    extra = format!(
+        r#"(model case.wrl(opacity 0.5)(scale(xyz 2 1 1))(rotate(xyz 0 0 90)))
+        (model case.wrl hide)
+        (model kicad-embed://case.wrl)
+        (model missing.wrl)
+        (model https://invalid.test/no.wrl)
+        (model unsupported.wrl)
+        (embedded_files {extra})"#
+    );
+    let template = fs::read_to_string(&board)
+        .unwrap()
+        .replace("(pad A", &format!("{extra}(pad A"));
+    fs::write(&board, template).unwrap();
+    let (state, report) = convert_project(&pro).unwrap();
+    assert!(report.notices.iter().any(|n| n.contains("Extrusion")));
+    let id = state.pcb.components[0].footprint_id;
+    let old = linked(&state, id).unwrap().clone();
+    let original = step_bodies(&old).unwrap();
+    assert_eq!(old.contents, source.contents);
+    assert_eq!(
+        old.assets.last().unwrap().contents.as_deref(),
+        Some(invalid.contents.as_str())
+    );
+    assert!(
+        original[0]
+            .note
+            .as_deref()
+            .unwrap()
+            .contains("textures ignored")
+    );
+    assert_eq!(original[1].asset, 0);
+    assert!(original[1].hidden);
+    assert_eq!(
+        original[2].model.as_ref().unwrap().bounds(),
+        [[-5.08; 3], [5.08; 3]]
+    );
+    assert_eq!(original[3].disposition, "missing");
+    assert_eq!(original[4].disposition, "location denied");
+    assert!(original[5].model.is_none());
+    fs::write(
+        input.join("case.wrl"),
+        wrl("Shape {geometry Cone {}}").contents,
+    )
+    .unwrap();
+    let changed = convert_project(&board).unwrap().0;
+    let other =
+        step_bodies(linked(&changed, changed.pcb.components[0].footprint_id).unwrap()).unwrap();
+    assert_ne!(original[0].sha256, other[0].sha256);
+    let path = dir.path().join("offline/Dual.cfproj");
+    save_all(&path, &state).unwrap();
+    fs::remove_dir_all(input).unwrap();
+    let s = load_project(&path).unwrap();
+    assert_eq!(linked(&s, id), Some(&old));
+    let scene = Scene::build(&s, None).unwrap();
+    assert!(
+        scene
+            .parts
+            .iter()
+            .all(|p| p.solids() == 0 && p.previews() == 2 && p.missing())
+    );
+    assert!(!scene.report().to_string().contains("#VRML"));
+    let surf = scene
+        .surfaces
+        .iter()
+        .find(|s| s.layer == Layer::Body)
+        .unwrap();
+    assert_eq!((surf.opacity, surf.color), (0.25, Some([0, 255, 0])));
+    let [lo, hi] = scene.parts[0].bodies[0].bounds.unwrap();
+    assert!((hi[1] - lo[1] - 10.16).abs() < 1e-8 || (hi[0] - lo[0] - 10.16).abs() < 1e-8);
+    assert!(!scene.step(&s).unwrap().0.contains("case.wrl"));
+    let mut replacement = old.clone();
+    replacement.replace_asset(0, sample());
+    let mut engine = Engine::new(s);
+    engine
+        .execute(
+            engine.revision(),
+            Command::SetStepModel {
+                footprint: id,
+                model: Some(replacement),
+            },
+        )
+        .unwrap();
+    let scene = Scene::build(engine.snapshot(), None).unwrap();
+    assert_eq!(scene.parts[0].solids(), 1);
+    assert!(scene.parts[0].bodies[1].hidden && scene.parts[0].bodies[1].preview_only);
+}
+
+#[test]
+fn shell_occurrences_are_complete_and_bounded() {
+    let mut model = sheet();
+    model.contents = model.contents.replace("(#6)", "(#6,#6)");
+    let m = decode(&model).unwrap();
+    assert_eq!((m.surface_faces, m.meshes().count()), (2, 2));
+    model.contents = model.contents.replace("(#6,#6)", "(#6,#777)");
+    assert!(decode(&model).is_err());
+}
+
+#[test]
+fn vrml_library_selection_retains_raw_bytes_and_reports_denied_content() {
+    use eda_engine::{
+        kicad_project::convert_selection,
+        mechanical::{step_bodies, step_bytes},
+    };
+    use std::fs;
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("Connector.pretty");
+    fs::create_dir(&dir).unwrap();
+    let file = dir.join("CF-AXIAL.kicad_mod");
+    let template =
+        include_str!("../../../fixtures/libraries/copperfold-kicad-sample/CF-AXIAL.kicad_mod");
+    let source = wrl("Shape {geometry Box {size 1 2 4}}");
+    fs::write(dir.join("case.WRL"), &source.contents).unwrap();
+    fs::write(dir.join("case.step"), sample().contents).unwrap();
+    fs::write(dir.join("bad.wrl"), [0, 255, 3]).unwrap();
+    fs::write(tmp.path().join("case.WRL"), &source.contents).unwrap();
+    fs::write(
+        &file,
+        template.replacen(
+            "(pad",
+            "(model case.WRL)(model ../case.WRL)(model bad.wrl)(pad",
+            1,
+        ),
+    )
+    .unwrap();
+    let (s, _) = convert_selection(None, false, &[file]).unwrap();
+    let native = tmp.path().join("saved/Library.cfproj");
+    save_all(&native, &s).unwrap();
+    fs::remove_dir_all(dir).unwrap();
+    let restored = load_project(&native).unwrap();
+    let model = restored.footprints.footprints[0]
+        .details
+        .step
+        .as_ref()
+        .unwrap();
+    let bodies = step_bodies(model).unwrap();
+    assert_eq!(model.contents, source.contents);
+    assert!(bodies[0].preview_only);
+    assert_eq!(bodies[1].source_status, "location denied");
+    assert_eq!(bodies[2].source_status, "invalid");
+    assert_eq!(
+        step_bytes(model.asset(2).unwrap().1.unwrap())
+            .unwrap()
+            .as_ref(),
+        [0, 255, 3]
+    );
+}
+
+#[test]
+fn vrml_roundoff_poles_and_type_sensitive_cache() {
+    use eda_engine::mechanical::step_bodies;
+    let mut model = wrl(
+        "Shape {geometry IndexedFaceSet {coord Coordinate {point [0 0 0,1 0 0,0 1 0,0 0 1,1e-15 0 1,0 1e-15 1,-1e-15 0 1]} coordIndex [0 1 2 -1 3 4 5 6]}}",
+    );
+    let body = step_bodies(&model).unwrap().remove(0);
+    assert_eq!(body.surface_faces, 1);
+    assert!(body.note.unwrap().contains("1 zero-area pole"));
+    model.name = "wrong.step".into();
+    assert!(decode(&model).is_err());
+    model.name = "scene.wrl".into();
+    model.contents = model.contents.replace("3 4 5 6", "3 3 3 3");
+    assert!(decode(&model).is_err());
+}
+
+#[test]
+fn vrml_counts_parents_after_nested_children() {
+    let groups = |n| {
+        wrl(&format!(
+            "DEF root Group {{ children [{} Shape {{ geometry Box {{}} }}] }} USE root",
+            "Group {} ".repeat(n)
+        ))
+    };
+    assert!(decode(&groups(32_765)).is_ok());
+    assert!(
+        decode(&groups(32_766))
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("node count")
+    );
+}
+
+#[test]
+fn placed_mesh_must_survive_output_precision() {
+    for mut source in [sample(), sheet(), wrl("Shape { geometry Box {} }")] {
+        source.placement = "(scale (xyz 0.02 0.02 0.02))".into();
+        assert!(decode(&source).is_ok());
+        for scale in [
+            "1e-10 1e-10 1e-10",
+            "1e-20 1e-20 1e-20",
+            "1e-12 1 1",
+            "1e-320 1e-320 1e-320",
+        ] {
+            source.placement = format!("(scale (xyz {scale}))");
+            assert!(
+                decode(&source)
+                    .err()
+                    .unwrap()
+                    .to_string()
+                    .contains("degenerate")
+            );
+        }
+    }
+    let mut source = decode(&sample()).unwrap();
+    let mesh = std::sync::Arc::make_mut(&mut source);
+    for bad in [[2., 2., 1e-12], [2., 2., 0.], [f64::NAN, 2., 1.]] {
+        mesh.solids[0][0] = [[0.; 3], [1., 1., 0.], bad];
+        assert!(mesh.package_step("invalid").is_err());
+    }
+    mesh.solids[0][0] = [[0.; 3], [1., 1., 0.], [2., 2., 1e-10]];
+    assert!(mesh.package_step("resolvable").is_ok());
 }

@@ -3,8 +3,10 @@ mod board;
 mod exchange;
 pub mod measure;
 pub use exchange::{STEP_LIMITS, save_new};
+mod oriented;
 mod package;
 mod sheet;
+mod vrml;
 use crate::library::authoring::{length, mesh};
 use anyhow::{Context, Result, ensure};
 use eda_model::{BoardComponent, Id, ProjectState, schematic::StepModel};
@@ -92,13 +94,20 @@ impl Placement {
         ]
     }
 }
-pub(crate) const STEP_BYTES: usize = 16 * 1024 * 1024;
+pub(crate) const STEP_BYTES: usize = 32 * 1024 * 1024;
 // A legacy STEP literal may contain vendor bytes in an unspecified code page.
 // Keep them exactly. A NUL is never legal at the start of a Part 21 record.
 const RAW_STEP: &str = "\0cf-step-base64:";
 pub(crate) fn step_text(bytes: Vec<u8>) -> Result<String> {
     use base64::Engine;
-    ensure!(!bytes.starts_with(&[0]), "Invalid STEP text");
+    if bytes.starts_with(&[0]) {
+        // Quarantine malformed source bytes, including a forged wrapper
+        // prefix, without ever interpreting them as a native encoding.
+        return Ok(format!(
+            "{RAW_STEP}{}",
+            base64::engine::general_purpose::STANDARD.encode(bytes)
+        ));
+    }
     Ok(String::from_utf8(bytes).unwrap_or_else(|e| {
         format!(
             "{RAW_STEP}{}",
@@ -111,7 +120,7 @@ pub fn step_bytes(contents: &str) -> Result<std::borrow::Cow<'_, [u8]>> {
     if let Some(encoded) = contents.strip_prefix(RAW_STEP) {
         ensure!(
             encoded.len() <= STEP_BYTES.div_ceil(3) * 4,
-            "STEP exceeds 16 MiB"
+            "STEP exceeds 32 MiB"
         );
         Ok(base64::engine::general_purpose::STANDARD
             .decode(encoded)?
@@ -121,6 +130,9 @@ pub fn step_bytes(contents: &str) -> Result<std::borrow::Cow<'_, [u8]>> {
     }
 }
 pub fn read(path: &Path) -> Result<StepModel> {
+    read_source(path, false)
+}
+pub(crate) fn read_source(path: &Path, kicad: bool) -> Result<StepModel> {
     let name = path
         .file_name()
         .context("Missing filename")?
@@ -134,19 +146,19 @@ pub fn read(path: &Path) -> Result<StepModel> {
                 .to_ascii_lowercase()
                 .as_str(),
             "stp" | "step"
-        ),
+        ) || (kicad && name.to_ascii_lowercase().ends_with(".wrl")),
         "Select STEP or STP"
     );
     ensure!(
-        path.metadata()?.len() <= 16 * 1024 * 1024,
-        "STEP exceeds 16 MiB"
+        path.metadata()?.len() <= STEP_BYTES as u64,
+        "STEP exceeds 32 MiB"
     );
     use std::io::Read;
     let mut contents = Vec::new();
     std::fs::File::open(path)?
         .take(STEP_BYTES as u64 + 1)
         .read_to_end(&mut contents)?;
-    ensure!(contents.len() <= STEP_BYTES, "STEP exceeds 16 MiB");
+    ensure!(contents.len() <= STEP_BYTES, "STEP exceeds 32 MiB");
     Ok(StepModel {
         bindings: vec![],
         assets: vec![],
@@ -161,11 +173,31 @@ pub fn read(path: &Path) -> Result<StepModel> {
 pub struct Model {
     pub solids: Vec<Vec<Tri>>,
     sheets: Vec<Vec<Tri>>,
+    styles: Vec<([u8; 3], f64)>,
+    notes: Vec<String>,
+    pub approximate_faces: usize,
     pub surface_faces: usize,
 }
 impl Model {
     pub fn meshes(&self) -> impl Iterator<Item = &Vec<Tri>> {
         self.solids.iter().chain(&self.sheets)
+    }
+    pub fn style(&self, index: usize) -> (Option<[u8; 3]>, f64) {
+        self.styles
+            .get(index)
+            .map_or((None, 1.), |&(rgb, alpha)| (Some(rgb), alpha))
+    }
+    fn note(&self) -> Option<String> {
+        if self.approximate_faces > 0 {
+            Some(format!(
+                "{} off-surface cone faces approximated from boundary samples. Measurements approximate. No solid clearance or exchange.",
+                self.approximate_faces
+            ))
+        } else if self.notes.is_empty() {
+            None
+        } else {
+            Some(self.notes.join(", "))
+        }
     }
     pub fn preview_only(&self) -> bool {
         !self.sheets.is_empty()
@@ -193,10 +225,13 @@ pub struct Body {
     pub opacity: f64,
     pub missing: bool,
     pub error: Option<String>,
+    pub sha256: Option<String>,
+    pub note: Option<String>,
     pub preview_only: bool,
     pub surface_faces: usize,
     pub bounds: Option<Bounds>,
     pub disposition: &'static str,
+    pub source_status: &'static str,
     #[serde(skip)]
     pub(crate) open_shell: bool,
     #[serde(skip)]
@@ -228,22 +263,33 @@ pub fn step_bodies(m: &StepModel) -> Result<Vec<Body>> {
         let (name, data) = m.asset(asset).context("Invalid STEP attachment")?;
         let opacity = binding.opacity.parse::<f64>()?;
         ensure!((0.0..=1.0).contains(&opacity), "Invalid STEP opacity");
-        let result = match decoded.entry(asset) {
+        let wrl = name.to_ascii_lowercase().ends_with(".wrl");
+        let (digest, result) = match decoded.entry(asset) {
             std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
             std::collections::hash_map::Entry::Vacant(entry) => {
                 let raw = data.map(step_bytes).transpose()?;
                 bytes += raw.as_deref().map_or(0, <[u8]>::len);
-                ensure!(bytes <= STEP_BYTES, "STEP collection exceeds 16 MiB");
-                entry.insert(raw.as_deref().map(decode_asset).transpose())
+                ensure!(bytes <= STEP_BYTES, "STEP collection exceeds 32 MiB");
+                use sha2::{Digest, Sha256};
+                let key = raw.as_deref().map(Sha256::digest);
+                entry.insert((
+                    key.map(|key| format!("{key:x}")),
+                    raw.as_deref()
+                        .zip(key)
+                        .map(|(bytes, k)| decode_asset(bytes, (k.into(), wrl)))
+                        .transpose(),
+                ))
             }
         };
         let model = result.as_ref().ok().cloned().flatten();
         let error = result.as_ref().err();
         if let Some(error) = error
-            && matches!(
-                error.downcast_ref::<stepmesh::Error>(),
-                Some(stepmesh::Error::TriangleLimit { .. })
-            )
+            && (error.is::<sheet::ShellLimit>()
+                || vrml::excessive(error)
+                || matches!(
+                    error.downcast_ref::<stepmesh::Error>(),
+                    Some(stepmesh::Error::TriangleLimit { .. })
+                ))
         {
             anyhow::bail!("{error}")
         }
@@ -252,19 +298,33 @@ pub fn step_bodies(m: &StepModel) -> Result<Vec<Body>> {
             triangles += mesh.meshes().map(Vec::len).sum::<usize>();
             ensure!(
                 triangles <= 500000,
-                "Repeated STEP bodies exceed mesh limit"
+                "Repeated STEP or VRML bodies exceed mesh limit"
             );
+            check_geometry(mesh, name, |v| placement.apply(v))?;
         }
         let hidden = binding.hidden;
         let missing = data.is_none();
-        let disposition = if hidden {
-            "hidden"
+        let source_status = if missing && binding.denied {
+            "location denied"
         } else if missing {
             "missing"
-        } else if error.is_some() {
-            "invalid"
+        } else if let Some(e) = error {
+            if e.to_string().starts_with("Unsupported")
+                || matches!(
+                    e.downcast_ref::<stepmesh::Error>(),
+                    Some(stepmesh::Error::Unsupported { .. })
+                )
+            {
+                "unsupported"
+            } else {
+                "invalid"
+            }
         } else if preview_only {
-            "surface preview only"
+            if wrl {
+                "VRML display mesh only"
+            } else {
+                "surface preview only"
+            }
         } else {
             "solid"
         };
@@ -281,10 +341,13 @@ pub fn step_bodies(m: &StepModel) -> Result<Vec<Body>> {
                 Some(stepmesh::Error::OpenShell { .. })
             ),
             error: error.map(ToString::to_string),
+            sha256: digest.clone(),
+            note: model.as_ref().and_then(|m| m.note()),
             preview_only,
             surface_faces: model.as_ref().map_or(0, |m| m.surface_faces),
             bounds: None,
-            disposition,
+            source_status,
+            disposition: if hidden { "hidden" } else { source_status },
             model,
         });
     }
@@ -296,8 +359,20 @@ pub fn step_bodies(m: &StepModel) -> Result<Vec<Body>> {
 }
 
 pub fn validate_edit(m: &StepModel) -> Result<()> {
+    validate_replacement(m, None)
+}
+
+pub(crate) fn validate_replacement(m: &StepModel, previous: Option<&StepModel>) -> Result<()> {
     for body in step_bodies(m)? {
         if let Some(error) = body.error {
+            // An unrelated unsupported attachment imported with the
+            // footprint must not prevent repair of a different occurrence.
+            if previous.is_some_and(|old| {
+                body.number <= old.count()
+                    && old.asset(old.binding(body.number - 1).asset) == m.asset(body.asset)
+            }) {
+                continue;
+            }
             anyhow::bail!("Body #{} · {} · {error}", body.number, body.name)
         }
     }
@@ -314,17 +389,20 @@ pub fn decode(m: &StepModel) -> Result<Arc<Model>> {
     })
 }
 
-fn decode_asset(contents: &[u8]) -> Result<Arc<Model>> {
-    use sha2::{Digest, Sha256};
-    type Cache = Vec<([u8; 32], Arc<Model>)>;
+fn decode_asset(contents: &[u8], key: ([u8; 32], bool)) -> Result<Arc<Model>> {
+    type Cache = Vec<(([u8; 32], bool), Arc<Model>)>;
     static CACHE: std::sync::Mutex<Cache> = std::sync::Mutex::new(Vec::new());
-    let key = Sha256::digest(contents).into();
+
     if let Some((_, hit)) = CACHE.lock().unwrap().iter().find(|(k, _)| k == &key) {
         return Ok(hit.clone());
     }
-    let model = Arc::new(match sheet::preview(contents)? {
-        Some(sheet) => sheet,
-        None => solid_model(contents)?,
+    let model = Arc::new(if key.1 {
+        vrml::preview(contents)?
+    } else {
+        match sheet::preview(contents)? {
+            Some(sheet) => sheet,
+            None => solid_model(contents)?,
+        }
     });
     let mut cache = CACHE.lock().unwrap();
     cache.push((key, model.clone()));
@@ -352,7 +430,10 @@ fn solid_model(contents: &[u8]) -> Result<Model> {
         )
     };
     let parsed = match parse(0.04, 0.5) {
-        Err(stepmesh::Error::NotWatertight { .. }) => parse(0.01, 0.2)?,
+        Err(stepmesh::Error::NotWatertight { .. }) => match parse(0.01, 0.2) {
+            Err(stepmesh::Error::NotWatertight { .. }) => return oriented::recover(contents),
+            r => r?,
+        },
         r => r?,
     };
     ensure!(
@@ -402,6 +483,7 @@ pub enum Layer {
     Body,
 }
 pub struct Surface {
+    pub color: Option<[u8; 3]>,
     pub occurrence: usize,
     pub opacity: f64,
     pub layer: Layer,
@@ -510,11 +592,14 @@ pub(crate) fn footprint_bodies(s: &ProjectState, fp: &eda_model::Footprint) -> R
         hidden: false,
         missing: false,
         error: None,
+        sha256: None,
+        note: None,
         open_shell: false,
         preview_only: false,
         surface_faces: 0,
         bounds: None,
         disposition: "solid",
+        source_status: "solid",
     }])
 }
 fn generated_model(s: &ProjectState, fp: &eda_model::Footprint) -> Result<(String, Model)> {
@@ -572,6 +657,7 @@ impl Scene {
         let mut parts = Vec::new();
         let mut issues = Vec::new();
         let mut models = HashMap::new();
+        let mut total = 0;
         let absent = crate::variants::absent(s, variant);
         for c in &s.pcb.components {
             let fp = s
@@ -608,6 +694,7 @@ impl Scene {
                 match result {
                     Err(e) => part.model = e.to_string(),
                     Ok(bodies) => {
+                        charge(&mut total, bodies, 1)?;
                         part.attachments = linked(s, fp.id).map_or(0, |m| {
                             (0..=m.assets.len())
                                 .filter(|&id| m.asset(id).is_some_and(|(_, data)| data.is_some()))
@@ -618,26 +705,29 @@ impl Scene {
                             let Some(model) = &body.model else { continue };
                             let mounted = |v| body.placement.mounted(c, thick, v);
                             if body.hidden {
-                                body.bounds = Some(bounds(
-                                    model.meshes().flatten().flatten().copied().map(mounted),
-                                ));
+                                body.bounds = Some(check_geometry(model, &body.name, mounted)?);
                                 continue;
                             }
                             let first = surfaces.len();
-                            for solid in model.meshes() {
+                            for (index, solid) in model.meshes().enumerate() {
+                                let (color, alpha) = model.style(index);
+                                let triangles: Vec<_> =
+                                    solid.iter().map(|tri| tri.map(mounted)).collect();
                                 surfaces.push(Surface {
                                     layer: Layer::Body,
                                     owner: Some(c.id),
                                     occurrence: body.number - 1,
-                                    opacity: body.opacity,
-                                    triangles: solid.iter().map(|tri| tri.map(mounted)).collect(),
+                                    color,
+                                    opacity: body.opacity * alpha,
+                                    triangles,
                                 });
                             }
-                            let b = bounds(
+                            let b = checked_bounds(
+                                &body.name,
                                 surfaces[first..]
                                     .iter()
-                                    .flat_map(|s| s.triangles.iter().flatten().copied()),
-                            );
+                                    .flat_map(|s| s.triangles.iter().copied()),
+                            )?;
                             body.bounds = Some(b);
                             part.occurrences.push(b);
                         }
@@ -798,6 +888,107 @@ impl Scene {
     pub fn missing(&self) -> usize {
         self.parts.iter().filter(|p| p.missing()).count()
     }
+}
+
+/// Bound retained content while accumulating new library entries. Charge
+/// each owner, even when two filenames or their checksums happen to match.
+pub(crate) fn collection_bytes(
+    state: &ProjectState,
+    extra: impl IntoIterator<Item = usize>,
+) -> Result<()> {
+    let loaded = state
+        .footprints
+        .footprints
+        .iter()
+        .filter_map(|f| f.details.step.as_ref())
+        .chain(
+            state
+                .symbols
+                .symbols
+                .iter()
+                .filter_map(|s| s.import.as_ref()?.step_model.as_ref()),
+        );
+    let mut bytes = 0usize;
+    for n in loaded.map(attachment_bytes).chain(extra) {
+        bytes = bytes.saturating_add(n);
+        ensure!(
+            bytes <= 128 * 1024 * 1024,
+            "3D model sources exceed 128 MiB project budget"
+        );
+    }
+    Ok(())
+}
+pub(crate) fn attachment_bytes(m: &StepModel) -> usize {
+    m.contents.len()
+        + m.assets
+            .iter()
+            .filter_map(|a| a.contents.as_ref())
+            .map(String::len)
+            .sum::<usize>()
+}
+fn charge(total: &mut usize, bodies: &[Body], occurrences: usize) -> Result<()> {
+    let triangles = bodies
+        .iter()
+        .filter_map(|b| b.model.as_ref())
+        .flat_map(|m| m.meshes())
+        .map(Vec::len)
+        .sum::<usize>();
+    *total = total.saturating_add(triangles.saturating_mul(occurrences));
+    ensure!(
+        *total <= 2_000_000,
+        "3D geometry exceeds two million triangles across project placements"
+    );
+    Ok(())
+}
+fn check_geometry(mesh: &Model, name: &str, transform: impl Fn(V) -> V) -> Result<Bounds> {
+    checked_bounds(name, mesh.meshes().flatten().map(|tri| tri.map(&transform)))
+}
+fn checked_bounds(name: &str, tris: impl Iterator<Item = Tri>) -> Result<Bounds> {
+    let mut valid = true;
+    let b = bounds(
+        tris.take_while(|&tri| {
+            valid = exchange::usable(tri);
+            valid
+        })
+        .flatten(),
+    );
+    ensure!(
+        valid,
+        "{name} · invalid or degenerate placed geometry at STEP precision"
+    );
+    // Even if decimal points differ, an entire body smaller than the
+    // declared AP214 uncertainty cannot give meaningful coverage.
+    ensure!(
+        (0..3).any(|i| b[1][i] - b[0][i] > 1e-7),
+        "{name} · degenerate body below STEP resolution"
+    );
+    Ok(b)
+}
+pub(crate) fn check_placements(state: &ProjectState) -> Result<()> {
+    let mut mounts = HashMap::new();
+    for c in &state.pcb.components {
+        mounts
+            .entry(c.footprint_id)
+            .or_insert_with(Vec::new)
+            .push(c);
+    }
+    let thick = rules(state)[0];
+    let mut total = 0;
+    for f in &state.footprints.footprints {
+        if let Some(model) = linked(state, f.id) {
+            let bodies = step_bodies(model)?;
+            let components = mounts.get(&f.id).map_or(&[][..], Vec::as_slice);
+            charge(&mut total, &bodies, components.len().max(1))?;
+            for c in components {
+                for body in &bodies {
+                    if let Some(mesh) = &body.model {
+                        check_geometry(mesh, &body.name, |v| body.placement.mounted(c, thick, v))?;
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

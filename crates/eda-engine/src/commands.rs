@@ -5183,8 +5183,11 @@ fn apply_reporting(
                 ));
             }
             if let Some(m) = &model {
-                crate::mechanical::validate_edit(m)
-                    .map_err(|e| EngineError::LibraryImport(e.to_string()))?;
+                crate::mechanical::validate_replacement(
+                    m,
+                    crate::mechanical::linked(state, footprint),
+                )
+                .map_err(|e| EngineError::LibraryImport(e.to_string()))?;
             }
             let fp = state
                 .footprints

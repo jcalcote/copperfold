@@ -32,41 +32,53 @@ fn roots(project: &Path, variable: &str) -> Vec<PathBuf> {
     ]
 }
 
-pub(crate) fn step(
-    project: &Path,
-    reference: &str,
-) -> Option<anyhow::Result<eda_model::schematic::StepModel>> {
+#[derive(Debug, PartialEq)]
+pub(crate) enum ModelData {
+    Denied,
+    Missing,
+    Present(String),
+}
+
+pub(crate) fn lookup(project: &Path, reference: &str) -> anyhow::Result<ModelData> {
+    use ModelData::*;
     let normalized = reference.replace('\\', "/");
     let (variable, file) = match normalized.strip_prefix("${") {
-        Some(s) => s.split_once("}/")?,
+        Some(s) => match s.split_once("}/") {
+            Some(v) => v,
+            None => return Ok(Denied),
+        },
         None => ("KIPRJMOD", normalized.as_str()),
     };
     let path = Path::new(file);
-    if path.components().any(|c| c == Component::ParentDir) || file.starts_with("//") {
-        return None;
+    if file.contains(':') && !path.is_absolute()
+        || file.starts_with("//")
+        || path.components().any(|c| c == Component::ParentDir)
+        || file.contains('\0')
+    {
+        return Ok(Denied);
     }
-    path.file_name()?.to_str()?;
-    if !matches!(
-        path.extension()?.to_str()?.to_ascii_lowercase().as_str(),
-        "step" | "stp"
-    ) {
-        return None;
-    }
-    for root in roots(project, variable) {
-        if path.is_absolute() && !path.starts_with(&root) {
+    let mut permitted = false;
+    for base in roots(project, variable) {
+        if path.is_absolute() && !path.starts_with(&base) {
             continue;
         }
-        let Ok(root) = root.canonicalize() else {
+        permitted = true;
+        let Ok(root) = base.canonicalize() else {
             continue;
         };
         let Ok(candidate) = root.join(path).canonicalize() else {
             continue;
         };
-        if candidate.starts_with(&root) && candidate.is_file() {
-            return Some(crate::mechanical::read(&candidate));
+        if !candidate.starts_with(&root) {
+            return Ok(Denied);
+        }
+        if candidate.is_file() {
+            return Ok(Present(
+                crate::mechanical::read_source(&candidate, true)?.contents,
+            ));
         }
     }
-    None
+    Ok(if permitted { Missing } else { Denied })
 }
 
 /// Project-local documentation and simulation assets only. No model-root or arbitrary environment lookups.
@@ -117,7 +129,10 @@ mod tests {
         std::fs::create_dir(&root).unwrap();
         std::fs::write(temp.path().join("body.stp"), "outside").unwrap();
         std::fs::write(root.join("body.stp"), "inside").unwrap();
-        assert_eq!(step(&root, "body.stp").unwrap().unwrap().contents, "inside");
+        assert_eq!(
+            lookup(&root, "body.stp").unwrap(),
+            ModelData::Present("inside".into())
+        );
         for s in [
             "../body.stp",
             "${HOME}/body.stp",
@@ -125,13 +140,13 @@ mod tests {
             "unknown/body.stp",
             "https://example.org/body.stp",
         ] {
-            assert!(step(&root, s).is_none());
+            assert!(!matches!(lookup(&root, s).unwrap(), ModelData::Present(_)));
         }
         #[cfg(unix)]
         {
             std::os::unix::fs::symlink(temp.path().join("body.stp"), root.join("escape.step"))
                 .unwrap();
-            assert!(step(&root, "escape.step").is_none());
+            assert_eq!(lookup(&root, "escape.step").unwrap(), ModelData::Denied);
         }
     }
 }

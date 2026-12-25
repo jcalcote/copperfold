@@ -896,6 +896,8 @@ pub struct StepAsset {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StepBinding {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub denied: bool,
     pub asset: usize,
     pub hidden: bool,
     /// Decimal text keeps exact equality in native history.
@@ -906,6 +908,7 @@ impl Default for StepBinding {
     fn default() -> Self {
         Self {
             asset: 0,
+            denied: false,
             hidden: false,
             opacity: "1".into(),
         }
@@ -963,6 +966,9 @@ impl StepModel {
     /// Editing a shared attachment splits only the chosen occurrence.
     pub fn replace_asset(&mut self, index: usize, replacement: Self) {
         let id = self.binding(index).asset;
+        if !self.bindings.is_empty() {
+            self.bindings[index].denied = false;
+        }
         let shared = (0..self.count()).any(|i| i != index && self.binding(i).asset == id);
         if !shared && id == 0 {
             self.name = replacement.name;

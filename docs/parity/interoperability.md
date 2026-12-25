@@ -88,6 +88,8 @@
 
 [M8O board annotations and geometry](../verification/013-m08o.md) · [Acceptance](../specs/workflow-matrix.md#m8o-board-annotations-and-geometry) · 2026-12-25. IO-001/002/004/005. Dimensions, registration marks, drawings and profiles verified on controls. DC-430/456 still block complete stock qualification.
 
+[M8P supplied 3D models](../verification/013-m08p.md) · [Acceptance](../specs/workflow-matrix.md#m8p-supplied-3d-models) · 2026-12-25. IO-001/002/004/005. Offline WRL and STEP control geometry and assembly export. Open stock stops, latency and plot precision tracked separately.
+
 ## Tasks
 
 | ID and user task | Altium source and date | Required for 1.0 | Status | Counterpart | Design evidence | Interaction evidence | Gap, next release or deferral reason |

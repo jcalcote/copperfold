@@ -4721,3 +4721,61 @@ fn graphical_dimension_owner_and_separate_profile_locks() -> anyhow::Result<()> 
     }
     Ok(())
 }
+
+#[test]
+fn minus_one_nm_solid_silk_polygons_are_fills_only() {
+    let tmp = tempfile::tempdir().unwrap();
+    let pro = copy(tmp.path());
+    let pcb = pro.with_extension("kicad_pcb");
+    let original = fs::read_to_string(&pcb).unwrap();
+    let poly = "(gr_poly(pts(xy 41 41)(xy 42 41)(xy 41 42))(layer F.SilkS)(stroke(width -0.000001)(type solid))(fill yes))";
+    let write = |item: &str| {
+        fs::write(
+            &pcb,
+            original.replace("(gr_rect", &format!("{item}(gr_rect")),
+        )
+        .unwrap()
+    };
+    for bad in [
+        poly.replace("-0.000001", "-0.000002"),
+        poly.replace("fill yes", "fill no"),
+        poly.replace("fill yes", "fill hatch"),
+        poly.replace("type solid", "type dash"),
+        poly.replace("F.SilkS", "F.Cu"),
+        poly.replace("F.SilkS", "B.Mask"),
+        poly.replace("F.SilkS", "Edge.Cuts"),
+    ] {
+        write(&bad);
+        for path in [&pcb, &pro] {
+            assert!(convert_project(path).is_err(), "{bad}");
+        }
+    }
+    write(&format!("{poly}{}", poly.replace("F.SilkS", "B.SilkS")));
+    for path in [&pcb, &pro] {
+        let (state, report) = convert_project(path).unwrap();
+        assert_eq!(
+            report
+                .notices
+                .iter()
+                .filter(|s| s.contains("−1 nm"))
+                .count(),
+            2
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let save = dir.path().join("board.cfproj");
+        save_all(&save, &state).unwrap();
+        let mut restored = load_project(&save).unwrap();
+        assert_eq!(restored.pcb.board.graphics, state.pcb.board.graphics);
+        assert_eq!(restored.pcb.board.graphics.len(), 2);
+        assert!(restored.pcb.board.legend.is_empty());
+        restored.output_job.gerber_layers =
+            vec!["top_silkscreen".into(), "bottom_silkscreen".into()];
+        let out = dir.path().join("cam");
+        eda_engine::export::generate(&restored, eda_model::ProjectRevision::new_session(), &out)
+            .unwrap();
+        for layer in ["top", "bottom"] {
+            let plot = fs::read_to_string(out.join(format!("{layer}_silkscreen.gbr"))).unwrap();
+            assert_eq!(plot.matches("G36*").count(), 1);
+        }
+    }
+}
