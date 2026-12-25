@@ -117,6 +117,22 @@ pub(super) fn describe(
         EcoOperation::AddComponent { component, .. } => {
             ("Add component", component.designator.clone())
         }
+        EcoOperation::Connections {
+            pcb_component_id,
+            settings,
+        } => (
+            "Change internal connections",
+            format!(
+                "{} · {} · {}",
+                part(*pcb_component_id),
+                if settings.discrete {
+                    "Jumper"
+                } else {
+                    "Standard"
+                },
+                settings.comment.as_deref().unwrap_or_default()
+            ),
+        ),
         EcoOperation::UpdateDesignator {
             pcb_component_id,
             designator,
@@ -658,6 +674,9 @@ impl DesktopApp {
             EcoOperation::UpdateFootprint {
                 pcb_component_id, ..
             }
+            | EcoOperation::Connections {
+                pcb_component_id, ..
+            }
             | EcoOperation::UpdateDesignator {
                 pcb_component_id, ..
             }
@@ -697,7 +716,7 @@ impl DesktopApp {
                 .or_else(|| {
                     proposal.rows.iter().find_map(|r| match &r.operation {
                         EcoOperation::AddComponent { component: c, .. } if c.id == component => {
-                            Some(c)
+                            Some(c.as_ref())
                         }
                         _ => None,
                     })

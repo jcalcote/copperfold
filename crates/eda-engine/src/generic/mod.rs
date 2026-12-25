@@ -252,6 +252,11 @@ impl Family {
 fn reuse_step(fp: &mut eda_model::Footprint, saved: &eda_model::Footprint) {
     // A shared STEP override is independent of generated land geometry.
     fp.details.step.clone_from(&saved.details.step);
+    fp.details.jumpers.clone_from(&saved.details.jumpers);
+    fp.details
+        .jumper_pad_groups
+        .clone_from(&saved.details.jumper_pad_groups);
+    fp.details.duplicate_pad_numbers_are_jumpers = saved.details.duplicate_pad_numbers_are_jumpers;
     fp.details
         .step_before_override
         .clone_from(&saved.details.step_before_override);
@@ -391,19 +396,14 @@ impl Spec {
     // and stroke IDs. Configuring an occurrence keeps its original binding.
     fn stock_part(&self, state: &ProjectState, editing: Option<Id>) -> Result<LibraryPart> {
         let mut part = self.part()?;
+        for fp in std::iter::once(&mut part.footprint).chain(&mut part.alternates) {
+            if let Some(saved) = state.footprints.footprints.iter().find(|f| f.id == fp.id) {
+                reuse_step(fp, saved);
+            }
+        }
         let f = family(&self.family).context("Unknown family")?;
         if f.separate_terminals(state, editing) {
             symbols::use_current_key(&mut part.symbol, f);
-            // Importing a second drawing reuses the project's package. Leave
-            // all generated copper intact for the normal library equality check.
-            if let Some(saved) = state
-                .footprints
-                .footprints
-                .iter()
-                .find(|fp| fp.id == part.footprint.id)
-            {
-                reuse_step(&mut part.footprint, saved);
-            }
         }
         Ok(part)
     }
@@ -448,7 +448,13 @@ impl Spec {
     ) -> Result<LibraryPart> {
         family(&self.family).context("Unknown family")?.custom_part(
             self.project_part_for(state, editing)?,
-            self.footprint()?,
+            {
+                let mut fp = self.footprint()?;
+                if let Some(saved) = state.footprints.footprints.iter().find(|f| f.id == fp.id) {
+                    reuse_step(&mut fp, saved);
+                }
+                fp
+            },
             self.mode.iec(default_iec),
         )
     }
@@ -1075,6 +1081,9 @@ mod tests {
                 count += 1;
             }
         }
-        assert_eq!((keys.len(), patterns.len(), count), (98, 62, 214));
+        assert_eq!((keys.len(), patterns.len(), count), (98, 62, 216));
+        let jumper = family("jumper").unwrap();
+        assert_eq!(jumper.packages, "Row2 Radial5 Radial7.5");
+        assert_eq!(jumper.draft().package, "Row2");
     }
 }

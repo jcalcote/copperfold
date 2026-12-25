@@ -103,7 +103,8 @@ impl LibraryPart {
                     for number in pin.pad_numbers() {
                         if let Some(shared) = used_pins.insert((unit.style, number), pin.shared) {
                             ensure!(
-                                shared && pin.shared,
+                                shared && pin.shared
+                                    || symbol.display.pin_connections.duplicates.is_some(),
                                 "pin {} appears on two units in the same style",
                                 number
                             );
@@ -173,7 +174,8 @@ impl LibraryPart {
                             fp.name
                         );
                         ensure!(
-                            local.insert(number),
+                            local.insert(number)
+                                || unit.display.pin_connections.duplicates.is_some(),
                             "duplicate symbol pin mapping to pad {number}. Correct the source mapping and retry."
                         );
                         if unit.unit.is_none_or(|u| u.style == 1) {

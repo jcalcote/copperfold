@@ -119,7 +119,7 @@ families! {
 "header","Pin header","J","Header","*","Row2 Row3 Row4 Row5 Row6 Row7 Row8 Row9 Row10 Row12 Row16 Row20","header";
 "socket","Socket strip","J","Socket","*","Row2 Row3 Row4 Row5 Row6 Row8 Row10 Row12 Row16 Row20","socket";
 "terminal","Screw terminal block","J","Terminal","*","Terminal2 Terminal3 Terminal4 Terminal5 Terminal6 Terminal8","header";
-"jumper","Jumper","JP","Jumper","1 2","Row2","jumper";
+"jumper","Jumper","JP","Jumper","1 2","Row2 Radial5 Radial7.5","jumper";
 "selector","Jumper selector","JP","Selector","A COM B","Row3","header";
 "test","Test point","TP","Test","TP","TestPad TestHole","test";
 "usb","USB 2.0 breakout","J","USB","VBUS D- D+ GND","Row4","header";

@@ -248,7 +248,7 @@ fn known_fields(kind: u8, stream: &str, tag: u16) -> Option<&'static [u16]> {
         ]),
         (1, "Main", 7) => Some(&[1, 2, 3, 4, 5, 6, 7, 8]),
         (1, "Main", 8 | 9) => Some(&[1, 2, 3, 4, 5, 6, 7]),
-        (1, "Main", 2) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]),
+        (1, "Main", 2) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]),
         (1, "Main", 3) => Some(&[1, 2, 3, 4]),
         (1, "Main", 4) => Some(&[1, 2, 3]),
         (1, "Main", 5) => Some(&[1, 2, 3, 4, 5, 6, 7, 8]),
@@ -259,7 +259,7 @@ fn known_fields(kind: u8, stream: &str, tag: u16) -> Option<&'static [u16]> {
         (2, "Board/Data", 49) => Some(&[1, 2, 3, 4, 5]),
         (2, "Board/Data", 48) => Some(&[1, 2, 3, 4, 5]),
         (2, "Components/Data", 41) => Some(&[
-            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18,
+            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19,
         ]),
         (2, "Pads/Data", 42) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]),
         (2, "Nets/Data", 43) => Some(&[1, 2, 3, 4]),
@@ -593,7 +593,9 @@ pub fn encode_schematic(model: &Schematic) -> Result<NativeDocument, FormatError
                 || opts.source_footprint.is_some()
                 || !opts.source_parameters.is_empty();
             fields.push(text(
-                if !opts.pin_assignments.is_empty() {
+                if opts.jumper || !opts.pin_connections.absent() {
+                    15
+                } else if !opts.pin_assignments.is_empty() {
                     14
                 } else if opts.lock_value
                     || !opts.fields.is_empty()
@@ -848,7 +850,7 @@ pub fn decode_schematic(doc: &NativeDocument) -> Result<Schematic, FormatError> 
             }
             2 => model.components.push(Component {
                 part_options: {
-                    let mut options = row.fields.iter().filter(|f| (11..=14).contains(&f.id));
+                    let mut options = row.fields.iter().filter(|f| (11..=15).contains(&f.id));
                     let first = options.next();
                     if options.next().is_some() {
                         return Err(FormatError::Invalid("duplicate component options".into()));
@@ -860,7 +862,13 @@ pub fn decode_schematic(doc: &NativeDocument) -> Result<Schematic, FormatError> 
                         .transpose()
                         .map_err(|e| FormatError::Invalid(e.to_string()))?
                         .unwrap_or_default();
-                    if !opts.pin_assignments.is_empty()
+                    if opts.jumper || !opts.pin_connections.absent() {
+                        if !first.is_some_and(|f| f.required && f.id == 15) {
+                            return Err(FormatError::Invalid(
+                                "connection options require field 15".into(),
+                            ));
+                        }
+                    } else if !opts.pin_assignments.is_empty()
                         && !first.is_some_and(|f| f.required && f.id == 14)
                     {
                         return Err(FormatError::Invalid(
@@ -1486,6 +1494,16 @@ pub fn decode_symbols(doc: &NativeDocument) -> Result<SymbolLibrary, FormatError
 
 fn validate_library(lib: &FootprintLibrary) -> Result<(), FormatError> {
     lib.validate_views().map_err(FormatError::Invalid)?;
+    if lib.footprints.iter().any(|f| {
+        f.details
+            .jumpers
+            .iter()
+            .any(|(id, n)| *n > 1000 || !f.pads.iter().any(|p| p.id == *id))
+    }) {
+        return Err(FormatError::Invalid(
+            "Invalid footprint jumper ID or land reference".into(),
+        ));
+    }
     if lib
         .footprints
         .iter()
@@ -2113,6 +2131,9 @@ pub fn encode_pcb(model: &Pcb) -> Result<NativeDocument, FormatError> {
                 serde_json::to_vec(refs).map_err(|e| FormatError::Invalid(e.to_string()))?,
             ));
         }
+        if !component.connections.is_default() {
+            fields.push(process_field(19, &component.connections)?);
+        }
         if component.condensed {
             fields.push(boolean(17, true));
         }
@@ -2479,6 +2500,7 @@ pub fn decode_pcb(doc: &NativeDocument) -> Result<Pcb, FormatError> {
             None
         };
         components.push(BoardComponent {
+            connections: process_value(row, 19)?.unwrap_or_default(),
             kicad_id: optional(row, 18, 5)?
                 .map(|_| read_text(row, 18))
                 .transpose()?,

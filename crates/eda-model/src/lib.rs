@@ -36,3 +36,5 @@ pub mod symbol_view;
 
 pub mod dimension;
 pub use dimension::Microns;
+
+pub mod connections;

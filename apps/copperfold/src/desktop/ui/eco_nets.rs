@@ -41,7 +41,7 @@ pub(super) fn pad_name(state: &ProjectState, id: Id, proposal: &EcoProposal) -> 
                 EcoOperation::AddComponent { component, .. }
                     if component.id == pad.component_id =>
                 {
-                    Some(component)
+                    Some(component.as_ref())
                 }
                 _ => None,
             })

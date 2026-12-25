@@ -724,12 +724,10 @@ pub(super) fn footprint(
             }
             "property" if node.children("hide").any(|h| h.atom(1).ok() == Some("yes")) => (),
             "embedded_fonts" if node.atom(1)? == "no" => (),
-            "duplicate_pad_numbers_are_jumpers" => {
-                ensure!(
-                    fp.scalar(tag)? == "no",
-                    "Unsupported duplicate pad jumpers. Review internal connections before import."
-                );
-                details.duplicate_pad_numbers_are_jumpers = Some(false);
+            "duplicate_pad_numbers_are_jumpers" | "jumper_pad_groups" => {
+                let spec = super::connections(fp, "pad")?;
+                details.duplicate_pad_numbers_are_jumpers = spec.duplicates;
+                details.jumper_pad_groups = spec.groups;
             }
             "units" => {
                 details.units = Some(units(fp.one("units")?).context("Check footprint units")?)
@@ -1145,6 +1143,19 @@ pub(super) fn footprint(
         pads,
         legend,
     };
+    let links = result.details.connections();
+    if !links.absent() {
+        notices.push(format!(
+            "{} · Pad Connections {links:?}. Preserved as internal package connections.",
+            result.name
+        ));
+        for issue in links
+            .resolve(result.pads.iter().map(|p| (p.number.as_str(), p.id)))
+            .1
+        {
+            notices.push(format!("{} · Pad Connections · {issue}", result.name));
+        }
+    }
     for issue in result.unit_issues() {
         notices.push(format!(
             "{} · {issue}. Check source unit metadata. Pad connections unchanged.",

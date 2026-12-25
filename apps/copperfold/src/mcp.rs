@@ -235,6 +235,9 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
         }
         properties.insert("spec".into(), json!({"type":"object","oneOf":variants}));
     }
+    if tool == "eda.connections" {
+        properties.insert("edit".into(),json!({"type":"object","required":["kind"],"properties":{"kind":{"enum":["symbol","pins","footprint","pads","net","place","remove","back_annotate","display"]},"symbol":{"type":"string"},"component":{"type":["string","null"]},"settings":{"type":"object","properties":{"duplicates":{"type":["boolean","null"]},"groups":{"type":["array","null"],"items":{"type":"array","items":{"type":"string"}}}}},"footprint":{"type":["string","null"]},"jumpers":{"type":"object","additionalProperties":{"type":"integer","minimum":0,"maximum":1000}},"discrete":{"type":"boolean"},"comment":{"type":["string","null"]},"pad":{"type":"string"},"net":{"type":["string","null"]},"visible":{"type":"boolean"},"position":{"type":"object"},"designator":{"type":"string"},"copy":{"type":["string","null"]}}}));
+    }
     if tool == "eda.signal_tools" {
         let id = json!({"type":"string","format":"uuid"});
         let group = json!({"type":"array","items":id,"minItems":1,"maxItems":2});
@@ -978,6 +981,7 @@ fn definitions() -> Vec<Tool> {
 ("eda.copper_tools","Apply polygon, island or via field operation. See docs/specs/polygon-pours.md.",vec!["expected_revision","spec"]),
 ("eda.swap_suggestions","Compare enabled PCB component mappings by Manhattan airwire length and crossings. Review changes, firmware and electrical functions with the user before submitting the unchanged action with reviewed=true via signal_tools.",vec!["component_id"]),
 ("eda.signal_report","Read pair rules, candidates, schematic anchors and routed geometry in mm.",vec![]),
+ ("eda.connections","Edit component Pin Connections or Pad Connections, place, remove or back-annotate discrete jumpers, set net or display. Jumper keys are footprint land UUIDs. See docs/specs/013-m08n2.md.",vec!["expected_revision","edit"]),
  ("eda.signal_tools","Configure swap groups, enable PCB swapping, stage approved gates, replace pair plan or sheet directives, route pad lanes, swap reviewed pins, replace timing plan or tune routed tracks. Dimensions in µm. See docs/specs/pcb-signals.md.",vec!["expected_revision","spec"]),
  ("eda.package_preview","List footprint wizard presets or generate a custom library part by supplying a preset as spec.",vec![]),("eda.pcb_board_tools","Placement and package routing. spec uses action tag, UUID members, native x/y coordinates and µm dimensions. See docs/specs/pcb-placement.md.",vec!["expected_revision","spec"]),
         ("eda.pcb_set_routing_policy","Replace board.routing from document_get. Micrometres at 1 nm precision, ranges [min,preferred,max]. First matching row per cell, null inherits. Omitted collections cleared.",vec!["expected_revision","policy"]),
@@ -1876,7 +1880,7 @@ let boards=match args.get("boards"){None=>state.active_bom.as_ref().map_or(1,|d|
                     "eda.pcb_edit_primitive" if explicit_via=>"place_via_with_tenting",
                     "eda.pcb_edit_primitive"=>"edit_primitive","eda.pcb_set_fixed_copper"=>"set_fixed_copper",
                     "eda.pcb_remove_fixed_copper"=>"remove_fixed_copper",
-                    "eda.routing_set_plan"=>"set_routing_plan","eda.routing_apply"=>"apply_route_trial","eda.routing_apply_guided"=>"apply_guided_routes","eda.copper_tools"=>"copper_tools","eda.signal_tools"=>"signal_tools","eda.pcb_board_tools"=>"board_tools","eda.pcb_set_routing_policy"=>"set_routing_policy","eda.pcb_set_stack"=>"set_stack","eda.pcb_set_polygons"=>"set_polygons",
+                    "eda.routing_set_plan"=>"set_routing_plan","eda.routing_apply"=>"apply_route_trial","eda.routing_apply_guided"=>"apply_guided_routes","eda.copper_tools"=>"copper_tools","eda.connections"=>"connections","eda.signal_tools"=>"signal_tools","eda.pcb_board_tools"=>"board_tools","eda.pcb_set_routing_policy"=>"set_routing_policy","eda.pcb_set_stack"=>"set_stack","eda.pcb_set_polygons"=>"set_polygons",
                     "eda.pcb_set_board_outline" => "set_board_outline",
                     "eda.pcb_move_board" => "move_board",
                     "eda.pcb_set_via_drills" => "set_via_drills",
@@ -1948,7 +1952,7 @@ let boards=match args.get("boards"){None=>state.active_bom.as_ref().map_or(1,|d|
                 }
                 let review=if name=="eda.library_use_revision"{Some(args.remove("review").ok_or(REVIEW_RETRY)?)}else{None};
                 let payload = json!({"operation":command_name,"args":args});
-                let mut command: Command = if matches!(name,"eda.schematic_put_generic"|"eda.schematic_paste_selection"|"eda.library_update_units"|"eda.library_use_revision"){
+                let mut command: Command = if matches!(name,"eda.connections"|"eda.schematic_put_generic"|"eda.schematic_paste_selection"|"eda.library_update_units"|"eda.library_use_revision"){
                     strict::decode(&payload)?
                 }else{
                     serde_json::from_value(payload).map_err(|error|error.to_string())?
@@ -2385,6 +2389,41 @@ mod save_tests {
         Ok(())
     }
 
+    #[test]
+    fn internal_connections_mcp_is_revision_guarded() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("Connections.edaproj");
+        let state = eda_engine::fixture::power_io();
+        let footprint = &state
+            .footprints
+            .footprints
+            .iter()
+            .find(|f| f.pads.len() >= 2)
+            .unwrap();
+        save_all(&path, &state)?;
+        let _host = Host::start(&path, SessionMode::Visible)?;
+        let mcp = EdaMcp {
+            client: Client::attach(&path)?,
+            routing: Default::default(),
+            assist: Default::default(),
+            update_review: Default::default(),
+        };
+        let review = || invoke(&mcp, "eda.drc_review", json!({}));
+        let rev = review()["project_revision"].clone();
+        let write = |n: u16| {
+            invoke(
+                &mcp,
+                "eda.connections",
+                json!({"expected_revision":rev,"edit":{"kind":"footprint","footprint":footprint.id,"settings":{"duplicates":false,"groups":[]},"jumpers":{(footprint.pads[0].id.to_string()):n}}}),
+            )
+        };
+        assert!(!write(1001)["error_code"].is_null());
+        let result = write(1);
+        assert!(result["error_code"].is_null(), "{result}");
+        assert_eq!(write(1)["error_code"], "StaleRevision");
+        assert_ne!(review()["project_revision"], rev);
+        Ok(())
+    }
     #[test]
     fn matrix_commands_guard_revisions_and_review_effective_modes() -> Result<()> {
         let root = tempfile::tempdir()?;

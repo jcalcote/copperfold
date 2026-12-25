@@ -102,6 +102,13 @@ pub fn erc(state: &ProjectState) -> Vec<Finding> {
         return vec![finding("MISSING_DOCUMENT", state.manifest.id, vec![], e)];
     }
     let mut findings = electrical::source(state);
+    findings.extend(
+        crate::connections::pin_groups(state)
+            .1
+            .into_iter()
+            .map(|(id, msg)| finding("ERC_PIN_CONNECTIONS", state.schematic.id, vec![id], msg)),
+    );
+
     let mut pairs = Vec::new();
     // Invalid source graphs cannot be expanded safely. Keep other source
     // diagnostics available even if a recursive edge is a repeated channel.
@@ -111,6 +118,13 @@ pub fn erc(state: &ProjectState) -> Vec<Finding> {
         crate::channels::expanded(state)
     };
     let state = physical.as_ref();
+    let discrete: HashSet<_> = state
+        .schematic
+        .components
+        .iter()
+        .filter(|c| c.part_options.jumper)
+        .map(|c| c.id)
+        .collect();
     let document_id = state.schematic.id;
 
     let mut designators: HashMap<String, Id> = HashMap::new();
@@ -437,6 +451,7 @@ pub fn erc(state: &ProjectState) -> Vec<Finding> {
             .collect();
         if !has_terminal
             && let [p] = contacts.as_slice()
+            && !discrete.contains(&p.component_id)
             && !p.hidden
             && p.electrical_type != ElectricalType::NoConnect
             && !intentional.contains(&(p.component_id, p.number.as_str()))
@@ -593,6 +608,7 @@ pub fn erc(state: &ProjectState) -> Vec<Finding> {
             && let Some(pin) = contacts.next()
             && contacts.next().is_none()
             && pin.required
+            && !discrete.contains(&pin.component_id)
             && !intentional.contains(&(pin.component_id, pin.number.as_str()))
             && pin.electrical_type != ElectricalType::NoConnect
         {
@@ -1086,6 +1102,12 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
     let largest_override = physical::max_gap(&state.pcb);
     let search_gap = rules.copper_clearance.max(largest_override);
     let mut findings = surface::findings(state, &rules, &shapes);
+    findings.extend(
+        crate::connections::board_groups(state)
+            .1
+            .into_iter()
+            .map(|(id, msg)| finding("DRC_PAD_CONNECTIONS", document_id, vec![id], msg)),
+    );
     if let Err((rule, reason)) = crate::requirements::board_conflict(state) {
         findings.push(finding(
             rule,
@@ -2018,7 +2040,7 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
         );
         let primitive_count = members.len();
         members.extend(terminals.iter().filter(|c| c.net_id == Some(net.id)));
-        let groups = crate::pours::groups(state, &members);
+        let groups = crate::connections::routing_groups(state, &members);
         let group_count = groups.iter().collect::<HashSet<_>>().len();
         if group_count <= 1 {
             continue;

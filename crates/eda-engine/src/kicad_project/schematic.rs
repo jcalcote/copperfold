@@ -680,6 +680,7 @@ impl PinAnchors {
             return Ok(());
         };
         let origin = source_nm(node)?;
+        let mut occurrences = std::collections::HashMap::new();
         for pin in def
             .children("symbol")
             .filter(|block| {
@@ -689,10 +690,14 @@ impl PinAnchors {
             })
             .flat_map(|s| s.children("pin"))
         {
+            let num = pin.value("number")?;
+            let count = occurrences.entry(num).or_insert(0);
+            *count += 1;
             let Some(native) = symbol
                 .pins
                 .iter()
-                .find(|p| Some(p.number.as_str()) == pin.value("number").ok())
+                .filter(|p| p.number == num)
+                .nth(*count - 1)
             else {
                 continue;
             };
@@ -769,11 +774,15 @@ fn placed_unit<'a>(
         .with_context(||format!("Unknown placed unit {} or empty body style {} for {}. Correct the selection and rescan.",part.unit,part.style,part.reference))?;
     // Lists can include all package pins, only this unit or just overrides.
     // Never use list order, UUID or an alternate name as a pad identity.
-    let mut declared = BTreeSet::new();
+    let mut declared = BTreeMap::new();
     for pin in node.children("pin") {
         let n = pin.atom(1)?;
         ensure!(
-            declared.insert(n),
+            {
+                let count = declared.entry(n).or_insert(0);
+                *count += 1;
+                *count <= symbol.pins.iter().filter(|p| p.number == n).count().max(1)
+            },
             "{} duplicate placed pin {n}. Remove the ambiguous record and rescan.",
             part.reference
         );
@@ -2008,6 +2017,35 @@ pub fn convert_schematic_with_prior(
         .map(|c| c.id)
         .collect();
     let mut groups = BTreeSet::new();
+    // Only project extra footprint lands reached by a real symbol pin.
+    // No new logical pin, no fabricated wire and no repair of two
+    // independently mapped schematic contacts.
+    let mut extra = BTreeMap::new();
+    for c in &physical.schematic.components {
+        let Some(f) = physical
+            .footprints
+            .footprints
+            .iter()
+            .find(|f| Some(f.id) == c.footprint_id)
+        else {
+            continue;
+        };
+        for group in f
+            .details
+            .connections()
+            .resolve(f.pads.iter().map(|p| (p.number.as_str(), p)))
+            .0
+        {
+            let others: Vec<_> = group
+                .iter()
+                .filter(|p| p.footprint_only)
+                .map(|p| p.number.clone())
+                .collect();
+            for pin in group.iter().filter(|p| !p.footprint_only) {
+                extra.insert((c.id, pin.number.clone()), others.clone());
+            }
+        }
+    }
     for net in connectivity::compile(&physical) {
         if net.implicit_supplies.len() > 1 {
             notices.insert(format!(
@@ -2021,10 +2059,21 @@ pub fn convert_schematic_with_prior(
             .iter()
             .filter(|p| board_ids.contains(&p.component_id))
             .collect();
-        let projected: BTreeSet<_> = contacts
+        let mut projected: BTreeSet<_> = contacts
             .iter()
             .map(|p| (refs[&p.component_id].clone(), p.number.clone()))
             .collect();
+        if !net.names.is_empty() || net.wired {
+            for pin in &contacts {
+                if let Some(lands) = extra.get(&(pin.component_id, pin.number.clone())) {
+                    projected.extend(
+                        lands
+                            .iter()
+                            .map(|n| (refs[&pin.component_id].clone(), n.clone())),
+                    );
+                }
+            }
+        }
         if projected.len() > 1 {
             groups.insert(projected.into_iter().collect::<Vec<_>>());
         }
@@ -2160,6 +2209,7 @@ pub fn convert_schematic_with_prior(
         singletons,
         notices,
     };
+    crate::connections::check_pin_conflict(&state)?;
     state.manifest.set_workflow(false);
     Ok((state, result))
 }

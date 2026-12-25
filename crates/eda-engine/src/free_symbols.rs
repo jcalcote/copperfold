@@ -71,7 +71,8 @@ impl Definition {
         let mut numbers = HashSet::new();
         ensure!(
             s.pins.iter().all(|p| !p.number.trim().is_empty()
-                && numbers.insert(p.number.trim())
+                && (numbers.insert(p.number.trim())
+                    || s.display.pin_connections.duplicates.is_some())
                 && bounded(p.position)
                 && p.hidden_net
                     .as_ref()
@@ -152,10 +153,11 @@ fn validate(s: &ProjectState) -> Result<()> {
             for p in &sym.pins {
                 if let Some(prev) = terminals.insert((package, &p.number), p) {
                     ensure!(
-                        prev.shared
-                            && p.shared
-                            && prev.hidden_net == p.hidden_net
-                            && prev.electrical_type == p.electrical_type,
+                        sym.display.pin_connections.duplicates.is_some()
+                            || prev.shared
+                                && p.shared
+                                && prev.hidden_net == p.hidden_net
+                                && prev.electrical_type == p.electrical_type,
                         "Conflicting shared terminal {}",
                         p.number
                     );

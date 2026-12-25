@@ -36,6 +36,7 @@ mod holes;
 pub(crate) mod import_wizard;
 mod interactive;
 mod jump;
+mod jumpers;
 mod layouts;
 mod library_units;
 mod library_updates;
@@ -649,6 +650,7 @@ pub struct DesktopApp {
     object_list: object_list::ObjectList,
     position_draft: Option<placement::PositionDraft>,
     jump: jump::Jump,
+    jumpers: jumpers::Tools,
     jump_marker: Option<(Tab, Point)>,
     focused: Option<(Tab, Point)>,
     place_accelerator: bool,
@@ -988,6 +990,7 @@ impl DesktopApp {
             measurement: Default::default(),
             via_draft: None,
             pad_masks: None,
+            jumpers: Default::default(),
             object_list: Default::default(),
             position_draft: None,
             jump: Default::default(),
@@ -1681,6 +1684,7 @@ impl DesktopApp {
 
     fn reset_editor_interaction(&mut self) {
         self.room_pick = None;
+        self.jumpers = Default::default();
         self.sch_nets.interactive = false;
         self.navigation = Default::default();
         self.zoom_open = false;
@@ -2349,7 +2353,7 @@ impl DesktopApp {
                     }
                 });
             }
-if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui));}
+if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|{self.jumper_place(ui);self.polygon_place(ui)});}
             let pcb_update = self.state.as_ref().and_then(|s| s.manifest.documents.iter().find(|d| d.kind == eda_model::DocumentKind::Pcb))
                 .map_or_else(|| "Update PCB Document".into(), |d| format!("Update PCB Document {}", file_name(&d.path)));
             ui.menu_button("Project", |ui| {
@@ -2626,7 +2630,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                     if ui.button("Reset Error Markers    T, M").clicked(){self.reset_error_markers();ui.close();}
                 }
             });
-            ui.menu_button("View", |ui| {self.full_button(ui);
+            ui.menu_button("View", |ui| {self.full_button(ui);if active&&self.tab==Tab::Pcb{ui.menu_button("Jumpers",|ui|self.jumper_menu(ui,false));}
                 if let Some(e)=self.active_drawing(){e.view_menu(ui);}
                 if active && !self.viewing_3d() && (self.tab.is_schematic()||self.tab==Tab::Pcb){self.net_color_menu(ui);ui.separator();}
                 if active && self.tab==Tab::Pcb {if ui.button("Board Planning Mode    1").clicked(){self.mode(false);self.pcb_ui.outline.planning=true;ui.close();}for (label,on) in [("2D Layout Mode    2",false),("3D Layout Mode    3",true)]{if ui.selectable_label(self.mechanical.active==on,label).clicked(){self.mode(on);ui.close();}}}
@@ -3856,6 +3860,9 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                 .find(|c| Some(c.id) == self.selection.single())
         {
             ui.strong(format!("Move Component · {}", c.designator));
+            if c.connections.discrete && self.placement_paused {
+                self.connection_button(ui, &state, c.id, jumpers::Kind::Pads);
+            }
             if ui
                 .checkbox(&mut self.pcb_ui.pickup.connected, "Drag connected tracks")
                 .changed()
@@ -3971,6 +3978,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                     .filter(|_| self.tool != Tool::Component)
                 {
                     ui.strong("General");
+                    self.connection_button(ui, &state, component.id, jumpers::Kind::Pins);
                     if self.component_draft.as_ref().map(|draft| draft.id) != Some(component.id) {
                         self.component_draft = Some(ComponentDraft {
                             id: component.id,
@@ -4650,6 +4658,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                         .find(|p| Some(p.id) == self.selection.single())
                     {
                         ui.strong(format!("Pad {}", pad.number));
+                        self.pad_connections(ui, &state, pad.component_id, Some(pad));
                         self.probe_pad_pins(ui, &state, pad);
                         let surface = state
                             .footprints
@@ -4795,6 +4804,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                             component.position.x as f32 / NATIVE_PER_MM,
                             component.position.y as f32 / NATIVE_PER_MM
                         ));
+                        self.pad_connections(ui, &state, component.id, None);
                         self.board_units(ui, &state, component);
                         self.position_editor(
                             ui,
@@ -5353,7 +5363,8 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                 }
             };
             let opts = &self.placement_options;
-            let cmd = if opts.schematic_only
+            let cmd = if opts.jumper
+                || opts.schematic_only
                 || opts.exclude_from_sim
                 || opts.exclude_from_bom
                 || opts.dnp
@@ -5365,6 +5376,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                 || opts.comment.is_some()
             {
                 Command::PlaceWithCaptions {
+                    jumper: opts.jumper,
                     pin_assignments: opts.pin_assignments.clone(),
                     schematic_only: opts.schematic_only,
                     exclude_from_sim: opts.exclude_from_sim,
@@ -7242,7 +7254,8 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
             && self.tool == Tool::Select
             && !self.dragging
             && !self.primitive.placing
-            && self.pickup_canvas(&response, &state, &view)
+            && (self.jumper_canvas(&response, &state, &view)
+                || self.pickup_canvas(&response, &state, &view))
         {
             return;
         }
@@ -8129,6 +8142,9 @@ impl DesktopApp {
     }
 
     fn editor_keys(&mut self, ui: &mut egui::Ui) {
+        if self.jumper_keys(ui) {
+            return;
+        }
         if self.label_drag.is_some() {
             if ui.input(|i| {
                 i.key_pressed(egui::Key::Escape) || i.pointer.secondary_pressed() || !i.focused
@@ -9278,6 +9294,7 @@ impl eframe::App for DesktopApp {
         self.duplicate_via_dialog(ui.ctx());
         self.project_options(ui.ctx());
         self.jump_dialog(ui.ctx());
+        self.jumper_dialog(ui.ctx());
         self.zoom_dialog(ui.ctx());
         self.similar_dialog(ui.ctx());
         self.variant_manager(ui.ctx());
@@ -11685,6 +11702,7 @@ fn draw_pcb_overlay(
     options: PcbViewOptions,
 ) -> Vec<(Id, Rect)> {
     let mut labels = Vec::new();
+    jumpers::draw(painter, state, view, options);
     let variant = options
         .variant
         .and_then(|id| state.manifest.variants.get(&id));
@@ -12191,6 +12209,7 @@ mod workspace_tests {
         let mut placed = eda_model::BoardComponent {
             kicad_id: None,
             fab_references: None,
+            connections: Default::default(),
             condensed: false,
             id: eda_model::Id::new_v4(),
             source_component_id: eda_model::Id::new_v4(),

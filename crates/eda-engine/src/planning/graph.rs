@@ -1,7 +1,4 @@
-use crate::{
-    geometry::{self, Copper, Shape},
-    pours,
-};
+use crate::geometry::{self, Copper, Shape};
 use eda_model::{Id, Net, Point, ProjectState, planning::Topology};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
@@ -45,7 +42,7 @@ impl Graph {
     }
     pub(super) fn from_shapes(s: &ProjectState, n: &Net, all: &[Copper]) -> Self {
         let members: Vec<_> = all.iter().filter(|a| a.net_id == Some(n.id)).collect();
-        let groups = pours::groups(s, &members);
+        let groups = crate::connections::routing_groups(s, &members);
         let mut g = Self {
             groups: groups.iter().collect::<HashSet<_>>().len(),
             ..Default::default()

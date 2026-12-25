@@ -44,8 +44,12 @@ pub struct EcoRow {
 #[serde(tag = "kind", content = "data", rename_all = "snake_case")]
 pub enum EcoOperation {
     AddComponent {
-        component: BoardComponent,
+        component: Box<BoardComponent>,
         pads: Vec<PcbPad>,
+    },
+    Connections {
+        pcb_component_id: Id,
+        settings: eda_model::connections::BoardConnections,
     },
     UpdateDesignator {
         pcb_component_id: Id,
@@ -96,7 +100,7 @@ pub struct EcoExecution {
     pub pending: Vec<Id>,
 }
 
-fn detached_routes(
+pub(crate) fn detached_routes(
     state: &ProjectState,
     component_id: Id,
     footprint_id: Id,
@@ -626,6 +630,41 @@ fn propose_with_id(state: &ProjectState, revision: ProjectRevision, id: Id) -> E
                     },
                 });
             }
+            let mut settings = crate::connections::transfer(state, source);
+            // A paired import keeps the as-read board until the user
+            // accepts this row. Explicit choices still win per setting.
+            settings.local = existing.connections.local.clone();
+            settings.source_board = existing.connections.source_board
+                && settings.local.inherit(&settings.from_symbol) == settings.local;
+            settings.hidden = existing.connections.hidden.clone();
+            settings.jumpers = existing.connections.jumpers.clone();
+            if !settings.discrete {
+                settings.comment = existing.connections.comment.clone();
+            }
+            if settings != existing.connections {
+                let valid = existing.connections.discrete == settings.discrete
+                    || !state
+                        .pcb
+                        .pads
+                        .iter()
+                        .any(|p| p.component_id == existing.id && p.net_id.is_some());
+                rows.push(EcoRow {
+                    id: next_id(),
+                    enabled: true,
+                    valid,
+                    reason: (!valid).then(|| {
+                        format!(
+                            "{} · review assigned nets before changing jumper type",
+                            existing.designator
+                        )
+                    }),
+                    dependencies: vec![],
+                    operation: EcoOperation::Connections {
+                        pcb_component_id: existing.id,
+                        settings,
+                    },
+                });
+            }
             if existing.designator != source.designator {
                 rows.push(EcoRow {
                     id: next_id(),
@@ -665,6 +704,7 @@ fn propose_with_id(state: &ProjectState, revision: ProjectRevision, id: Id) -> E
         let component = BoardComponent {
             kicad_id: footprint.and_then(|f| f.details.kicad_id.clone()),
             fab_references: None,
+            connections: crate::connections::transfer(state, source),
             condensed: false,
             swap_enabled: None,
             pending_gate_swap: None,
@@ -715,7 +755,10 @@ fn propose_with_id(state: &ProjectState, revision: ProjectRevision, id: Id) -> E
             valid,
             reason: mapping_issue,
             dependencies: vec![],
-            operation: EcoOperation::AddComponent { component, pads },
+            operation: EcoOperation::AddComponent {
+                component: Box::new(component),
+                pads,
+            },
         });
     }
     let assigned_pads: HashSet<_> = state
@@ -793,6 +836,69 @@ fn propose_with_id(state: &ProjectState, revision: ProjectRevision, id: Id) -> E
             problem,
         });
     }
+    // A board declaration can supply an unassigned contact, but cannot
+    // merge two independently named schematic nets.
+    let mut assignment = HashMap::new();
+    for (i, d) in desired.iter().enumerate() {
+        for p in &d.net.member_pad_ids {
+            assignment.insert(*p, i);
+        }
+    }
+    let mut handled = HashSet::new();
+    for source in state.schematic.components.iter().filter(|c| {
+        c.part_options.on_board() && !c.part_options.jumper && handled.insert(c.physical_id())
+    }) {
+        let Some(&owner) = source_to_pcb.get(&source.physical_id()) else {
+            continue;
+        };
+        let Some(f) = state
+            .footprints
+            .footprints
+            .iter()
+            .find(|f| Some(f.id) == source.footprint_id)
+        else {
+            continue;
+        };
+        let mut settings = f
+            .details
+            .connections()
+            .inherit(&crate::connections::pins(state, source));
+        if let Some(c) = state.pcb.components.iter().find(|c| c.id == owner) {
+            settings = c.connections.local.inherit(&settings);
+        }
+        for group in settings
+            .resolve(f.pads.iter().map(|p| (p.number.as_str(), p)))
+            .0
+        {
+            let ids: Vec<_> = group
+                .iter()
+                .filter_map(|p| pad_lookup.get(&(owner, p.id)).copied())
+                .collect();
+            let nets: HashSet<_> = ids
+                .iter()
+                .filter_map(|id| assignment.get(id).copied())
+                .collect();
+            if nets.len() > 1 {
+                let reason = format!(
+                    "{} · conflicting nets on internally connected pads {}. Correct the wiring or Pad Connections.",
+                    source.designator,
+                    group
+                        .iter()
+                        .map(|p| p.number.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                );
+                for i in nets {
+                    desired[i].problem = Some(reason.clone());
+                }
+            } else if let Some(&i) = nets.iter().next() {
+                let d = &mut desired[i].net.member_pad_ids;
+                d.extend(ids);
+                d.sort_unstable();
+                d.dedup();
+            }
+        }
+    }
     // A shared terminal cannot simultaneously belong to distinct compiled nets.
     let mut seen_pads = HashSet::new();
     let mut conflicts = HashSet::new();
@@ -861,6 +967,28 @@ fn propose_with_id(state: &ProjectState, revision: ProjectRevision, id: Id) -> E
             old_dependencies.entry(net).or_default().push(*dep);
         }
     }
+    // Both ends matter when a package changes type. A schematic Jumper
+    // disappears from the proposed pin set, while a board Jumper can already
+    // have local membership. Neither permits a partial transfer of its nets.
+    let changes: HashMap<_, _> = rows
+        .iter()
+        .filter_map(|r| match &r.operation {
+            EcoOperation::Connections {
+                pcb_component_id, ..
+            } => Some((*pcb_component_id, r)),
+            _ => None,
+        })
+        .collect();
+    let affected: HashMap<_, _> = pad_lookup
+        .iter()
+        .map(|(&(owner, _), &pad)| (owner, pad))
+        .chain(state.pcb.pads.iter().map(|p| (p.component_id, p.id)))
+        .filter_map(|(owner, pad)| {
+            let r = changes.get(&owner)?;
+            Some((pad, (r.id, r.reason.clone())))
+        })
+        .collect();
+    let before: HashMap<_, _> = state.pcb.nets.iter().map(|n| (n.id, n)).collect();
     for mut row in net_changes::compare(state, &desired, &mut next_id) {
         let mut include = |id: &Id| {
             for &dep in old_dependencies.get(id).into_iter().flatten() {
@@ -875,6 +1003,36 @@ fn propose_with_id(state: &ProjectState, revision: ProjectRevision, id: Id) -> E
             EcoOperation::ReviewNets { change } => {
                 for n in &change.before {
                     include(&n.id)
+                }
+            }
+            _ => {}
+        }
+        let mut require = |net: &Net| {
+            for (id, problem) in net
+                .member_pad_ids
+                .iter()
+                .filter_map(|pad| affected.get(pad))
+            {
+                if !row.dependencies.contains(id) {
+                    row.dependencies.push(*id);
+                }
+                if problem.is_some() {
+                    row.valid = false;
+                    row.reason = problem.clone();
+                }
+            }
+        };
+        match &row.operation {
+            EcoOperation::RemoveNet { net_id } => require(before[net_id]),
+            EcoOperation::UpsertNet { net } => {
+                if let Some(old) = before.get(&net.id) {
+                    require(old);
+                }
+                require(net);
+            }
+            EcoOperation::ReviewNets { change } => {
+                for net in change.before.iter().chain(&change.after) {
+                    require(net);
                 }
             }
             _ => {}
@@ -1256,7 +1414,7 @@ pub(crate) fn execute_verified(
         }
         match &row.operation {
             EcoOperation::AddComponent { component, pads } => {
-                state.pcb.components.push(component.clone());
+                state.pcb.components.push(*component.clone());
                 if let Some(fp) = state
                     .footprints
                     .footprints
@@ -1273,6 +1431,21 @@ pub(crate) fn execute_verified(
                 }
                 seed_lengths(state, component.footprint_id, pads);
                 state.pcb.pads.extend(pads.iter().cloned());
+            }
+            EcoOperation::Connections {
+                pcb_component_id,
+                settings,
+            } => {
+                if let Some(c) = state
+                    .pcb
+                    .components
+                    .iter_mut()
+                    .find(|c| c.id == *pcb_component_id)
+                {
+                    let jumpers = std::mem::take(&mut c.connections.jumpers);
+                    c.connections = settings.clone();
+                    c.connections.jumpers = jumpers;
+                }
             }
             EcoOperation::UpdateDesignator {
                 pcb_component_id,
@@ -1300,6 +1473,16 @@ pub(crate) fn execute_verified(
                     .iter_mut()
                     .find(|component| component.id == *pcb_component_id)
                 {
+                    component.connections.jumpers = pads
+                        .iter()
+                        .filter_map(|new| {
+                            let prior = state.pcb.pads.iter().find(|p| p.id == new.id)?;
+                            Some((
+                                new.footprint_pad_id,
+                                *component.connections.jumpers.get(&prior.footprint_pad_id)?,
+                            ))
+                        })
+                        .collect();
                     component.footprint_id = *footprint_id;
                     component.kicad_id = state
                         .footprints

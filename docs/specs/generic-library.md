@@ -26,7 +26,7 @@ Pin and package references include TI [555](https://www.ti.com/lit/ds/symlink/ne
 
 ## Implemented inventory
 
-The [registry](../../crates/eda-engine/src/generic/catalog.rs) defines 98 families, 62 shared patterns and 214 supported combinations. The original 0.4.0 release had 97 families, 61 patterns and 213 combinations. The added QFN family uses QFN16. The count includes different lead orders, breakout interfaces and single-package representations of multi-gate ICs. It excludes value permutations. These are original templates. They do not establish the contents of an Altium installation.
+The [registry](../../crates/eda-engine/src/generic/catalog.rs) defines 98 families, 62 shared patterns and 216 supported combinations. The original 0.4.0 release had 97 families, 61 patterns and 213 combinations. The added QFN family uses QFN16. [M8N2](013-m08n2.md) adds Radial5 and Radial7.5 to the Jumper family alongside its Row2 default. All three patterns already serve other families. The count includes different lead orders, breakout interfaces and single-package representations of multi-gate ICs. It excludes value permutations. These are original templates. They do not establish the contents of an Altium installation.
 
 | Group | Families | Examples |
 | --- | ---: | --- |

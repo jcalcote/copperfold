@@ -684,7 +684,12 @@ fn kicad_hidden_footprint_properties_do_not_need_a_graphic_stroke() {
             .to_string()
             .contains("fp_poly width")
     );
-    assert!(resolve(&fields.replace("jumpers no", "jumpers yes")).is_err());
+    let disabled = &part.footprint.details;
+    assert_eq!(disabled.duplicate_pad_numbers_are_jumpers, Some(false));
+    let enabled = resolve(&fields.replace("jumpers no", "jumpers yes")).unwrap();
+    let enabled = &enabled.footprint.details;
+    assert_eq!(enabled.duplicate_pad_numbers_are_jumpers, Some(true));
+    assert!(resolve(&fields.replace("jumpers no", "jumpers invalid")).is_err());
 }
 
 #[test]

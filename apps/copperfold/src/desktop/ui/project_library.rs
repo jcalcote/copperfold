@@ -555,12 +555,24 @@ fn properties(s: &ProjectState, id: Id, pcb: bool) -> String {
     text
 }
 impl DesktopApp {
-    pub(super) fn library_summary(&self, ui: &mut egui::Ui) {
+    pub(super) fn library_summary(&mut self, ui: &mut egui::Ui) {
         if let Some(i) = self.tab.library()
             && let Some(s) = &self.state
             && let Some(id) = self.libraries[i].entries.active
         {
             ui.label(properties(s, id, i == 1));
+            if let Some(s) = self.state.clone() {
+                self.connection_button(
+                    ui,
+                    &s,
+                    id,
+                    if i == 1 {
+                        jumpers::Kind::Footprint
+                    } else {
+                        jumpers::Kind::Symbol
+                    },
+                );
+            }
         }
     }
     pub(super) fn project_library(&mut self, ui: &mut egui::Ui, i: usize) {

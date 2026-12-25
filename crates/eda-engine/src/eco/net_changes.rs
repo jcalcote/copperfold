@@ -237,7 +237,7 @@ pub(super) fn compare(
         .pcb
         .components
         .iter()
-        .filter(|c| c.id == c.source_component_id)
+        .filter(|c| c.id == c.source_component_id || c.connections.discrete)
         .map(|c| c.id)
         .collect();
     let local_pads: HashSet<_> = state
@@ -287,6 +287,7 @@ pub(super) fn compare(
                         .filter(|id| local_pads.contains(id)),
                 );
                 net.member_pad_ids.sort();
+                net.member_pad_ids.dedup();
                 if old[j] == net && reason.is_none() {
                     continue;
                 }

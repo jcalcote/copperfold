@@ -101,6 +101,11 @@ pub struct MountingHole {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BoardComponent {
+    #[serde(
+        default,
+        skip_serializing_if = "crate::connections::BoardConnections::is_default"
+    )]
+    pub connections: crate::connections::BoardConnections,
     /// Snapshot of the installed model for offline PCB text resolution.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kicad_id: Option<String>,

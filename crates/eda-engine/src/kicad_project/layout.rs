@@ -472,6 +472,18 @@ pub fn convert_project_with_prior(
         if copper_locked(fp)? {
             board.board.placement.locked.push(c.id);
         }
+        c.connections.local = kicad::connections(fp, "pad")?;
+        c.connections.source_board =
+            !c.connections.local.absent() || !c.connections.from_symbol.absent();
+        if !c.connections.from_symbol.absent() && c.connections.local != c.connections.from_symbol {
+            report.notices.insert(format!("{name} · Pin Connections {:?} differ from PCB Pad Connections {:?}. Kept board settings. Reset Pad Connections to inherit.",c.connections.from_symbol,c.connections.local));
+        }
+        if !c.connections.local.absent() {
+            report.notices.insert(format!(
+                "{name} · explicit PCB Pad Connections {:?} retained. Check internal contacts.",
+                c.connections.local
+            ));
+        }
         c.position = position;
         c.rotation = angle(at.atom(3).unwrap_or("0"))?;
         c.bottom = fp.value("layer")? == "B.Cu";
@@ -1072,6 +1084,21 @@ pub fn convert_project_with_prior(
                     },
                     members.join(", ")
                 ));
+            } else if let eco::EcoOperation::Connections {
+                pcb_component_id,
+                settings,
+            } = row.operation
+                && row.valid
+                && let Some(c) = state
+                    .pcb
+                    .components
+                    .iter()
+                    .find(|c| c.id == pcb_component_id)
+                && c.connections.source_board
+                && !settings.source_board
+                && settings.local == c.connections.local
+            {
+                report.notices.insert(format!("{} · Update PCB Document can inherit omitted Pad Connections. Review the Connections row.",c.designator));
             } else {
                 bail!("Imported board still requires synchronization")
             }
@@ -1610,6 +1637,7 @@ mod tests {
         let mut component = BoardComponent {
             kicad_id: None,
             fab_references: None,
+            connections: Default::default(),
             condensed: false,
             swap_enabled: None,
             pending_gate_swap: None,

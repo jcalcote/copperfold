@@ -96,6 +96,7 @@ fn document(path: &Path, kind: &str) -> Result<Node> {
             fields.push(Node::List(vec![Node::Atom("setup".into())]));
         }
         validate_net_syntax(&node)?;
+        assign_groups(&mut node)?;
         names::board(&mut node).with_context(|| format!("Reading {}", path.display()))?;
     }
     Ok(node)
@@ -1537,4 +1538,67 @@ fn copper_layer(s: &str) -> Option<Layer> {
             s.strip_prefix("In")?.strip_suffix(".Cu")?.parse().ok()?,
         )),
     }
+}
+
+/// Normalize only unambiguous package assignments before inspecting or
+/// materializing the board. Preserve numeric keys and quoted names.
+fn assign_groups(doc: &mut Node) -> Result<()> {
+    let Node::List(fields) = doc else {
+        return Ok(());
+    };
+    for fp in fields
+        .iter_mut()
+        .filter(|n| n.atom(0).ok() == Some("footprint"))
+    {
+        let spec = kicad::connections(fp, "pad")?;
+        if spec.absent() {
+            continue;
+        }
+        let name = property(fp, "Reference").unwrap_or("footprint").to_owned();
+        let mut pads = Vec::new();
+        for (i, p) in fp
+            .items()
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.atom(0).ok() == Some("pad"))
+        {
+            pads.push((p.atom(1)?, i));
+        }
+        let (grouped, _) = spec.resolve(pads);
+        let Node::List(parts) = fp else { continue };
+        for members in grouped {
+            let mut assigned = None;
+            for &i in &members {
+                if let Some(net) = parts[i].children("net").next()
+                    && !net.atom(1)?.is_empty()
+                    && !(net.items().len() == 3 && net.atom(1)? == "0" && net.atom(2)?.is_empty())
+                {
+                    ensure!(
+                        assigned.as_ref().is_none_or(|a| a == net),
+                        "{name} · conflicting PCB nets on internally connected pads {}. Correct the assignments or Pad Connections and retry.",
+                        members
+                            .iter()
+                            .map(|&j| parts[j].atom(1).unwrap_or("?"))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    );
+                    assigned = Some(net.clone());
+                }
+            }
+            if let Some(net) = assigned {
+                for i in members {
+                    let pad = &mut parts[i];
+                    ensure!(
+                        pad.children("net").count() <= 1,
+                        "{name} has multiple pad net fields"
+                    );
+                    if let Node::List(items) = pad {
+                        items.retain(|n| n.atom(0).ok() != Some("net"));
+                        items.push(net.clone());
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
 }

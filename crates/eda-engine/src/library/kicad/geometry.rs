@@ -355,6 +355,7 @@ fn drawing(
     let mut annotation_alpha = vec![];
     let power = sym.children("power").next().is_some();
     let mut pins = Vec::new();
+    let mut occurrences = std::collections::HashMap::new();
     let mut strokes = Vec::new();
     for unit in sym.children("symbol") {
         let (n, body) = unit_style(unit)?;
@@ -404,6 +405,13 @@ fn drawing(
             let (vertices, width) = match kind {
                 "pin" => {
                     let num = item.value("number")?;
+                    let occurrence = occurrences.entry(num).or_insert(0);
+                    *occurrence += 1;
+                    let key = if *occurrence == 1 {
+                        num.to_owned()
+                    } else {
+                        format!("{num}\0{occurrence}")
+                    };
                     let graphic = |style: &str| -> Result<PinGraphic> {
                         use PinGraphic::*;
                         Ok(match style {
@@ -477,13 +485,13 @@ fn drawing(
                         false,
                     );
                     display.pin_text.insert(
-                        id(owner, "pin", num),
+                        id(owner, "pin", &key),
                         super::fields::pin(sym, item, dir, len)?,
                     );
                     let tip = Point::new(position.x + dx, position.y + dy);
                     let (lead_end, mut inversion, decorations) = crate::pin_functions::decoration(
                         tip,
-                        &display.pin_text[&id(owner, "pin", num)],
+                        &display.pin_text[&id(owner, "pin", &key)],
                         style,
                     );
                     if hidden {
@@ -495,7 +503,7 @@ fn drawing(
                                 PinGraphic::InputLow | PinGraphic::OutputLow => "active-low".into(),
                                 _ => format!("decoration-{i}"),
                             };
-                            let id = id(owner, &kind, num);
+                            let id = id(owner, &kind, &key);
                             defs.decorations.push(id);
                             strokes.push(SymbolStroke {
                                 ink: Default::default(),
@@ -507,7 +515,7 @@ fn drawing(
                         }
                     }
                     if defs != PinFunctions::default() {
-                        display.pin_functions.insert(id(owner, "pin", num), defs);
+                        display.pin_functions.insert(id(owner, "pin", &key), defs);
                     }
                     pins.push(Pin {
                         lead: None,
@@ -516,7 +524,7 @@ fn drawing(
                         hidden_net: None,
                         inversion,
                         hidden,
-                        id: id(owner, "pin", num),
+                        id: id(owner, "pin", &key),
                         name: if electrical_type == ElectricalType::PowerInput {
                             crate::kicad_project::names::schematic_name(item.value("name")?)
                         } else {
@@ -538,7 +546,7 @@ fn drawing(
                     }
                     display
                         .pin_text
-                        .get_mut(&id(owner, "pin", num))
+                        .get_mut(&id(owner, "pin", &key))
                         .unwrap()
                         .lead_stroke = Some(id(owner, "graphic", &strokes.len().to_string()));
                     (vec![position, lead_end], mm("0.15")?)

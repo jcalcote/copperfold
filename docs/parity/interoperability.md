@@ -78,6 +78,8 @@
 
 [M8N footprint identity](../verification/013-m08n.md) · [Acceptance](../specs/workflow-matrix.md#m8n-footprint-identity) · 2026-12-25. IO-001/002/005. Compare embedded geometry, pin mapping and schematic hints offline. Full PIC acceptance remains open.
 
+[M8N2 internal connections](../verification/013-m08n2.md) · [Acceptance](../specs/workflow-matrix.md#m8n2-internal-connections) · 2026-12-25. IO-001/002/005. Internal pin and pad declarations, discrete jumpers, transfer, visibility and open checks. PIC qualification still pending.
+
 ## Tasks
 
 | ID and user task | Altium source and date | Required for 1.0 | Status | Counterpart | Design evidence | Interaction evidence | Gap, next release or deferral reason |

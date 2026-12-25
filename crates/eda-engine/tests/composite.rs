@@ -171,6 +171,7 @@ fn rotated_slot_caps_and_both_foils() {
     s.pcb.components.push(eda_model::BoardComponent {
         kicad_id: None,
         fab_references: None,
+        connections: Default::default(),
         condensed: false,
         id,
         footprint_id: fp.id,

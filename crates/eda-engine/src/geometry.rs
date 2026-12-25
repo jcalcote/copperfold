@@ -1027,7 +1027,14 @@ pub fn connected_copper(state: &ProjectState, seed: Id) -> Vec<Id> {
     for (i, s) in shapes.iter().enumerate() {
         by_id.entry(s.object_id).or_default().push(i);
     }
-    let contacts = crate::fixed_copper::contacts(state, &shapes.iter().collect::<Vec<_>>(), None);
+    let mut contacts =
+        crate::fixed_copper::contacts(state, &shapes.iter().collect::<Vec<_>>(), None);
+    contacts.extend(
+        crate::connections::board_groups(state)
+            .0
+            .into_iter()
+            .map(|ids| ids.into_iter().collect()),
+    );
     if by_id.contains_key(&seed) || contacts.iter().any(|ids| ids.contains(&seed)) {
         reached.insert(seed);
         queue.push(seed);

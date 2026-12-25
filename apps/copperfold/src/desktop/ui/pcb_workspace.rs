@@ -694,15 +694,33 @@ impl DesktopApp {
                     && let Some(pad) = pads.get(&shape.object_id)
                     && eda_engine::geometry::separation(shape.shape, pointer) == 0.
                 {
-                    let designator = state
+                    let owner = state
                         .pcb
                         .components
                         .iter()
-                        .find(|c| c.id == pad.component_id)
-                        .map_or("?", |c| c.designator.as_str());
+                        .find(|c| c.id == pad.component_id);
+                    let designator = owner.map_or("?", |c| c.designator.as_str());
+                    let link = owner
+                        .filter(|b| b.connections.discrete)
+                        .and_then(|b| {
+                            let f = state
+                                .footprints
+                                .footprints
+                                .iter()
+                                .find(|f| f.id == b.footprint_id)?;
+                            Some(format!(
+                                " · Jumper {}",
+                                eda_engine::connections::jumper(b, f, pad.footprint_pad_id)
+                            ))
+                        })
+                        .unwrap_or_default();
                     hits.push((
                         pad.id,
-                        format!("Pad {designator}-{} · {}", pad.number, net_name(pad.net_id)),
+                        format!(
+                            "Pad {designator}-{} · {}{link}",
+                            pad.number,
+                            net_name(pad.net_id)
+                        ),
                     ));
                 }
             }
@@ -729,11 +747,20 @@ impl DesktopApp {
                 ));
             }
         }
-        hits.extend(
-            self.component_hits(state, view, pos)
-                .into_iter()
-                .map(|c| (c.id, format!("Component · {}", c.designator))),
-        );
+        hits.extend(self.component_hits(state, view, pos).into_iter().map(|c| {
+            (
+                c.id,
+                format!(
+                    "{} · {}",
+                    if c.connections.discrete {
+                        "Jumper"
+                    } else {
+                        "Component"
+                    },
+                    c.designator
+                ),
+            )
+        }));
         hits.retain(|r| self.allows(r.0) && !self.protected_route(state, r.0));
         hits
     }

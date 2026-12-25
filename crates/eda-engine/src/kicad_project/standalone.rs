@@ -416,6 +416,7 @@ pub(super) fn board<'a>(
         state.pcb.components.push(BoardComponent {
             kicad_id: library.details.kicad_id.clone(),
             fab_references: None,
+            connections: Default::default(),
             condensed: false,
             id,
             source_component_id: info.uuid,

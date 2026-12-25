@@ -939,6 +939,7 @@ pub fn validate_project(state: &ProjectState) -> Result<(), FormatError> {
                     if let Some(prior_shared) =
                         physical_pins.insert((u.family, u.style, number), pin.shared)
                         && !(prior_shared && pin.shared)
+                        && s.display.pin_connections.duplicates.is_none()
                     {
                         return Err(FormatError::Invalid(format!(
                             "pad {} belongs to two parts in one display mode",
@@ -1004,12 +1005,13 @@ pub fn validate_project(state: &ProjectState) -> Result<(), FormatError> {
                         .and_then(|u| inventories.get(&u.family))
                         .unwrap_or(&pin_numbers)
                         != &electrical
-                    || pin_numbers.len()
-                        != symbol
-                            .pins
-                            .iter()
-                            .map(|p| 1 + p.additional_pad_numbers.len())
-                            .sum::<usize>()
+                    || symbol.display.pin_connections.duplicates.is_none()
+                        && pin_numbers.len()
+                            != symbol
+                                .pins
+                                .iter()
+                                .map(|p| 1 + p.additional_pad_numbers.len())
+                                .sum::<usize>()
                     || (pin_numbers.is_empty() || footprint.details.mounting_hole)
                         && !(footprint.valid_mounting_hole(symbol)
                             && origin.alternate_footprint_ids.is_empty())
@@ -1068,6 +1070,21 @@ pub fn validate_project(state: &ProjectState) -> Result<(), FormatError> {
     // A just-deleted source can legitimately remain on the board until ECO.
     for component in &state.pcb.components {
         unique(component.id)?;
+        if component.connections.jumpers.iter().any(|(id, n)| {
+            *n > 1000
+                || !footprints
+                    .get(&component.footprint_id)
+                    .is_some_and(|f| f.pads.iter().any(|p| p.id == *id))
+        }) || component
+            .connections
+            .hidden
+            .iter()
+            .any(|n| !(1..=1000).contains(n))
+        {
+            return Err(FormatError::Invalid(
+                "Invalid PCB jumper ID or land reference".into(),
+            ));
+        }
         if component.source_component_id.is_nil()
             || !footprints.contains_key(&component.footprint_id)
         {

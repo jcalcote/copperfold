@@ -311,7 +311,8 @@ impl Batch<'_> {
                         terminals.insert((slot.style, pin.number.trim().to_owned()), pin.shared)
                     {
                         ensure!(
-                            shared && pin.shared,
+                            unit.display.pin_connections.duplicates.is_some()
+                                || shared && pin.shared,
                             "Pin {} appears on two units in the same display mode",
                             pin.number
                         );

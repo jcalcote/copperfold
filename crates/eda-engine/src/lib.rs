@@ -84,6 +84,7 @@ pub mod wire_insert;
 pub mod sourcing;
 
 mod artwork;
+pub mod connections;
 pub mod dimensions;
 pub mod generic;
 pub mod outputs;

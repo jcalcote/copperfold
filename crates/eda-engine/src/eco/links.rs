@@ -101,7 +101,7 @@ pub(crate) fn mapping_issue(state: &ProjectState, source: &eda_model::Component)
     None
 }
 
-pub(super) fn removal_warning(state: &ProjectState, component: Id) -> Option<String> {
+pub(crate) fn removal_warning(state: &ProjectState, component: Id) -> Option<String> {
     let ids: HashSet<_> = state
         .pcb
         .pads

@@ -236,6 +236,9 @@ pub mod interactive;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "operation", content = "args", rename_all = "snake_case")]
 pub enum Command {
+    Connections {
+        edit: crate::connections::Edit,
+    },
     InteractiveDrag {
         edit: Box<Command>,
         options: interactive::Drag,
@@ -513,6 +516,8 @@ pub enum Command {
         mode: crate::reporting::ReportMode,
     },
     PlaceWithCaptions {
+        #[serde(default)]
+        jumper: bool,
         #[serde(default)]
         pin_assignments: std::collections::BTreeMap<String, eda_model::schematic::PinAssignment>,
         placement: Box<Command>,
@@ -3542,6 +3547,7 @@ fn apply_reporting(
     }
     match command {
         Command::PlaceWithCaptions {
+            jumper,
             pin_assignments,
             placement,
             schematic_only,
@@ -3592,6 +3598,7 @@ fn apply_reporting(
             });
             let opts = &mut state.schematic.components[n].part_options;
             if !sibling {
+                opts.jumper = jumper;
                 opts.schematic_only = schematic_only;
                 opts.exclude_from_bom = exclude_from_bom;
                 opts.dnp = dnp;
@@ -3620,6 +3627,16 @@ fn apply_reporting(
             opts.hide_value = hide_value;
             if let Some(sym) = state.symbols.symbols.iter().find(|s| s.id == c.symbol_id) {
                 crate::parameters::apply_visibility(sym, opts);
+            }
+            if jumper {
+                let c = &state.schematic.components[n];
+                crate::connections::check_part(
+                    state,
+                    c,
+                    c.footprint_id,
+                    true,
+                    &c.part_options.pin_connections,
+                )?;
             }
             Ok(effects)
         }
@@ -5839,6 +5856,22 @@ fn apply_reporting(
                 .find(|c| c.id == component_id)
                 .ok_or(EngineError::UnknownId)?;
             let old = &source.part_options;
+            if old.jumper != options.jumper || old.pin_connections != options.pin_connections {
+                let mut updated = source.clone();
+                updated.part_options = options.clone();
+                crate::connections::check_part(
+                    state,
+                    &updated,
+                    source.footprint_id,
+                    options.jumper,
+                    &options.pin_connections,
+                )?;
+            }
+            if options.jumper && (!options.on_board() || options.exclude_from_bom) {
+                return Err(EngineError::Signal(
+                    "Jumpers require a PCB footprint and BOM participation.".into(),
+                ));
+            }
             if old.pin_assignments != options.pin_assignments && old.locked {
                 return Err(EngineError::LibraryImport(format!(
                     "Unlock {} before editing pins.",
@@ -5924,6 +5957,8 @@ fn apply_reporting(
             if c.part_options.locked && options.class_name != c.part_options.class_name {
                 return Err(EngineError::Signal("Unlock this part first".into()));
             }
+            c.part_options.jumper = options.jumper;
+            c.part_options.pin_connections = options.pin_connections.clone();
             c.part_options.class_name = options.class_name;
             c.part_options.pin_assignments = options.pin_assignments;
             c.part_options.schematic_only = options.schematic_only;
@@ -5973,6 +6008,8 @@ fn apply_reporting(
                         }
                     }
                 }
+                p.part_options.jumper = options.jumper;
+                p.part_options.pin_connections = options.pin_connections.clone();
                 p.part_options.schematic_only = options.schematic_only;
                 p.part_options.exclude_from_bom = options.exclude_from_bom;
                 p.part_options.dnp = options.dnp;
@@ -6232,6 +6269,7 @@ fn apply_reporting(
                 }
                 let generic_symbol = symbol.and_then(crate::generic::family_of).is_some();
                 if let Some(Some(fp)) = footprint_id
+                    && !component.part_options.jumper
                     && (component.package_id.is_some()
                         || generic_symbol
                         || component.part_options.generic.is_some())
@@ -6286,16 +6324,18 @@ fn apply_reporting(
                             .symbols
                             .iter()
                             .find(|s| s.id == component.symbol_id)
-                        && (symbol.import.as_ref().is_some_and(|o| {
-                            o.footprint_id == id || o.alternate_footprint_ids.contains(&id)
-                        }) || state
-                            .manifest
-                            .extensions
-                            .get("extension.kicad_libraries")
-                            .is_some_and(|sources| {
-                                sources.contains_key(&id.to_string())
-                                    || sources.contains_key(&symbol.id.to_string())
-                            }))
+                        && (component.part_options.jumper
+                            || symbol.import.as_ref().is_some_and(|o| {
+                                o.footprint_id == id || o.alternate_footprint_ids.contains(&id)
+                            })
+                            || state
+                                .manifest
+                                .extensions
+                                .get("extension.kicad_libraries")
+                                .is_some_and(|sources| {
+                                    sources.contains_key(&id.to_string())
+                                        || sources.contains_key(&symbol.id.to_string())
+                                }))
                     {
                         let fp = state
                             .footprints
@@ -7637,6 +7677,7 @@ fn apply_reporting(
             changed.extend(removed);
             Ok((changed, vec![state.pcb.id], vec![]))
         }
+        Command::Connections { edit } => crate::connections::apply(state, edit),
         Command::SetComponentLinks { changes } => Ok((
             crate::eco::links::apply(state, changes)?,
             vec![state.pcb.id],

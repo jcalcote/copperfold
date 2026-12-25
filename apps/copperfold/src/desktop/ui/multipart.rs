@@ -715,11 +715,26 @@ impl DesktopApp {
         let mut open = true;
         let mut action = None;
         let mut reverse = None;
+        let mut jumper = None;
         surface::tool("Update Schematics · Engineering Change Order")
             .open(&mut open)
             .show(ctx, |ui| {
                 let mut rows = 0;
                 for board in &state.pcb.components {
+                    if eda_engine::connections::pending(state, board) {
+                        rows += 1;
+                        let labels =
+                            footprint_manager::binding_labels(&state.footprints.footprints);
+                        let model = labels.get(&board.footprint_id).map_or("?", String::as_str);
+                        ui.strong(format!(
+                            "{} · Jumper · {model} · {}",
+                            board.designator,
+                            board.connections.comment.as_deref().unwrap_or_default()
+                        ));
+                        if ui.button("Update footprint and Comment").clicked() {
+                            jumper = Some(board.id);
+                        }
+                    }
                     let Some(swap) = board.pending_gate_swap else {
                         continue;
                     };
@@ -761,6 +776,11 @@ impl DesktopApp {
                 }
             });
         self.review_back_annotation = open;
+        if let Some(component) = jumper {
+            self.execute(Command::Connections {
+                edit: eda_engine::connections::Edit::BackAnnotate { component },
+            });
+        }
         if let Some(component) = reverse {
             self.execute(Command::SignalTools {
                 spec: eda_engine::signals::Action::ReverseGateSwap { component },
@@ -943,6 +963,7 @@ pub(super) fn participation(
                     } else {
                         for (name, only, no_bom) in [
                             ("Standard", false, false),
+                            ("Jumper", false, false),
                             ("Standard (No BOM)", false, true),
                             ("Schematic Only", true, opts.exclude_from_bom),
                         ] {
@@ -950,6 +971,7 @@ pub(super) fn participation(
                                 .selectable_label(opts.component_type() == name, name)
                                 .clicked()
                             {
+                                opts.jumper = name == "Jumper";
                                 opts.schematic_only = only;
                                 opts.exclude_from_bom = no_bom;
                             }

@@ -3344,3 +3344,12 @@ DC-373–376 retain table editing, generated schedules, controlled templates and
 | --- | --- |
 | Design result | Stock mixer, standalone, paired and local library controls. Contact-specific diagnoses, retained names and unit membership, source-offline comparison, zero mixer ECO rows and eight pads on three bottom films. Full PIC still requires DC-435, DC-449, DC-451 and DC-452. |
 | Interaction | [Placed components](https://www.altium.com/documentation/altium-designer/schematic/placed-components), REF-75. Private X11 and native Wayland File → Import Wizard, Back, Finish, Tools → Footprint Manager, select, filter, keyboard navigation, Validate, Properties and Show PCB. Inspection uses the project copy. Broader model management and comparison remain DC-450, DC-154 and DC-155. |
+
+## M8N2 internal connections
+
+2026-12-25 · IO-001/002/005 · DC-287 · [Contract](013-m08n2.md) · [Checks](../verification/013-m08n2.md) · [Decision](../adr/0175-internal-connections.md)
+
+| Check | Evidence |
+| --- | --- |
+| Design result | Pin and pad groups, repeated numbers, physical-only contacts, assignment, mixed inheritance, conflicting nets, partial ECO and back annotation. Verified offline after edits. Internal bridges change open checks without adding Gerber strokes. PIC remains blocked separately. |
+| Interaction | [Jumper tutorial](https://www.altium.com/documentation/altium-designer/components-libraries/working-with-jumper-components), REF-76. X11 and native Wayland Place → Component, Properties, Tab during movement, pad Net, curved line, View and N visibility, designation lookup, Design transfer both ways, save and reopen. Started schematic examples via MCP. See checks for tested paths and limits. |

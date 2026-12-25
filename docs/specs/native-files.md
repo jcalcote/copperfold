@@ -544,3 +544,26 @@ Editable PCB captions optionally store a signed `rotation_residual` of less than
 [M8N](013-m08n.md) adds optional fields to the JSON details in footprint record 30 field 7. `kicad_id` stores the original item and nickname when present. `units` is an ordered list of objects with a string `name` and ordered string array `pins`. Absent metadata stays absent and an explicit empty list stays empty. `duplicate_pad_numbers_are_jumpers` preserves an explicit false flag. Neither named sets nor repeated pin numbers authorize a copper bridge.
 
 PCB record 41 field 18 stores optional UTF-8 `kicad_id` for the installed footprint. This PCB-owned snapshot supplies owner text substitutions offline. ECO installation or replacement refreshes it from the local model. Missing identity leaves owner tokens unresolved. The schematic request remains in `part_options.source_footprint`. The existing `eda.document_get` and `eda.object_get` queries expose these records by UUID.
+
+### Internal connections and discrete jumpers · 2026-12-25
+
+[M8N2](013-m08n2.md) adds optional number declarations to symbol display record 20 field 23 (`pin_connections`) and footprint record 30 field 7 (`duplicate_pad_numbers_are_jumpers`, `jumper_pad_groups`). Retain row boundaries, number spelling, explicit false and explicit empty separately from absence. A footprint's `jumpers` maps land UUIDs to independent discrete Jumper IDs. Zero disables an ID. Values 1 through 1000 are local to one component. An absent map gives all lands ID zero.
+
+- Schematic component record 2 uses required field 15 instead of fields 11–14 when the part options include `jumper` or a `pin_connections` override. Missing options mean an ordinary component inheriting the symbol declaration.
+- PCB component record 41 required field 19 holds nondefault `connections`. The object stores `local` number declarations, `from_symbol` at transfer, `source_board` preservation of the as-read placement, `discrete`, `comment`, `jumpers` overrides by footprint land UUID and `hidden` discrete IDs. No field preserves the legacy default. PCB pad membership remains in the pad and net records. No trace or drawn wire is encoded.
+- Each number declaration has nullable `duplicates` and `groups` members. Groups are arrays of arrays of number strings. Rows sharing a member remain separate for editing. Only valid rows contribute links. Effective declarations follow [N2-D1 and D5](013-m08n2.md#decisions-after-discovery).
+
+Read with `eda.document_get`. Write with `eda.connections` using the current `expected_revision` and one `edit`. The same operations apply through the engine's `connections` command. IDs below are UUIDs. The editor sends complete settings for the target.
+
+| edit.kind | Fields |
+|---|---|
+| symbol | symbol, settings |
+| pins | component, settings, discrete, footprint, comment |
+| footprint | footprint, settings, jumpers |
+| pads | component, settings, discrete, footprint, comment, jumpers, optional reset (true to release an omitted source-board setting into inheritance) |
+| net | pad, net or null for No Net |
+| display | visible, optional component or net, neither for all |
+| place | footprint, designator, position in native units, optional copy source board component |
+| remove / back_annotate | component |
+
+An empty settings object resets a placed override. Use explicit false and an empty group list to disable both inherited settings. Setting a jumper net changes all contacts of that internal link. Update Schematics copies only the component model, type and identifying Comment for discrete jumpers.

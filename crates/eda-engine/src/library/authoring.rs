@@ -204,6 +204,9 @@ pub fn duplicate(part: &mut LibraryPart) {
     for pad in &mut part.footprint.pads {
         let old = pad.id;
         pad.id = Id::new_v4();
+        if let Some(n) = part.footprint.details.jumpers.remove(&old) {
+            part.footprint.details.jumpers.insert(pad.id, n);
+        }
         for slot in &mut part.footprint.details.slots {
             if slot.pad == old {
                 slot.pad = pad.id;

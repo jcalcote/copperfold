@@ -127,6 +127,7 @@ impl Parser {
         match key.as_str() {
             "not" => Ok(Expr::Not(Box::new(self.term()?))),
             "all"
+            | "isjumpercomponent"
             | "iscomponent"
             | "ispart"
             | "ispad"
@@ -209,6 +210,7 @@ impl Parser {
 }
 #[derive(Default)]
 struct Row<'a> {
+    jumper: bool,
     kind: &'static str,
     name: Option<&'a str>,
     net: Option<&'a str>,
@@ -253,6 +255,7 @@ impl Expr {
             Self::Not(a) => !a.matches(r, exact),
             Self::Flag(k) => match k.as_str() {
                 "all" => true,
+                "isjumpercomponent" => r.jumper,
                 "inanynet" => r.net.is_some(),
                 "istestpoint" | "testpoint" => r.test.contains(&true),
                 "isfabtestpoint" | "testpointfab" => r.test[0] || r.test[1],
@@ -435,9 +438,14 @@ pub fn matching(s: &ProjectState, doc: Id, expression: &str) -> Result<Vec<Id>, 
                 c.id,
                 Row {
                     kind: "Component",
+                    jumper: c.connections.discrete,
                     name: Some(&c.designator),
                     footprint: footprints.get(&c.footprint_id).copied(),
-                    comment: values.get(&c.source_component_id).copied(),
+                    comment: c
+                        .connections
+                        .comment
+                        .as_deref()
+                        .or_else(|| values.get(&c.source_component_id).copied()),
                     layers: if c.bottom { 2 } else { 1 },
                     ..Default::default()
                 },

@@ -177,3 +177,4 @@ Each dated ADR records a decision, its reason, consequences, and the specificati
 | [0172](0172-board-captions.md) | Keep editable board strings and component captions independent of purchasing data. |
 | [0173](0173-copper-text.md) | Review substituted metal and exterior fabrication notes separately. |
 | [0174](0174-embedded-footprint-identity.md) | Keep the schematic footprint request, board identity and physical membership distinct. |
+| [0175](0175-internal-connections.md) | Distinguish assembled connections, PCB metal and discrete wire jumpers. |

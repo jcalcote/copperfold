@@ -686,6 +686,13 @@ impl Command {
     pub(super) fn require_documents(&self, m: &eda_model::Manifest) -> Result<(), EngineError> {
         use Kind::*;
         m.require(match self {
+            Self::Connections { edit } => match edit {
+                crate::connections::Edit::Symbol { .. } => &[SymbolLibrary],
+                crate::connections::Edit::Footprint { .. } => &[FootprintLibrary],
+                crate::connections::Edit::Pins { .. } => &[Schematic],
+                crate::connections::Edit::BackAnnotate { .. } => &[Pcb, Schematic],
+                _ => &[Pcb],
+            },
             Self::ResolveDimensions { command, .. } => return command.require_documents(m),
             Self::SetActiveBom { .. } => &[ActiveBom],
             Self::SignalTools {

@@ -1680,7 +1680,7 @@ fn eco_stages_packages_by_their_extents_beyond_a_translated_board() {
     }
     assert_eq!(boxes.len(), state.schematic.components.len());
     // Only the first addition was executed, then the user rotated and moved it.
-    let mut existing = staged[0].clone();
+    let mut existing = *staged[0].clone();
     existing.rotation = 90;
     existing.position.x += 20_000_000;
     let occupied_right = existing.position.x + 5_100_000;

@@ -43,9 +43,11 @@ pub fn placements(state: &ProjectState) -> Vec<Placement<'_>> {
             footprint_id: c.footprint_id,
             source_id: c.source_component_id,
             designator: &c.designator,
-            value: parts
-                .get(&c.source_component_id)
-                .map_or("", |p| p.value.as_str()),
+            value: c.connections.comment.as_deref().unwrap_or_else(|| {
+                parts
+                    .get(&c.source_component_id)
+                    .map_or("", |p| p.value.as_str())
+            }),
             dnp: parts
                 .get(&c.source_component_id)
                 .is_some_and(|p| p.part_options.dnp),
@@ -344,7 +346,16 @@ fn grouped<'a>(
         crate::channels::occurrences(&state.schematic).filter(|(_, id, _)| seen.insert(*id))
     {
         let flags = flags_by_id.get(&id).copied().unwrap_or(&part.part_options);
-        let (fitted, comment) = fitted_value(variant, id, &part.value, flags.dnp);
+        let (fitted, comment) = fitted_value(
+            variant,
+            id,
+            if part.part_options.jumper {
+                part.part_options.comment.as_deref().unwrap_or(&part.value)
+            } else {
+                &part.value
+            },
+            flags.dnp,
+        );
         if report.is_some_and(|r| !r.designators.is_empty() && !r.designators.contains(&designator))
             || state
                 .symbols

@@ -285,6 +285,7 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-412 | Explain mismatched source connectivity before writing | Project | Fundamental | Required | Medium | M21 · Migration | - |
 | DC-451 | Preserve custom pads and local mask | PCB | Fundamental | Required | Large | M21 · Migration | - |
 | DC-452 | Retain mounting hole roles | PCB | Fundamental | Required | Medium | M21 · Migration | - |
+| DC-453 | Preserve placed component angles | PCB | Fundamental | Required | Large | M21 · Migration | - |
 | DC-429 | Retain board annotations and geometry | Drawings | Fundamental | Required | Large | M21 · Migration | - |
 | DC-430 | Retain supplied external 3D models | Library | Fundamental | Required | Large | M21 · Migration | - |
 | DC-431 | Carry fabrication metadata | Manufacturing | Fundamental | Required | Large | M21 · Migration | - |
@@ -425,7 +426,6 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-096 | Check branch access and route probes | Manufacturing | Advanced | Post-1.0 | Large | M32 · Test and assembly | - |
 | DC-097 | Export tester programs | Manufacturing | Specialized | Post-1.0 | Large | M32 · Test and assembly | - |
 | DC-215 | Assign fabrication testpoints | Manufacturing | Advanced | Desirable | Large | M32 · Test and assembly | - |
-| DC-287 | Declare physical jumper connections | Rules | Advanced | Desirable | Large | M32 · Test and assembly | - |
 | DC-012 | Model specialist board constructions | PCB | Specialized | Post-1.0 | Architectural | M33 · Advanced fabrication | - |
 | DC-013 | Qualify HDI spans and impedance | PCB | Advanced | Post-1.0 | Architectural | M33 · Advanced fabrication | - |
 | DC-078 | Edit rigid-flex regions | PCB | Specialized | Post-1.0 | Architectural | M33 · Advanced fabrication | - |

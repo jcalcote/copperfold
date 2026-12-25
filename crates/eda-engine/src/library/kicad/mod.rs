@@ -493,7 +493,7 @@ impl LibrarySource for Package {
         for pad in &mut footprint.pads {
             if !pin_numbers.contains(pad.number.as_str()) {
                 pad.footprint_only = true;
-                notices.push(format!("Footprint pad {} has no source symbol pin. ECO retains the pad without a schematic net.", pad.number));
+                notices.push(format!("Footprint pad {} has no source symbol pin. ECO retains the pad without a schematic net unless internally connected.", pad.number));
             }
         }
         let step_model = self.model(fp, mp, &mut notices)?;
@@ -728,7 +728,22 @@ pub(crate) fn embedded_symbols(
         .and_then(|n| n.children("offset").next())
         .map(|n| super::librepcb::mm(n.atom(1)?))
         .transpose()?;
+    let spec = connections(body, "pin")?;
+    if !spec.absent() {
+        notices.push(format!(
+            "{mp} · Pin Connections {spec:?}. Preserved as internal package connections."
+        ));
+        notices.extend(
+            spec.resolve(
+                symbols
+                    .iter()
+                    .flat_map(|s| s.pins.iter().map(|p| (p.number.as_str(), p.id))),
+            )
+            .1,
+        );
+    }
     for symbol in &mut symbols {
+        symbol.display.pin_connections = spec.clone();
         symbol.pin_name_offset = pin_name_offset;
     }
     ensure!(!symbols.is_empty(), "symbol has no units");
@@ -1059,6 +1074,43 @@ pub(crate) fn mechanical_symbol(def: &Node) -> Result<Symbol> {
     })
 }
 
+pub(crate) fn connections(node: &Node, kind: &str) -> Result<eda_model::connections::Connections> {
+    let dup = format!("duplicate_{kind}_numbers_are_jumpers");
+    let groups = format!("jumper_{kind}_groups");
+    let duplicates = if node.children(&dup).next().is_some() {
+        Some(match node.scalar(&dup)? {
+            "yes" => true,
+            "no" => false,
+            _ => bail!("Invalid {dup}. Choose yes or no."),
+        })
+    } else {
+        None
+    };
+    let groups = if node.children(&groups).next().is_some() {
+        Some(
+            node.one(&groups)?
+                .items()
+                .iter()
+                .skip(1)
+                .map(|g| {
+                    ensure!(
+                        matches!(g, Node::List(_)),
+                        "Expected grouped {kind} numbers"
+                    );
+                    (0..g.items().len())
+                        .map(|i| Ok(g.atom(i)?.to_owned()))
+                        .collect::<Result<Vec<_>>>()
+                })
+                .collect::<Result<Vec<_>>>()?,
+        )
+    } else {
+        None
+    };
+    let mut spec = eda_model::connections::Connections { duplicates, groups };
+    spec.normalize();
+    Ok(spec)
+}
+
 #[cfg(test)]
 mod placement_tests {
     use super::*;
@@ -1071,6 +1123,7 @@ mod placement_tests {
         let mut c = eda_model::BoardComponent {
             kicad_id: None,
             fab_references: None,
+            connections: Default::default(),
             condensed: false,
             position: Default::default(),
             rotation: 0,

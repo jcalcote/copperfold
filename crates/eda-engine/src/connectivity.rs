@@ -279,7 +279,7 @@ pub(crate) fn board_nets(state: &ProjectState) -> Vec<CompiledNet> {
         .schematic
         .components
         .iter()
-        .filter(|c| c.part_options.on_board())
+        .filter(|c| c.part_options.on_board() && !c.part_options.jumper)
         .map(|c| c.id)
         .collect();
     let mut nets = compile_islands(&expanded, true);
@@ -400,6 +400,7 @@ pub(crate) fn compile_islands(state: &ProjectState, join_labels: bool) -> Vec<Co
                     physical_supplies.push((node, component, global));
                 }
                 if let Some(id) = component.package_id
+                    && (pin.shared || symbol.display.pin_connections.duplicates.is_none())
                     && let Some(previous) = common.insert((id, &pin.number), node)
                 {
                     shared.push((previous, node));
@@ -557,6 +558,21 @@ pub(crate) fn compile_islands(state: &ProjectState, join_labels: bool) -> Vec<Co
     }
     let mut preferred = HashMap::new();
     if join_labels {
+        let edges = crate::connections::pin_groups(state).0;
+        if !edges.is_empty() {
+            let nodes: HashMap<_, _> = pins
+                .iter()
+                .map(|(n, p)| ((p.component_id, p.symbol_pin_id), *n))
+                .collect();
+            for edge in edges {
+                let mut members = edge.iter().filter_map(|id| nodes.get(id));
+                if let Some(&a) = members.next() {
+                    for &b in members {
+                        groups.join(a, b);
+                    }
+                }
+            }
+        }
         for (a, b) in shared {
             groups.join(a, b);
         }

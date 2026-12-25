@@ -364,7 +364,7 @@ fn completion_target(
     let mut shapes = copper(state);
     shapes.extend(eda_engine::geometry::fixed_terminals(state));
     let members: Vec<_> = shapes.iter().filter(|s| s.net_id == Some(net)).collect();
-    let groups = eda_engine::pours::groups(state, &members);
+    let groups = eda_engine::connections::routing_groups(state, &members);
     let mask = Layer::bit;
     let start_index = members.iter().position(|s| {
         s.layers & mask(first) != 0

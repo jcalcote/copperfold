@@ -595,6 +595,13 @@ impl SymbolMode {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PartOptions {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub jumper: bool,
+    #[serde(
+        default,
+        skip_serializing_if = "crate::connections::Connections::absent"
+    )]
+    pub pin_connections: crate::connections::Connections,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub class_name: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -699,6 +706,9 @@ impl PartOptions {
         !self.exclude_from_sim && self.mechanical.is_none()
     }
     pub fn component_type(&self) -> &'static str {
+        if self.jumper {
+            return "Jumper";
+        }
         match (
             self.mechanical.is_some(),
             self.schematic_only,
@@ -1186,6 +1196,11 @@ impl PinText {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
 pub struct SymbolDisplay {
+    #[serde(
+        default,
+        skip_serializing_if = "crate::connections::Connections::absent"
+    )]
+    pub pin_connections: crate::connections::Connections,
     /// KiCad power definition placed with a physical reference. Its single
     /// supply input joins Value at the pin, in global or local scope.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1676,6 +1691,10 @@ pub struct FootprintUnit {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FootprintDetails {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jumper_pad_groups: Option<Vec<Vec<String>>>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub jumpers: std::collections::BTreeMap<Id, u16>,
     /// Imported identity, independent of the editable project library name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kicad_id: Option<String>,
@@ -1720,10 +1739,19 @@ pub enum OriginalBody {
 }
 
 impl FootprintDetails {
+    pub fn connections(&self) -> crate::connections::Connections {
+        crate::connections::Connections {
+            duplicates: self.duplicate_pad_numbers_are_jumpers,
+            groups: self.jumper_pad_groups.clone(),
+        }
+    }
+
     pub fn is_empty(&self) -> bool {
         self.units.is_none()
             && self.kicad_id.is_none()
             && self.duplicate_pad_numbers_are_jumpers.is_none()
+            && self.jumper_pad_groups.is_none()
+            && self.jumpers.is_empty()
             && self.view.is_none()
             && !self.mounting_hole
             && self.captions.is_empty()

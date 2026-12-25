@@ -4106,8 +4106,8 @@ fn footprint_units_review_logical_metadata_but_refuse_malformed_or_bridged_lists
         "(units(unit(name A)))",
         "(units(unit(name A)(pins (K))))",
         "(units)(units)",
-        "(duplicate_pad_numbers_are_jumpers yes)",
-        "(jumper_pad_groups (K A))",
+        "(duplicate_pad_numbers_are_jumpers maybe)",
+        "(jumper_pad_groups K A)",
     ] {
         with(fields);
         assert!(convert_project(&pro).is_err(), "{fields}");

@@ -58,6 +58,7 @@ fn populate(state: &mut ProjectState, count: usize) -> Vec<Record> {
         let component = BoardComponent {
             kicad_id: None,
             fab_references: None,
+            connections: Default::default(),
             condensed: false,
             swap_enabled: None,
             pending_gate_swap: None,
