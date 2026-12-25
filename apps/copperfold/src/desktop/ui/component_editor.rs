@@ -1296,13 +1296,13 @@ impl Editor {
             ));
         }
         let editor = self.step.as_mut().unwrap();
-        editor.edit(ui, fp);
+        editor.edit(ui, fp, false);
         if fp.details.step != editor.model {
             fp.details.step_before_override = None;
             fp.details.step.clone_from(&editor.model)
         }
         if fp.details.step.is_some() {
-            ui.small("STEP replaces primitive bodies in the assembly. Revert to restore them.");
+            ui.small("STEP takes precedence over primitive bodies in the assembly.");
             return;
         }
         let bodies = &mut part.symbol.import.as_mut().unwrap().bodies;

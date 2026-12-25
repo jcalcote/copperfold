@@ -166,7 +166,7 @@ impl Batch<'_> {
         Ok(())
     }
 
-    fn footprint(&mut self, source: &Path, revision: &str, node: &Node) -> Result<()> {
+    fn footprint(&mut self, path: &Path, source: &Path, revision: &str, node: &Node) -> Result<()> {
         ensure!(node.atom(0)? == "footprint", "Expected a modern footprint");
         let name = node.atom(1)?;
         ensure!(
@@ -191,7 +191,7 @@ impl Batch<'_> {
         );
         let mut notes = vec![];
         let owner = format!("wizard-footprint/{revision}");
-        let fp = footprint::footprint(node, &owner, &mut notes, false, None)?;
+        let mut fp = footprint::footprint(node, &owner, &mut notes, false, None)?;
         ensure!(
             !fp.pads.is_empty(),
             "Footprint {name} has no supported electrical lands"
@@ -213,9 +213,10 @@ impl Batch<'_> {
                 pad.number
             );
         }
-        for model in node.children("model") {
-            notes.push(format!("3D model unavailable · {}", model.atom(1)?));
-        }
+        let (model, warnings) =
+            local_models(node, None, path.parent().context("No library directory")?)?;
+        fp.details.step = model;
+        notes.extend(warnings);
         for note in notes {
             self.notice(source, note);
         }
@@ -417,7 +418,7 @@ impl Batch<'_> {
         let root = Node::parse(data)?;
         check_fields(&root, &mut HashSet::new())?;
         if kind == DocumentKind::FootprintLibrary {
-            return self.footprint(source, &revision, &root);
+            return self.footprint(path, source, &revision, &root);
         }
         ensure!(
             root.atom(0)? == "kicad_symbol_lib",

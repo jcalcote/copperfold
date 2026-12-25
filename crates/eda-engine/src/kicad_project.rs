@@ -456,6 +456,7 @@ pub(crate) struct Source {
     report: Inspection,
     sheets: BTreeMap<PathBuf, Rc<Node>>,
     footprints: BTreeMap<Id, Node>,
+    embedded: Node,
 }
 
 impl Source {
@@ -546,7 +547,16 @@ impl Source {
             .as_ref()
             .and_then(|n| n.value("version").ok())
             .and_then(|v| v.parse::<u32>().ok());
-        if let Some(Node::List(items)) = pcb_node {
+        let mut embedded = Vec::new();
+        if let Some(Node::List(mut items)) = pcb_node {
+            items.retain_mut(|n| {
+                if n.atom(0).ok() == Some("embedded_files") {
+                    embedded.push(std::mem::replace(n, Node::List(vec![])));
+                    false
+                } else {
+                    true
+                }
+            });
             for mut fp in items
                 .into_iter()
                 .filter(|n| n.atom(0).ok() == Some("footprint"))
@@ -574,6 +584,7 @@ impl Source {
             root: reader.root.to_owned(),
             report: reader.report,
             sheets,
+            embedded: Node::List(embedded),
             footprints,
         })
     }
@@ -709,8 +720,7 @@ impl LibrarySource for Source {
             .footprints
             .get(&id)
             .context("missing board footprint")?;
-        let model = kicad::model_reference(placed)?
-            .and_then(|reference| models::step(&self.root, reference));
+        let model = kicad::local_models(placed, Some(&self.embedded), &self.root)?;
         let mut part = kicad::placed_part(definition, placed, key, model)?;
         if part.footprint.details.mounting_hole {
             let path = placed.value("path")?;
@@ -817,7 +827,8 @@ impl LibrarySource for Source {
             origin.spice_models.clear();
         }
         for note in &mut part.notices {
-            if note.starts_with("STEP ")
+            if note.starts_with("Body #")
+                || note.starts_with("STEP ")
                 || note.starts_with("Embedded STEP ")
                 || note.starts_with("Model reference outside")
             {
@@ -829,7 +840,7 @@ impl LibrarySource for Source {
     }
 }
 
-mod models;
+pub(crate) mod models;
 mod schematic;
 pub use schematic::{Conversion, convert_schematic};
 

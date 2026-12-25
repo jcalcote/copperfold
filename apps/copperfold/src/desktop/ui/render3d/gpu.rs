@@ -9,6 +9,9 @@ const DEPTH: w::TextureFormat = w::TextureFormat::Depth32Float;
 struct Batch {
     layer: Layer,
     owner: Option<Id>,
+    occurrence: usize,
+    opacity: f64,
+    center: V,
     range: std::ops::Range<u32>,
 }
 pub(super) struct Renderer {
@@ -65,6 +68,15 @@ impl Renderer {
             batches.push(Batch {
                 range: start..vertices.len() as u32,
                 owner: s.owner,
+                occurrence: s.occurrence,
+                opacity: s.opacity,
+                center: if s.opacity < 1. && !s.triangles.is_empty() {
+                    let [lo, hi] =
+                        eda_engine::mechanical::bounds(s.triangles.iter().flatten().copied());
+                    std::array::from_fn(|i| (lo[i] + hi[i]) * 0.5)
+                } else {
+                    center
+                },
                 layer: s.layer,
             });
         }
@@ -220,14 +232,30 @@ impl Renderer {
             pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, &self.group, &[]);
             pass.set_vertex_buffer(0, self.vertices.slice(..));
-            for batch in &self.batches {
+            // Draw opaque geometry first. Blend translucent meshes back to front.
+            let mut sorted = self
+                .batches
+                .iter()
+                .filter(|b| b.opacity > 0.)
+                .collect::<Vec<_>>();
+            sorted.sort_by(|a, b| {
+                (a.opacity < 1.)
+                    .cmp(&(b.opacity < 1.))
+                    .then_with(|| dot(a.center, t.front).total_cmp(&dot(b.center, t.front)))
+            });
+            for batch in sorted {
                 if camera.show[batch.layer as usize] && !batch.range.is_empty() {
-                    let material = if batch.owner.is_some() && batch.owner == camera.selected {
+                    let material = if batch.owner.is_some()
+                        && batch.owner == camera.selected
+                        && camera.occurrence.is_none_or(|i| i == batch.occurrence)
+                    {
                         5
                     } else {
                         batch.layer as u32
                     };
-                    pass.draw(batch.range.clone(), material..material + 1);
+                    let alpha = (batch.opacity * 65535.).round().max(1.) as u32;
+                    let instance = material | (alpha << 3);
+                    pass.draw(batch.range.clone(), instance..instance + 1);
                 }
             }
         }

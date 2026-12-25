@@ -4631,18 +4631,16 @@ fn apply_reporting(
         Command::AcquireResistor { part } => crate::sourcing::acquire(state, *part),
         Command::SetStepModel { footprint, model } => {
             if let Some(previous) = crate::mechanical::linked(state, footprint)
-                && !previous.additional_placements.is_empty()
                 && let Some(next) = &model
-                && (previous.contents != next.contents
-                    || previous.name != next.name
-                    || previous.additional_placements != next.additional_placements)
+                && previous.count() != next.count()
+                && previous.count() > 1
             {
                 return Err(EngineError::LibraryImport(
-                    "Only primary alignment can change here. Replace repeated STEP models in the source footprint".into(),
+                    "Cannot discard STEP siblings. Use 3D Body to replace one occurrence.".into(),
                 ));
             }
             if let Some(m) = &model {
-                crate::mechanical::decode(m)
+                crate::mechanical::validate_edit(m)
                     .map_err(|e| EngineError::LibraryImport(e.to_string()))?;
             }
             let fp = state

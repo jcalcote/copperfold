@@ -288,12 +288,20 @@ pub fn review(state: &ProjectState, component: Option<Id>, spec: &Spec) -> Resul
     if limit == 0. {
         out.unknown.push("No board height limit configured".into());
     }
-    let (_, model, placements) = crate::mechanical::footprint_model(state, &fp)?;
-    let vertices = || model.solids.iter().flatten().flatten().copied();
+    let bodies = crate::mechanical::footprint_bodies(state, &fp)?;
+    if bodies.iter().any(|b| !b.solid()) {
+        out.unknown
+            .push("Incomplete STEP coverage · review hidden, missing or preview bodies".into());
+    }
+    let visible = || {
+        bodies.iter().filter(|b| !b.hidden).filter_map(|b| {
+            b.model
+                .as_ref()
+                .map(|m| (b.placement, m.meshes().flatten().flatten().copied()))
+        })
+    };
     let h = crate::mechanical::bounds(
-        placements
-            .iter()
-            .flat_map(|p| vertices().map(move |v| p.apply(v))),
+        visible().flat_map(|(p, vertices)| vertices.map(move |v| p.apply(v))),
     )[1][2];
     if let Some(m) = crate::mechanical::linked(state, fp.id) {
         out.changes.push(format!(
@@ -423,24 +431,24 @@ pub fn review(state: &ProjectState, component: Option<Id>, spec: &Spec) -> Resul
             use crate::mechanical;
             let scene = mechanical::Scene::build(state, None)?;
             let [thickness, _, gap] = scene.rules;
-            let proposed = placements
-                .iter()
-                .map(|p| mechanical::bounds(vertices().map(|v| p.mounted(board, thickness, v))))
+            let proposed = visible()
+                .map(|(p, vertices)| {
+                    mechanical::bounds(vertices.map(|v| p.mounted(board, thickness, v)))
+                })
                 .collect::<Vec<_>>();
             let mut missing = 0;
             for other in scene.parts.iter().filter(|o| o.fitted && o.id != board.id) {
-                if other.bounds.is_some() {
-                    if other.occurrences.iter().any(|&a| {
-                        proposed
-                            .iter()
-                            .any(|&b| mechanical::possible_conflict(a, b, gap))
-                    }) {
-                        out.mechanical.push(format!(
-                            "{} / {} possible clearance conflict",
-                            board.designator, other.name
-                        ));
-                    }
-                } else {
+                if other.occurrences.iter().any(|&a| {
+                    proposed
+                        .iter()
+                        .any(|&b| mechanical::possible_conflict(a, b, gap))
+                }) {
+                    out.mechanical.push(format!(
+                        "{} / {} possible clearance conflict",
+                        board.designator, other.name
+                    ));
+                }
+                if other.missing() || other.hidden() > 0 || other.previews() > 0 {
                     missing += 1;
                 }
             }

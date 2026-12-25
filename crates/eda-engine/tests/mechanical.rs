@@ -24,6 +24,9 @@ fn sample() -> StepModel {
     let scene = Scene::build(&s, None).unwrap();
     let (contents, _) = scene.step(&s).unwrap();
     StepModel {
+        bindings: vec![],
+        assets: vec![],
+        missing: false,
         additional_placements: vec![],
         name: "box.stp".into(),
         contents,
@@ -225,13 +228,13 @@ fn repeated_step_bodies_roundtrip_clearance_and_export() {
         .unwrap()
     };
     for bad in [
-        "(model other/box.stp)",
+        "(model box.stp (opacity 1.01))",
         "(model box.stp(scale(xyz 1 0 1)))",
         "(model box.stp(offset(xyz 1 2)))",
         "(model box.stp(rotate(xyz 1 NaN 3)))",
         r#"(model box.stp (offset (xyz 0 1 "2))(offset (xyz 77 66 55")))"#,
         "(model box.stp(offset(xyz 1 2 3))(offset(xyz 1 2 3)))",
-        "(model box.stp hide)",
+        "(model box.stp (hide maybe))",
         &second.repeat(64),
     ] {
         write(bad);
@@ -356,7 +359,18 @@ fn repeated_step_in_standalone_package() {
             .unwrap()
             .resolve("CF-D2")
     };
-    assert!(resolve("other/box.stp").is_err());
+    assert!(
+        resolve("other/box.stp")
+            .unwrap()
+            .symbol
+            .import
+            .unwrap()
+            .step_model
+            .unwrap()
+            .assets[0]
+            .contents
+            .is_none()
+    );
     assert!(
         resolve("box.stp")
             .unwrap()
@@ -365,7 +379,30 @@ fn repeated_step_in_standalone_package() {
             .any(|s| s.contains("2 occurrences"))
     );
     fs::write(root.join("box.stp"), sample().contents).unwrap();
-    assert!(resolve("other/box.stp").is_err());
+    assert!(
+        resolve("other/box.stp")
+            .unwrap()
+            .symbol
+            .import
+            .unwrap()
+            .step_model
+            .unwrap()
+            .assets[0]
+            .contents
+            .is_none()
+    );
+    fs::create_dir(root.join("unrelated")).unwrap();
+    fs::write(root.join("unrelated/case.step"), sample().contents).unwrap();
+    for reference in ["${KIPRJMOD}/case.step", "./case.step", "case.step"] {
+        let model = resolve(reference)
+            .unwrap()
+            .symbol
+            .import
+            .unwrap()
+            .step_model
+            .unwrap();
+        assert!(model.assets[0].contents.is_none());
+    }
     let model = resolve("box.stp")
         .unwrap()
         .symbol
@@ -748,6 +785,7 @@ fn sheet() -> StepModel {
         name: "sheet.step".into(),
         placement: String::new(),
         additional_placements: vec!["(offset (xyz 0 0 2))".into()],
+        ..Default::default()
     }
 }
 
@@ -821,9 +859,9 @@ fn repeated_sheet_migration_and_alignment_history() {
     fs::write(src.join("sheet.step"), sheet().contents).unwrap();
     fs::write(src.join("solid.step"), sample().contents).unwrap();
     for bad in [
-        "(model sheet.step hide)",
-        "(model sheet.step (hide yes))",
-        "(model solid.step)(model sheet.step)(model sheet.step)(model missing.step)",
+        "(model sheet.step hide (hide no))",
+        "(model sheet.step (opacity -1))",
+        "(model solid.step)(model sheet.step (opacity NaN))(model missing.step)",
     ] {
         write(bad);
         assert!(convert_project(&pro).is_err());
@@ -945,7 +983,7 @@ fn sheets_are_omitted_even_when_scaled_and_mounted_on_back() {
         assert!(
             scene
                 .export_summary(facets.len())
-                .contains("Omitted 1 preview-only component (")
+                .contains("Omitted 2 preview-only surface placements (")
         );
         assert!(!contents.contains("Sheet1") && !contents.contains("SHELL_BASED_SURFACE_MODEL"));
         assert_eq!(
@@ -1023,4 +1061,282 @@ fn surface_in_geometric_set_blocks_sheet_preview_and_solid_export() {
             1
         );
     }
+}
+
+fn embedded_step(name: &str, text: &str) -> String {
+    use base64::Engine;
+    let encoded = base64::engine::general_purpose::STANDARD
+        .encode(zstd::stream::encode_all(text.as_bytes(), 1).unwrap());
+    format!(
+        "(file(name {name})(type model)(data |{}\n {}|)(checksum abc))",
+        &encoded[..20],
+        &encoded[20..]
+    )
+}
+
+#[test]
+fn mixed_bodies_offline_edit_export_and_visibility() {
+    use eda_engine::{kicad_project::convert_project, mechanical::linked};
+    use std::{fs, path::Path};
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("src");
+    for sub in ["a", "b"] {
+        fs::create_dir_all(input.join(sub)).unwrap();
+    }
+    for file in
+        fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/kicad_rules"))
+            .unwrap()
+    {
+        let f = file.unwrap();
+        fs::copy(f.path(), input.join(f.file_name())).unwrap();
+    }
+    let pro = input.join("Dual.kicad_pro");
+    let pcb = pro.with_extension("kicad_pcb");
+    let template = fs::read_to_string(&pcb).unwrap();
+    fs::write(input.join("a/case.step"), sample().contents).unwrap();
+    fs::write(input.join("b/case.step"), sheet().contents).unwrap();
+    let declarations = r#"(model missing.stp(offset(xyz -4 1 2)))
+        (model a/case.step(opacity 0.5))
+        (model b/case.step(opacity 0.3))
+        (model b/case.step(opacity 0.8)(offset(xyz 0 0 2)))
+        (model a/case.step hide(opacity 0.5)(offset(xyz 5 0 1)))
+        (model kicad-embed://case.step(hide yes)(opacity 0))
+        (embedded_files(file(name case.step)(type model)(checksum abc)))"#;
+    let embedded = embedded_step("case.step", &sample().contents);
+    let extra = "(file(name ignored.step)(type model)(data |invalid|))";
+    let text = template
+        .replace("(pad A", &format!("{declarations}(pad A"))
+        .replacen(
+            "(kicad_pcb",
+            &format!("(kicad_pcb (embedded_files {embedded} {extra})"),
+            1,
+        );
+    fs::write(&pcb, text.replacen("(checksum abc)", "(checksum xyz)", 1)).unwrap();
+    assert!(convert_project(&pro).is_err());
+    fs::write(&pcb, &text).unwrap();
+    let (state, review) = convert_project(&pro).unwrap();
+    assert!(
+        review
+            .notices
+            .iter()
+            .any(|n| n.contains("D2") && n.contains("Hidden"))
+    );
+    let (loose, _) = convert_project(&pcb).unwrap();
+    assert_eq!(
+        Scene::build(&loose, None).unwrap().report()["solid_occurrences"],
+        2
+    );
+    let path = dir.path().join("project/Dual.cfproj");
+    save_all(&path, &state).unwrap();
+    fs::remove_dir_all(input).unwrap();
+    let state = load_project(&path).unwrap();
+    let fp = state.pcb.components[0].footprint_id;
+    let original = linked(&state, fp).unwrap().clone();
+    assert_eq!(original.count(), 6);
+    assert_eq!(original.assets.len(), 3);
+    assert!(original.missing);
+    assert_eq!(
+        original.assets[2].contents.as_ref().unwrap(),
+        &sample().contents
+    );
+    let scene = Scene::build(&state, None).unwrap();
+    let report = scene.report();
+    for (key, n) in [
+        ("attachments", 3),
+        ("declared_occurrences", 12),
+        ("missing", 2),
+        ("hidden_occurrences", 4),
+        ("solid_occurrences", 2),
+        ("preview_only_occurrences", 4),
+        ("preview_only", 0),
+        ("components_with_previews", 2),
+        ("partial_solid_components", 2),
+    ] {
+        assert_eq!(report[key], n, "{key}");
+    }
+    assert_eq!(report["solid_coverage_complete"], false);
+    let export = |s: &ProjectState| {
+        let (contents, _) = Scene::build(s, None).unwrap().step(s).unwrap();
+        assert!(!contents.contains("SHELL_BASED_SURFACE_MODEL"));
+        decode(&StepModel {
+            contents,
+            ..sample()
+        })
+        .unwrap()
+        .solids
+        .len()
+    };
+    assert_eq!(export(&state), 3);
+    let summary = scene.export_summary(0);
+    assert!(summary.contains("Omitted 4 preview-only surface placements"));
+    assert!(summary.contains("D1 ×2") && summary.contains("D2 ×2"));
+    assert!(!summary.contains("preview-only component"));
+    for part in &scene.parts {
+        let b = &part.bodies;
+        assert_eq!(b[0].placement.offset, [-4., 1., 2.]);
+        assert_eq!(b[1].name, "a/case.step");
+        assert_eq!(b[2].name, "b/case.step");
+        assert_eq!((b[2].opacity, b[3].opacity), (0.3, 0.8));
+        assert_eq!(b[1].asset, b[4].asset);
+        assert!(b[4].hidden && b[4].bounds.is_some());
+        assert_eq!(b[5].opacity, 0.);
+        assert!(part.missing());
+    }
+    let mut engine = Engine::new(state);
+    let apply = |e: &mut Engine, model| {
+        e.execute(
+            e.revision(),
+            Command::SetStepModel {
+                footprint: fp,
+                model,
+            },
+        )
+    };
+    assert!(apply(&mut engine, Some(sample())).is_err());
+    let mut draft = original.clone();
+    draft.binding_mut(4).hidden = false;
+    draft.binding_mut(5).hidden = false;
+    draft.additional_placements[2] = "(offset (xyz 3 1 2))".into();
+    draft.replace_asset(0, sample());
+    draft.replace_asset(3, sample());
+    assert_ne!(draft.binding(3).asset, draft.binding(2).asset);
+    apply(&mut engine, Some(draft.clone())).unwrap();
+    let tx = engine.undo_tip().unwrap();
+    engine
+        .execute(engine.revision(), Command::Undo { transaction_id: tx })
+        .unwrap();
+    assert_eq!(linked(engine.snapshot(), fp), Some(&original));
+    engine
+        .execute(engine.revision(), Command::Redo { transaction_id: tx })
+        .unwrap();
+    save_all(&path, engine.snapshot()).unwrap();
+    let state = load_project(&path).unwrap();
+    assert_eq!(linked(&state, fp), Some(&draft));
+    assert_eq!(export(&state), 11);
+    for part in Scene::build(&state, None).unwrap().parts {
+        assert_eq!(part.bodies[4].opacity, 0.5);
+        assert_eq!(part.bodies[3].placement.offset, [3., 1., 2.]);
+        assert_eq!(part.bodies[2].placement.offset, [0.; 3]);
+        assert_eq!(part.previews(), 1);
+    }
+    for i in 0..draft.count() {
+        draft.binding_mut(i).hidden = true;
+    }
+    apply(&mut engine, Some(draft)).unwrap();
+    let hidden = Scene::build(engine.snapshot(), None).unwrap();
+    assert!(
+        hidden
+            .parts
+            .iter()
+            .all(|p| p.bounds.is_none() && !p.missing())
+    );
+    assert_eq!(hidden.report()["solid_coverage_complete"], false);
+    assert_eq!(hidden.report()["hidden_occurrences"], 12);
+    assert_eq!(export(engine.snapshot()), 1);
+    apply(&mut engine, None).unwrap();
+    assert_eq!(linked(engine.snapshot(), fp), Some(&original));
+}
+
+#[test]
+fn library_embedded_scope_and_disallowed_paths() {
+    use eda_engine::kicad_project::convert_selection;
+    use std::fs;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("Test.pretty");
+    fs::create_dir(&root).unwrap();
+    let path = root.join("CF-AXIAL.kicad_mod");
+    let template =
+        include_str!("../../../fixtures/libraries/copperfold-kicad-sample/CF-AXIAL.kicad_mod");
+    let outside = dir.path().join("secret.step");
+    fs::write(&outside, sample().contents).unwrap();
+    fs::write(root.join("case.step"), sample().contents).unwrap();
+    let convert = |files: &str| {
+        fs::write(&path,template.replacen("(pad",&format!("(model kicad-embed://case.step)(model case.step)(model \"{}\")(embedded_files {files})(pad",outside.display()),1)).unwrap();
+        convert_selection(None, false, std::slice::from_ref(&path))
+    };
+    let embedded = embedded_step("case.step", &sheet().contents);
+    assert!(convert(&embedded.repeat(2)).is_err());
+    let oversized = embedded_step("case.step", &" ".repeat(16 * 1024 * 1024 + 1));
+    assert!(convert(&oversized).is_err());
+    assert!(convert("(file(name case.step)(type model)(data |KLUv|))").is_err());
+    let (s, r) = convert(&embedded).unwrap();
+    let m = s.footprints.footprints[0].details.step.as_ref().unwrap();
+    assert_eq!(m.contents, sheet().contents);
+    assert_eq!(m.assets[0].contents, Some(sample().contents));
+    assert!(m.assets[1].contents.is_none());
+    assert!(!format!("{:?}", r.notices).contains(dir.path().to_str().unwrap()));
+}
+
+#[test]
+fn legacy_bindings_and_aggregate_step_limits() {
+    use eda_engine::mechanical::step_bodies;
+    let old = sheet();
+    let json = serde_json::to_value(&old).unwrap();
+    assert_eq!(json.as_object().unwrap().len(), 4);
+    let mut m: StepModel = serde_json::from_value(json).unwrap();
+    for b in step_bodies(&m).unwrap() {
+        assert!(b.opacity == 1. && !b.hidden && b.asset == 0);
+    }
+    m.replace_asset(0, sample());
+    assert_eq!(m.binding(1).asset, 0);
+    assert_eq!(m.asset(0).unwrap().1, Some(old.contents.as_str()));
+    m.assets[0].contents = Some(" ".repeat(16 * 1024 * 1024));
+    m.binding_mut(0).hidden = true;
+    assert!(
+        step_bodies(&m)
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("16 MiB")
+    );
+    m.assets[0].contents = None;
+    m.binding_mut(1).asset = 4;
+    assert!(step_bodies(&m).is_err());
+}
+
+#[test]
+fn legacy_8bit_step_preserves_exact_bytes_without_guessing_text_encoding() {
+    use eda_engine::mechanical::{linked, read, step_bytes};
+    let input = tempfile::tempdir().unwrap();
+    let path = input.path().join("vendor.step");
+    let mut original = sample().contents.into_bytes();
+    let at = original.windows(5).position(|s| s == b"'PCB'").unwrap() + 1;
+    original[at] = 0xf9;
+    std::fs::write(&path, &original).unwrap();
+    let m = read(&path).unwrap();
+    let mut state = board();
+    let id = state.pcb.components[0].footprint_id;
+    state
+        .footprints
+        .footprints
+        .iter_mut()
+        .find(|fp| fp.id == id)
+        .unwrap()
+        .details
+        .step = Some(m);
+    let native = input.path().join("saved/Board.cfproj");
+    save_all(&native, &state).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    let state = load_project(&native).unwrap();
+    assert_eq!(
+        step_bytes(&linked(&state, id).unwrap().contents)
+            .unwrap()
+            .as_ref(),
+        original
+    );
+    let scene = Scene::build(&state, None).unwrap();
+    assert_eq!(scene.parts[0].solids(), 1);
+    let (contents, approximated) = scene.step(&state).unwrap();
+    let instances = scene.parts.iter().filter(|p| p.footprint == id).count();
+    assert_eq!(approximated.len(), instances);
+    assert_eq!(
+        decode(&StepModel {
+            contents,
+            ..sample()
+        })
+        .unwrap()
+        .solids
+        .len(),
+        instances + 1
+    );
 }

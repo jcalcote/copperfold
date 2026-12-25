@@ -202,7 +202,7 @@ pub fn validate(part: &LibraryPart) -> Result<()> {
         "Unsupported model set"
     );
     if let Some(m) = &fp.details.step {
-        crate::mechanical::decode(m)?;
+        crate::mechanical::validate_edit(m)?;
     }
     let valid = |p: Point| {
         [p.x, p.y]

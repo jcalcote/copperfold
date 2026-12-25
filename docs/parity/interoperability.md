@@ -34,6 +34,8 @@
 
 [M8 mechanical migration](../verification/013-m08.md) · [Acceptance](../specs/workflow-matrix.md#m8-mechanical-migration) · 2026-12-24. IO-004 and IO-001. Verified preview-only surface placements and retained route joins. DC-419 tracks multiple distinct assets per footprint.
 
+[M8A multiple mechanical dependencies](../verification/013-m08a.md) · [Acceptance](../specs/workflow-matrix.md#m8a-multiple-mechanical-dependencies) · 2026-12-24. IO-001/002/004/005. Occurrence-specific STEP transforms, opacity, source scope, preview and partial export.
+
 ## Tasks
 
 | ID and user task | Altium source and date | Required for 1.0 | Status | Counterpart | Design evidence | Interaction evidence | Gap, next release or deferral reason |

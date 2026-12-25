@@ -262,7 +262,7 @@ pub(super) fn board<'a>(
     if doc.children("embedded_files").next().is_some()
         || doc.children("embedded_fonts").next().is_some()
     {
-        report.notices.insert("KiCad embedded files and fonts are not transferred. Review mechanical dependencies and text appearance.".into());
+        report.notices.insert("Only referenced embedded STEP models transfer. Other files and fonts are omitted. Review mechanical dependencies and text appearance.".into());
     }
     let mut table = BTreeMap::new();
     let mut names = BTreeSet::new();
@@ -377,17 +377,11 @@ pub(super) fn board<'a>(
                 pad.number
             );
         }
-        let model = kicad::model_reference(fp)?
-            .and_then(|reference| models::step(path.parent()?, reference));
-        let unavailable = model.is_none() && fp.children("model").next().is_some();
+        let model =
+            kicad::local_models(fp, Some(doc), path.parent().context("No board directory")?)?;
         let mut notes = vec![];
         let library = kicad::board_footprint(&placed, &info.uuid.to_string(), model, &mut notes)
             .with_context(|| format!("Reading footprint {name}"))?;
-        if unavailable {
-            notes
-                .retain(|n| !n.starts_with("Model reference outside this package or unavailable:"));
-            notes.push("3D model unavailable. Attach a verified local STEP model before mechanical checks.".into());
-        }
         report
             .notices
             .extend(notes.into_iter().map(|n| format!("{name} · {n}")));

@@ -406,7 +406,7 @@ impl Navigation {
             let mut reach = [0.; 2];
             for p in surfaces
                 .iter()
-                .filter(|s| c.show[s.layer as usize])
+                .filter(|s| s.opacity > 0. && c.show[s.layer as usize])
                 .flat_map(|s| s.triangles.iter().flatten())
             {
                 let d = sub(t.project(*p), t.origin);
@@ -506,6 +506,8 @@ mod tests {
         ctx.run_ui(Default::default(), |ui| {
             let id = Id::new_v4();
             let surfaces = [Surface {
+                occurrence: 0,
+                opacity: 1.,
                 layer: Layer::Body,
                 owner: Some(id),
                 triangles: vec![[[60., 0., 2.], [85., 0., 2.], [60., 30., 2.]]],

@@ -100,7 +100,7 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-290 | Review multiple waivers | Rules | Usability | Desirable | Medium | M03 · Live board checks | - |
 | DC-295 | Explain winning binary rules | Rules | Usability | Desirable | Medium | M03 · Live board checks | - |
 | DC-281 | Cross-probe from constraints | Rules | Usability | Desirable | Medium | M03 · Live board checks | - |
-| DC-417 | Retain mechanical drawing layers and side pairs | PCB | Advanced | Desirable | Large | M04 · Board geometry | - |
+| DC-417 | Retain mechanical drawing layers and side pairs | PCB | Advanced | Desirable | Large | M21 · Migration | - |
 | DC-076 | Convert board boundaries | PCB | Fundamental | Desirable | Large | M04 · Board geometry | - |
 | DC-077 | Draw arbitrary curved edges | PCB | Fundamental | Required | Large | M04 · Board geometry | - |
 | DC-079 | Define holes and plated slots | PCB | Fundamental | Required | Large | M04 · Board geometry | - |
@@ -211,8 +211,7 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-066 | Place targeted ERC exceptions | Schematic | Fundamental | Required | Medium | M14 · Schematic wiring | - |
 | DC-067 | Configure port and entry checks | Schematic | Fundamental | Desirable | Medium | M14 · Schematic wiring | - |
 | DC-182 | Adjust schematic drag behavior | Schematic | Usability | Desirable | Medium | M14 · Schematic wiring | - |
-| DC-418 | Separate labels sharing a pin anchor | Schematic | Usability | Desirable | Medium | M16 · Schematic presentation | - |
-| DC-419 | Retain multiple distinct models per footprint | PCB | Advanced | Desirable | Large | M27 · Board mechanics | - |
+| DC-418 | Separate labels sharing a pin anchor | Schematic | Usability | Desirable | Medium | M21 · Migration | - |
 | DC-186 | Highlight connected sheet objects | Schematic | Usability | Desirable | Medium | M14 · Schematic wiring | - |
 | DC-187 | Configure automatic junctions | Schematic | Usability | Desirable | Medium | M14 · Schematic wiring | - |
 | DC-188 | Edit schematic lists | Schematic | Usability | Desirable | Large | M14 · Schematic wiring | - |

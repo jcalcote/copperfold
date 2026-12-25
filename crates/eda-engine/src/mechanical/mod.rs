@@ -92,6 +92,34 @@ impl Placement {
         ]
     }
 }
+pub(crate) const STEP_BYTES: usize = 16 * 1024 * 1024;
+// A legacy STEP literal may contain vendor bytes in an unspecified code page.
+// Keep them exactly. A NUL is never legal at the start of a Part 21 record.
+const RAW_STEP: &str = "\0cf-step-base64:";
+pub(crate) fn step_text(bytes: Vec<u8>) -> Result<String> {
+    use base64::Engine;
+    ensure!(!bytes.starts_with(&[0]), "Invalid STEP text");
+    Ok(String::from_utf8(bytes).unwrap_or_else(|e| {
+        format!(
+            "{RAW_STEP}{}",
+            base64::engine::general_purpose::STANDARD.encode(e.as_bytes())
+        )
+    }))
+}
+pub fn step_bytes(contents: &str) -> Result<std::borrow::Cow<'_, [u8]>> {
+    use base64::Engine;
+    if let Some(encoded) = contents.strip_prefix(RAW_STEP) {
+        ensure!(
+            encoded.len() <= STEP_BYTES.div_ceil(3) * 4,
+            "STEP exceeds 16 MiB"
+        );
+        Ok(base64::engine::general_purpose::STANDARD
+            .decode(encoded)?
+            .into())
+    } else {
+        Ok(contents.as_bytes().into())
+    }
+}
 pub fn read(path: &Path) -> Result<StepModel> {
     let name = path
         .file_name()
@@ -113,10 +141,19 @@ pub fn read(path: &Path) -> Result<StepModel> {
         path.metadata()?.len() <= 16 * 1024 * 1024,
         "STEP exceeds 16 MiB"
     );
+    use std::io::Read;
+    let mut contents = Vec::new();
+    std::fs::File::open(path)?
+        .take(STEP_BYTES as u64 + 1)
+        .read_to_end(&mut contents)?;
+    ensure!(contents.len() <= STEP_BYTES, "STEP exceeds 16 MiB");
     Ok(StepModel {
+        bindings: vec![],
+        assets: vec![],
+        missing: false,
         additional_placements: vec![],
         name,
-        contents: std::fs::read_to_string(path)?,
+        contents: step_text(contents)?,
         placement: String::new(),
     })
 }
@@ -145,27 +182,149 @@ fn placements(m: &StepModel) -> Result<Vec<Placement>> {
         .map(|p| Placement::parse(p))
         .collect()
 }
-pub fn decode(m: &StepModel) -> Result<Arc<Model>> {
-    let count = placements(m)?.len();
-    let model = decode_asset(m)?;
-    ensure!(
-        model.meshes().map(Vec::len).sum::<usize>() <= 500000 / count,
-        "Repeated STEP bodies exceed mesh limit"
-    );
-    Ok(model)
+
+#[derive(Clone, Serialize)]
+pub struct Body {
+    pub number: usize,
+    pub asset: usize,
+    pub name: String,
+    pub placement: Placement,
+    pub hidden: bool,
+    pub opacity: f64,
+    pub missing: bool,
+    pub error: Option<String>,
+    pub preview_only: bool,
+    pub surface_faces: usize,
+    pub bounds: Option<Bounds>,
+    pub disposition: &'static str,
+    #[serde(skip)]
+    pub(crate) open_shell: bool,
+    #[serde(skip)]
+    pub model: Option<Arc<Model>>,
 }
-fn decode_asset(m: &StepModel) -> Result<Arc<Model>> {
-    ensure!(m.contents.len() <= 16 * 1024 * 1024, "STEP exceeds 16 MiB");
+
+impl Body {
+    pub fn solid(&self) -> bool {
+        !self.hidden && self.model.is_some() && !self.preview_only
+    }
+}
+
+/// Validate and decode each unique asset once, charging geometry per placement
+/// even when hidden. Unavailable geometry is a local diagnostic, never a reason
+/// to fabricate a fallback or drop a valid sibling.
+pub fn step_bodies(m: &StepModel) -> Result<Vec<Body>> {
+    let placements = placements(m)?;
+    ensure!(
+        (m.bindings.is_empty() || m.bindings.len() == m.count()) && m.assets.len() < m.count(),
+        "Invalid STEP collection"
+    );
+    let mut bytes = 0;
+    let mut triangles = 0;
+    let mut decoded = HashMap::new();
+    let mut bodies = Vec::new();
+    for (index, placement) in placements.into_iter().enumerate() {
+        let binding = m.binding(index);
+        let asset = binding.asset;
+        let (name, data) = m.asset(asset).context("Invalid STEP attachment")?;
+        let opacity = binding.opacity.parse::<f64>()?;
+        ensure!((0.0..=1.0).contains(&opacity), "Invalid STEP opacity");
+        let result = match decoded.entry(asset) {
+            std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                let raw = data.map(step_bytes).transpose()?;
+                bytes += raw.as_deref().map_or(0, <[u8]>::len);
+                ensure!(bytes <= STEP_BYTES, "STEP collection exceeds 16 MiB");
+                entry.insert(raw.as_deref().map(decode_asset).transpose())
+            }
+        };
+        let model = result.as_ref().ok().cloned().flatten();
+        let error = result.as_ref().err();
+        if let Some(error) = error
+            && matches!(
+                error.downcast_ref::<stepmesh::Error>(),
+                Some(stepmesh::Error::TriangleLimit { .. })
+            )
+        {
+            anyhow::bail!("{error}")
+        }
+        let preview_only = model.as_ref().is_some_and(|m| m.preview_only());
+        if let Some(mesh) = &model {
+            triangles += mesh.meshes().map(Vec::len).sum::<usize>();
+            ensure!(
+                triangles <= 500000,
+                "Repeated STEP bodies exceed mesh limit"
+            );
+        }
+        let hidden = binding.hidden;
+        let missing = data.is_none();
+        let disposition = if hidden {
+            "hidden"
+        } else if missing {
+            "missing"
+        } else if error.is_some() {
+            "invalid"
+        } else if preview_only {
+            "surface preview only"
+        } else {
+            "solid"
+        };
+        bodies.push(Body {
+            number: index + 1,
+            asset,
+            name: name.into(),
+            placement,
+            hidden,
+            opacity,
+            missing,
+            open_shell: matches!(
+                error.and_then(|e| e.downcast_ref::<stepmesh::Error>()),
+                Some(stepmesh::Error::OpenShell { .. })
+            ),
+            error: error.map(ToString::to_string),
+            preview_only,
+            surface_faces: model.as_ref().map_or(0, |m| m.surface_faces),
+            bounds: None,
+            disposition,
+            model,
+        });
+    }
+    ensure!(
+        decoded.len() == m.assets.len() + 1,
+        "Unreferenced STEP attachment"
+    );
+    Ok(bodies)
+}
+
+pub fn validate_edit(m: &StepModel) -> Result<()> {
+    for body in step_bodies(m)? {
+        if let Some(error) = body.error {
+            anyhow::bail!("Body #{} · {} · {error}", body.number, body.name)
+        }
+    }
+    Ok(())
+}
+pub fn decode(m: &StepModel) -> Result<Arc<Model>> {
+    let bodies = step_bodies(m)?;
+    ensure!(m.assets.is_empty(), "Choose a STEP occurrence");
+    bodies[0].model.clone().with_context(|| {
+        bodies[0]
+            .error
+            .clone()
+            .unwrap_or_else(|| "Missing STEP".into())
+    })
+}
+
+fn decode_asset(contents: &[u8]) -> Result<Arc<Model>> {
     use sha2::{Digest, Sha256};
     type Cache = Vec<([u8; 32], Arc<Model>)>;
     static CACHE: std::sync::Mutex<Cache> = std::sync::Mutex::new(Vec::new());
-    let key = Sha256::digest(m.contents.as_bytes()).into();
+    let key = Sha256::digest(contents).into();
     if let Some((_, hit)) = CACHE.lock().unwrap().iter().find(|(k, _)| k == &key) {
         return Ok(hit.clone());
     }
-    let model = Arc::new(match sheet::preview(m.contents.as_bytes())? {
+    let model = Arc::new(match sheet::preview(contents)? {
         Some(sheet) => sheet,
-        None => solid_model(m)?,
+        None => solid_model(contents)?,
     });
     let mut cache = CACHE.lock().unwrap();
     cache.push((key, model.clone()));
@@ -181,10 +340,10 @@ fn decode_asset(m: &StepModel) -> Result<Arc<Model>> {
     }
     Ok(model)
 }
-fn solid_model(m: &StepModel) -> Result<Model> {
+fn solid_model(contents: &[u8]) -> Result<Model> {
     let parse = |linear_deflection, angular_deflection| {
         stepmesh::read_step(
-            m.contents.as_bytes(),
+            contents,
             &stepmesh::Options {
                 linear_deflection,
                 angular_deflection,
@@ -243,12 +402,16 @@ pub enum Layer {
     Body,
 }
 pub struct Surface {
+    pub occurrence: usize,
+    pub opacity: f64,
     pub layer: Layer,
     pub owner: Option<Id>,
     pub triangles: Vec<Tri>,
 }
 #[derive(Serialize)]
 pub struct Part {
+    pub bodies: Vec<Body>,
+    pub attachments: usize,
     pub id: Id,
     pub footprint: Id,
     pub name: String,
@@ -259,6 +422,25 @@ pub struct Part {
     pub occurrences: Vec<Bounds>,
     pub preview_only: bool,
     pub surface_faces: usize,
+}
+impl Part {
+    pub fn missing(&self) -> bool {
+        self.fitted
+            && (self.bodies.is_empty()
+                || self.bodies.iter().any(|b| b.missing || b.error.is_some()))
+    }
+    pub fn previews(&self) -> usize {
+        self.bodies
+            .iter()
+            .filter(|b| b.preview_only && !b.hidden)
+            .count()
+    }
+    pub fn solids(&self) -> usize {
+        self.bodies.iter().filter(|b| b.solid()).count()
+    }
+    pub fn hidden(&self) -> usize {
+        self.bodies.iter().filter(|b| b.hidden).count()
+    }
 }
 pub struct Scene {
     contours: Vec<board::Area>,
@@ -313,28 +495,39 @@ pub fn linked(s: &ProjectState, fp: Id) -> Option<&StepModel> {
                 .find_map(|o| o.step_model.as_ref())
         })
 }
-pub(crate) fn footprint_model(
-    s: &ProjectState,
-    fp: &eda_model::Footprint,
-) -> Result<(String, Arc<Model>, Vec<Placement>)> {
+pub(crate) fn footprint_bodies(s: &ProjectState, fp: &eda_model::Footprint) -> Result<Vec<Body>> {
     if let Some(m) = linked(s, fp.id) {
-        return Ok((m.name.clone(), decode(m)?, placements(m)?));
+        return step_bodies(m);
     }
+    let (name, model) = generated_model(s, fp)?;
+    Ok(vec![Body {
+        number: 1,
+        asset: 0,
+        name,
+        model: Some(Arc::new(model)),
+        placement: Placement::default(),
+        opacity: 1.,
+        hidden: false,
+        missing: false,
+        error: None,
+        open_shell: false,
+        preview_only: false,
+        surface_faces: 0,
+        bounds: None,
+        disposition: "solid",
+    }])
+}
+fn generated_model(s: &ProjectState, fp: &eda_model::Footprint) -> Result<(String, Model)> {
     if let Some(p) = &fp.details.physical {
         if p.recipe.body.is_some() {
-            return Ok((
-                "Generated package".into(),
-                Arc::new(package_model(p)?),
-                vec![Placement::default()],
-            ));
+            return Ok(("Generated package".into(), package_model(p)?));
         }
         return Ok((
             "Package envelope".into(),
-            Arc::new(Model {
+            Model {
                 solids: vec![mesh(&p.envelope)],
                 ..Default::default()
-            }),
-            vec![Placement::default()],
+            },
         ));
     }
     let bodies = &s
@@ -347,11 +540,10 @@ pub(crate) fn footprint_model(
         .bodies;
     Ok((
         "Custom".into(),
-        Arc::new(Model {
+        Model {
             solids: bodies.iter().map(mesh).collect(),
             ..Default::default()
-        }),
-        vec![Placement::default()],
+        },
     ))
 }
 impl Scene {
@@ -389,6 +581,8 @@ impl Scene {
                 .context("Missing footprint")?;
             let fitted = crate::variants::effective(variant, c.source_component_id, "").0;
             let mut part = Part {
+                bodies: vec![],
+                attachments: 0,
                 id: c.id,
                 footprint: fp.id,
                 name: c.designator.clone(),
@@ -409,53 +603,92 @@ impl Scene {
             } else if fitted {
                 let result = models
                     .entry(fp.id)
-                    .or_insert_with(|| footprint_model(s, fp));
+                    .or_insert_with(|| footprint_bodies(s, fp));
                 match result {
                     Err(e) => part.model = e.to_string(),
-                    Ok((name, model, placements)) => {
-                        part.model = name.clone();
-                        part.preview_only = model.preview_only();
-                        part.surface_faces = model.surface_faces;
-                        let start = surfaces.len();
-                        for p in placements {
+                    Ok(bodies) => {
+                        part.attachments = linked(s, fp.id).map_or(0, |m| {
+                            (0..=m.assets.len())
+                                .filter(|&id| m.asset(id).is_some_and(|(_, data)| data.is_some()))
+                                .count()
+                        });
+                        part.bodies = bodies.clone();
+                        for body in &mut part.bodies {
+                            let Some(model) = &body.model else { continue };
+                            let mounted = |v| body.placement.mounted(c, thick, v);
+                            if body.hidden {
+                                body.bounds = Some(bounds(
+                                    model.meshes().flatten().flatten().copied().map(mounted),
+                                ));
+                                continue;
+                            }
                             let first = surfaces.len();
                             for solid in model.meshes() {
                                 surfaces.push(Surface {
                                     layer: Layer::Body,
                                     owner: Some(c.id),
-                                    triangles: solid
-                                        .iter()
-                                        .map(|tri| tri.map(|v| p.mounted(c, thick, v)))
-                                        .collect(),
+                                    occurrence: body.number - 1,
+                                    opacity: body.opacity,
+                                    triangles: solid.iter().map(|tri| tri.map(mounted)).collect(),
                                 });
                             }
-                            part.occurrences.push(bounds(
+                            let b = bounds(
                                 surfaces[first..]
                                     .iter()
                                     .flat_map(|s| s.triangles.iter().flatten().copied()),
-                            ));
+                            );
+                            body.bounds = Some(b);
+                            part.occurrences.push(b);
                         }
-                        let b = bounds(
-                            surfaces[start..]
-                                .iter()
-                                .flat_map(|s| s.triangles.iter().flatten().copied()),
-                        );
-                        part.bounds = Some(b);
-                        let h = if c.bottom { -thick - b[0][2] } else { b[1][2] };
-                        if height > 0. && h > height + 1e-9 {
-                            issues.push(format!("{} height {h:.3} > {height:.3} mm", part.name))
-                        }
-                        for other in &parts {
-                            let other: &Part = other;
-                            if other.occurrences.iter().any(|&a| {
-                                part.occurrences
-                                    .iter()
-                                    .any(|&b| possible_conflict(a, b, gap))
-                            }) {
-                                issues.push(format!(
-                                    "{} / {} possible clearance conflict",
-                                    other.name, part.name
-                                ));
+                        part.preview_only = part.previews() > 0 && part.solids() == 0;
+                        part.surface_faces = part.bodies[0].surface_faces;
+                        part.model = if part.bodies.len() == 1
+                            || part.bodies.iter().all(|b| b.asset == 0 && !b.hidden)
+                        {
+                            let body = &part.bodies[0];
+                            format!(
+                                "{}{}{}",
+                                body.name,
+                                if body.hidden {
+                                    " · hidden"
+                                } else if body.missing {
+                                    " · missing"
+                                } else {
+                                    ""
+                                },
+                                body.error
+                                    .as_ref()
+                                    .map(|e| format!(" · {e}"))
+                                    .unwrap_or_default()
+                            )
+                        } else {
+                            format!(
+                                "{} solid · {} previews · {} hidden · {} unavailable",
+                                part.solids(),
+                                part.previews(),
+                                part.hidden(),
+                                part.bodies.iter().filter(|b| b.model.is_none()).count()
+                            )
+                        };
+                        if !part.occurrences.is_empty() {
+                            let b = bounds(part.occurrences.iter().flatten().copied());
+                            part.bounds = Some(b);
+                            let h = if c.bottom { -thick - b[0][2] } else { b[1][2] };
+                            if height > 0. && h > height + 1e-9 {
+                                issues.push(format!("{} height {h:.3} > {height:.3} mm", part.name))
+                            }
+                            for other in &parts {
+                                let other: &Part = other;
+                                if other.occurrences.iter().any(|&a| {
+                                    part.occurrences
+                                        .iter()
+                                        .any(|&b| possible_conflict(a, b, gap))
+                                }) {
+                                    issues.push(format!(
+                                        "{} / {} possible clearance conflict",
+                                        other.name, part.name
+                                    ));
+                                }
                             }
                         }
                     }
@@ -481,31 +714,58 @@ impl Scene {
         )
     }
     pub fn previews(&self) -> impl Iterator<Item = &Part> {
-        self.parts.iter().filter(|p| p.preview_only)
+        self.parts.iter().filter(|p| p.previews() > 0)
     }
     pub fn export_summary(&self, faceted: usize) -> String {
-        let mut message = format!("{} missing · {faceted} faceted components", self.missing());
-        if self.previews().next().is_some() {
+        let exported = self.parts.iter().map(Part::solids).sum::<usize>();
+        let mut message = format!(
+            "{exported} solid placements · {} missing · {faceted} faceted components",
+            self.missing()
+        );
+        let preview_count = self.previews().map(Part::previews).sum::<usize>();
+        if preview_count > 0 {
             let omitted = self
                 .previews()
-                .map(|p| format!("{} ×{}", p.name, p.occurrences.len()))
+                .map(|p| format!("{} ×{}", p.name, p.previews()))
                 .collect::<Vec<_>>();
             message.push_str(&format!(
-                " · Omitted {} preview-only {} (surface without solid) · {}",
-                omitted.len(),
-                if omitted.len() == 1 {
-                    "component"
+                " · Omitted {preview_count} preview-only surface {} (no solid) · {}",
+                if preview_count == 1 {
+                    "placement"
                 } else {
-                    "components"
+                    "placements"
                 },
                 omitted.join(", ")
             ));
         }
+        for p in &self.parts {
+            if p.bodies.is_empty() {
+                message.push_str(&format!(
+                    " · Omitted {} ({})",
+                    p.name,
+                    if p.fitted { &p.model } else { "not fitted" }
+                ));
+            }
+            for b in p.bodies.iter().filter(|b| !b.solid()) {
+                message.push_str(&format!(
+                    " · Omitted {} #{} {} ({})",
+                    p.name, b.number, b.name, b.disposition
+                ));
+            }
+        }
         message
+    }
+    pub fn attachments(&self) -> usize {
+        let mut seen = std::collections::HashSet::new();
+        self.parts
+            .iter()
+            .filter(|p| p.fitted && seen.insert(p.footprint))
+            .map(|p| p.attachments)
+            .sum()
     }
     pub fn report(&self) -> serde_json::Value {
         let mut missing = std::collections::BTreeMap::new();
-        for p in self.parts.iter().filter(|p| p.fitted && p.bounds.is_none()) {
+        for p in self.parts.iter().filter(|p| p.missing()) {
             missing
                 .entry(&p.package)
                 .or_insert_with(Vec::new)
@@ -515,12 +775,19 @@ impl Scene {
             "variant_id":self.variant,
             "fitted":self.parts.iter().filter(|p|p.fitted).count(),
             "modeled":self.parts.iter().filter(|p|p.bounds.is_some()).count(),
-            "preview_only":self.previews().count(),
-            "preview_only_occurrences":self.previews().map(|p|p.occurrences.len()).sum::<usize>(),
-            "solid_components":self.parts.iter().filter(|p|p.bounds.is_some() && !p.preview_only).count(),
+            "preview_only":self.parts.iter().filter(|p|p.preview_only).count(),
+            "components_with_previews":self.previews().count(),
+            "preview_only_occurrences":self.previews().map(Part::previews).sum::<usize>(),
+            "solid_components":self.parts.iter().filter(|p|p.solids()>0).count(),
+            "partial_solid_components":self.parts.iter().filter(|p|p.solids()>0 && p.solids()<p.bodies.len()).count(),
             "body_occurrences":self.parts.iter().map(|p|p.occurrences.len()).sum::<usize>(),
-            "solid_coverage_complete":self.missing()==0 && self.previews().next().is_none(),
-            "screening":"Bounding boxes only. Missing models unchecked. Preview-only surfaces have no solid coverage and are omitted from STEP export.",
+            "declared_occurrences":self.parts.iter().map(|p|p.bodies.len()).sum::<usize>(),
+            "hidden_occurrences":self.parts.iter().map(Part::hidden).sum::<usize>(),
+            "solid_occurrences":self.parts.iter().map(Part::solids).sum::<usize>(),
+            "missing_occurrences":self.parts.iter().flat_map(|p|&p.bodies).filter(|b|b.model.is_none()).count(),
+            "attachments":self.attachments(),
+            "solid_coverage_complete":self.missing()==0 && self.previews().next().is_none() && self.parts.iter().all(|p|p.hidden()==0),
+            "screening":"Bounding boxes only. Hidden and missing models unchecked. Preview-only surfaces have no solid coverage and are omitted from STEP export.",
             "visible_mm":self.visible_bounds(),
             "rules_mm":{"thickness":self.rules[0],"height":self.rules[1],"clearance":self.rules[2]},
             "board_mm":self.bounds,"components":self.parts,"missing":self.missing(),
@@ -528,10 +795,7 @@ impl Scene {
         })
     }
     pub fn missing(&self) -> usize {
-        self.parts
-            .iter()
-            .filter(|p| p.fitted && p.bounds.is_none())
-            .count()
+        self.parts.iter().filter(|p| p.missing()).count()
     }
 }
 

@@ -34,6 +34,7 @@ earcutr = "0.5.0"
 i_overlay = "9.3.0"
 stepmesh = "=0.1.0"
 csv = "1.4.0"
+zstd = { version = "0.13", default-features = false }
 
 [lints]
 workspace = true

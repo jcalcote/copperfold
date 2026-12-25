@@ -151,6 +151,9 @@ impl Family {
         if let Some(p) = part.footprint.details.physical.take() {
             if p.recipe.body.is_some() && part.footprint.details.step.is_none() {
                 part.footprint.details.step = Some(eda_model::schematic::StepModel {
+                    bindings: vec![],
+                    assets: vec![],
+                    missing: false,
                     additional_placements: vec![],
                     name: "generated.step".into(),
                     placement: String::new(),

@@ -935,7 +935,7 @@ pub(super) fn footprint(
             }
             "fp_poly" if matches!(node.value("layer")?, "F.Mask" | "F.Paste") => (),
             "layer" | "attr" | "descr" | "tags" | "tedit" | "version" | "generator"
-            | "generator_version" | "model" | "uuid" => (),
+            | "generator_version" | "embedded_files" | "model" | "uuid" => (),
             _ if tag.starts_with("fp_") || tag == "property" => {
                 let layer = node.value("layer")?;
                 let eco = crate::library::kicad_eco_layer(layer).is_some();

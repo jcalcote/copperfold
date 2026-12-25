@@ -256,6 +256,9 @@ fn snippet_carries_catalog_models_and_other_patterns_offline() {
         s.footprints.footprints.push(alt.clone());
     }
     import.step_model = Some(StepModel {
+        bindings: vec![],
+        assets: vec![],
+        missing: false,
         name: "case.step".into(),
         contents: "embedded step data".into(),
         placement: String::new(),

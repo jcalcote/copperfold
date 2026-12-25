@@ -408,10 +408,7 @@ fn body_name(scene: &Scene, index: usize) -> String {
         .iter()
         .find(|p| Some(p.id) == id)
         .map_or("Model", |p| p.name.as_str());
-    let number = scene.surfaces[..=index]
-        .iter()
-        .filter(|s| s.owner == id)
-        .count();
+    let number = scene.surfaces[index].occurrence + 1;
     format!("{name} body {number}")
 }
 

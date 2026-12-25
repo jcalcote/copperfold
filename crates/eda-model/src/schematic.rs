@@ -795,13 +795,99 @@ pub struct ImportOrigin {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StepAsset {
+    pub name: String,
+    /// None records an unavailable declaration without inventing geometry.
+    pub contents: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StepBinding {
+    pub asset: usize,
+    pub hidden: bool,
+    /// Decimal text keeps exact equality in native history.
+    pub opacity: String,
+}
+
+impl Default for StepBinding {
+    fn default() -> Self {
+        Self {
+            asset: 0,
+            hidden: false,
+            opacity: "1".into(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StepModel {
     pub name: String,
     pub contents: String,
     pub placement: String,
-    /// Further occurrences of this same embedded asset, in source order.
+    /// Further transforms in source order. Legacy models implicitly bind every
+    /// occurrence to asset zero (name and contents above), visible and opaque.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub additional_placements: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bindings: Vec<StepBinding>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub assets: Vec<StepAsset>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub missing: bool,
+}
+
+impl StepModel {
+    pub fn count(&self) -> usize {
+        1 + self.additional_placements.len()
+    }
+    pub fn binding(&self, index: usize) -> StepBinding {
+        self.bindings.get(index).cloned().unwrap_or_default()
+    }
+    pub fn binding_mut(&mut self, index: usize) -> &mut StepBinding {
+        if self.bindings.is_empty() {
+            self.bindings.resize(self.count(), StepBinding::default());
+        }
+        &mut self.bindings[index]
+    }
+    pub fn asset(&self, id: usize) -> Option<(&str, Option<&str>)> {
+        if id == 0 {
+            Some((&self.name, (!self.missing).then_some(&self.contents)))
+        } else {
+            self.assets
+                .get(id - 1)
+                .map(|a| (a.name.as_str(), a.contents.as_deref()))
+        }
+    }
+    pub fn transform(&self, index: usize) -> Option<&str> {
+        if index == 0 {
+            Some(&self.placement)
+        } else {
+            self.additional_placements
+                .get(index - 1)
+                .map(String::as_str)
+        }
+    }
+    /// Editing a shared attachment splits only the chosen occurrence.
+    pub fn replace_asset(&mut self, index: usize, replacement: Self) {
+        let id = self.binding(index).asset;
+        let shared = (0..self.count()).any(|i| i != index && self.binding(i).asset == id);
+        if !shared && id == 0 {
+            self.name = replacement.name;
+            self.contents = replacement.contents;
+            self.missing = false;
+        } else {
+            let asset = StepAsset {
+                name: replacement.name,
+                contents: Some(replacement.contents),
+            };
+            if shared {
+                self.assets.push(asset);
+                self.binding_mut(index).asset = self.assets.len();
+            } else {
+                self.assets[id - 1] = asset;
+            }
+        }
+    }
 }
 
 pub type Rgb = [u8; 3];

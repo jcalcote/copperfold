@@ -88,6 +88,8 @@ pub(super) fn build(s: &ProjectState, t: f64) -> Result<(Vec<Surface>, Vec<Area>
             face(area, z, flip, &mut triangles)?;
         }
         out.push(Surface {
+            occurrence: 0,
+            opacity: 1.,
             layer: Layer::Board,
             owner: None,
             triangles,
@@ -104,6 +106,8 @@ pub(super) fn build(s: &ProjectState, t: f64) -> Result<(Vec<Surface>, Vec<Area>
             }
         }
         out.push(Surface {
+            occurrence: 0,
+            opacity: 1.,
             layer: Layer::Board,
             owner: None,
             triangles,
@@ -121,6 +125,8 @@ pub(super) fn build(s: &ProjectState, t: f64) -> Result<(Vec<Surface>, Vec<Area>
                 face(area, base + sign * height, sign < 0., &mut triangles)?
             }
             out.push(Surface {
+                occurrence: 0,
+                opacity: 1.,
                 layer,
                 owner: None,
                 triangles,
@@ -222,6 +228,8 @@ pub(super) fn build(s: &ProjectState, t: f64) -> Result<(Vec<Surface>, Vec<Area>
                 face(&area, z, false, &mut triangles)?;
             }
             out.push(Surface {
+                occurrence: 0,
+                opacity: 1.,
                 layer: Layer::Copper,
                 owner: None,
                 triangles,

@@ -24,6 +24,7 @@ pub(super) struct View3d {
     rules: V,
     filter: String,
     only_missing: bool,
+    picked: Option<(Id, usize)>,
     measure: Measurement,
     visible: [bool; 5],
     editor: Option<BodyEditor>,
@@ -59,20 +60,29 @@ fn body_status(p: &mech::Part) -> String {
     if !p.fitted {
         "DNP".into()
     } else if p.preview_only {
-        format!("Surface preview ×{} · {}", p.occurrences.len(), p.model)
+        format!("Surface preview ×{} · {}", p.previews(), p.model)
     } else {
         p.model.clone()
     }
 }
 fn body_details(ui: &mut egui::Ui, p: &mech::Part) {
-    if p.preview_only {
+    for body in &p.bodies {
         ui.label(format!(
-            "{} trimmed faces per placement · no solid clearance or STEP export",
-            p.surface_faces
+            "#{} {} · {} · opacity {}",
+            body.number, body.name, body.disposition, body.opacity
         ));
-    }
-    for (i, [low, high]) in p.occurrences.iter().enumerate() {
-        ui.label(format!("#{} XYZ mm · {:.3?} to {:.3?}", i + 1, low, high));
+        if body.preview_only {
+            ui.label(format!(
+                "{} trimmed faces · no solid clearance or STEP export",
+                body.surface_faces
+            ));
+        }
+        if let Some(error) = &body.error {
+            ui.label(error);
+        }
+        if let Some([low, high]) = body.bounds {
+            ui.label(format!("XYZ mm · {low:.3?} to {high:.3?}"));
+        }
     }
 }
 fn component_menu(
@@ -97,7 +107,7 @@ fn component_menu(
                 .show(ui, |ui| {
                     for p in &scene.parts {
                         let text = format!("{}   {}   {}", p.name, body_status(p), p.package);
-                        if (!*only_missing || p.fitted && p.bounds.is_none())
+                        if (!*only_missing || p.missing())
                             && text.to_lowercase().contains(&query)
                             && ui
                                 .add(egui::Button::new(text).wrap())
@@ -169,6 +179,9 @@ impl DesktopApp {
         }
         let mut action = None;
         ui.horizontal_wrapped(|ui| {
+            if v.editor.is_some() {
+                ui.disable();
+            }
             if ui.button("2D   2").clicked() {
                 v.navigation.reset();
                 v.measure.start(Mode::Off);
@@ -214,6 +227,9 @@ impl DesktopApp {
         });
         let scene = v.scene.as_ref().unwrap();
         ui.horizontal_wrapped(|ui| {
+            if v.editor.is_some() {
+                ui.disable();
+            }
             let before = v.variant;
             egui::ComboBox::from_id_salt("3d_variant")
                 .selected_text(
@@ -239,14 +255,22 @@ impl DesktopApp {
                 &mut v.only_missing,
             ) {
                 self.selection.replace(Some(id));
+                v.picked = None;
             }
             if let Some(p) = selected {
                 if ui.button("3D Body…").clicked() {
-                    v.editor = Some(BodyEditor::new(
-                        p.footprint,
-                        mech::linked(s, p.footprint).cloned(),
-                        rev,
-                    ));
+                    let mut editor =
+                        BodyEditor::new(p.footprint, mech::linked(s, p.footprint).cloned(), rev);
+                    editor.index = v
+                        .picked
+                        .filter(|(id, _)| *id == p.id)
+                        .map_or(0, |(_, index)| index);
+                    v.editor = Some(editor);
+                }
+                if let Some((_, index)) = v.picked.filter(|(id, _)| *id == p.id)
+                    && let Some(b) = p.bodies.get(index)
+                {
+                    ui.strong(format!("#{} {} · {}", b.number, b.name, b.disposition));
                 }
                 ui.label(body_status(p))
                     .on_hover_ui(|ui| body_details(ui, p));
@@ -298,12 +322,23 @@ impl DesktopApp {
                 ui.separator();
                 let fitted = scene.parts.iter().filter(|p| p.fitted).count();
                 ui.label(format!(
-                    "{fitted} fitted · {} solid · {} preview only · {} missing",
-                    fitted - scene.missing() - scene.previews().count(),
+                    "{fitted} fitted · {} with solids · {} with previews · {} missing",
+                    scene.parts.iter().filter(|p| p.solids() > 0).count(),
                     scene.previews().count(),
                     scene.missing()
                 ));
+                ui.label(format!(
+                    "{} STEP attachments · {} placements across fitted components",
+                    scene.attachments(),
+                    scene.parts.iter().map(|p| p.bodies.len()).sum::<usize>()
+                ));
                 ui.label("Bounding boxes only · missing models unchecked");
+                let hidden = scene.parts.iter().map(mech::Part::hidden).sum::<usize>();
+                if hidden > 0 {
+                    ui.label(format!(
+                        "{hidden} hidden bodies excluded from checks and STEP · incomplete coverage"
+                    ));
+                }
                 if scene.previews().next().is_some() {
                     ui.label(
                         "Incomplete solid coverage · surface previews omitted from STEP export",
@@ -315,11 +350,7 @@ impl DesktopApp {
                         for issue in &scene.issues {
                             ui.label(issue);
                         }
-                        for p in scene
-                            .parts
-                            .iter()
-                            .filter(|p| p.fitted && (p.preview_only || p.bounds.is_none()))
-                        {
+                        for p in scene.parts.iter().filter(|p| p.fitted) {
                             if ui
                                 .add(
                                     egui::Button::new(format!(
@@ -333,11 +364,10 @@ impl DesktopApp {
                                 .clicked()
                             {
                                 self.selection.replace(Some(p.id));
+                                v.picked = None;
                                 ui.close()
                             }
-                            if p.preview_only {
-                                body_details(ui, p);
-                            }
+                            body_details(ui, p);
                         }
                     });
             });
@@ -362,6 +392,11 @@ impl DesktopApp {
         }
         v.measure.status(ui);
         v.camera.selected = self.selection.single();
+        v.camera.occurrence = v.editor.as_ref().map(|e| e.index).or_else(|| {
+            v.picked
+                .filter(|(id, _)| Some(*id) == v.camera.selected)
+                .map(|(_, index)| index)
+        });
         v.navigation.blocked = v.editor.is_some()
             || self.preferences_dialog.draft.is_some()
             || self.show_project_options;
@@ -381,10 +416,15 @@ impl DesktopApp {
             && r.clicked()
             && let Some(p) = r.interact_pointer_pos()
         {
-            self.selection
-                .replace(f.pick(r.rect, p, &scene.surfaces).and_then(|(_, id)| id))
+            v.picked = f.triangle(r.rect, p, &scene.surfaces).and_then(|(i, _)| {
+                let surface = &scene.surfaces[i];
+                Some((surface.owner?, surface.occurrence))
+            });
+            self.selection.replace(v.picked.map(|(id, _)| id));
         }
-        let paint = ui.painter().with_clip_rect(r.rect);
+        let paint = ui
+            .painter()
+            .with_clip_rect(r.rect.intersect(ui.clip_rect()));
         if let Some(c) = s
             .pcb
             .components
@@ -433,17 +473,23 @@ impl DesktopApp {
                         egui::ScrollArea::vertical().max_height(60.).show(ui, |ui| {
                             ui.label(affected.join(", "));
                         });
-                        editor.edit(ui, fp);
+                        editor.edit(ui, fp, true);
+                        if let Some(id) = v.camera.selected {
+                            v.picked = Some((id, editor.index));
+                        }
+                        if editor.revert {
+                            ui.strong("Apply restores every library occurrence and discards all draft changes.");
+                        }
                         if ui
                             .add_enabled(
-                                editor.error.is_empty(),
+                                editor.error.is_empty() && (editor.model.is_some() || editor.revert),
                                 egui::Button::new("Apply to Footprint"),
                             )
                             .clicked()
                         {
                             action = Some(Command::SetStepModel {
                                 footprint: fp.id,
-                                model: editor.model.clone(),
+                                model: if editor.revert { None } else { editor.model.clone() },
                             })
                         }
                     });
@@ -452,11 +498,13 @@ impl DesktopApp {
                 }
             }
         }
-        if let Some(cmd) = action
-            && self.execute_result(cmd)
-        {
-            self.mechanical.editor = None;
-            self.mechanical.message = "Mechanical changes applied · Save All to keep".into()
+        if let Some(cmd) = action {
+            if self.execute_result(cmd) {
+                self.mechanical.editor = None;
+                self.mechanical.message = "Mechanical changes applied · Save All to keep".into()
+            } else if let Some(editor) = &mut self.mechanical.editor {
+                editor.error.clone_from(&self.status);
+            }
         }
     }
     pub(super) fn measure_3d(&mut self) {
@@ -599,6 +647,8 @@ fn distance(a: V, b: V) -> f64 {
 }
 pub(super) struct BodyEditor {
     generated: PackagePreview,
+    index: usize,
+    revert: bool,
     fp: Id,
     rev: ProjectRevision,
     pub model: Option<StepModel>,
@@ -613,6 +663,8 @@ impl BodyEditor {
         Self {
             fp,
             generated: Default::default(),
+            index: 0,
+            revert: false,
             model,
             rev,
             camera: Camera::default(),
@@ -622,69 +674,164 @@ impl BodyEditor {
             error: String::new(),
         }
     }
-    pub fn edit(&mut self, ui: &mut egui::Ui, fp: &eda_model::Footprint) {
-        let repeated = self
-            .model
-            .as_ref()
-            .is_some_and(|m| !m.additional_placements.is_empty());
-        if repeated {
-            ui.label("Preview and edit placement 1 only. Other placements stay fixed. Replace the model in the source footprint.");
-        }
-        ui.horizontal(|ui| {
+    fn replace(&mut self, replacement: StepModel) -> anyhow::Result<()> {
+        mech::decode(&replacement)?;
+        let next = if let Some(mut m) = self.model.clone() {
+            m.replace_asset(self.index, replacement);
+            mech::step_bodies(&m)?;
+            m
+        } else {
+            replacement
+        };
+        self.generated.invalidate();
+        self.model = Some(next);
+        self.frame = None;
+        self.anchor = None;
+        self.error.clear();
+        Ok(())
+    }
+    pub fn edit(&mut self, ui: &mut egui::Ui, fp: &eda_model::Footprint, board: bool) {
+        if board && fp.details.step_before_override.is_some() {
             if ui
-                .add_enabled(!repeated, egui::Button::new("Load STEP…"))
-                .clicked()
+                .checkbox(&mut self.revert, "Revert ALL bodies to library on Apply")
+                .changed()
+            {
+                self.error.clear();
+            }
+            if self.revert {
+                if !self.error.is_empty() {
+                    ui.colored_label(Color32::LIGHT_RED, &self.error);
+                }
+                return;
+            }
+        }
+        let mut decoded = None;
+        if let Some(m) = self.model.as_ref() {
+            let Ok(mut bodies) = mech::step_bodies(m) else {
+                ui.colored_label(
+                    Color32::LIGHT_RED,
+                    "Invalid STEP collection. Check placement and attachment limits.",
+                );
+                self.error = "Invalid STEP collection".into();
+                return;
+            };
+            self.index = self.index.min(bodies.len() - 1);
+            let previous = self.index;
+            let label = |b: &mech::Body| {
+                format!(
+                    "#{} · {} · {}{}",
+                    b.number,
+                    b.name,
+                    b.disposition,
+                    if b.hidden && b.missing {
+                        " · missing"
+                    } else {
+                        ""
+                    }
+                )
+            };
+            if bodies.len() > 1 {
+                egui::ComboBox::from_id_salt("step_occurrence")
+                    .width(ui.available_width().min(440.))
+                    .selected_text(label(&bodies[self.index]))
+                    .show_ui(ui, |ui| {
+                        for (index, b) in bodies.iter().enumerate() {
+                            ui.selectable_value(&mut self.index, index, label(b));
+                        }
+                    });
+                if previous != self.index {
+                    self.frame = None;
+                    self.anchor = None;
+                    self.camera = Camera::default();
+                    self.error.clear();
+                }
+                ui.small("Changes to all bodies stay in this draft until Apply or Save.");
+            }
+            let current = &bodies[self.index];
+            ui.strong(label(current));
+            let mut show = !current.hidden;
+            let mut opacity = current.opacity;
+            let m = self.model.as_mut().unwrap();
+            ui.horizontal_wrapped(|ui| {
+                if ui.checkbox(&mut show, "Show").changed() {
+                    m.binding_mut(self.index).hidden = !show;
+                }
+                ui.label("Opacity");
+                if ui
+                    .add(
+                        egui::DragValue::new(&mut opacity)
+                            .range(0.0..=1.0)
+                            .speed(0.01)
+                            .max_decimals(4),
+                    )
+                    .changed()
+                {
+                    m.binding_mut(self.index).opacity = opacity.to_string();
+                    self.frame = None;
+                }
+            });
+            if !show {
+                ui.label("Hidden · isolated preview only. Excluded from checks and STEP export.");
+            }
+            if opacity == 0. {
+                ui.label("Transparent · increase opacity to see the body.");
+            }
+            if current.missing {
+                ui.label(
+                    "Model unavailable. Load STEP to repair this placement and keep its alignment.",
+                );
+            }
+            if let Some(error) = &current.error {
+                ui.colored_label(Color32::LIGHT_RED, format!("{error} · Load STEP to repair"));
+            }
+            bodies[self.index].opacity = opacity;
+            decoded = Some(bodies);
+        }
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("Load STEP…").clicked()
                 && let Some(path) = rfd::FileDialog::new()
                     .add_filter("STEP", &["step", "stp"])
                     .pick_file()
             {
-                match mech::read(&path).and_then(|m| mech::decode(&m).map(|_| m)) {
-                    Ok(m) => {
-                        self.generated.invalidate();
-                        self.model = Some(m);
-                        self.frame = None;
-                        self.anchor = None;
-                        self.error.clear()
-                    }
+                match mech::read(&path).and_then(|m| self.replace(m)) {
+                    Ok(()) => decoded = None,
                     Err(e) => self.error = format!("Load failed · {e} · previous body kept"),
                 }
             }
-            if ui.button("Revert to library body").clicked() {
+            if !board
+                && self.model.as_ref().is_some_and(|m| m.count() == 1)
+                && ui.button("Remove STEP · restore primitives").clicked()
+            {
                 self.model = None;
                 self.frame = None;
-                self.error.clear()
+                self.error.clear();
             }
         });
         if !self.error.is_empty() {
-            ui.horizontal_wrapped(|ui| {
-                ui.colored_label(Color32::LIGHT_RED, &self.error);
-                if ui.button("Dismiss").clicked() {
-                    self.error.clear()
-                }
-            });
+            ui.colored_label(Color32::LIGHT_RED, &self.error)
+                .scroll_to_me(Some(egui::Align::Center));
+            if ui.button("Dismiss").clicked() {
+                self.error.clear();
+            }
         }
         let Some(m) = &mut self.model else {
             self.generated.show(ui, fp, false);
             return;
         };
-        ui.label(&m.name);
-        let model = match mech::decode(m) {
-            Ok(m) => m,
-            Err(e) => {
-                ui.label(e.to_string());
-                return;
-            }
+        let Some(bodies) = decoded.or_else(|| mech::step_bodies(m).ok()) else {
+            return;
         };
-        if model.preview_only() {
+        let body = &bodies[self.index];
+        if body.preview_only {
             ui.label("Surface preview only · no solid clearance or STEP export");
         }
-        let mut p = Placement::parse(&m.placement).unwrap_or_default();
+        let mut p = body.placement;
         let old = p;
         for (row, fields) in [
             ("Offset mm", &mut p.offset),
             ("Rotation °", &mut p.rotation),
         ] {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label(row);
                 for (axis, x) in ["X", "Y", "Z"].into_iter().zip(fields) {
                     ui.label(axis);
@@ -700,6 +847,17 @@ impl BodyEditor {
             self.error = "Invalid STEP transform · previous values kept".into();
             return;
         }
+        let transform = if self.index == 0 {
+            &mut m.placement
+        } else {
+            &mut m.additional_placements[self.index - 1]
+        };
+        let Some(model) = &body.model else {
+            if old != p {
+                *transform = serde_json::to_string(&p).unwrap();
+            }
+            return;
+        };
         let points = || model.meshes().flatten().flatten().copied();
         let b = mech::bounds(points().map(|v| p.apply(v)));
         ui.horizontal_wrapped(|ui| {
@@ -764,7 +922,7 @@ impl BodyEditor {
                 return;
             }
             self.error.clear();
-            m.placement = serde_json::to_string(&p).unwrap();
+            *transform = serde_json::to_string(&p).unwrap();
             self.frame = None
         }
         let b = mech::bounds(points().map(|v| p.apply(v)));
@@ -786,6 +944,8 @@ impl BodyEditor {
             .collect::<Vec<_>>();
         let bounds = mech::bounds(points().map(|v| p.apply(v)).chain(pads.iter().copied()));
         let surf = Surface {
+            occurrence: self.index,
+            opacity: body.opacity,
             owner: None,
             layer: Layer::Body,
             triangles: model
@@ -806,7 +966,9 @@ impl BodyEditor {
             None,
         );
         let f = self.frame.as_ref().unwrap();
-        let paint = ui.painter().with_clip_rect(r.rect);
+        let paint = ui
+            .painter()
+            .with_clip_rect(r.rect.intersect(ui.clip_rect()));
         for pad in pads {
             let a = f.project(r.rect, pad);
             for d in [Vec2::X, Vec2::Y] {
@@ -1106,6 +1268,8 @@ impl PackagePreview {
             .into_iter()
             .enumerate()
             .map(|(i, triangles)| Surface {
+                occurrence: 0,
+                opacity: 1.,
                 layer: if i == 0 { Layer::Body } else { Layer::Copper },
                 owner: None,
                 triangles,
@@ -1149,14 +1313,28 @@ mod orientation_tests {
     fn component_menu_keeps_filters_open_until_pick_or_escape() {
         use egui::{Event, Key, Modifiers, Pos2};
         let ctx = egui::Context::default();
-        let state = eda_format::project_io::load_project(
+        let mut state = eda_format::project_io::load_project(
             &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("../../fixtures/power_io_routed/power_io.edaproj"),
         )
         .unwrap();
+        let fp = state.pcb.components[0].footprint_id;
+        let footprint = state
+            .footprints
+            .footprints
+            .iter_mut()
+            .find(|f| f.id == fp)
+            .unwrap();
+        footprint.details.step = Some(
+            mech::read(
+                &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../fixtures/mechanical/sheet.step"),
+            )
+            .unwrap(),
+        );
         let mut scene = Scene::build(&state, None).unwrap();
         let part = &mut scene.parts[0];
-        part.bounds = Some([[0.; 3], [1.; 3]]);
+        assert!(part.preview_only && !part.missing());
         part.name = "J72".into();
         let part = &scene.parts[0];
         let mut filter = String::new();

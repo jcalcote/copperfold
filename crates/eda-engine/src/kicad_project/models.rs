@@ -32,7 +32,10 @@ fn roots(project: &Path, variable: &str) -> Vec<PathBuf> {
     ]
 }
 
-pub(super) fn step(project: &Path, reference: &str) -> Option<eda_model::schematic::StepModel> {
+pub(crate) fn step(
+    project: &Path,
+    reference: &str,
+) -> Option<anyhow::Result<eda_model::schematic::StepModel>> {
     let normalized = reference.replace('\\', "/");
     let (variable, file) = match normalized.strip_prefix("${") {
         Some(s) => s.split_once("}/")?,
@@ -42,7 +45,7 @@ pub(super) fn step(project: &Path, reference: &str) -> Option<eda_model::schemat
     if path.components().any(|c| c == Component::ParentDir) || file.starts_with("//") {
         return None;
     }
-    let name = path.file_name()?.to_str()?;
+    path.file_name()?.to_str()?;
     if !matches!(
         path.extension()?.to_str()?.to_ascii_lowercase().as_str(),
         "step" | "stp"
@@ -60,9 +63,7 @@ pub(super) fn step(project: &Path, reference: &str) -> Option<eda_model::schemat
             continue;
         };
         if candidate.starts_with(&root) && candidate.is_file() {
-            let mut model = crate::mechanical::read(&candidate).ok()?;
-            model.name = name.to_owned();
-            return Some(model);
+            return Some(crate::mechanical::read(&candidate));
         }
     }
     None
@@ -116,7 +117,7 @@ mod tests {
         std::fs::create_dir(&root).unwrap();
         std::fs::write(temp.path().join("body.stp"), "outside").unwrap();
         std::fs::write(root.join("body.stp"), "inside").unwrap();
-        assert_eq!(step(&root, "body.stp").unwrap().contents, "inside");
+        assert_eq!(step(&root, "body.stp").unwrap().unwrap().contents, "inside");
         for s in [
             "../body.stp",
             "${HOME}/body.stp",

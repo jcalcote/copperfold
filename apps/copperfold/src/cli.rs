@@ -139,13 +139,20 @@ pub fn run(arguments: &[String]) -> Result<()> {
             };
             let rev = client.request(Operation::ProjectGet)?.project_revision;
             let state = client.snapshot()?;
-            let footprint = state
+            let mut matches = state
                 .pcb
                 .components
                 .iter()
-                .find(|c| c.designator == *reference)
-                .context("Unknown component")?
-                .footprint_id;
+                .filter(|c| c.designator == *reference);
+            let footprint = matches.next().context("Unknown component")?.footprint_id;
+            if matches.next().is_some() {
+                bail!("Ambiguous designator. Select the board instance in PCB 3D.")
+            }
+            if let Some(previous) = eda_engine::mechanical::linked(&state, footprint)
+                && (previous.count() > 1 || !previous.bindings.is_empty() || previous.missing)
+            {
+                bail!("Use 3D Body → Load STEP to preserve individual placements and visibility.")
+            }
             let model = eda_engine::mechanical::read(Path::new(file))?;
             client.execute(
                 rev,

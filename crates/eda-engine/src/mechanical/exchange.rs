@@ -295,26 +295,35 @@ impl Scene {
             let board = w.product("PCB", &[solid]);
             w.place(root, board, "PCB", identity)
         }
-        for part in self
-            .parts
-            .iter()
-            .filter(|p| p.bounds.is_some() && !p.preview_only)
-        {
+        for part in self.parts.iter().filter(|p| p.solids() > 0) {
             let c = s
                 .pcb
                 .components
                 .iter()
                 .find(|c| c.id == part.id)
                 .context("Refresh 3D view before export")?;
-            if let Some(m) = linked(s, c.footprint_id) {
-                ensure!(!decode(m)?.preview_only(), "Refresh 3D view before export");
-                let placements = placements(m)?;
-                if placements.iter().all(|p| p.scale == [1.; 3])
-                    && let Some(child) = *cache
-                        .entry(c.footprint_id)
-                        .or_insert_with(|| w.embed(&m.contents))
-                {
-                    for p in placements {
+            let mut faceted = false;
+            for body in part.bodies.iter().filter(|b| b.solid()) {
+                let p = body.placement;
+                let label = if part.bodies.len() > 1 {
+                    format!("{} body {}", part.name, body.number)
+                } else {
+                    part.name.clone()
+                };
+                if let Some(m) = linked(s, c.footprint_id) {
+                    let data = m
+                        .asset(body.asset)
+                        .and_then(|(_, data)| data)
+                        .context("Refresh 3D view before export")?;
+                    ensure!(
+                        body.model.as_ref().is_some_and(|m| !m.preview_only()),
+                        "Refresh 3D view before export"
+                    );
+                    if p.scale == [1.; 3]
+                        && let Some(child) = *cache
+                            .entry((c.footprint_id, body.asset))
+                            .or_insert_with(|| w.embed(data))
+                    {
                         let at = |v| p.mounted(c, self.rules[0], v);
                         let o = at([0.; 3]);
                         let dir = |v| {
@@ -322,20 +331,23 @@ impl Scene {
                             std::array::from_fn(|i| a[i] - o[i])
                         };
                         let axis = w.axis(o, dir([1., 0., 0.]), dir([0., 0., 1.]));
-                        w.place(root, child, &part.name, axis);
+                        w.place(root, child, &label, axis);
+                        continue;
                     }
-                    continue;
                 }
+                faceted = true;
+                let solids = self
+                    .surfaces
+                    .iter()
+                    .filter(|s| s.owner == Some(part.id) && s.occurrence + 1 == body.number)
+                    .map(|a| w.triangles(&a.triangles))
+                    .collect::<Vec<_>>();
+                let child = w.product(&label, &solids);
+                w.place(root, child, &label, identity)
             }
-            approx.push(part.name.clone());
-            let solids = self
-                .surfaces
-                .iter()
-                .filter(|s| s.owner == Some(part.id))
-                .map(|a| w.triangles(&a.triangles))
-                .collect::<Vec<_>>();
-            let child = w.product(&part.name, &solids);
-            w.place(root, child, &part.name, identity)
+            if faceted {
+                approx.push(part.name.clone())
+            }
         }
         w.text.push_str("ENDSEC;\nEND-ISO-10303-21;\n");
         Ok((w.text, approx))

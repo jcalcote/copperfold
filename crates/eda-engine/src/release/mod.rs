@@ -241,7 +241,11 @@ pub fn check_source_assets<'a>(
             ensure!(
                 i.step_model
                     .as_ref()
-                    .is_none_or(|m| !m.contents.trim().is_empty())
+                    .is_none_or(|m| (m.missing || !m.contents.trim().is_empty())
+                        && m.assets.iter().all(|a| a
+                            .contents
+                            .as_ref()
+                            .is_none_or(|data| !data.trim().is_empty())))
                     && i.spice_models
                         .iter()
                         .all(|m| eda_format::spice::original_bytes(m).is_ok()),
@@ -255,7 +259,11 @@ pub fn check_source_assets<'a>(
             f.details
                 .step
                 .as_ref()
-                .is_none_or(|m| !m.contents.trim().is_empty()),
+                .is_none_or(|m| (m.missing || !m.contents.trim().is_empty())
+                    && m.assets.iter().all(|a| a
+                        .contents
+                        .as_ref()
+                        .is_none_or(|data| !data.trim().is_empty()))),
             "Missing STEP model for {}",
             f.name
         );

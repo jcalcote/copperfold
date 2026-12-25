@@ -94,8 +94,15 @@ pub(super) fn preview(bytes: &[u8]) -> Result<Option<Model>> {
     }
     let Some(id) = surface else { return Ok(None) };
     ensure!(!solid, "Mixed STEP surface and solid models unsupported");
+    if faces > TRIANGLE_LIMIT {
+        return Err(stepmesh::Error::TriangleLimit {
+            count: faces,
+            limit: TRIANGLE_LIMIT,
+        }
+        .into());
+    }
     ensure!(
-        shells == 1 && (1..=TRIANGLE_LIMIT).contains(&faces),
+        shells == 1 && faces > 0,
         "Expected one STEP surface shell with 1–200000 faces"
     );
 
@@ -188,10 +195,15 @@ pub(super) fn preview(bytes: &[u8]) -> Result<Option<Model>> {
     let mut sheet = Vec::new();
     for face in &topology.shells[0].faces {
         let mesh = tessellate_face(face, &edges, &options)?;
-        ensure!(
-            !mesh.tris.is_empty() && mesh.tris.len() + sheet.len() <= TRIANGLE_LIMIT,
-            "Empty STEP surface face or triangle limit exceeded"
-        );
+        let count = mesh.tris.len() + sheet.len();
+        if count > TRIANGLE_LIMIT {
+            return Err(stepmesh::Error::TriangleLimit {
+                count,
+                limit: TRIANGLE_LIMIT,
+            }
+            .into());
+        }
+        ensure!(!mesh.tris.is_empty(), "Empty STEP surface face");
         for tri in mesh.tris {
             let points = tri.map(|v| {
                 root.transform.apply(match v {

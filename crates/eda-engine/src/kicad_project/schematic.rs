@@ -1211,10 +1211,16 @@ fn check_repeated_footprint(
             if a.name != b.name {
                 differences.insert("STEP filename");
             }
-            if a.contents != b.contents {
+            if a.missing != b.missing {
+                differences.insert("STEP model presence");
+            }
+            if a.contents != b.contents || a.assets != b.assets {
                 differences.insert("STEP contents");
             }
-            if a.placement != b.placement || a.additional_placements != b.additional_placements {
+            if a.bindings != b.bindings
+                || a.placement != b.placement
+                || a.additional_placements != b.additional_placements
+            {
                 differences.insert("STEP model placements");
             }
         }

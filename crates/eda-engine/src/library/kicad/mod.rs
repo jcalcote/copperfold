@@ -1,5 +1,7 @@
 //! Local modern KiCad symbol and footprint packages.
 mod footprint;
+mod models;
+pub(crate) use models::local_models;
 mod geometry;
 pub(crate) mod selection;
 mod silk;
@@ -18,6 +20,8 @@ const FILE_LIMIT: u64 = 8 * 1024 * 1024;
 #[derive(Default)]
 pub(super) struct Package {
     files: BTreeMap<String, String>,
+    local_models: Option<(Option<StepModel>, Vec<String>)>,
+    local_root: Option<std::path::PathBuf>,
     spice_files: BTreeMap<String, Result<spice::Preview, String>>,
     spice_size: u64,
     symbols: BTreeMap<String, (String, Node)>,
@@ -42,6 +46,7 @@ impl Package {
         let path = Path::new(locator);
         let mut pkg = Self::default();
         if path.is_dir() {
+            pkg.local_root = Some(path.canonicalize()?);
             let mut dirs = vec![path.to_owned()];
             let mut count = 0;
             while let Some(dir) = dirs.pop() {
@@ -176,8 +181,13 @@ impl Package {
         {
             return Ok(());
         }
-        let mut text = String::new();
-        let n = reader.take(FILE_LIMIT + 1).read_to_string(&mut text)? as u64;
+        let mut bytes = vec![];
+        let n = reader.take(FILE_LIMIT + 1).read_to_end(&mut bytes)? as u64;
+        let text = if models::is_step(name) {
+            crate::mechanical::step_text(bytes)?
+        } else {
+            String::from_utf8(bytes)?
+        };
         self.size += n;
         ensure!(
             n <= FILE_LIMIT && self.size <= 32 * 1024 * 1024,
@@ -210,131 +220,7 @@ impl Package {
             name = parent.atom(1)?;
         }
     }
-    fn model(&self, fp: &Node, part: &str, notices: &mut Vec<String>) -> Result<Option<StepModel>> {
-        let reference = fp.children("model").next();
-        let wanted = model_reference(fp)?.unwrap_or("");
-        let mut transforms = fp
-            .children("model")
-            .map(|model| model_transform(model, self.placement.is_some_and(|(_, bottom)| bottom)))
-            .collect::<Result<Vec<_>>>()?;
-        let count = transforms.len();
-        let mut matches = self.files.iter().filter(|(file, _)| {
-            let p = Path::new(file);
-            let step = p
-                .extension()
-                .and_then(|e| e.to_str())
-                .is_some_and(|e| ["step", "stp"].contains(&e.to_lowercase().as_str()));
-            step && if reference.is_some() {
-                p.file_name() == Path::new(&wanted.replace('\\', "/")).file_name()
-            } else {
-                p.file_stem().and_then(|x| x.to_str()) == Some(part)
-            }
-        });
-        let Some((name, contents)) = matches.next() else {
-            if reference.is_some() {
-                let mut message =
-                    format!("Model reference outside this package or unavailable: {wanted}");
-                if count > 1 {
-                    message.push_str(&format!(" ({count} occurrences)"));
-                }
-                notices.push(message);
-            }
-            return Ok(None);
-        };
-        ensure!(matches.next().is_none(), "ambiguous STEP file");
-        let placement = if transforms.is_empty() {
-            String::new()
-        } else {
-            transforms.remove(0)
-        };
-        let model = StepModel {
-            name: name.clone(),
-            contents: contents.clone(),
-            placement,
-            additional_placements: transforms,
-        };
-        if count > 1 || self.placement.is_some() {
-            match crate::mechanical::decode(&model) {
-                Ok(asset) if asset.preview_only() => {
-                    notices.push(format!(
-                        "STEP {name} ({count} placements) · Surface preview only. Bounding box screening, no solid clearance or STEP export."
-                    ));
-                }
-                Ok(_) => {}
-                Err(error) => {
-                    // Project import historically retains single unavailable meshes
-                    // and repeated attachments rejected for open solid shells.
-                    let open = matches!(
-                        error.downcast_ref::<stepmesh::Error>(),
-                        Some(stepmesh::Error::OpenShell { .. })
-                    );
-                    if self.placement.is_none() || (count > 1 && !open) {
-                        return Err(error.context("Invalid repeated STEP model"));
-                    }
-                    notices.push(format!(
-                        "Embedded STEP {name} ({count} placements) cannot be rendered: {error}. No solid for 3D clearance or STEP export."
-                    ));
-                }
-            }
-        }
-        if count > 1 {
-            notices.push(format!("Retains {count} placements of STEP model {name}"));
-        } else {
-            notices.push(format!("Retains STEP model {name}"));
-        }
-        Ok(Some(model))
-    }
 }
-pub(crate) fn model_reference(fp: &Node) -> Result<Option<&str>> {
-    let mut refs = fp.children("model");
-    let Some(first) = refs.next() else {
-        return Ok(None);
-    };
-    let name = first.atom(1)?;
-    for model in fp.children("model") {
-        ensure!(
-            !model
-                .items()
-                .iter()
-                .skip(2)
-                .any(|n| matches!(n,Node::Atom(tag) if tag=="hide"))
-                && (model.children("hide").next().is_none() || model.scalar("hide")? == "no"),
-            "Hidden 3D model unsupported. Unhide or remove {name} in the source footprint before importing"
-        );
-    }
-    let count = fp.children("model").count();
-    ensure!(
-        count <= crate::mechanical::MAX_PLACEMENTS,
-        "Too many STEP placements"
-    );
-    if count > 1 {
-        ensure!(
-            Path::new(name)
-                .extension()
-                .and_then(|e| e.to_str())
-                .is_some_and(|e| e.eq_ignore_ascii_case("step") || e.eq_ignore_ascii_case("stp")),
-            "Repeated bodies require a STEP model"
-        );
-        for model in refs {
-            ensure!(
-                model.atom(1)? == name,
-                "Multiple distinct model references unsupported: {name} and {}",
-                model.atom(1)?
-            );
-        }
-        for model in fp.children("model") {
-            ensure!(
-                model.items().iter().skip(2).all(|n| matches!(
-                    n.atom(0),
-                    Ok("at" | "offset" | "scale" | "rotate" | "hide")
-                )),
-                "Unsupported repeated model field for {name}"
-            );
-        }
-    }
-    Ok(Some(name))
-}
-
 fn model_transform(model: &Node, bottom: bool) -> Result<String> {
     let mut placement = String::new();
     ensure!(
@@ -620,7 +506,10 @@ impl LibrarySource for Package {
             .filter(|(path, _)| source_files.insert(*path))
             .map(|(path, _)| &self.files[*path])
             .chain(std::iter::once(&self.files[fp_path]))
-            .chain(step_model.iter().map(|m| &m.contents))
+            .chain(step_model.iter().flat_map(|m| {
+                std::iter::once(&m.contents)
+                    .chain(m.assets.iter().filter_map(|a| a.contents.as_ref()))
+            }))
         {
             digest.update((bytes.len() as u64).to_le_bytes());
             digest.update(bytes);
@@ -865,7 +754,7 @@ fn localize_zone(zone: &mut Node, at: &Node) -> Result<()> {
 fn localized_footprint(
     placed: &Node,
     key: &str,
-    model: Option<StepModel>,
+    model: (Option<StepModel>, Vec<String>),
 ) -> Result<(Package, Node)> {
     let fp_name = placed
         .atom(1)?
@@ -881,7 +770,10 @@ fn localized_footprint(
     let mut items = vec![Node::Atom("footprint".into()), Node::Atom(fp_name.into())];
     for field in placed.items().iter().skip(2) {
         let tag = field.atom(0)?;
-        if matches!(tag, "at" | "path" | "sheetname" | "sheetfile") {
+        if matches!(
+            tag,
+            "at" | "path" | "sheetname" | "sheetfile" | "embedded_files"
+        ) {
             continue;
         }
         // Fixed overlay strings need the absolute angle and original mirror flag
@@ -955,14 +847,12 @@ fn localized_footprint(
         items.push(field);
     }
     let footprint = Node::List(items);
-    let mut pkg = Package {
+    let pkg = Package {
+        local_models: Some(model),
         placement: Some((angle, placed.scalar("layer")? == "B.Cu")),
         external_owner: Some(format!("placed-kicad/{key}")),
         ..Default::default()
     };
-    if let Some(model) = model {
-        pkg.files.insert(model.name, model.contents);
-    }
 
     Ok((pkg, footprint))
 }
@@ -970,7 +860,7 @@ fn localized_footprint(
 pub(crate) fn board_footprint(
     placed: &Node,
     key: &str,
-    model: Option<StepModel>,
+    model: (Option<StepModel>, Vec<String>),
     notices: &mut Vec<String>,
 ) -> Result<eda_model::Footprint> {
     let (pkg, fp) = localized_footprint(placed, key, model)?;
@@ -994,7 +884,7 @@ pub(crate) fn placed_part(
     symbol: &Node,
     placed: &Node,
     key: &str,
-    model: Option<StepModel>,
+    model: (Option<StepModel>, Vec<String>),
 ) -> Result<LibraryPart> {
     let name = symbol.atom(1)?;
     let (mut pkg, footprint) = localized_footprint(placed, key, model)?;

@@ -23,8 +23,8 @@ struct Fragment {
     let normal = normalize(cross(dpdx(f.view),dpdy(f.view)));
     let light = 0.50 + 0.50 * abs(dot(normal,vec3f(-0.28,0.42,0.86)));
     var rgb = vec3f(143,161,184);
-    var alpha = 1.0;
-    switch f.material {
+    var alpha = f32(f.material >> 3u) / 65535.0;
+    switch (f.material & 7u) {
         case 0u: { rgb = vec3f(127,108,63); }
         case 1u: { rgb = vec3f(221,158,69); }
         case 2u: { rgb = vec3f(8,125,95); alpha = 0.82; }

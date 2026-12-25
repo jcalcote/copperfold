@@ -15,6 +15,7 @@ pub(super) struct Camera {
     pub embedded: bool,
     pub show: [bool; 5],
     pub selected: Option<Id>,
+    pub occurrence: Option<usize>,
 }
 impl Default for Camera {
     fn default() -> Self {
@@ -28,6 +29,7 @@ impl Default for Camera {
             embedded: false,
             show: [true; 5],
             selected: None,
+            occurrence: None,
         }
     }
 }
@@ -142,7 +144,23 @@ impl Frame {
         let mut image = egui::ColorImage::filled(size, Color32::from_rgb(25, 34, 47));
         let mut z = vec![f64::NEG_INFINITY; w * h];
         let mut owners = vec![None; w * h];
-        for surf in surfaces {
+        let mut sorted = surfaces
+            .iter()
+            .filter(|s| s.opacity > 0.)
+            .collect::<Vec<_>>();
+        sorted.sort_by_cached_key(|s| {
+            (
+                s.opacity < 1.,
+                if s.opacity < 1. {
+                    s.triangles
+                        .first()
+                        .map_or(0, |tri| (t.project(tri[0])[2] * 1e6) as i64)
+                } else {
+                    0
+                },
+            )
+        });
+        for surf in sorted {
             if !c.show[surf.layer as usize] {
                 continue;
             }
@@ -151,7 +169,11 @@ impl Frame {
                 Layer::Mask => [28., 119., 88.],
                 Layer::Silk => [241., 240., 220.],
                 Layer::Copper => [221., 158., 69.],
-                Layer::Body if surf.owner.is_some() && surf.owner == c.selected => {
+                Layer::Body
+                    if surf.owner.is_some()
+                        && surf.owner == c.selected
+                        && c.occurrence.is_none_or(|i| i == surf.occurrence) =>
+                {
                     [255., 168., 54.]
                 }
                 Layer::Body => [143., 161., 184.],
@@ -199,7 +221,17 @@ impl Frame {
                                 if surf.layer == Layer::Mask && image.pixels[idx].r() > 150 {
                                     Color32::from_rgb(44, 137, 96)
                                 } else {
-                                    paint
+                                    let [r, g, b, _] = image.pixels[idx].to_array();
+                                    let blend = |a: u8, b: u8| {
+                                        (f64::from(a) * (1. - surf.opacity)
+                                            + f64::from(b) * surf.opacity)
+                                            .round() as u8
+                                    };
+                                    Color32::from_rgb(
+                                        blend(r, paint.r()),
+                                        blend(g, paint.g()),
+                                        blend(b, paint.b()),
+                                    )
                                 };
                         }
                     }
@@ -227,7 +259,7 @@ impl Frame {
         for (index, surf) in surfaces
             .iter()
             .enumerate()
-            .filter(|(_, s)| self.camera.show[s.layer as usize])
+            .filter(|(_, s)| s.opacity > 0. && self.camera.show[s.layer as usize])
         {
             for (face, tri) in surf.triangles.iter().enumerate() {
                 let [a, b, c] = tri.map(|p| self.t.project(p));
@@ -359,6 +391,8 @@ mod tests {
         .unwrap();
         let owner = Some(Id::new_v4());
         let surfaces = [Surface {
+            occurrence: 0,
+            opacity: 1.,
             layer: Layer::Body,
             owner,
             triangles: model.meshes().next().unwrap().clone(),
@@ -388,6 +422,33 @@ mod tests {
                     }
                 }
             }
+        });
+        output.textures_delta.clear();
+    }
+    #[test]
+    fn transparent_sibling_does_not_steal_the_visible_pick() {
+        let owner = Some(Id::new_v4());
+        let surfaces = [0., 0.4].map(|opacity| Surface {
+            occurrence: usize::from(opacity > 0.),
+            owner,
+            opacity,
+            layer: Layer::Body,
+            triangles: vec![[[-1., -1., 1.], [1., -1., 1.], [0., 1., 1.]]],
+        });
+        let camera = Camera {
+            tilt: 0.,
+            yaw: 0.,
+            selected: owner,
+            occurrence: Some(1),
+            ..Default::default()
+        };
+        let mut output = egui::Context::default().run_ui(Default::default(), |ui| {
+            let frame = Frame::draw(ui, [100, 100], camera, [[-1.; 3], [1.; 3]], &surfaces);
+            let rect = Rect::from_min_size(Pos2::ZERO, Vec2::splat(100.));
+            let point = rect.center();
+            assert_eq!(frame.triangle(rect, point, &surfaces), Some((1, 0)));
+            assert_eq!(frame.pick(rect, point, &surfaces).unwrap().1, owner);
+            assert!(frame.triangle(rect, point, &surfaces[..1]).is_none());
         });
         output.textures_delta.clear();
     }
