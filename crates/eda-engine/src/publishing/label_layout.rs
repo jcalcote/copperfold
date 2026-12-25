@@ -241,7 +241,7 @@ impl Ink {
             .chain(preview)
             .filter(|l| l.sheet_id == id)
         {
-            if let Some(p) = l.power {
+            if let Some(p) = &l.power {
                 let a = xy(l.position);
                 ink.reserve(expand([a, a], 3.), 2);
                 if !p.hide_name {

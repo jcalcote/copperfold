@@ -111,18 +111,37 @@ pub(super) fn draw_fields(
 }
 
 fn mm(ui: &mut egui::Ui, label: &str, n: &mut i64, min: f64) -> bool {
+    metric(ui, label, n, min, false)
+}
+fn metric(ui: &mut egui::Ui, label: &str, n: &mut i64, min: f64, staged: bool) -> bool {
     let mut v = symbol_library::display(*n, true);
     let changed = ui
         .horizontal_wrapped(|ui| {
             ui.label(label);
-            ui.add(
+            let response = ui.add(
                 egui::DragValue::new(&mut v)
+                    .update_while_editing(!staged)
                     .speed(0.0254)
                     .range(min..=5000.)
                     .max_decimals(8)
                     .suffix(" mm"),
-            )
-            .changed()
+            );
+            if staged {
+                // egui reports lost focus for two frames. DragValue skips its
+                // pending text on Escape but offers it again the next frame.
+                let key = response.id.with("discard-on-blur");
+                let discarded = ui.data_mut(|d| d.remove_temp::<bool>(key)).is_some();
+                if response.lost_focus() {
+                    if net_labels::finish_numeric(ui) == Some(egui::Key::Escape) {
+                        ui.data_mut(|d| d.insert_temp(key, true));
+                        return false;
+                    }
+                    if discarded {
+                        return false;
+                    }
+                }
+            }
+            response.changed()
         })
         .inner;
     if changed {
@@ -130,12 +149,12 @@ fn mm(ui: &mut egui::Ui, label: &str, n: &mut i64, min: f64) -> bool {
     }
     changed
 }
-fn font(ui: &mut egui::Ui, f: &mut eda_model::schematic::Lettering) {
+fn font(ui: &mut egui::Ui, f: &mut eda_model::schematic::Lettering, staged: bool) {
     let old = f.height;
-    if mm(ui, "Height", &mut f.height, 0.001) && f.width == old {
+    if metric(ui, "Height", &mut f.height, 0.001, staged) && f.width == old {
         f.width = f.height;
     }
-    mm(ui, "Width", &mut f.width, 0.001);
+    metric(ui, "Width", &mut f.width, 0.001, staged);
     ui.horizontal_wrapped(|ui| {
         ui.toggle_value(&mut f.bold, egui::RichText::new("B").strong())
             .on_hover_text("Bold");
@@ -151,13 +170,23 @@ fn font(ui: &mut egui::Ui, f: &mut eda_model::schematic::Lettering) {
     });
 }
 fn location(ui: &mut egui::Ui, f: &mut SymbolField, origin: Point, orientation: (u16, bool)) {
+    field_location(ui, f, origin, orientation, true)
+}
+pub(super) fn field_location(
+    ui: &mut egui::Ui,
+    f: &mut SymbolField,
+    origin: Point,
+    orientation: (u16, bool),
+    allow_auto: bool,
+) {
     let (r, m) = orientation;
     let (a, b) = f.auto_orientation.unwrap_or(orientation);
     let delta = eda_engine::geometry::rotate(f.offset, a, b);
     let mut point = Point::new(origin.x + delta.x, origin.y + delta.y);
     let mut angle = eda_engine::commands::caption_rotation(Some(f.rotation), a, b);
     ui.strong("Location");
-    let moved = mm(ui, "X", &mut point.x, -5000.) | mm(ui, "Y", &mut point.y, -5000.);
+    let moved = metric(ui, "X", &mut point.x, -5000., !allow_auto)
+        | metric(ui, "Y", &mut point.y, -5000., !allow_auto);
     let old = angle;
     ui.horizontal_wrapped(|ui| {
         ui.label("Rotation");
@@ -168,7 +197,7 @@ fn location(ui: &mut egui::Ui, f: &mut SymbolField, origin: Point, orientation: 
     if moved || old != angle {
         f.automatic = false;
     }
-    let toggle = ui.checkbox(&mut f.automatic, "Autoposition").changed();
+    let toggle = allow_auto && ui.checkbox(&mut f.automatic, "Autoposition").changed();
     if moved || old != angle || toggle {
         f.auto_orientation = f.automatic.then_some(orientation);
         f.offset = layout::inverse(Point::new(point.x - origin.x, point.y - origin.y), r, m);
@@ -177,9 +206,12 @@ fn location(ui: &mut egui::Ui, f: &mut SymbolField, origin: Point, orientation: 
     }
 }
 fn appearance(ui: &mut egui::Ui, f: &mut SymbolField) {
+    field_appearance(ui, f, false)
+}
+pub(super) fn field_appearance(ui: &mut egui::Ui, f: &mut SymbolField, staged: bool) {
     use eda_model::schematic::TextAnchor::*;
     ui.strong("Font");
-    font(ui, &mut f.font);
+    font(ui, &mut f.font, staged);
     ui.label("Justification");
     let grid = [Start, Center, End];
     let index = |v| grid.iter().position(|&a| a == v).unwrap() as u8;
@@ -393,7 +425,11 @@ pub(super) fn library(ui: &mut egui::Ui, s: &mut eda_model::Symbol, selected: Op
                             }
                             ui.add_enabled_ui(custom, |ui| {
                                 let mut inherited = label.font.clone();
-                                font(ui, label.custom_font.as_mut().unwrap_or(&mut inherited));
+                                font(
+                                    ui,
+                                    label.custom_font.as_mut().unwrap_or(&mut inherited),
+                                    false,
+                                );
                             });
                             let mut custom = label.custom_position.is_some();
                             if ui.checkbox(&mut custom, "Custom Position").changed() {
@@ -576,4 +612,72 @@ pub(super) fn placement(
             }
         }
     });
+}
+
+#[test]
+fn power_metric_stages_typing_and_consumes_the_terminating_key() {
+    for key in [egui::Key::Enter, egui::Key::Escape] {
+        let ctx = egui::Context::default();
+        let original = symbol_library::native(55., true);
+        let mut value = original;
+        let mut updates = vec![];
+        let mut frame = |events| {
+            let mut result = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(172., 230.))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    if metric(ui, "Y", &mut value, -5000., true) {
+                        updates.push(value);
+                    }
+                    assert!(!ui.input(|i| i.key_pressed(key)), "key leaked to schematic");
+                },
+            );
+            result.textures_delta.clear();
+            result
+        };
+        let pos = frame(vec![])
+            .shapes
+            .into_iter()
+            .find_map(|s| match s.shape {
+                egui::Shape::Text(t) if t.galley.text().contains("55") => {
+                    Some(t.pos + t.galley.size() / 2.)
+                }
+                _ => None,
+            })
+            .unwrap();
+        for pressed in [true, false] {
+            frame(vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    pressed,
+                    button: egui::PointerButton::Primary,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]);
+        }
+        frame(vec![]);
+        for digit in ["5", "8"] {
+            frame(vec![egui::Event::Text(digit.into())]);
+        }
+        for pressed in [true, false] {
+            frame(vec![egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }]);
+        }
+        frame(vec![]);
+        if key == egui::Key::Enter {
+            assert_eq!(updates, [symbol_library::native(58., true)]);
+        } else {
+            assert!(updates.is_empty());
+            assert_eq!(value, original);
+        }
+    }
 }

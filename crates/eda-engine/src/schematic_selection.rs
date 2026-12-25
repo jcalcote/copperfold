@@ -867,6 +867,9 @@ pub(crate) fn plan(
         ids
     };
     let (mut block, sheet, _) = Block::capture_on_sheet(s, ids, true)?;
+    if block.labels.iter().any(|l| l.power_locked()) {
+        return Err(EngineError::Signal("Unlock the power port first".into()));
+    }
     if block.directives.iter().any(|d| d.locked) {
         return Err(EngineError::Signal("Unlock this directive first".into()));
     }

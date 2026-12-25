@@ -771,6 +771,12 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
             json!({"type":"object","description":"Anchor with x, y decimal strings and unit"}),
         );
     }
+    if tool == "eda.schematic_set_power_port" {
+        properties.insert("locked".into(), json!({"type":"boolean"}));
+        properties.insert("style".into(),json!({"enum":["ground","analog_ground","chassis","earth","positive","negative","bar","flag","custom"]}));
+        properties.insert("color".into(),json!({"type":"array","items":{"type":"integer","minimum":0,"maximum":255},"minItems":3,"maxItems":3}));
+        properties.insert("fields".into(),json!({"type":"array","items":{"type":"object"},"description":"Edited field records from power.custom.symbol.display.fields. Preserve identity, key, name and source value."}));
+    }
     if tool == "eda.schematic_set_text_position" {
         properties.insert(
             "field".into(),

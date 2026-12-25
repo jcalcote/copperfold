@@ -926,6 +926,9 @@ pub enum Command {
         rotation: u16,
     },
     SetPowerPort {
+        locked: Option<bool>,
+        color: Option<[u8; 3]>,
+        fields: Option<Vec<eda_model::schematic::SymbolField>>,
         mirrored: Option<bool>,
         hide_name: Option<bool>,
         label_id: Id,
@@ -2029,6 +2032,27 @@ impl Engine {
             };
         if documents.contains(&next.schematic.id) {
             crate::directives::sync_labels(&mut next.schematic);
+            for old in self
+                .state
+                .schematic
+                .labels
+                .iter()
+                .filter(|l| l.power_locked())
+            {
+                if !next.schematic.sheets.iter().any(|s| s.id == old.sheet_id) {
+                    continue;
+                }
+                let current = next.schematic.labels.iter().find(|l| l.id == old.id);
+                if current != Some(old) {
+                    let mut unlocked = old.clone();
+                    if let Some(a) = unlocked.power.as_mut().and_then(|p| p.custom.as_mut()) {
+                        a.locked = false;
+                    }
+                    if current != Some(&unlocked) {
+                        return Err(EngineError::Signal("Unlock the power port first".into()));
+                    }
+                }
+            }
         }
         if documents.contains(&next.schematic.id)
             && self
@@ -6688,6 +6712,7 @@ fn apply_reporting(
                 name: name.unwrap_or_else(|| style.default_name().into()),
                 global: style != eda_model::schematic::PowerStyle::Flag,
                 power: Some(eda_model::schematic::PowerPort {
+                    custom: None,
                     mirrored,
                     hide_name,
                     caption_rotation: None,
@@ -6704,6 +6729,9 @@ fn apply_reporting(
             Ok((vec![id], vec![state.schematic.id], vec![]))
         }
         Command::SetPowerPort {
+            locked,
+            fields,
+            color,
             mirrored,
             hide_name,
             label_id,
@@ -6733,6 +6761,7 @@ fn apply_reporting(
                     ));
                 }
                 next.power = Some(eda_model::schematic::PowerPort {
+                    custom: None,
                     mirrored: false,
                     hide_name: false,
                     caption_rotation: None,
@@ -6742,14 +6771,68 @@ fn apply_reporting(
                 });
             }
             let port = next.power.as_mut().ok_or(EngineError::InvalidGeometry)?;
+            if let Some(value) = locked {
+                port.custom
+                    .as_mut()
+                    .ok_or(EngineError::InvalidGeometry)?
+                    .locked = value;
+            }
+            if let Some(rgb) = color {
+                next.color = Some(rgb);
+            }
+            if let Some(edits) = fields {
+                let art = port.custom.as_mut().ok_or(EngineError::InvalidGeometry)?;
+                for f in edits {
+                    let old = art
+                        .symbol
+                        .display
+                        .fields
+                        .iter_mut()
+                        .find(|v| v.id == f.id)
+                        .ok_or(EngineError::UnknownId)?;
+                    if f.key != old.key
+                        || f.name != old.name
+                        || f.value != old.value
+                        || f.locked != old.locked
+                        || old.locked
+                        || !f.valid()
+                        || f.automatic
+                        || f.auto_orientation.is_some()
+                    {
+                        return Err(EngineError::InvalidGeometry);
+                    }
+                    if f.key == "Value" {
+                        port.hide_name = f.hidden;
+                        if f.offset != old.offset {
+                            port.caption_offset = None;
+                        }
+                        if f.rotation != old.rotation {
+                            port.caption_rotation = None;
+                        }
+                    }
+                    *old = f;
+                }
+            }
             if let Some(v) = hide_name {
                 port.hide_name = v;
+                if let Some(a) = port.custom.as_mut()
+                    && let Some(f) = a
+                        .symbol
+                        .display
+                        .fields
+                        .iter_mut()
+                        .find(|f| f.key == "Value")
+                {
+                    f.hidden = v;
+                }
             }
             if let Some(v) = mirrored {
                 port.mirrored = v;
             }
             if let Some(style) = style {
-                if (style == eda_model::schematic::PowerStyle::Flag) != label.is_power_flag() {
+                if style != eda_model::schematic::PowerStyle::Custom
+                    && (style == eda_model::schematic::PowerStyle::Flag) != label.is_power_flag()
+                {
                     return Err(EngineError::InvalidGeometry);
                 }
                 port.style = style;

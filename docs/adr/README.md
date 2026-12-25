@@ -170,3 +170,4 @@ Each dated ADR records a decision, its reason, consequences, and the specificati
 | [0165](0165-pin-functions.md) | Keep electrical pin assignments separate from temporary and multiple display names. |
 | [0166](0166-sheet-drawings.md) | Keep paths, curves and fills editable without changing electrical connectivity. |
 | [0167](0167-schematic-class-ownership.md) | Preserve graphical scope and review schematic contributions to PCB classes. |
+| [0168](0168-power-contacts.md) | Separate power contact, electrical role and source presentation. |

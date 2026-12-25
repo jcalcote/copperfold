@@ -64,6 +64,8 @@
 
 [M8k2 schematic directives](../verification/013-m08k2.md) · [Acceptance](../specs/workflow-matrix.md#m8k2-schematic-directives) · 2026-12-25. IO-001/002/005. Retain graphical assignments and area exclusions, review board class changes and verify resolved clearances. Guard unresolved expressions.
 
+[M8K3 power port artwork](../verification/013-m08k3.md) · [Acceptance](../specs/workflow-matrix.md#m8k3-power-port-artwork) · 2026-12-25. IO-001/002/005. Custom artwork, contact and drive, renamed flags, field visibility and offline output. Font metrics and compact Properties differ.
+
 ## Tasks
 
 | ID and user task | Altium source and date | Required for 1.0 | Status | Counterpart | Design evidence | Interaction evidence | Gap, next release or deferral reason |

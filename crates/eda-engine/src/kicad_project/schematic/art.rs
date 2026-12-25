@@ -226,3 +226,19 @@ pub(super) fn read(
     }
     Ok(items)
 }
+
+pub(super) fn power(n: &Node, d: Defaults) -> Result<eda_model::schematic::PowerFigure> {
+    let shape = figure(n, d, false)?;
+    let line_override = optional(n, "stroke")?
+        .map(rgba)
+        .transpose()?
+        .flatten()
+        .is_some();
+    let mode = n.children("fill").next().and_then(|f| f.value("type").ok());
+    Ok(eda_model::schematic::PowerFigure {
+        shape,
+        line_override,
+        fill_override: mode == Some("color"),
+        background: mode == Some("background"),
+    })
+}

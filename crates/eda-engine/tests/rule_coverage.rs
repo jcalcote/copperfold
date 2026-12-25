@@ -600,6 +600,7 @@ fn power_flags_drive_only_the_attached_net_without_joining_crossings() {
         name: "PWR_FLAG".into(),
         global: false,
         power: Some(PowerPort {
+            custom: None,
             mirrored: false,
             hide_name: false,
             caption_rotation: None,
@@ -657,6 +658,7 @@ fn a_remote_power_flag_drives_only_exactly_matching_supply_pins() {
             sheet_id: c.sheet_id,
             position: c.position,
             power: Some(PowerPort {
+                custom: None,
                 mirrored: false,
                 hide_name: false,
                 caption_rotation: None,
@@ -805,6 +807,7 @@ fn separate_port_nets_and_power_scope_are_independent() {
         name: "VCC".into(),
         global: true,
         power: Some(PowerPort {
+            custom: None,
             mirrored: false,
             hide_name: false,
             caption_rotation: None,

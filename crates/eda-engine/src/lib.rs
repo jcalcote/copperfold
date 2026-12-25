@@ -38,6 +38,7 @@ mod hug;
 mod neck;
 pub mod parameters;
 pub mod pin_functions;
+pub mod power;
 mod route_edit;
 mod teardrops;
 pub use gloss::slide_vertices;

@@ -4404,16 +4404,18 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                     .iter()
                     .find(|l| Some(l.id) == self.selection.single())
                 {
-                    self.primitive_color(
-                        ui,
-                        label.id,
-                        label.color,
-                        if label.power.is_some() {
-                            self.preferences.palette.power
-                        } else {
-                            self.preferences.palette.label
-                        },
-                    );
+                    if label.power.as_ref().is_none_or(|p| p.custom.is_none()) {
+                        self.primitive_color(
+                            ui,
+                            label.id,
+                            label.color,
+                            if label.power.is_some() {
+                                self.preferences.palette.power
+                            } else {
+                                self.preferences.palette.label
+                            },
+                        );
+                    }
                     self.label_properties(ui, label);
                 } else if let Some(junction) = state
                     .schematic
@@ -7055,6 +7057,12 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
         }
         if let Some(id) = self.selection.single()
             && !(self.tab == Tab::Pcb && state.pcb.tracks.iter().any(|t| t.id == id))
+            && !(self.tab.is_schematic()
+                && state
+                    .schematic
+                    .labels
+                    .iter()
+                    .any(|l| l.id == id && l.power.is_some()))
             && let Some(position) = object_position(&state, self.tab, id)
         {
             painter.circle_stroke(
@@ -7524,7 +7532,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                             )
                             && let Some(sheet) = state.schematic.sheets.first()
                         {
-                            if let Some(port) = self.power_port {
+                            if let Some(port) = self.power_port.clone() {
                                 let mut point = point;
                                 if let Some((origin, axis)) = &mut self.power_axis
                                     && ui.input(|i| i.modifiers.alt)
@@ -11054,7 +11062,7 @@ fn draw_schematic(
                 } else {
                     palette.label
                 }));
-        if let Some(port) = label.power {
+        if let Some(port) = &label.power {
             let (rect, caption) = net_labels::power_glyph(
                 painter,
                 anchor,
@@ -11064,7 +11072,12 @@ fn draw_schematic(
                 label_color,
                 state.manifest.exact_names(),
             );
-            if port.hide_name {
+            if selected.contains(label.id) {
+                for d in [Vec2::new(3.5, 3.5), Vec2::new(3.5, -3.5)] {
+                    painter.line_segment([anchor - d, anchor + d], Stroke::new(1.25, Color32::RED));
+                }
+            }
+            if port.hide_name || !caption.is_positive() {
                 placed_labels.push(rect);
                 hit_rects.push((label.id, rect));
                 continue;
@@ -11076,8 +11089,26 @@ fn draw_schematic(
                 caption,
                 label.position,
                 ((360 - port.rotation % 360) % 360, port.mirrored),
-                port.caption_offset,
-                port.caption_rotation,
+                port.caption_offset.or_else(|| {
+                    port.custom
+                        .as_ref()?
+                        .symbol
+                        .display
+                        .fields
+                        .iter()
+                        .find(|f| f.key == "Value")
+                        .map(|f| f.offset)
+                }),
+                port.caption_rotation.or_else(|| {
+                    port.custom
+                        .as_ref()?
+                        .symbol
+                        .display
+                        .fields
+                        .iter()
+                        .find(|f| f.key == "Value")
+                        .map(|f| f.rotation)
+                }),
             ));
             hit_rects.push((label.id, rect));
             continue;
@@ -12673,6 +12704,7 @@ mod workspace_tests {
                 position,
                 name: style.default_name().into(),
                 power: Some(PowerPort {
+                    custom: None,
                     mirrored: false,
                     hide_name: false,
                     caption_rotation: None,

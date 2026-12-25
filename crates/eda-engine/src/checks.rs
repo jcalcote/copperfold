@@ -492,7 +492,8 @@ pub fn erc(state: &ProjectState) -> Vec<Finding> {
             && !driven.contains(&net_index)
             && (contacts.len() > 1
                 || matches!(contacts.as_slice(),[p] if
-                !p.hidden && (net.wired || !net.names.is_empty())
+                !p.hidden && (net.wired || !net.names.is_empty()
+                    || state.manifest.exact_names() && p.electrical_type==ElectricalType::PowerInput)
                 && matches!(p.electrical_type,ElectricalType::Input|ElectricalType::PowerInput)
                 && !intentional.contains(&(p.component_id,p.number.as_str()))))
             && contacts.iter().all(|p| {

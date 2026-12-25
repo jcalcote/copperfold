@@ -120,9 +120,9 @@ impl SchematicReview {
         let mut lines = vec![
             format!("Force passive pin types · {} · {} of {} eligible definition pins changed", on(options.force_passive), if options.force_passive {pins.len()} else {0}, pins.len()),
             "Applies to all placements and channels. Hidden pins, NoConnect, power identifiers and separate library files retain their types.".into(),
-            format!("Recognize Power Ports · {} · {} of {} global symbols replaced by global labels · {flags} local ERC flags retained", on(options.recognize_power), if options.recognize_power {0} else {ports.len()}, ports.len()),
+            format!("Recognize Power Ports · {} · {} of {} supply symbols replaced by plain labels at their contacts (artwork and fields omitted, scope retained) · {flags} local ERC flags retained", on(options.recognize_power), if options.recognize_power {0} else {ports.len()}, ports.len()),
             format!("Use KiCad colors · {} · RGB {} on {wires} wires, {labels} labels, {} buses and {} entries",on(options.use_colors), if options.use_colors {"retained"} else {"reset to native defaults"}, buses(false), buses(true)),
-            "External themes, symbol artwork colors and unsupported per-object styling are omitted. A power name color applies to the entire glyph.".into()
+            "Power symbols retain independent artwork and field colors when enabled. Turning colors off keeps transparency. External themes are omitted.".into()
         ];
         let directives = schematic
             .sheets
@@ -139,7 +139,7 @@ impl SchematicReview {
             lines.push("Warning · Passive pins can suppress ERC conflicts and change driver checks. Validate the project before PCB update.".into());
         }
         if !ports.is_empty() {
-            lines.push(format!("Global power names · {}", ports.join(", ")));
+            lines.push(format!("Power names · {}", ports.join(", ")));
         }
         if !pins.is_empty() {
             lines.push(format!("Eligible source pins · {}", pins.join(", ")));
@@ -200,11 +200,42 @@ pub fn configure_schematic(
             if !label.is_power_flag()
                 && let Some(port) = label.power.take()
             {
-                label.style.rotation = port.rotation;
+                label.style.rotation = (360 - port.rotation) % 180;
+                if let Some(art) = port.custom {
+                    label.color = art
+                        .symbol
+                        .display
+                        .fields
+                        .iter()
+                        .find(|f| f.key == "Value")
+                        .and_then(|f| f.font.color);
+                }
             }
         }
     }
     if !options.use_colors {
+        for a in schematic
+            .labels
+            .iter_mut()
+            .filter_map(|l| l.power.as_mut()?.custom.as_mut())
+        {
+            a.annotation_colors.fill(None);
+            for fig in &mut a.figures {
+                fig.line_override = false;
+                fig.fill_override = false;
+            }
+            for g in &mut a.symbol.artwork {
+                g.ink.line = None;
+                g.ink.fill = None;
+            }
+            for f in &mut a.symbol.display.fields {
+                f.font.color = None;
+            }
+            for t in a.symbol.display.pin_text.values_mut() {
+                t.name.font.color = None;
+                t.number.font.color = None;
+            }
+        }
         for d in schematic.sheets.iter_mut().flat_map(|p| &mut p.directives) {
             d.color = [208, 31, 39];
             match &mut d.kind {

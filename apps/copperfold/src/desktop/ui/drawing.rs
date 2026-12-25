@@ -448,3 +448,7 @@ impl DesktopApp {
 
 #[cfg(test)]
 mod tests;
+
+pub(super) fn power_figure(p: &egui::Painter, v: &View, g: &SheetGraphic) {
+    render::paint(p, v, g);
+}

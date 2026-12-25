@@ -1057,6 +1057,7 @@ fn power_symbols_keep_their_own_ink() {
         let mut s = build();
         let label = &mut s.schematic.labels[0];
         label.power = Some(schematic::PowerPort {
+            custom: None,
             style,
             rotation: 0,
             mirrored: false,

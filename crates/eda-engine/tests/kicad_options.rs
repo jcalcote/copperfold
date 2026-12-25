@@ -196,11 +196,26 @@ fn repeated_power_membership_roles_and_offline_reconfiguration() -> anyhow::Resu
         }
         for l in &state.schematic.labels {
             assert_eq!(l.global, l.name == "VCC");
-            assert_eq!(l.power.is_some(), l.global && options.recognize_power);
-            if let Some(p) = l.power {
+            assert_eq!(l.power.is_some(), options.recognize_power);
+            if let Some(p) = &l.power {
                 assert_eq!(p.rotation, 90);
+                let a = p.custom.as_ref().unwrap();
+                assert_eq!(a.local, !l.global);
+                assert_eq!(
+                    a.symbol
+                        .display
+                        .fields
+                        .iter()
+                        .find(|f| f.key == "Value")
+                        .unwrap()
+                        .font
+                        .color,
+                    options.use_colors.then_some([5, 6, 7])
+                );
+                assert_eq!(l.color, None);
+            } else {
+                assert_eq!(l.color, options.use_colors.then_some([5, 6, 7]));
             }
-            assert_eq!(l.color, options.use_colors.then_some([5, 6, 7]));
         }
         for w in &state.schematic.wires {
             assert_eq!(w.width_um, Some(230));
@@ -456,8 +471,8 @@ fn ambiguous_power_and_case_folding_cannot_change_nets() -> anyhow::Result<()> {
     assert_eq!(connectivity::compile(&loose(&local)?.0).len(), 3);
     for bad in [
         local.replace("power local", "power invalid"),
-        local.replace("power_in", "power_out"),
-        local.replace("(at 0 0 90)", "(at 1 0 90)"),
+        local.replace("power_in", "input"),
+        local.replace("(at 0 0 90)", "(at 1 0 91)"),
         local.replace(
             "(pin power_in",
             "(pin power_in line (at 0 0 0))(pin power_in",
@@ -808,5 +823,284 @@ fn legacy_supply_requires_consistent_hidden_pin_and_no_physical_assignment() -> 
     let (s, _) = loose(&physical)?;
     assert_eq!(s.schematic.components.len(), 2);
     assert!(!s.schematic.labels.iter().any(|l| l.name == "VPP"));
+    Ok(())
+}
+
+// M8K3. Same reference and pin groups as KiCad 10.0.6 XML controls.
+// The triangular ornament is offset from the only electrical hotspot.
+fn offset_pair(scope: &str, role: &str, prefix: &str) -> String {
+    let pair = include_str!("../../../fixtures/kicad_names/Pair.kicad_sch");
+    let def = format!(
+        r#"(symbol "Custom:PWR_FLAG" (power {scope})
+    (pin_names(hide yes))(pin_numbers(hide yes))
+    (symbol "Rail_0_1"
+     (polyline(pts(xy -1 0)(xy 0 -1)(xy 1 0)(xy -1 0))(stroke(width 0.2)(color 30 40 180 1))(fill(type none)))
+     (circle(center -0.6 -0.3)(radius 0.17)(stroke(width -1))(fill(type color)(color 11 22 33 0.5)))
+     (bezier(pts(xy 1 1)(xy 2 2)(xy 3 -1)(xy 4 0))(stroke(width 0.1)(type dash)))
+     (text "DC"(at 2 0 0)(effects(font(size 1 1)(color 12 23 34 1)))))
+    (symbol "Rail_1_1"(pin {role} line(at -1.27 0 90)(length 1.27)(name "IGNORED")(number "1")))
+    (symbol "Rail_2_1"(pin passive line(at 0 0 0)(length 1)(name "Inactive")(number "2"))))"#
+    );
+    // Physical package controls use the ordinary symbol grammar.
+    let def = if prefix.starts_with('#') {
+        def
+    } else {
+        def.lines()
+            .filter(|line| !line.contains("(bezier") && !line.contains("(text "))
+            .collect::<String>()
+            .replace("(symbol \"Rail_1_1\"", ")(symbol \"Rail_1_1\"")
+    };
+    let (start, rest) = pair.split_once("(global_label").unwrap();
+    let mut text = start
+        .replace("(lib_symbols", &format!("(lib_symbols {def}"))
+        .replace("pin passive line(at -2.54", "pin power_in line(at -2.54")
+        .replace("pin passive line(at 2.54", "pin power_in line(at 2.54");
+    for (i, x) in ["49.53", "80.01"].into_iter().enumerate() {
+        text.push_str(&format!(r#"(symbol(lib_id "Custom:PWR_FLAG")(at {x} 50.8 0)(unit 1)(uuid {})
+        (property "Reference" "{prefix}0{}"(at {x} 45 0)(hide yes))
+        (property "Value" "Vcc"(at {x} 55 0)(effects(font(size 1 1)(bold yes)(italic yes)(color 110 50 8 1))))
+        (property "Tag" "external"(at {x} 57 0)(hide yes)))"#,Id::new_v4(),i+1));
+    }
+    text.push_str(&rest[rest.find("(wire").unwrap()..]);
+    text
+}
+#[test]
+fn active_power_contact_artwork_and_style_survive_offline_edits() -> anyhow::Result<()> {
+    use eda_engine::schematic_selection::{Block, Transform};
+    use eda_model::schematic::PowerStyle::*;
+    let input = offset_pair("local", "power_in", "#PWR");
+    let (source, report) = loose(&input)?;
+    assert_eq!(source.schematic.components.len(), 2);
+    let groups = |s: &ProjectState| {
+        let mut v = connectivity::compile(s)
+            .iter()
+            .map(|n| n.pins.len())
+            .collect::<Vec<_>>();
+        v.sort();
+        v
+    };
+    assert_eq!(groups(&source), [2, 2]);
+    let mirrored = input.replace("49.53 50.8 0)", "49.53 50.8 0)(mirror y)");
+    assert_eq!(groups(&loose(&mirrored)?.0), [1, 1, 2]);
+    let l = source
+        .schematic
+        .labels
+        .iter()
+        .find(|l| l.power.is_some())
+        .unwrap();
+    let id = l.id;
+    assert_eq!(
+        l.position.x,
+        eda_model::units::parse_length("48.26", Unit::Millimeter)?
+    );
+    assert!(!l.global && !l.is_power_flag());
+    for use_colors in [true, false] {
+        for recognize_power in [true, false] {
+            let (s, _) = configure_schematic(
+                &source,
+                &report,
+                SchematicOptions {
+                    use_colors,
+                    recognize_power,
+                    ..Default::default()
+                },
+            )?;
+            let s = reopen(&s);
+            assert_eq!(groups(&s), [2, 2]);
+            let label = s.schematic.labels.iter().find(|v| v.id == id).unwrap();
+            assert_eq!((label.position, label.global), (l.position, false));
+            assert_eq!(label.power.is_some(), recognize_power);
+            if let Some(port) = &label.power {
+                assert_eq!(port.style, Custom);
+                let layout = eda_engine::power::Layout::new(port, &label.name).unwrap();
+                assert_eq!(layout.art.figures.len(), 3);
+                assert_eq!(layout.art.symbol.artwork.len(), 1);
+                let figures = layout.figures([1, 2, 3]).collect::<Vec<_>>();
+                assert_eq!(
+                    figures[0].color,
+                    if use_colors { [30, 40, 180] } else { [1, 2, 3] }
+                );
+                assert!(!figures[1].style.border);
+                assert_eq!(figures[1].style.fill.unwrap().alpha, 128);
+                let (value, alpha) = layout.caption.unwrap();
+                assert_eq!(alpha, 255);
+                assert_eq!(value.font.color, use_colors.then_some([110, 50, 8]));
+                assert!(value.font.bold && value.font.italic);
+                assert_eq!(value.text, "Vcc");
+                assert!(layout.labels.is_empty());
+                let page = eda_engine::publishing::schematic_page(&s, &Default::default(), 0)?;
+                assert_eq!(page.svg.contains("#1e28b4"), use_colors);
+                assert!(!page.svg.contains("IGNORED"));
+            }
+        }
+    }
+    let change = |style, locked| Command::SetPowerPort {
+        label_id: id,
+        style,
+        locked,
+        color: None,
+        fields: None,
+        hide_name: None,
+        mirrored: None,
+        position: None,
+        name: None,
+        rotation: None,
+    };
+    let mut engine = Engine::new(source.clone());
+    let stale = engine.revision();
+    engine.execute(stale, change(Some(Bar), None))?;
+    assert!(engine.execute(stale, change(Some(Custom), None)).is_err());
+    assert!(
+        engine
+            .execute(engine.revision(), change(Some(Flag), None))
+            .is_err()
+    );
+    let stock = reopen(engine.snapshot());
+    engine = Engine::new(stock);
+    engine.execute(engine.revision(), change(None, Some(true)))?;
+    assert!(
+        engine
+            .execute(engine.revision(), Command::DeleteNetLabel { label_id: id })
+            .is_err()
+    );
+    engine.execute(engine.revision(), change(None, Some(false)))?;
+    engine.execute(engine.revision(), change(Some(Custom), None))?;
+    let mut s = reopen(engine.snapshot());
+    assert!(s.schematic.labels.contains(l));
+    let block = Block::capture(&s, &[id])?;
+    let ids = block.paste(
+        &mut s,
+        l.sheet_id,
+        Transform {
+            anchor: l.position,
+            destination: eda_model::Point::new(0, 0),
+            rotation: 90,
+        },
+        false,
+    )?;
+    let copy = s
+        .schematic
+        .labels
+        .iter()
+        .find(|q| ids.contains(&q.id))
+        .unwrap();
+    assert_eq!(
+        copy.power.as_ref().unwrap().custom,
+        l.power.as_ref().unwrap().custom
+    );
+    Ok(())
+}
+
+#[test]
+fn virtual_drive_depends_on_pin_role_and_contact_while_physical_references_remain()
+-> anyhow::Result<()> {
+    for (role, prefix, expected) in [
+        ("power_in", "X", vec![2, 4]),
+        ("power_out", "X", vec![2, 2, 2]),
+        ("power_in", "#OTHER", vec![2, 2]),
+        ("power_out", "#PWR", vec![1, 1, 2]),
+        ("power_out", "#FLG", vec![1, 1, 2]),
+    ] {
+        let input = offset_pair("global", role, prefix);
+        let (source, report) = loose(&input)?;
+        for recognize_power in [false, true] {
+            let (s, _) = configure_schematic(
+                &source,
+                &report,
+                SchematicOptions {
+                    recognize_power,
+                    ..Default::default()
+                },
+            )?;
+            let mut engine = Engine::new(reopen(&s));
+            engine.execute(
+                engine.revision(),
+                Command::SetErcMode {
+                    rule_id: "ERC_UNDRIVEN_NET".into(),
+                    mode: eda_engine::reporting::ReportMode::Warning,
+                },
+            )?;
+            let state = engine.snapshot();
+            let mut groups = connectivity::compile(state)
+                .iter()
+                .map(|n| n.pins.len())
+                .collect::<Vec<_>>();
+            groups.sort();
+            assert_eq!(groups, expected);
+            assert_eq!(
+                state.schematic.components.len(),
+                if prefix == "X" { 4 } else { 2 }
+            );
+            let flags = state
+                .schematic
+                .labels
+                .iter()
+                .filter(|l| l.is_power_flag())
+                .collect::<Vec<_>>();
+            assert_eq!(
+                flags.len(),
+                if prefix != "X" && role == "power_out" {
+                    2
+                } else {
+                    0
+                }
+            );
+            for flag in flags {
+                assert_eq!(
+                    flag.power.as_ref().unwrap().custom.as_ref().unwrap().value,
+                    "Vcc"
+                );
+            }
+            let undriven = checks::erc(state)
+                .iter()
+                .filter(|f| f.rule_id == "ERC_UNDRIVEN_NET")
+                .count();
+            assert_eq!(undriven, if role == "power_out" { 1 } else { 2 });
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn power_text_opacity_survives_palette_choice_and_native_reopen() -> anyhow::Result<()> {
+    for (alpha, expected) in [("0", 0), ("0.5", 128), ("1", 255)] {
+        let input = offset_pair("global", "power_in", "#PWR")
+            .replace("color 110 50 8 1", &format!("color 30 200 50 {alpha}"))
+            .replace("color 12 23 34 1", &format!("color 12 23 34 {alpha}"));
+        let (source, report) = loose(&input)?;
+        for use_colors in [true, false] {
+            let (s, _) = configure_schematic(
+                &source,
+                &report,
+                SchematicOptions {
+                    use_colors,
+                    ..Default::default()
+                },
+            )?;
+            let s = reopen(&s);
+            let p = s
+                .schematic
+                .labels
+                .iter()
+                .find_map(|l| l.power.as_ref())
+                .unwrap();
+            let layout = eda_engine::power::Layout::new(p, "Vcc").unwrap();
+            let (caption, opacity) = layout.caption.unwrap();
+            assert_eq!(opacity, expected);
+            assert_eq!(caption.font.color, use_colors.then_some([30, 200, 50]));
+            assert_eq!(layout.art.annotation_alpha, [expected]);
+            assert_eq!(
+                layout.art.annotation_colors,
+                [use_colors.then_some([12, 23, 34])]
+            );
+            let page = eda_engine::publishing::schematic_page(&s, &Default::default(), 0)?;
+            assert_eq!(page.svg.contains("Vcc"), expected != 0);
+            assert_eq!(page.svg.contains(">DC<"), expected != 0);
+            assert_eq!(
+                page.svg.matches("opacity=\"0.50196").count() >= 4,
+                expected == 128
+            );
+        }
+    }
     Ok(())
 }

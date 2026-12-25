@@ -5,6 +5,7 @@ mod models;
 pub(crate) use models::local_models;
 pub(crate) mod fields;
 mod geometry;
+pub(crate) mod power;
 pub(crate) mod selection;
 mod silk;
 use super::{LibraryEntry, LibraryPart, LibrarySource, sexpr::Node};
@@ -620,6 +621,7 @@ pub(crate) fn embedded_symbols(
                 artwork,
                 annotations,
                 mut display,
+                ..
             } = geometry::symbol(body, &part_owner, n, style).map_err(|e| {
                 anyhow::anyhow!(
                     "{mp} · unit {n} / body style {style} · {e:#}. Correct the symbol and rescan."

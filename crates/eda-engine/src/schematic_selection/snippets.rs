@@ -239,7 +239,14 @@ impl Block {
             || self.labels.iter().any(|l| {
                 !placed(l.position)
                     || !l.style.valid()
-                    || l.power.is_some_and(|p| !p.caption_offset.is_none_or(point))
+                    || !l.valid_power(true)
+                    || l.power
+                        .as_ref()
+                        .and_then(|p| p.custom.as_ref())
+                        .is_some_and(|a| !symbol_geometry(&a.symbol))
+                    || l.power
+                        .as_ref()
+                        .is_some_and(|p| !p.caption_offset.is_none_or(point))
             })
             || self
                 .directives

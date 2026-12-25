@@ -30,6 +30,10 @@ pub(super) fn cross(p: &egui::Painter, c: Pos2, s: Stroke) {
 }
 
 pub(super) fn search(ui: &mut egui::Ui, query: &mut String) {
+    search_field(ui, query);
+}
+
+pub(super) fn search_field(ui: &mut egui::Ui, query: &mut String) -> egui::Response {
     let populated = !query.is_empty();
     let field = ui.add(
         egui::TextEdit::singleline(query)
@@ -55,6 +59,7 @@ pub(super) fn search(ui: &mut egui::Ui, query: &mut String) {
             field.request_focus();
         }
     }
+    field
 }
 
 #[test]

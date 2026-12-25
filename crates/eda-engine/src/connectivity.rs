@@ -364,6 +364,7 @@ pub(crate) fn compile_islands(state: &ProjectState, join_labels: bool) -> Vec<Co
     let mut common = HashMap::new();
     let mut shared = Vec::new();
     let mut pins = Vec::new();
+    let mut physical_supplies = Vec::new();
     for component in &state.schematic.components {
         if let Some(symbol) = state
             .symbols
@@ -393,6 +394,11 @@ pub(crate) fn compile_islands(state: &ProjectState, join_labels: bool) -> Vec<Co
                     continue;
                 }
                 let node = add(component.sheet_id, point);
+                if let Some(global) = symbol.display.physical_supply_global
+                    && symbol.pins.len() == 1
+                {
+                    physical_supplies.push((node, component, global));
+                }
                 if let Some(id) = component.package_id
                     && let Some(previous) = common.insert((id, &pin.number), node)
                 {
@@ -440,6 +446,14 @@ pub(crate) fn compile_islands(state: &ProjectState, join_labels: bool) -> Vec<Co
             label.name.clone(),
             label.id,
         ));
+    }
+    let mut physical_ids = std::collections::HashSet::new();
+    for (node, c, global) in physical_supplies {
+        if global {
+            globals.insert(c.id);
+        }
+        physical_ids.insert(c.id);
+        labels.push((node, c.sheet_id, c.value.clone(), c.id));
     }
     let automatic = state.manifest.automatic_root().is_some();
     let hierarchical = automatic && automatic_hierarchy(state);
@@ -660,7 +674,9 @@ pub(crate) fn compile_islands(state: &ProjectState, join_labels: bool) -> Vec<Co
     for (node, sheet, name, id) in labels {
         let root = groups.root(node);
         let net = by_root.entry(root).or_default();
-        net.drawing_ids.push(id);
+        if !physical_ids.contains(&id) {
+            net.drawing_ids.push(id);
+        }
         let name = if globals.contains(&id) {
             name
         } else {

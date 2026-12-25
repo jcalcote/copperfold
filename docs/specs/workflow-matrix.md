@@ -3281,3 +3281,12 @@ DC-373–376 retain table editing, generated schedules, controlled templates and
 | --- | --- |
 | Design result | Reopen after source removal. Checked 131 XML, class and exclusion controls, including the same anonymous group by terminal identity and controls with SPICE output. Recomputed Default clearance under class withdrawal and reviewed synchronization. Native Blanket containment differs explicitly from KiCad region overlap. Very tight visible field bounds still depend on approximate text metrics. |
 | Interaction | [Directives](https://www.altium.com/documentation/altium-designer/schematic/directives) and [Classes](https://www.altium.com/documentation/altium-designer/sch-pcb/classes), REF-68. X11 and native Wayland Wizard, Parameter Set, Add Class, Blanket, overlay, Backspace, Escape, occurrence and scope checks, edits, Project Options and Update PCB → validate → execute → refresh → save and reopen. Denser field rows, text buttons and shared Properties. No claim for all source variables, all input timings or additional rule editors. |
+
+## M8K3 power port artwork
+
+[Contract](013-m08k3.md) · [Evidence](../verification/013-m08k3.md) · [ADR 0168](../adr/0168-power-contacts.md) · IO-001/002/005 · 2026-12-25
+
+| Check | Evidence |
+| --- | --- |
+| Design result | After removing sources, compared net groups for physical and virtual supplies, local scope, transformed contacts, drive assertions and physical component participation. Checked all 101 installed supply styles and the PIC ground in PDF. Name, visibility, style and field position survive reopening. Font substitution affects spacing. Drive reporting defaults differ. |
+| Interaction | [Power Ports](https://www.altium.com/documentation/altium-designer/schematic/creating-circuit-connectivity), REF-69. X11 and native Wayland regulator, Wizard switches and Back, PIC and custom selection, preview, eye, text location, style change and restoration, connected move with rotation and reflection, undo and save. KiCad Custom is an extension. Selection count, expanded net sections and advanced typography differ. |

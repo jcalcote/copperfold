@@ -87,6 +87,9 @@ fn global_ports_keep_exact_names_and_no_physical_entities() {
     e.execute(
         e.revision(),
         Command::SetPowerPort {
+            locked: None,
+            color: None,
+            fields: None,
             mirrored: None,
             hide_name: None,
             label_id: id,
@@ -146,8 +149,11 @@ fn kicad_stock_names_are_graphics_and_values_are_net_names() {
     assert!(s.schematic.components.is_empty());
     assert_eq!(s.schematic.labels.len(), 3);
     for (i, l) in s.schematic.labels.iter().enumerate() {
-        assert_eq!(l.power.unwrap().style, [Positive, Ground, Flag][i]);
-        assert_eq!(l.power.unwrap().rotation, 90);
+        assert_eq!(
+            l.power.as_ref().unwrap().style,
+            [Positive, Custom, Custom][i]
+        );
+        assert_eq!(l.power.as_ref().unwrap().rotation, 90);
         assert_eq!(l.name, ["CUSTOM_5V", "RETURN", "PWR_FLAG"][i]);
         assert_eq!(l.global, i != 2);
     }
@@ -157,7 +163,7 @@ fn kicad_stock_names_are_graphics_and_values_are_net_names() {
         .replace("CUSTOM_5V", "-CUSTOM");
     std::fs::write(project.with_extension("kicad_sch"), mirrored).unwrap();
     let (s, report) = kicad_project::convert_schematic(&project).unwrap();
-    let port = s.schematic.labels[0].power.unwrap();
+    let port = s.schematic.labels[0].power.as_ref().unwrap();
     assert_eq!(port.style, Positive);
     assert_eq!(port.rotation, 270);
     assert!(port.mirrored);
@@ -170,7 +176,14 @@ fn kicad_stock_names_are_graphics_and_values_are_net_names() {
     let stock = sheet.replace("Local:", "power:");
     std::fs::write(project.with_extension("kicad_sch"), &stock).unwrap();
     let (stock_state, _) = kicad_project::convert_schematic(&project).unwrap();
-    assert_eq!(stock_state.schematic.labels[1].power.unwrap().style, Ground);
+    assert_eq!(
+        stock_state.schematic.labels[1]
+            .power
+            .as_ref()
+            .unwrap()
+            .style,
+        Custom
+    );
     assert!(stock_state.schematic.labels[2].is_power_flag());
     std::fs::write(
         project.with_extension("kicad_sch"),
@@ -178,25 +191,44 @@ fn kicad_stock_names_are_graphics_and_values_are_net_names() {
     )
     .unwrap();
     let (fallback, report) = kicad_project::convert_schematic(&project).unwrap();
-    assert_eq!(fallback.schematic.labels[1].power.unwrap().style, Positive);
+    assert_eq!(
+        fallback.schematic.labels[1].power.as_ref().unwrap().style,
+        Custom
+    );
     assert_eq!(fallback.schematic.labels[1].name, "RETURN");
     assert!(
-        report
+        !report
             .notices
             .iter()
             .any(|n| n.contains("Unknown power glyph NAMEGND123"))
     );
+    for (input, roles) in [
+        (stock.replace("power_out", "power_in"), [false, false]),
+        (stock.replace("power_in", "power_out"), [true, true]),
+        (sheet.replace("(power)", "(power local)"), [false, true]),
+        (
+            sheet.replace("(pin power_in line (at 0 0", "(pin power_in line (at 1 0"),
+            [false, true],
+        ),
+    ] {
+        std::fs::write(project.with_extension("kicad_sch"), &input).unwrap();
+        let (s, _) = kicad_project::convert_schematic(&project).unwrap();
+        for (l, driver) in s.schematic.labels.iter().skip(1).zip(roles) {
+            assert_eq!(l.is_power_flag(), driver);
+            assert_eq!(l.global, !driver && !input.contains("power local"));
+        }
+        if input.contains("at 1 0 90") {
+            assert_eq!(
+                s.schematic.labels[1].position.y,
+                eda_model::units::parse_length("9", Unit::Millimeter).unwrap()
+            );
+        }
+    }
     for bad in [
-        sheet
-            .replace("power_out", "power_in")
-            .replace("Value \"PWR_FLAG\"", "Value \"CUSTOM_VCC\""),
-        stock.replace("power_in", "power_out"),
-        stock.replace("power_out", "power_in"),
+        stock.replace("power_out", "passive"),
+        sheet.replace("(at 0 0 90)", "(at 0 0 20)"),
         stock.replace("(power)", ""),
-        stock.replace("(pin power_in line (at 0 0", "(pin power_in line (at 1 0"),
-        sheet.replace("(power)", "(power local)"),
         sheet.replace("(power)", ""),
-        sheet.replace("(pin power_in line (at 0 0", "(pin power_in line (at 1 0"),
     ] {
         std::fs::write(project.with_extension("kicad_sch"), bad).unwrap();
         assert!(kicad_project::convert_schematic(&project).is_err());
@@ -224,6 +256,9 @@ fn converting_an_existing_global_preserves_real_parts_and_routing() {
         .execute(
             engine.revision(),
             Command::SetPowerPort {
+                locked: None,
+                color: None,
+                fields: None,
                 mirrored: None,
                 hide_name: None,
                 label_id,
@@ -245,7 +280,7 @@ fn converting_an_existing_global_preserves_real_parts_and_routing() {
         (port.name.clone(), port.position),
         (before.name, before.position)
     );
-    assert_eq!(port.power.unwrap().style, Ground);
+    assert_eq!(port.power.as_ref().unwrap().style, Ground);
     assert_eq!(s.schematic.components, after.schematic.components);
     assert_eq!(s.footprints, after.footprints);
     assert_eq!(s.pcb, after.pcb);
@@ -343,6 +378,7 @@ fn caption_group_is_atomic_and_undo_restores_automatic_positions() {
     let label = &mut state.schematic.labels[0];
     label.global = true;
     label.power = Some(eda_model::schematic::PowerPort {
+        custom: None,
         mirrored: false,
         hide_name: false,
         style: Ground,
@@ -376,6 +412,7 @@ fn caption_group_is_atomic_and_undo_restores_automatic_positions() {
     assert!(
         moved.schematic.labels[0]
             .power
+            .as_ref()
             .unwrap()
             .caption_offset
             .is_some()
@@ -429,6 +466,9 @@ fn conversion_checks_all_islands_and_is_graphical_only() {
         }
         let id = s.schematic.labels[0].id;
         let convert = |label_id, name, position| Command::SetPowerPort {
+            locked: None,
+            color: None,
+            fields: None,
             label_id,
             name,
             position,
@@ -473,6 +513,7 @@ fn conversion_checks_all_islands_and_is_graphical_only() {
                 .find(|l| l.id == id)
                 .unwrap()
                 .power
+                .as_ref()
                 .unwrap();
             assert!(p.mirrored && p.hide_name && p.style == Bar);
         }
@@ -504,6 +545,9 @@ fn power_edits_reject_role_changes_and_non_scalar_names_atomically() {
         let current = e.revision();
         let saved = e.snapshot().schematic.clone();
         let edit = |style, name| Command::SetPowerPort {
+            locked: None,
+            color: None,
+            fields: None,
             label_id,
             style,
             name,

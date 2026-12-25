@@ -45,12 +45,16 @@ fn valid_pin_number(number: &str) -> bool {
 
 // KiCad also embeds global power symbols under project-specific library
 // names. An ordinary part named GND is insufficient evidence of a power port.
-fn power_stock<'a>(
+enum PowerSource<'a> {
+    Stock(&'a str),
+    Embedded(&'a Node, Point),
+}
+fn power_source<'a>(
     part: &'a PlacedSymbol,
-    doc: &Node,
+    doc: &'a Node,
     placed: &Node,
     notices: &mut BTreeSet<String>,
-) -> Result<Option<(&'a str, bool)>> {
+) -> Result<Option<PowerSource<'a>>> {
     let stock = part.lib_id.strip_prefix("power:");
     if !part.reference.starts_with('#') {
         return Ok(None);
@@ -95,7 +99,13 @@ fn power_stock<'a>(
             part.style,
             part.lib_id
         );
-        return Ok(stock.map(|name| (name, false)));
+        if stock.is_some() {
+            notices.insert(format!(
+                "{} has no embedded power definition. Using a stock glyph and origin contact.",
+                part.lib_id
+            ));
+        }
+        return Ok(stock.map(PowerSource::Stock));
     };
     ensure!(
         definitions.next().is_none(),
@@ -106,37 +116,41 @@ fn power_stock<'a>(
     if legacy && !part.reference.starts_with("#PWR") {
         return Ok(None);
     }
-    let local = if legacy {
-        false
-    } else {
-        let power = def.one("power")?;
-        match power.items().len() {
-            1 => false,
-            2 if power.atom(1)? == "global" => false,
-            2 if power.atom(1)? == "local" => true,
-            _ => bail!("Invalid power scope for {}", part.lib_id),
+    if !legacy {
+        power_scope(def)?;
+    }
+    let mut pins = vec![];
+    let mut active_unit = part.unit == 1;
+    let mut active_style = part.style == 1;
+    for body in def.children("symbol") {
+        let (unit, style) = kicad::unit_style(body)?;
+        if (unit == 0 || u32::from(unit) == part.unit) && (style == 0 || style == part.style) {
+            active_unit |= unit != 0;
+            active_style |= style != 0;
+            pins.extend(body.children("pin"));
         }
-    };
-    // An embedded definition overrides the library prefix. Never promote
-    // a supply input to an ERC driver based on a name alone.
-    let mut pins = def
-        .children("symbol")
-        .flat_map(|body| body.children("pin").map(move |pin| (body, pin)));
-    let (body, pin) = pins.next().context("Missing embedded power pin")?;
+    }
+    ensure!(
+        active_unit && active_style && def.children("pin").next().is_none() && pins.len() == 1,
+        "Expected one active power contact for {}",
+        part.lib_id
+    );
+    let pin = pins[0];
+    ensure!(
+        matches!(pin.atom(1)?, "power_in" | "power_out"),
+        "Invalid power pin type"
+    );
+    ensure!(pin.one("at")?.items().len() == 4, "Invalid power contact");
+    if pin.children("length").next().is_some() {
+        ensure!(
+            pin.scalar("length")?.parse::<f64>()? >= 0.,
+            "Invalid power pin length"
+        );
+    }
     ensure!(
         pin.children("alternate").next().is_none(),
         "{} · power ports cannot retain alternate functions. Use a component and rescan.",
         part.reference
-    );
-    let (unit, style) = kicad::unit_style(body)?;
-    ensure!(
-        def.children("pin").next().is_none()
-            && pins.next().is_none()
-            && unit <= 1
-            && (style == part.style || (style == 0 && part.style == 1))
-            && source_nm(pin)? == Point::default(),
-        "Expected one active power pin at origin for {}",
-        part.lib_id
     );
     if placed_pin.is_some() || pin.children("number").next().is_some() {
         let field = pin.one("number")?;
@@ -162,7 +176,15 @@ fn power_stock<'a>(
         let number = part.reference.strip_prefix("#PWR").unwrap_or_default();
         let value = names::schematic_name(&part.value);
         ensure!(
-            !number.is_empty()
+            part.unit == 1
+                && part.style == 1
+                && source_nm(pin)? == Point::default()
+                && def
+                    .children("symbol")
+                    .flat_map(|s| s.children("pin"))
+                    .count()
+                    == 1
+                && !number.is_empty()
                 && number.bytes().all(|b| b.is_ascii_digit())
                 && property(placed, "Reference")? == part.reference
                 && property(placed, "Footprint")?.is_empty()
@@ -181,20 +203,18 @@ fn power_stock<'a>(
         );
         notices.insert(format!("Legacy hidden supply {} converted to a global power port from its single hidden origin pin. Review the supply and glyph.",part.reference));
     }
-    let expected = if name.eq_ignore_ascii_case("PWR_FLAG") {
-        ensure!(!local, "Invalid local power flag");
-        "power_out"
-    } else {
-        "power_in"
-    };
-    ensure!(
-        pin.atom(1)? == expected,
-        "Expected {expected} for {}",
-        part.lib_id
-    );
-    Ok(Some((name, local)))
+    Ok(Some(PowerSource::Embedded(def, source_nm(pin)?)))
 }
 
+fn power_scope(def: &Node) -> Result<bool> {
+    let p = def.one("power")?;
+    match p.items().len() {
+        1 => Ok(true),
+        2 if p.atom(1)? == "global" => Ok(true),
+        2 if p.atom(1)? == "local" => Ok(false),
+        _ => bail!("Invalid power scope for {}", def.atom(1)?),
+    }
+}
 fn power_style(stock: &str, notices: &mut BTreeSet<String>) -> eda_model::schematic::PowerStyle {
     use eda_model::schematic::PowerStyle::*;
     let upper = stock.to_ascii_uppercase();
@@ -708,13 +728,20 @@ impl PinAnchors {
         } else {
             at(node)?
         };
-        Ok(self
-            .0
-            .get(&source_nm(node)?)
+        Ok(self.matched(source_nm(node)?, pt))
+    }
+    fn resolve(&self, key: Point) -> Point {
+        // One native tick is exactly 127/50 nm. Round once after transforming.
+        let native = |n: i64| (n * 50 + n.signum() * 63) / 127;
+        self.matched(key, Point::new(native(key.x), native(key.y)))
+    }
+    fn matched(&self, key: Point, pt: Point) -> Point {
+        self.0
+            .get(&key)
             .copied()
             .flatten()
             .filter(|q| q.x.abs_diff(pt.x) <= 1 && q.y.abs_diff(pt.y) <= 1)
-            .unwrap_or(pt))
+            .unwrap_or(pt)
     }
 }
 
@@ -961,7 +988,7 @@ impl Source {
     ) -> Result<BTreeMap<Id, Id>> {
         let doc = &self.sheets[&sheet.file];
         let label_start = state.schematic.labels.len();
-        let mut markers = net_labels(doc).collect::<Vec<_>>();
+        let mut markers = net_labels(doc).map(source_nm).collect::<Result<Vec<_>>>()?;
         let mut anchors = PinAnchors::default();
         drawing(defaults, state, id, doc, notices)?;
         let mut packages = BTreeMap::new();
@@ -976,81 +1003,6 @@ impl Source {
             let position = at(node)?;
             let (angle, mirror) = symbol_transform(node)
                 .with_context(|| format!("Invalid symbol transform on {}", part.reference))?;
-            if let Some((stock, local)) = power_stock(part, doc, node, notices)? {
-                ensure!(
-                    part.unit == 1
-                        && (node.children("unit").next().is_none() || node.scalar("unit")? == "1"),
-                    "Expected a single power unit"
-                );
-                let mut color = None;
-                let mut hide_name = false;
-                let definition = doc
-                    .children("lib_symbols")
-                    .flat_map(|lib| lib.children("symbol"))
-                    .find(|d| d.atom(1).ok() == Some(&part.embedded_symbol));
-                for property in definition
-                    .into_iter()
-                    .chain([node])
-                    .flat_map(|d| d.children("property"))
-                    .filter(|p| p.atom(1).is_ok_and(|k| k.eq_ignore_ascii_case("Value")))
-                {
-                    color = text_color(property, notices)?.or(color);
-                    if property.children("hide").next().is_some()
-                        || property.children("effects").next().is_some()
-                    {
-                        hide_name = crate::library::kicad::fields::hidden(property);
-                    }
-                }
-                if local {
-                    notices.insert(format!("Local supply {} represented by a sheet-local label without a global power glyph.",part.value));
-                }
-                use eda_model::schematic::{PowerPort, PowerStyle};
-                let style = if local {
-                    PowerStyle::Positive
-                } else {
-                    power_style(stock, notices)
-                };
-                ensure!(
-                    style == PowerStyle::Flag
-                        || !crate::bus::declaration(state, id, position, &part.value),
-                    "Expected a scalar power name for {}",
-                    part.lib_id
-                );
-                let rotation = match mirror {
-                    None => angle,
-                    Some("x") => 180 - angle,
-                    Some("y") => -angle,
-                    _ => bail!("Unknown power port mirror"),
-                }
-                .rem_euclid(360) as u16;
-                markers.push(node);
-                let flag = style == PowerStyle::Flag;
-                state.schematic.labels.push(NetLabel {
-                    style: Default::default(),
-                    color,
-                    id: Id::new_v4(),
-                    sheet_id: id,
-                    position,
-                    name: if flag {
-                        style.default_name().into()
-                    } else {
-                        names::signal(&part.value, notices)?
-                    },
-                    global: !flag && !local,
-                    power: (!local).then_some(PowerPort {
-                        mirrored: mirror.is_some(),
-                        hide_name,
-                        caption_rotation: None,
-                        caption_offset: None,
-                        style,
-                        rotation,
-                    }),
-                });
-                continue;
-            }
-            let (symbol_id, footprint_id, package_id) = self
-                .placement(state, node, part, notices)
-                .with_context(|| format!("Reading {} in {}. Check package units, parameters and role assignments and retry.", part.reference,part.sheet_file.display()))?;
             let rotation = match mirror {
                 None => -angle,
                 Some("x") => 180 + angle,
@@ -1058,6 +1010,104 @@ impl Source {
                 _ => bail!("Unknown mirror axis"),
             }
             .rem_euclid(360) as u16;
+            if let Some(definition) = power_source(part, doc, node, notices)? {
+                use eda_model::schematic::{PowerPort, PowerStyle};
+                ensure!(
+                    node.children("unit").next().is_none()
+                        || node.scalar("unit")?.parse::<u32>()? == part.unit,
+                    "Conflicting power unit"
+                );
+                let mut key = source_nm(node)?;
+                let mut color = None;
+                let mut hide_name = false;
+                let mut custom = None;
+                let (style, driver, local) = match definition {
+                    PowerSource::Embedded(def, offset) => {
+                        let mut art = kicad::power::artwork(
+                            def,
+                            node,
+                            &part.embedded_symbol,
+                            part.unit.try_into()?,
+                            part.style,
+                            (rotation, mirror.is_some()),
+                            |n| art::power(n, defaults),
+                        )
+                        .with_context(|| format!("Power symbol {}", part.lib_id))?;
+                        art.locked = flag(node, "locked", false)?;
+                        art.reference.clone_from(&part.reference);
+                        art.value.clone_from(&part.value);
+                        for field in &mut art.symbol.display.fields {
+                            if field.key == "Value" {
+                                hide_name = field.hidden;
+                                field.value.clone_from(&part.value);
+                            }
+                            if field.key == "Reference" {
+                                field.value.clone_from(&part.reference);
+                            }
+                        }
+                        let delta = crate::geometry::rotate(
+                            Point::new(offset.x, -offset.y),
+                            rotation,
+                            mirror.is_some(),
+                        );
+                        key.x += delta.x;
+                        key.y += delta.y;
+                        let role = (PowerStyle::Custom, art.driver, art.local);
+                        custom = Some(Box::new(art));
+                        role
+                    }
+                    PowerSource::Stock(stock) => {
+                        ensure!(part.unit == 1, "Expected a single power unit");
+                        for p in node
+                            .children("property")
+                            .filter(|p| p.atom(1).is_ok_and(|k| k.eq_ignore_ascii_case("Value")))
+                        {
+                            color = text_color(p, notices)?;
+                            hide_name = kicad::fields::hidden(p);
+                        }
+                        let style = power_style(stock, notices);
+                        (style, style == PowerStyle::Flag, false)
+                    }
+                };
+                let position = anchors.resolve(key);
+                ensure!(
+                    driver || !crate::bus::declaration(state, id, position, &part.value),
+                    "Expected a scalar power name for {}",
+                    part.lib_id
+                );
+                markers.push(key);
+                state.schematic.labels.push(NetLabel {
+                    style: Default::default(),
+                    color,
+                    id: Id::new_v4(),
+                    sheet_id: id,
+                    position,
+                    name: if driver {
+                        PowerStyle::Flag.default_name().into()
+                    } else {
+                        names::signal(&part.value, notices)?
+                    },
+                    global: !driver && !local,
+                    power: Some(PowerPort {
+                        custom,
+                        mirrored: mirror.is_some(),
+                        hide_name,
+                        caption_rotation: None,
+                        caption_offset: None,
+                        style,
+                        rotation: (360 - rotation) % 360,
+                    }),
+                });
+                continue;
+            }
+            if let Ok(def) = self.definition(part)
+                && def.children("power").next().is_some()
+            {
+                power_scope(def)?;
+            }
+            let (symbol_id, footprint_id, package_id) = self
+                .placement(state, node, part, notices)
+                .with_context(|| format!("Reading {} in {}. Check package units, parameters and role assignments and retry.", part.reference,part.sheet_file.display()))?;
             let add = Command::AddComponent {
                 symbol_id,
                 footprint_id,
@@ -1218,7 +1268,7 @@ impl Source {
             );
         }
         for (label, node) in schematic.labels[label_start..].iter_mut().zip(markers) {
-            label.position = anchors.marker(node)?;
+            label.position = anchors.resolve(node);
         }
         for node in doc.children("junction") {
             let old = at(node)?;

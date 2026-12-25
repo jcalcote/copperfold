@@ -275,7 +275,8 @@ fn screen_shape(view: &View, shape: Shape) -> Shape {
 }
 
 #[derive(Default)]
-struct PickGeometry(BTreeMap<Id, Vec<Shape>>, HashSet<Id>);
+// Power captions enlarge the selection outline, never the body hit target.
+struct PickGeometry(BTreeMap<Id, Vec<Shape>>, BTreeMap<Id, Rect>);
 
 fn type_button(ui: &mut egui::Ui, label: &str, clear: bool) -> bool {
     let response = ui.button(format!("      {label}"));
@@ -383,13 +384,20 @@ impl PickGeometry {
             let bounds = shapes
                 .iter()
                 .fold(Rect::NOTHING, |r, &s| r.union(extent(s)));
-            if self.1.contains(id) {
-                painter.rect_stroke(
-                    bounds,
-                    0.,
-                    Stroke::new(1.5, color),
-                    egui::StrokeKind::Outside,
-                );
+            if let Some(caption) = self.1.get(id) {
+                let rect = bounds.union(*caption).expand(2.);
+                painter.extend(egui::Shape::dashed_line(
+                    &[
+                        rect.left_top(),
+                        rect.right_top(),
+                        rect.right_bottom(),
+                        rect.left_bottom(),
+                        rect.left_top(),
+                    ],
+                    Stroke::new(1.25, Color32::from_rgb(0, 140, 48)),
+                    5.,
+                    3.,
+                ));
                 continue;
             }
             for point in [
@@ -410,7 +418,7 @@ impl DesktopApp {
         painter: &egui::Painter,
         state: &ProjectState,
         view: &View,
-        labels: &[(Id, Rect)],
+        hits: &captions::SheetHits,
     ) -> PickGeometry {
         let mut geom = PickGeometry::default();
         if self.tab.is_schematic() {
@@ -497,9 +505,16 @@ impl DesktopApp {
                         .labels
                         .iter()
                         .filter(|l| l.power.is_some())
-                        .map(|l| l.id),
+                        .map(|l| (l.id, Rect::NOTHING)),
                 );
-                for &(id, rect) in labels {
+                for hit in &hits.captions {
+                    if hit.field == captions::CaptionField::Power
+                        && let Some(bounds) = geom.1.get_mut(&hit.id)
+                    {
+                        *bounds = hit.rect;
+                    }
+                }
+                for &(id, rect) in &hits.labels {
                     geom.add(id, rect_shape(rect));
                 }
             }
@@ -574,10 +589,8 @@ impl DesktopApp {
             .as_ref()
             .is_none_or(|(cached, _)| *cached != key)
         {
-            self.selection.geometry = Some((
-                key,
-                self.selection_geometry(painter, state, view, &hits.labels),
-            ));
+            self.selection.geometry =
+                Some((key, self.selection_geometry(painter, state, view, hits)));
         }
         let geom = &self
             .selection
@@ -1636,6 +1649,30 @@ mod tests {
         }
     }
 
+    #[test]
+    fn power_outline_encloses_the_caption_without_a_body_hit_or_handles() {
+        let mut geometry = PickGeometry::default();
+        let id = Id::new_v4();
+        let glyph = Rect::from_center_size(Pos2::new(60., 30.), Vec2::splat(20.));
+        let caption = Rect::from_center_size(Pos2::new(60., 80.), Vec2::new(72., 12.));
+        geometry.add(id, rect_shape(glyph));
+        geometry.1.insert(id, caption);
+        assert!(geometry.matching(caption, true).is_empty());
+        let mut frame = egui::Context::default().run_ui(Default::default(), |ui| {
+            geometry.handles(ui.painter(), &[id], Color32::YELLOW)
+        });
+        frame.textures_delta.clear();
+        let mut bounds = Rect::NOTHING;
+        let mut segments = 0;
+        for item in frame.shapes {
+            if let egui::Shape::LineSegment { points, stroke } = item.shape {
+                assert!(stroke.color.g() > stroke.color.r());
+                segments += 1;
+                bounds = bounds.union(Rect::from_points(&points));
+            }
+        }
+        assert!(segments > 4 && bounds.contains_rect(glyph.union(caption)));
+    }
     #[test]
     fn directional_box_uses_all_segments_for_enclosure_and_real_ink_for_crossing() {
         let diagonal = Id::new_v4();

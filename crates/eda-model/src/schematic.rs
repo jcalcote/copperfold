@@ -1172,6 +1172,10 @@ impl PinText {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
 pub struct SymbolDisplay {
+    /// KiCad power definition placed with a physical reference. Its single
+    /// supply input joins Value at the pin, in global or local scope.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub physical_supply_global: Option<bool>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub pin_functions: std::collections::BTreeMap<Id, PinFunctions>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -1959,9 +1963,40 @@ pub struct FootprintLibrary {
     pub footprints: Vec<Footprint>,
 }
 
+/// Owned decoration. Pin geometry here has no component or package identity.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PowerFigure {
+    pub shape: SheetGraphic,
+    pub line_override: bool,
+    pub fill_override: bool,
+    pub background: bool,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PowerArt {
+    pub locked: bool,
+    pub symbol: Symbol,
+    pub reference: String,
+    pub value: String,
+    pub local: bool,
+    pub driver: bool,
+    pub figures: Vec<PowerFigure>,
+    pub annotation_colors: Vec<Option<Rgb>>,
+    /// Opacity is independent of the palette. Absent entries are opaque.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub annotation_alpha: Vec<u8>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub field_alpha: std::collections::BTreeMap<Id, u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pin_alpha: Option<[u8; 2]>,
+}
+
 /// Schematic identifier glyph. Rotation is counterclockwise from the stock orientation.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PowerPort {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom: Option<Box<PowerArt>>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub mirrored: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -1980,6 +2015,7 @@ pub struct PowerPort {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PowerStyle {
+    Custom,
     Ground,
     AnalogGround,
     Chassis,
@@ -1993,6 +2029,7 @@ pub enum PowerStyle {
 impl PowerStyle {
     pub fn default_name(self) -> &'static str {
         match self {
+            Self::Custom => "",
             Self::Ground => "GND",
             Self::AnalogGround => "AGND",
             Self::Chassis => "CHASSIS",
@@ -2031,13 +2068,58 @@ impl NetLabel {
             "Net Label"
         }
     }
+    pub fn power_locked(&self) -> bool {
+        self.power
+            .as_ref()
+            .and_then(|p| p.custom.as_ref())
+            .is_some_and(|a| a.locked)
+    }
     pub fn is_power_flag(&self) -> bool {
-        self.power.is_some_and(|p| p.style == PowerStyle::Flag)
+        self.power.as_ref().is_some_and(|p| {
+            p.custom
+                .as_ref()
+                .map_or(p.style == PowerStyle::Flag, |a| a.driver)
+        })
     }
     pub fn valid_power(&self, exact: bool) -> bool {
-        self.power.is_none_or(|p| {
+        self.power.as_ref().is_none_or(|p| {
             matches!(p.rotation, 0 | 90 | 180 | 270)
-                && self.global != self.is_power_flag()
+                && p.custom.as_ref().map_or_else(
+                    || p.style != PowerStyle::Custom && self.global != self.is_power_flag(),
+                    |a| {
+                        self.global == (!a.local && !a.driver)
+                            && (p.style == PowerStyle::Custom
+                                || (p.style == PowerStyle::Flag) == a.driver)
+                            && a.figures.iter().all(|f| f.shape.valid())
+                            && a.symbol.display.pin_text.values().all(PinText::valid)
+                            && a.symbol.pins.len() == 1
+                            && a.symbol.display.pin_text.contains_key(&a.symbol.pins[0].id)
+                            && a.symbol.pins[0].position.x.unsigned_abs() <= i32::MAX as u64
+                            && a.symbol.pins[0].position.y.unsigned_abs() <= i32::MAX as u64
+                            && a.symbol.pins[0].electrical_type
+                                == if a.driver {
+                                    ElectricalType::PowerOutput
+                                } else {
+                                    ElectricalType::PowerInput
+                                }
+                            && a.symbol.display.fields.iter().all(SymbolField::valid)
+                            && a.symbol
+                                .display
+                                .fields
+                                .iter()
+                                .filter(|f| f.key == "Value")
+                                .count()
+                                == 1
+                            && a.symbol
+                                .artwork
+                                .iter()
+                                .all(|s| s.vertices.len() >= 2 && s.width >= 0)
+                            && a.symbol.annotations.iter().all(SymbolText::valid)
+                            && a.annotation_colors.len() == a.symbol.annotations.len()
+                            && (a.annotation_alpha.is_empty()
+                                || a.annotation_alpha.len() == a.symbol.annotations.len())
+                    },
+                )
                 && valid_signal(&self.name, exact)
                 && (exact || self.name.trim() == self.name)
                 && (!self.is_power_flag() || self.name == PowerStyle::Flag.default_name())

@@ -164,6 +164,7 @@ fn dragging_a_flag_cannot_silently_mark_a_different_net_driven() {
     wire(&mut s, p(0, 5), p(10, 5));
     let a = label(&mut s, p(4, 0));
     s.schematic.labels[0].power = Some(PowerPort {
+        custom: None,
         mirrored: false,
         hide_name: false,
         style: PowerStyle::Flag,
@@ -797,6 +798,7 @@ fn realigning_ordinary_wire_ends_moves_only_free_labels() {
             wire(&mut s, p(12, 0), p(12, -8));
         } else if case == "ground" {
             s.schematic.labels[0].power = Some(PowerPort {
+                custom: None,
                 mirrored: false,
                 hide_name: false,
                 style: PowerStyle::Ground,
@@ -972,6 +974,7 @@ fn power_glyph_drag_rotates_around_its_anchor_and_retains_the_wire() {
         let l = &mut s.schematic.labels[0];
         l.global = true;
         l.power = Some(PowerPort {
+            custom: None,
             style: PowerStyle::Chassis,
             rotation: 90,
             mirrored: false,
@@ -999,7 +1002,7 @@ fn power_glyph_drag_rotates_around_its_anchor_and_retains_the_wire() {
             )
             .unwrap();
         let l = &e.snapshot().schematic.labels[0];
-        let port = l.power.unwrap();
+        let port = l.power.as_ref().unwrap();
         assert_eq!(l.position, p(x, 7));
         assert_eq!(port.rotation, 0);
         assert!(port.mirrored);
@@ -1111,6 +1114,7 @@ fn crossing_ambiguity_changes_flag_effect_even_when_the_arms_join_elsewhere() {
         let x = if dx > 0 { 4 } else { 5 };
         let flag = label(&mut s, p(x, 0));
         s.schematic.labels[0].power = Some(PowerPort {
+            custom: None,
             mirrored: false,
             hide_name: false,
             style: PowerStyle::Flag,
@@ -1196,6 +1200,7 @@ fn slide_keeps_distant_handles_and_rejects_ambiguous_passive_flags() {
     label(&mut s, p(5, 0));
     s.schematic.labels[0].name = "PWR_FLAG".into();
     s.schematic.labels[0].power = Some(PowerPort {
+        custom: None,
         mirrored: false,
         hide_name: false,
         style: PowerStyle::Flag,

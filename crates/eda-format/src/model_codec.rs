@@ -622,10 +622,17 @@ pub fn encode_schematic(model: &Schematic) -> Result<NativeDocument, FormatError
         if label.global {
             fields.push(boolean(5, true));
         }
-        if let Some(power) = label.power {
+        if let Some(power) = &label.power {
             fields.push(text(
                 6,
-                &serde_json::to_string(&power).map_err(|e| FormatError::Invalid(e.to_string()))?,
+                &if power.custom.is_some() {
+                    // Older readers require a top-level style. Keep the envelope
+                    // even when the current display is a stock replacement.
+                    serde_json::to_string(&[power])
+                } else {
+                    serde_json::to_string(power)
+                }
+                .map_err(|e| FormatError::Invalid(e.to_string()))?,
             ));
         }
         main.push(record(5, label.id, fields));
@@ -840,7 +847,14 @@ pub fn decode_schematic(doc: &NativeDocument) -> Result<Schematic, FormatError> 
                 },
                 color: read_appearance(row, 7)?,
                 power: optional(row, 6, 5)?
-                    .map(serde_json::from_slice)
+                    .map(|b| {
+                        if b.first() == Some(&b'[') {
+                            serde_json::from_slice::<[eda_model::schematic::PowerPort; 1]>(b)
+                                .map(|[p]| p)
+                        } else {
+                            serde_json::from_slice(b)
+                        }
+                    })
                     .transpose()
                     .map_err(|e| FormatError::Invalid(e.to_string()))?,
                 global: read_optional_bool(row, 5)?.unwrap_or(false),

@@ -72,7 +72,7 @@ pub(super) fn draw_sheet_text(
     paint_text(painter, text, at, height, None, color)
 }
 
-fn paint_text(
+pub(super) fn paint_text(
     painter: &egui::Painter,
     text: &eda_model::schematic::SymbolText,
     at: egui::Pos2,

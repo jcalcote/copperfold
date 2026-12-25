@@ -103,6 +103,8 @@ pub(crate) fn unit_style(unit: &Node) -> Result<(u16, u16)> {
 }
 pub(super) struct SymbolDrawing {
     pub display: eda_model::schematic::SymbolDisplay,
+    pub annotation_colors: Vec<Option<[u8; 3]>>,
+    pub annotation_alpha: Vec<u8>,
     pub pins: Vec<Pin>,
     pub artwork: Vec<SymbolStroke>,
     pub annotations: Vec<SymbolText>,
@@ -156,12 +158,12 @@ fn annotation_spans(input: &str) -> Result<(String, Vec<SymbolTextSpan>)> {
 }
 
 pub(crate) fn sheet_note(item: &Node) -> Result<Option<SymbolText>> {
-    text(item, true)
+    text(item, true, false)
 }
-fn symbol_text(item: &Node) -> Result<Option<SymbolText>> {
-    text(item, false)
+fn symbol_text(item: &Node, power: bool) -> Result<Option<SymbolText>> {
+    text(item, false, power)
 }
-fn text(item: &Node, sheet: bool) -> Result<Option<SymbolText>> {
+fn text(item: &Node, sheet: bool, power_text: bool) -> Result<Option<SymbolText>> {
     let effects = item.one("effects")?;
     if effects
         .children("hide")
@@ -175,7 +177,8 @@ fn text(item: &Node, sheet: bool) -> Result<Option<SymbolText>> {
     }
     for field in &effects.items()[1..] {
         ensure!(
-            matches!(field.atom(0)?, "font" | "justify" | "hide"),
+            matches!(field.atom(0)?, "font" | "justify" | "hide")
+                || power_text && field.atom(0)? == "color",
             "unsupported symbol text effect"
         );
     }
@@ -185,6 +188,7 @@ fn text(item: &Node, sheet: bool) -> Result<Option<SymbolText>> {
     for field in &font.items()[1..] {
         match field.atom(0)? {
             "size" => (),
+            "face" | "color" | "thickness" if power_text => (),
             tag @ ("bold" | "italic") => {
                 let enabled = match field.atom(1)? {
                     "yes" => true,
@@ -316,6 +320,20 @@ fn regions(path: &[Point]) -> Result<Vec<Vec<Point>>> {
     Ok(result)
 }
 
+pub(super) fn text_alpha(n: &Node) -> Result<Option<u8>> {
+    let mut alpha = None;
+    for source in std::iter::once(n)
+        .chain(n.children("effects"))
+        .chain(n.children("effects").flat_map(|e| e.children("font")))
+    {
+        // All-zero RGBA means inheritance in KiCad, unlike colored alpha zero.
+        if color(source)?.is_some() {
+            alpha = Some((source.one("color")?.atom(4)?.parse::<f64>()? * 255.).round() as u8);
+        }
+    }
+    Ok(alpha)
+}
+
 pub(super) fn color(item: &Node) -> Result<Option<[u8; 3]>> {
     if item.children("color").next().is_none() {
         return Ok(None);
@@ -347,6 +365,9 @@ fn drawing(
 ) -> Result<SymbolDrawing> {
     let mut display = eda_model::schematic::SymbolDisplay::default();
     let mut annotations = Vec::new();
+    let mut annotation_colors = vec![];
+    let mut annotation_alpha = vec![];
+    let power = sym.children("power").next().is_some();
     let mut pins = Vec::new();
     let mut strokes = Vec::new();
     for unit in sym.children("symbol") {
@@ -537,7 +558,11 @@ fn drawing(
                     (vec![position, lead_end], mm("0.15")?)
                 }
                 "text" => {
-                    if let Some(text) = symbol_text(item)? {
+                    if let Some(text) = symbol_text(item, power)? {
+                        let e = item.one("effects")?;
+                        annotation_colors
+                            .push(color(e.one("font")?)?.or(color(e)?).or(color(item)?));
+                        annotation_alpha.push(text_alpha(item)?.unwrap_or(255));
                         annotations.push(text);
                     }
                     continue;
@@ -693,7 +718,7 @@ fn drawing(
     for pin in pins.iter_mut().filter(|p| p.hidden) {
         // Ordinary hidden pins keep their physical hotspot. Only an invisible
         // power input can create an implicit global supply by name.
-        if pin.electrical_type != ElectricalType::PowerInput {
+        if power || pin.electrical_type != ElectricalType::PowerInput {
             continue;
         }
         if !visible_supply.contains(&(pin.name.clone(), pin.position)) {
@@ -710,7 +735,12 @@ fn drawing(
             pin.hidden_net = Some(pin.name.clone());
         }
     }
+    if power && pins.len() == 1 && pins[0].electrical_type == ElectricalType::PowerInput {
+        display.physical_supply_global = Some(sym.one("power")?.atom(1).ok() != Some("local"));
+    }
     Ok(SymbolDrawing {
+        annotation_colors,
+        annotation_alpha,
         display,
         pins,
         artwork: strokes,

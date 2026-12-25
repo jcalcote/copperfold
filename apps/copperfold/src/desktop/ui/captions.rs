@@ -1246,6 +1246,7 @@ mod tests {
             ..Default::default()
         };
         let port = PowerPort {
+            custom: None,
             mirrored: false,
             hide_name: false,
             style: PowerStyle::Ground,
@@ -1278,7 +1279,7 @@ mod tests {
                         ui.painter(),
                         Pos2::ZERO,
                         scale,
-                        port,
+                        &port,
                         "AGND",
                         Color32::BLACK,
                         false,

@@ -78,77 +78,7 @@ fn render(s: &ProjectState, print: &Print, only: Option<usize>) -> Result<Vec<Pa
             })
             .collect();
         for g in sheet.graphics.iter().chain(&areas) {
-            use crate::sheet_art;
-            // Keep the original analytic ellipse in plain sheet templates.
-            if g.kind == DrawingKind::Ellipse && g.legacy() {
-                let [x, y] = xy(g.start);
-                let [a, b] = xy(g.end);
-                let c = p.tint(&rgb(g.color));
-                let w = g.width_mm();
-                let _ = write!(
-                    p.svg,
-                    r#"<ellipse cx="{}" cy="{}" rx="{}" ry="{}" fill="none" stroke="{c}" stroke-width="{w}"/>"#,
-                    (x + a) / 2.,
-                    (y + b) / 2.,
-                    (a - x).abs() / 2.,
-                    (b - y).abs() / 2.
-                );
-                continue;
-            }
-            if let Some(fill) = g.style.fill {
-                let path = sheet_art::region(g);
-                let data = path.to_svg();
-                let color = p.tint(&rgb(fill.color));
-                let alpha = f64::from(fill.alpha) / 255.;
-                if fill.style == FillStyle::Solid {
-                    let _ = write!(
-                        p.svg,
-                        r#"<path d="{data}" fill="{color}" fill-rule="evenodd" fill-opacity="{alpha}" stroke="none"/>"#
-                    );
-                } else {
-                    let opacity = alpha * 0.4;
-                    let width = g.width_mm() / 2.;
-                    let _ = write!(
-                        p.svg,
-                        r#"<path fill="none" stroke="{color}" stroke-width="{width}" stroke-opacity="{opacity}" d=""#
-                    );
-                    for [[x, y], [u, v]] in sheet_art::hatches(g, &sheet_art::flatten(&path, 0.001))
-                    {
-                        let _ = write!(p.svg, "M{x},{y}L{u},{v}");
-                    }
-                    p.svg.push_str("\"/>");
-                }
-            }
-            if g.style.border {
-                let data = sheet_art::path(g).to_svg();
-                let c = p.tint(&rgb(g.color));
-                let w = g.width_mm();
-                let alpha = f64::from(g.style.alpha) / 255.;
-                // SVG/PDF consumers may discard zero-length strokes even with
-                // round caps. A collapsed pen mark is a disc at the vertex.
-                if g.collapsed && g.kind != DrawingKind::Circle && g.start == g.end {
-                    let [x, y] = xy(g.start);
-                    let _ = write!(
-                        p.svg,
-                        r#"<circle cx="{x}" cy="{y}" r="{}" fill="{c}" fill-opacity="{alpha}" stroke="none"/>"#,
-                        w / 2.
-                    );
-                    continue;
-                }
-                let dash = sheet_art::dash(g);
-                let dash = if dash.is_empty() {
-                    "none".into()
-                } else {
-                    dash.iter()
-                        .map(ToString::to_string)
-                        .collect::<Vec<_>>()
-                        .join(" ")
-                };
-                let _ = write!(
-                    p.svg,
-                    r#"<path d="{data}" fill="none" stroke="{c}" stroke-opacity="{alpha}" stroke-width="{w}" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="{dash}"/>"#
-                );
-            }
+            Page::figure(&mut p, g);
         }
         for t in &sheet.notes {
             p.note(t, xy(t.position), 0);
@@ -192,75 +122,98 @@ fn render(s: &ProjectState, print: &Print, only: Option<usize>) -> Result<Vec<Pa
             if let Some(power) = &l.power {
                 use PowerStyle::*;
                 let color = l.color.map(rgb).unwrap_or_else(|| RED.into());
-                let angle = -i32::from(power.rotation);
-                let mirror = if power.mirrored { -1. } else { 1. };
-                let _ = write!(
-                    p.svg,
-                    r#"<g transform="translate({x} {y}) rotate({angle}) scale({mirror} 1)">"#
-                );
-                let up = matches!(power.style, Positive | Negative | Bar | Flag);
-                let v = if up { -3. } else { 3. };
-                p.line([0., 0.], [0., v], &color, 0.25);
-                match power.style {
-                    Positive | Negative => p.path(
-                        &[[-1.5, v + 1.5], [0., v], [1.5, v + 1.5]],
-                        &color,
-                        0.3,
-                        "none",
-                    ),
-                    Bar => p.line([-2., v], [2., v], &color, 0.36),
-                    Flag => p.path(
-                        &[[0., v], [2., v - 1.], [0., v - 2.], [-2., v - 1.], [0., v]],
-                        &color,
-                        0.22,
-                        "none",
-                    ),
-                    AnalogGround => p.path(
-                        &[[-2., v], [2., v], [0., v + 2.], [-2., v]],
-                        &color,
-                        0.25,
-                        "none",
-                    ),
-                    Chassis => {
-                        p.line([-2., v], [2., v], &color, 0.25);
-                        for i in [-1.5, 0., 1.5] {
-                            p.line([i, v], [i - 0.8, v + 1.5], &color, 0.2);
-                        }
-                    }
-                    Ground | Earth => {
-                        if power.style == Earth {
-                            p.circle([0., v + 0.65], 2.4, &color, "none");
-                        }
-                        for i in 0..3 {
-                            let w = 2. - i as f64 * 0.65;
-                            let y = v + i as f64 * 0.85;
-                            p.line([-w, y], [w, y], &color, 0.26);
-                        }
-                    }
-                }
-                p.end();
-                if power.hide_name {
-                    continue;
-                }
-                let theta = (angle as f64).to_radians();
-                at = [
-                    x - 2. - v * 2.2 * theta.sin(),
-                    y + 0.8 + v * 2.2 * theta.cos(),
-                ];
-                if let Some(d) = power.caption_offset {
-                    let r = (360 - power.rotation % 360) % 360;
-                    let [a, b] = xy(crate::geometry::rotate(d, r, power.mirrored));
-                    p.signal_caption(
-                        [x + a, y + b],
-                        crate::commands::caption_rotation(
-                            power.caption_rotation,
-                            r,
-                            power.mirrored,
-                        ),
-                        (&l.name, s.manifest.exact_names()),
-                        1.8,
-                        &color,
+                let custom = crate::power::Layout::new(power, &l.name);
+                if power.style == Custom {
+                    let layout = custom.as_ref().context("Missing power artwork")?;
+                    p.power_art([x, y], layout, l.color.unwrap_or([162, 51, 38]));
+                } else {
+                    let angle = -i32::from(power.rotation);
+                    let mirror = if power.mirrored { -1. } else { 1. };
+                    let _ = write!(
+                        p.svg,
+                        r#"<g transform="translate({x} {y}) rotate({angle}) scale({mirror} 1)">"#
                     );
+                    let up = matches!(power.style, Positive | Negative | Bar | Flag);
+                    let v = if up { -3. } else { 3. };
+                    p.line([0., 0.], [0., v], &color, 0.25);
+                    match power.style {
+                        Custom => unreachable!(),
+                        Positive | Negative => p.path(
+                            &[[-1.5, v + 1.5], [0., v], [1.5, v + 1.5]],
+                            &color,
+                            0.3,
+                            "none",
+                        ),
+                        Bar => p.line([-2., v], [2., v], &color, 0.36),
+                        Flag => p.path(
+                            &[[0., v], [2., v - 1.], [0., v - 2.], [-2., v - 1.], [0., v]],
+                            &color,
+                            0.22,
+                            "none",
+                        ),
+                        AnalogGround => p.path(
+                            &[[-2., v], [2., v], [0., v + 2.], [-2., v]],
+                            &color,
+                            0.25,
+                            "none",
+                        ),
+                        Chassis => {
+                            p.line([-2., v], [2., v], &color, 0.25);
+                            for i in [-1.5, 0., 1.5] {
+                                p.line([i, v], [i - 0.8, v + 1.5], &color, 0.2);
+                            }
+                        }
+                        Ground | Earth => {
+                            if power.style == Earth {
+                                p.circle([0., v + 0.65], 2.4, &color, "none");
+                            }
+                            for i in 0..3 {
+                                let w = 2. - i as f64 * 0.65;
+                                let y = v + i as f64 * 0.85;
+                                p.line([-w, y], [w, y], &color, 0.26);
+                            }
+                        }
+                    }
+                    p.end();
+                    if custom.is_none() {
+                        if power.hide_name {
+                            continue;
+                        }
+                        let theta = (angle as f64).to_radians();
+                        at = [
+                            x - 2. - v * 2.2 * theta.sin(),
+                            y + 0.8 + v * 2.2 * theta.cos(),
+                        ];
+                        if let Some(d) = power.caption_offset {
+                            let r = (360 - power.rotation % 360) % 360;
+                            let [a, b] = xy(crate::geometry::rotate(d, r, power.mirrored));
+                            p.signal_caption(
+                                [x + a, y + b],
+                                crate::commands::caption_rotation(
+                                    power.caption_rotation,
+                                    r,
+                                    power.mirrored,
+                                ),
+                                (&l.name, s.manifest.exact_names()),
+                                1.8,
+                                &color,
+                            );
+                            continue;
+                        }
+                    }
+                }
+                if let Some(layout) = custom {
+                    for (mut label, alpha) in layout.labels.into_iter().chain(layout.caption) {
+                        if alpha == 0 {
+                            continue;
+                        }
+                        if label.font.color.is_none() {
+                            label.font.color = l.color.or(Some([190, 0, 0]));
+                        }
+                        let _ = write!(p.svg, r#"<g opacity="{}">"#, f64::from(alpha) / 255.);
+                        p.lettering([x, y], &label);
+                        p.end();
+                    }
                     continue;
                 }
             }
@@ -480,7 +433,156 @@ impl Page {
         }
     }
 
-    fn note(&mut self, n: &SymbolText, [x, y]: XY, rotation: u16) {
+    fn figure(p: &mut Self, g: &eda_model::schematic::SheetGraphic) {
+        use crate::sheet_art;
+        // Keep the original analytic ellipse in plain sheet templates.
+        if g.kind == DrawingKind::Ellipse && g.legacy() {
+            let [x, y] = xy(g.start);
+            let [a, b] = xy(g.end);
+            let c = p.tint(&rgb(g.color));
+            let w = g.width_mm();
+            let _ = write!(
+                p.svg,
+                r#"<ellipse cx="{}" cy="{}" rx="{}" ry="{}" fill="none" stroke="{c}" stroke-width="{w}"/>"#,
+                (x + a) / 2.,
+                (y + b) / 2.,
+                (a - x).abs() / 2.,
+                (b - y).abs() / 2.
+            );
+            return;
+        }
+        if let Some(fill) = g.style.fill {
+            let path = sheet_art::region(g);
+            let data = path.to_svg();
+            let color = p.tint(&rgb(fill.color));
+            let alpha = f64::from(fill.alpha) / 255.;
+            if fill.style == FillStyle::Solid {
+                let _ = write!(
+                    p.svg,
+                    r#"<path d="{data}" fill="{color}" fill-rule="evenodd" fill-opacity="{alpha}" stroke="none"/>"#
+                );
+            } else {
+                let opacity = alpha * 0.4;
+                let width = g.width_mm() / 2.;
+                let _ = write!(
+                    p.svg,
+                    r#"<path fill="none" stroke="{color}" stroke-width="{width}" stroke-opacity="{opacity}" d=""#
+                );
+                for [[x, y], [u, v]] in sheet_art::hatches(g, &sheet_art::flatten(&path, 0.001)) {
+                    let _ = write!(p.svg, "M{x},{y}L{u},{v}");
+                }
+                p.svg.push_str("\"/>");
+            }
+        }
+        if g.style.border {
+            let data = sheet_art::path(g).to_svg();
+            let c = p.tint(&rgb(g.color));
+            let w = g.width_mm();
+            let alpha = f64::from(g.style.alpha) / 255.;
+            // SVG/PDF consumers may discard zero-length strokes even with
+            // round caps. A collapsed pen mark is a disc at the vertex.
+            if g.collapsed && g.kind != DrawingKind::Circle && g.start == g.end {
+                let [x, y] = xy(g.start);
+                let _ = write!(
+                    p.svg,
+                    r#"<circle cx="{x}" cy="{y}" r="{}" fill="{c}" fill-opacity="{alpha}" stroke="none"/>"#,
+                    w / 2.
+                );
+                return;
+            }
+            let dash = sheet_art::dash(g);
+            let dash = if dash.is_empty() {
+                "none".into()
+            } else {
+                dash.iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            };
+            let _ = write!(
+                p.svg,
+                r#"<path d="{data}" fill="none" stroke="{c}" stroke-opacity="{alpha}" stroke-width="{w}" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="{dash}"/>"#
+            );
+        }
+    }
+    fn power_art(&mut self, [x, y]: XY, layout: &crate::power::Layout<'_>, default: [u8; 3]) {
+        let color = rgb(default);
+        let color = color.as_str();
+        let _ = write!(self.svg, r#"<g transform="translate({x} {y})">"#);
+        for g in layout.figures(default) {
+            Self::figure(self, &g);
+        }
+        self.end();
+        let sym = &layout.art.symbol;
+        let at = |q| {
+            let [a, b] = xy(layout.offset(q));
+            [x + a, y + b]
+        };
+        for g in crate::appearance::paint_order(sym) {
+            let stroke = g.ink.line.map(rgb).unwrap_or_else(|| color.into());
+            let fill = if !g.filled {
+                "none".to_owned()
+            } else if let Some(f) = g.ink.fill {
+                rgb(f)
+            } else if g.ink.background {
+                "#fff4b5".to_owned()
+            } else {
+                stroke.clone()
+            };
+            let mut pts = g.vertices.iter().copied().map(at).collect::<Vec<_>>();
+            if g.filled && pts.first() != pts.last() {
+                pts.push(pts[0]);
+            }
+            self.path(&pts, &stroke, g.width as f64 * MM, &fill);
+        }
+        if let Some(b) = &sym.pins[0].inversion {
+            self.circle(at(b.center), b.radius as f64 * MM, color, "none");
+        }
+        for (index, (n, c)) in sym
+            .annotations
+            .iter()
+            .zip(&layout.art.annotation_colors)
+            .enumerate()
+        {
+            let alpha = layout
+                .art
+                .annotation_alpha
+                .get(index)
+                .copied()
+                .unwrap_or(255);
+            if alpha == 0 {
+                continue;
+            }
+            let _ = write!(self.svg, r#"<g opacity="{}">"#, f64::from(alpha) / 255.);
+            let (r, m) = layout.orientation;
+            let angle = (r + if m { 360 - n.rotation } else { n.rotation }) % 360;
+            let mut text = n.clone();
+            let flip = matches!(angle, 90 | 180);
+            let reversed = |a| match a {
+                TextAnchor::Start => TextAnchor::End,
+                TextAnchor::End => TextAnchor::Start,
+                a => a,
+            };
+            if flip ^ m {
+                text.horizontal = reversed(text.horizontal);
+            }
+            if flip {
+                text.vertical = reversed(text.vertical);
+            }
+            text.rotation = if angle.is_multiple_of(180) { 0 } else { 270 };
+            self.note_ink(
+                &text,
+                at(n.position),
+                0,
+                &c.map(rgb).unwrap_or_else(|| color.into()),
+            );
+            self.end();
+        }
+    }
+    fn note(&mut self, n: &SymbolText, at: XY, rotation: u16) {
+        self.note_ink(n, at, rotation, INK)
+    }
+    fn note_ink(&mut self, n: &SymbolText, [x, y]: XY, rotation: u16, color: &str) {
         let anchor = match n.horizontal {
             TextAnchor::Start => "start",
             TextAnchor::Center => "middle",
@@ -499,7 +601,7 @@ impl Page {
             if n.bold { "bold" } else { "normal" },
             if n.italic { "italic" } else { "normal" }
         );
-        self.text([0., v], &n.value, h, INK);
+        self.text([0., v], &n.value, h, color);
         self.end();
     }
     fn border(

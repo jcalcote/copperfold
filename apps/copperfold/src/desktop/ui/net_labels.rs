@@ -45,6 +45,16 @@ fn hotspot(p: &egui::Painter, at: Pos2, connected: bool) {
     }
 }
 
+// The canvas runs after Properties and also binds Return to inline rename.
+// Consume the terminating key after the editor has applied or canceled it.
+pub(super) fn finish_numeric(ui: &egui::Ui) -> Option<egui::Key> {
+    ui.input_mut(|i| {
+        [egui::Key::Escape, egui::Key::Enter]
+            .into_iter()
+            .find(|&k| i.consume_key(egui::Modifiers::NONE, k))
+    })
+}
+
 pub(super) struct LabelDraft {
     source: NetLabel,
     name: String,
@@ -148,6 +158,299 @@ impl DesktopApp {
         }
     }
 
+    fn imported_power(&mut self, ui: &mut egui::Ui, label: &NetLabel, source: &PowerPort) {
+        let draft = self.label_draft.as_mut().unwrap();
+        if draft.source != *label {
+            if draft.pending_edit() {
+                ui.label("Power port changed. Reload to edit.");
+                if ui.button("Reload").clicked() {
+                    *draft = label.into();
+                }
+                return;
+            }
+            *draft = label.into();
+        }
+        let mut port = source.clone();
+        let mut color = label.color.unwrap_or(self.preferences.palette.power);
+        let original = color;
+        let key = ui.scope_id().with(("power-search", label.id));
+        let mut query = ui.data(|d| d.get_temp::<String>(key)).unwrap_or_default();
+        if panel_tools::search_field(ui, &mut query).lost_focus() {
+            finish_numeric(ui);
+        }
+        ui.data_mut(|d| d.insert_temp(key, query.clone()));
+        let query = query.trim().to_lowercase();
+        let matches = |s: &str| s.to_lowercase().contains(&query);
+        let mut apply = false;
+        let mut commit = false;
+        let mut auto = false;
+        let mut edits = vec![];
+        let flag = label.is_power_flag();
+        let art = port.custom.as_deref().unwrap();
+        let mut locked = art.locked;
+        if matches("Location Anchor X Y Rotation Mirrored Locked") {
+            egui::CollapsingHeader::new("Location")
+                .default_open(false)
+                .open((!query.is_empty()).then_some(true))
+                .show(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        for (title, v) in [("X", &mut draft.x), ("Y", &mut draft.y)] {
+                            ui.label(title);
+                            let field = ui.add(
+                                egui::TextEdit::singleline(v)
+                                    .desired_width(66.)
+                                    .id_salt((label.id, title)),
+                            );
+                            if field.lost_focus() {
+                                match finish_numeric(ui) {
+                                    Some(egui::Key::Enter) => apply = true,
+                                    Some(egui::Key::Escape) => {
+                                        *v = selection::width_mm(if title == "X" {
+                                            label.position.x
+                                        } else {
+                                            label.position.y
+                                        })
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                    });
+                    ui.weak("Contact in mm · mm and mil suffixes accepted");
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label("Rotation");
+                        for r in [0, 90, 180, 270] {
+                            ui.selectable_value(&mut port.rotation, r, format!("{r}°"));
+                        }
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        ui.checkbox(&mut port.mirrored, "Mirrored");
+                        ui.checkbox(&mut locked, "Locked");
+                    });
+                    apply |= ui
+                        .add_enabled(
+                            position(draft).is_some(),
+                            egui::Button::new("Apply Location"),
+                        )
+                        .clicked();
+                    if position(draft).is_none() {
+                        apply = false;
+                        ui.colored_label(Color32::DARK_RED, "Check anchor coordinates.");
+                    }
+                });
+        }
+        if art.locked {
+            ui.strong("Locked · unlock in Location to edit");
+        }
+        let scope = if flag {
+            "ERC only · no net name"
+        } else if art.local {
+            "Sheet-local · Case-sensitive"
+        } else {
+            "Global · Case-sensitive"
+        };
+        if matches(&format!(
+            "Properties Name Value Visible Hidden {scope} {}",
+            label.name
+        )) {
+            ui.strong("Properties");
+            ui.horizontal(|ui| {
+                ui.label("Name");
+                let mut visible = !port.hide_name;
+                let mut display = art.value.clone();
+                let field = ui.add_enabled(
+                    !flag,
+                    egui::TextEdit::singleline(if flag { &mut display } else { &mut draft.name })
+                        .desired_width((ui.available_width() - 40.).max(35.))
+                        .id(egui::Id::unique(("net-label-name", label.id))),
+                );
+                footprint_layers::visibility_eye(ui, &mut visible, "Name");
+                port.hide_name = !visible;
+                if (field.has_focus() || field.lost_focus())
+                    && ui.input(|i| i.key_pressed(egui::Key::Escape))
+                {
+                    draft.name.clone_from(&label.name);
+                    field.surrender_focus();
+                } else {
+                    commit = field.lost_focus();
+                }
+                if field.lost_focus() {
+                    finish_numeric(ui);
+                }
+            });
+            ui.weak(format!(
+                "{scope}{}",
+                if port.hide_name { " · Hidden" } else { "" }
+            ));
+            if !valid_name(&draft.name, true) {
+                ui.colored_label(Color32::DARK_RED, "Check the electrical name.");
+            }
+        }
+        if matches("Properties Style Color Custom Preview Bar Ground Rail Flag") {
+            let (rect, _) =
+                ui.allocate_exact_size(Vec2::new(ui.available_width(), 88.), egui::Sense::hover());
+            ui.painter().rect_stroke(
+                rect,
+                2.,
+                ui.visuals().widgets.noninteractive.bg_stroke,
+                egui::StrokeKind::Inside,
+            );
+            let draw = |p: &egui::Painter, at, scale| {
+                power_glyph(p, at, scale, &port, &draft.name, rgb(color), true)
+            };
+            let (a, b) = draw(&ui.painter().with_clip_rect(Rect::NOTHING), Pos2::ZERO, 12.);
+            let bounds = a.union(b);
+            let ratio = ((rect.width() - 12.) / bounds.width())
+                .min((rect.height() - 12.) / bounds.height())
+                .clamp(0.001, 2.);
+            draw(
+                &ui.painter().with_clip_rect(rect.shrink(2.)),
+                rect.center() - bounds.center().to_vec2() * ratio,
+                12. * ratio,
+            );
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Style");
+                egui::ComboBox::from_id_salt("power-style")
+                    .width((ui.available_width() - 40.).clamp(55., 170.))
+                    .selected_text(
+                        STYLES
+                            .iter()
+                            .find(|s| s.0 == port.style)
+                            .map_or("Custom", |s| s.1),
+                    )
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut port.style, PowerStyle::Custom, "Custom");
+                        for &(style, name) in STYLES {
+                            if (style == PowerStyle::Flag) == flag {
+                                ui.selectable_value(&mut port.style, style, name);
+                            }
+                        }
+                    });
+                ui.color_edit_button_srgb(&mut color)
+                    .on_hover_text("Inherited glyph color");
+            });
+            if art
+                .figures
+                .iter()
+                .any(|g| g.line_override || g.fill_override)
+                || art
+                    .symbol
+                    .display
+                    .fields
+                    .iter()
+                    .any(|f| f.font.color.is_some())
+            {
+                ui.weak("Explicit artwork and field colors override the swatch.");
+            }
+        }
+        for f in &art.symbol.display.fields {
+            let value = f.key == "Value";
+            if !matches(&format!(
+                "{} field font color height width bold italic justification alignment location",
+                f.key
+            )) {
+                continue;
+            }
+            let mut edit = f.clone();
+            ui.push_id(f.id, |ui| {
+                let mut controls = |ui: &mut egui::Ui| {
+                    if !value {
+                        let mut visible = !edit.hidden;
+                        ui.horizontal(|ui| {
+                            footprint_layers::visibility_eye(ui, &mut visible, &edit.key);
+                            ui.label(&edit.value);
+                        });
+                        edit.hidden = !visible;
+                    }
+                    ui.weak("Ubuntu Light");
+                    symbol_fields::field_appearance(ui, &mut edit, true);
+                    ui.collapsing("Field Location", |ui| {
+                        let mut loc = edit.clone();
+                        if value {
+                            loc.offset = port.caption_offset.unwrap_or(f.offset);
+                            loc.rotation = port.caption_rotation.unwrap_or(f.rotation);
+                        }
+                        let before = loc.clone();
+                        symbol_fields::field_location(
+                            ui,
+                            &mut loc,
+                            label.position,
+                            ((360 - port.rotation) % 360, port.mirrored),
+                            false,
+                        );
+                        if loc != before {
+                            edit.offset = loc.offset;
+                            edit.rotation = loc.rotation;
+                        }
+                        if value && port.caption_offset.is_some() {
+                            auto = ui.button("Restore source location").clicked();
+                        }
+                    });
+                };
+                if value {
+                    controls(ui);
+                } else {
+                    ui.collapsing(&f.name, controls);
+                }
+            });
+            if edit != *f {
+                edits.push(edit);
+            }
+        }
+        if query.is_empty()
+            && ui
+                .button(if flag {
+                    "Delete Power Flag"
+                } else {
+                    "Delete Power Port"
+                })
+                .clicked()
+        {
+            if self.execute_result(Command::DeleteNetLabel { label_id: label.id }) {
+                self.selection.replace(None);
+                self.label_draft = None;
+            }
+        } else if auto {
+            self.execute(Command::SetSchematicTextPosition {
+                object_id: label.id,
+                field: captions::CaptionField::Power,
+                position: None,
+            });
+        } else if apply
+            || locked != art.locked
+            || port != *source
+            || original != color
+            || !edits.is_empty()
+        {
+            let command = Command::SetPowerPort {
+                locked: (locked != art.locked).then_some(locked),
+                label_id: label.id,
+                name: None,
+                rotation: Some(port.rotation),
+                mirrored: Some(port.mirrored),
+                hide_name: Some(port.hide_name),
+                style: Some(port.style),
+                position: if apply { position(draft) } else { None },
+                color: (original != color).then_some(color),
+                fields: (!edits.is_empty()).then_some(edits),
+            };
+            if self.execute_result(command)
+                && let Some(draft) = &mut self.label_draft
+                && let Some(l) = self
+                    .state
+                    .as_ref()
+                    .and_then(|s| s.schematic.labels.iter().find(|l| l.id == label.id))
+            {
+                draft.source = l.clone();
+                if apply {
+                    draft.x = selection::width_mm(l.position.x);
+                    draft.y = selection::width_mm(l.position.y);
+                }
+            }
+        } else if commit {
+            self.finish_label_name();
+        }
+    }
     pub(super) fn label_properties(&mut self, ui: &mut egui::Ui, label: &NetLabel) {
         ui.strong(if label.is_power_flag() {
             "Power Flag"
@@ -165,17 +468,26 @@ impl DesktopApp {
         {
             self.label_draft = Some(label.into());
         }
+        if let Some(port) = &label.power
+            && port.custom.is_some()
+        {
+            ui.push_id(label.id, |ui| self.imported_power(ui, label, port));
+            return;
+        }
         self.auto_text_button(
             ui,
             label.id,
             captions::CaptionField::Power,
-            label.power.and_then(|p| p.caption_offset),
+            label.power.as_ref().and_then(|p| p.caption_offset),
         );
         if label.global && label.power.is_none() {
             ui.menu_button("Convert to Power Port", |ui| {
                 for &(style, title) in STYLES {
                     if style != PowerStyle::Flag && ui.button(title).clicked() {
                         self.execute(Command::SetPowerPort {
+                            locked: None,
+                            color: None,
+                            fields: None,
                             mirrored: None,
                             hide_name: None,
                             label_id: label.id,
@@ -189,10 +501,13 @@ impl DesktopApp {
                 }
             });
         }
-        if let Some(mut port) = label.power {
+        if let Some(mut port) = label.power.clone() {
             appearance(ui, &mut port);
-            if Some(port) != label.power {
+            if Some(&port) != label.power.as_ref() {
                 self.execute(Command::SetPowerPort {
+                    locked: None,
+                    color: None,
+                    fields: None,
                     mirrored: Some(port.mirrored),
                     hide_name: Some(port.hide_name),
                     label_id: label.id,
@@ -522,7 +837,7 @@ impl DesktopApp {
         if planting
             && !self.placement_paused
             && response.hovered()
-            && let Some(port) = self.power_port
+            && let Some(port) = &self.power_port
         {
             let attached = self.wire_hotspot(state, view, pointer);
             let mut point = attached.unwrap_or_else(|| view.native(pointer, self.snap_step()));
@@ -568,6 +883,7 @@ impl DesktopApp {
     fn start_power(&mut self, name: &str, style: PowerStyle) {
         self.start_label();
         self.power_port = Some(PowerPort {
+            custom: None,
             style,
             rotation: 0,
             caption_rotation: None,
@@ -607,7 +923,10 @@ impl DesktopApp {
     fn power_presets(&mut self, ui: &mut egui::Ui) {
         if ui.button("Place Power Port").clicked() {
             self.start_power("VCC", PowerStyle::Bar);
-            if let Some((name, port)) = self.preferences.wiring.power_default.clone() {
+            if let Some((name, port)) = self.preferences.wiring.power_default.clone()
+                && port.custom.is_none()
+                && port.style != PowerStyle::Custom
+            {
                 self.label = name;
                 self.power_port = Some(port);
             }
@@ -680,9 +999,9 @@ pub(super) fn appearance(ui: &mut egui::Ui, port: &mut PowerPort) {
         ui.painter(),
         preview.center(),
         6.,
-        PowerPort {
+        &PowerPort {
             hide_name: true,
-            ..*port
+            ..port.clone()
         },
         "",
         ui.visuals().text_color(),
@@ -694,12 +1013,128 @@ pub(super) fn power_glyph(
     painter: &egui::Painter,
     anchor: Pos2,
     scale: f32,
-    port: PowerPort,
+    port: &PowerPort,
     name: &str,
     color: Color32,
     exact: bool,
 ) -> (Rect, Rect) {
     use PowerStyle::*;
+    if let Some(layout) = eda_engine::power::Layout::new(port, name) {
+        let mut bounds = Rect::from_center_size(anchor, Vec2::splat(5.));
+        let screen =
+            |p: Point| anchor + Vec2::new(p.x as f32, p.y as f32) * (scale / NATIVE_PER_MM);
+        let at = |p| screen(layout.offset(p));
+        let sym = &layout.art.symbol;
+        if port.style == Custom {
+            let view = View {
+                pcb_origin: None,
+                rect: Rect::from_center_size(anchor, Vec2::splat(100000.)),
+                camera: Camera {
+                    scale,
+                    center: Vec2::ZERO,
+                    vertical: 1.,
+                },
+            };
+            for g in layout.figures([color.r(), color.g(), color.b()]) {
+                if (!g.style.border || g.style.alpha == 0)
+                    && g.style.fill.is_none_or(|v| v.alpha == 0)
+                {
+                    continue;
+                }
+                bounds = bounds.union(
+                    Rect::from_points(&eda_engine::sheet_art::bounds(&g).map(screen))
+                        .expand(g.width_mm() as f32 * scale * 0.5),
+                );
+                drawing::power_figure(painter, &view, &g);
+            }
+            for g in &sym.artwork {
+                let points = g.vertices.iter().copied().map(at).collect::<Vec<_>>();
+                let w = (g.width as f32 * scale / NATIVE_PER_MM).max(0.8);
+                bounds = bounds.union(Rect::from_points(&points).expand(w / 2.));
+                super::super::symbol_art::draw_stroke(painter, g, points, Stroke::new(w, color));
+            }
+            if let Some(b) = &sym.pins[0].inversion {
+                let r = b.radius as f32 * scale / NATIVE_PER_MM;
+                painter.circle_stroke(at(b.center), r, Stroke::new((scale * 0.15).max(0.8), color));
+                bounds = bounds.union(Rect::from_center_size(at(b.center), Vec2::splat(r * 2.)));
+            }
+            for (index, (n, c)) in sym
+                .annotations
+                .iter()
+                .zip(&layout.art.annotation_colors)
+                .enumerate()
+            {
+                let alpha = layout
+                    .art
+                    .annotation_alpha
+                    .get(index)
+                    .copied()
+                    .unwrap_or(255);
+                if alpha == 0 {
+                    continue;
+                }
+                bounds = bounds.union(super::super::symbol_art::paint_text(
+                    painter,
+                    n,
+                    at(n.position),
+                    n.height as f32 * scale / NATIVE_PER_MM,
+                    Some(layout.orientation),
+                    c.map(rgb)
+                        .unwrap_or(color)
+                        .linear_multiply(f32::from(alpha) / 255.),
+                ));
+            }
+        } else {
+            bounds = power_glyph(
+                painter,
+                anchor,
+                scale,
+                &PowerPort {
+                    custom: None,
+                    hide_name: true,
+                    style: port.style,
+                    rotation: port.rotation,
+                    mirrored: port.mirrored,
+                    caption_offset: None,
+                    caption_rotation: None,
+                },
+                "",
+                color,
+                exact,
+            )
+            .0;
+        }
+        let paint = |(l, alpha): &(eda_engine::parameters::Label, u8)| {
+            if *alpha == 0 {
+                return Rect::NOTHING;
+            }
+            symbol_fields::paint(
+                painter,
+                screen(l.offset),
+                scale,
+                l,
+                l.font
+                    .color
+                    .map(rgb)
+                    .unwrap_or(color)
+                    .linear_multiply(f32::from(*alpha) / 255.),
+            )
+        };
+        for l in &layout.labels {
+            bounds = bounds.union(paint(l));
+        }
+        if layout.art.local {
+            painter.circle_stroke(
+                anchor,
+                4.,
+                Stroke::new(1.25, Color32::from_rgb(30, 144, 134)),
+            );
+        }
+        return (
+            bounds.expand(2.),
+            layout.caption.as_ref().map_or(Rect::NOTHING, paint),
+        );
+    }
     let unit = scale;
     let down = match port.rotation {
         90 => Vec2::X,
@@ -723,6 +1158,7 @@ pub(super) fn power_glyph(
     };
     line(0., 0., 0., 1.6);
     match port.style {
+        Custom => return (bounds, Rect::NOTHING),
         Ground | Earth => {
             for (i, w) in [1.35, 0.85, 0.35].into_iter().enumerate() {
                 let y = 1.6 + i as f32 * 0.55;
@@ -1469,6 +1905,7 @@ mod tests {
                     Flag,
                 ] {
                     let mut port = PowerPort {
+                        custom: None,
                         mirrored: false,
                         hide_name: false,
                         style,
@@ -1476,7 +1913,7 @@ mod tests {
                         caption_rotation: None,
                         caption_offset: None,
                     };
-                    let draw = |port| {
+                    let draw = |port: &PowerPort| {
                         power_glyph(
                             ui.painter(),
                             anchor,
@@ -1487,16 +1924,16 @@ mod tests {
                             false,
                         )
                     };
-                    let (glyph, text) = draw(port);
+                    let (glyph, text) = draw(&port);
                     if matches!(style, Bar | Positive | Negative | Flag) {
                         assert!(text.bottom() < glyph.top() && glyph.center().y < anchor.y);
                     } else {
                         assert!(text.top() > glyph.bottom() && glyph.center().y > anchor.y);
                     }
                     port.rotation = 90;
-                    let rotated = draw(port).0;
+                    let rotated = draw(&port).0;
                     port.caption_offset = Some(Point::new(NATIVE_PER_MM as i64 * 5, 0));
-                    let (unchanged, manual) = draw(port);
+                    let (unchanged, manual) = draw(&port);
                     assert_eq!(unchanged, rotated);
                     assert!(manual.center().distance(anchor - Vec2::Y * 50.) < 1.);
                 }
@@ -1562,7 +1999,7 @@ mod tests {
         key(&mut app, egui::Key::Escape);
         let l = &app.client.snapshot().unwrap().schematic.labels[0];
         assert_eq!(l.name, "+3V3");
-        let port = l.power.unwrap();
+        let port = l.power.as_ref().unwrap();
         assert_eq!((port.rotation, port.mirrored), (270, true));
         app.selection.replace(Some(l.id));
         key(&mut app, egui::Key::Enter);
