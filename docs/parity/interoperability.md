@@ -40,6 +40,8 @@
 
 [M8c shared label anchors](../verification/013-m08c.md) · [Acceptance](../specs/workflow-matrix.md#m8c-shared-label-anchors) · 2026-12-24. IO-001. Automatic and manual label justification with connected editing and independent PDF bounds.
 
+[M8d import loss audit](../verification/013-m08d.md) · [Acceptance](../specs/workflow-matrix.md#m8d-import-loss-audit) · 2026-12-24. IO-001/002/004/005. Release-blocking migration findings and controls, no new parity credit.
+
 ## Tasks
 
 | ID and user task | Altium source and date | Required for 1.0 | Status | Counterpart | Design evidence | Interaction evidence | Gap, next release or deferral reason |

@@ -3171,3 +3171,12 @@ DC-373–376 retain table editing, generated schedules, controlled templates and
 | --- | --- |
 | Design | Lamp VCC and LOCAL_ALIAS share K. Poppler bounds independently separated pin, aliases, reference and value. Connected rotations, mirror, no-connect, history and reopen. Automatic layout is local and bounded. Deliberate manual placement may overlap. |
 | Interaction | [Altium capture tutorial](https://www.altium.com/documentation/altium-designer/tutorial/capturing-schematic). X11 and native Wayland. Wizard, zoom, select displaced name, center and rotate, Auto, connected drag, P N, Tab, 12V then GND by click and Enter, Esc, Ctrl+S, Ctrl+P. Light gray versus red cross, Space X cancellation and Y drop and undo. See review for unverified paths. |
+
+## M8D import loss audit
+
+2026-12-24 · IO-001/002/004/005 · [Contract](013-m08d.md) · [Review](../verification/013-m08d.md) · [Findings](../verification/013-m08d-audit.md) · [Plan](../plans/0.13.0.md)
+
+| Check | Observation |
+| --- | --- |
+| Design | Six KiCad demo projects, both loose documents, CM5 IO and independent synthetic controls. Compare source net membership, film and drill witnesses and reopened state. Five stock project refusals and an unsafe width-rule pass. See DC-420–433, DC-116, DC-203 and DC-412 for correction and retest. |
+| Interaction | [KiCad migration](https://www.altium.com/documentation/altium-designer/design-tools-interfacing/kicad-import). Reader audit uses prior wizard gestures and records entry filters, recovery and untested paths. No new desktop behavior or parity credit. Replay after corrections and in M12. |

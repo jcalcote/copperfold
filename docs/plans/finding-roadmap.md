@@ -285,6 +285,20 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-119 | Configure import reporting | Project | Usability | Desirable | Medium | M21 · Migration | - |
 | DC-175 | Translate custom power symbols | Schematic | Specialized | Post-1.0 | Large | M21 · Migration | - |
 | DC-412 | Explain mismatched source connectivity before writing | Project | Fundamental | Required | Medium | M21 · Migration | - |
+| DC-420 | Retain sub-micrometre limits | Rules | Fundamental | Required | Large | M21 · Migration | - |
+| DC-421 | Keep rotated and eccentric pads | PCB | Fundamental | Required | Large | M21 · Migration | - |
+| DC-422 | Resolve nested and renamed designs | Project | Fundamental | Required | Large | M21 · Migration | - |
+| DC-423 | Preserve exact scalar names | Schematic | Fundamental | Required | Large | M21 · Migration | - |
+| DC-424 | Import placed symbol bodies | Library | Fundamental | Required | Large | M21 · Migration | - |
+| DC-425 | Retain schematic artwork | Schematic | Fundamental | Required | Large | M21 · Migration | - |
+| DC-426 | Preserve via fabrication choices | PCB | Fundamental | Required | Large | M21 · Migration | - |
+| DC-427 | Keep board text and variables | PCB | Fundamental | Required | Large | M21 · Migration | - |
+| DC-428 | Resolve footprint library identity | Library | Fundamental | Required | Large | M21 · Migration | - |
+| DC-429 | Retain board annotations and geometry | Drawings | Fundamental | Required | Large | M21 · Migration | - |
+| DC-430 | Retain supplied external 3D models | Library | Fundamental | Required | Large | M21 · Migration | - |
+| DC-431 | Carry fabrication metadata | Manufacturing | Fundamental | Required | Large | M21 · Migration | - |
+| DC-432 | Preserve zone semantics | PCB | Fundamental | Required | Large | M21 · Migration | - |
+| DC-433 | Keep referenced local documents offline | Library | Fundamental | Required | Large | M21 · Migration | - |
 | DC-410 | Verify secondary project first Save As ownership | Desktop | Verification | Required | Medium | M22 · Workspace and input | - |
 | DC-378 | Diagnose virtual Wayland replacement startup | Desktop | Verification | Undecided | Medium | M22 · Workspace and input | - |
 | DC-380 | Review Route menu access keys | Desktop | Usability | Desirable | Medium | M22 · Workspace and input | - |
