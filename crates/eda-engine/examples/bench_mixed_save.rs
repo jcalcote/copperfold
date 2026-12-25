@@ -56,6 +56,7 @@ fn populate(state: &mut ProjectState, count: usize) -> Vec<Record> {
     for i in 0..count / 10 {
         let position = Point::new((i % 500) as i64 * 2_000_000, (i / 500) as i64 * 2_000_000);
         let component = BoardComponent {
+            hardware: None,
             kicad_id: None,
             fab_references: None,
             connections: Default::default(),
@@ -91,6 +92,7 @@ fn populate(state: &mut ProjectState, count: usize) -> Vec<Record> {
             let id = Id::new_v4();
             net.member_pad_ids.push(id);
             state.pcb.pads.push(PcbPad {
+                source_nc: false,
                 source_tenting: None,
                 faces: None,
                 assembly_accessible: false,

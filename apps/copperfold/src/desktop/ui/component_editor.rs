@@ -244,6 +244,10 @@ impl Editor {
                 p.number
             );
         }
+        ensure!(
+            self.draft.pad_edits.problem().is_none(),
+            "Correct or cancel the independent process window edit before saving"
+        );
         let mut part = self.draft.part.clone();
         if self.draft.source == self.initial.source && self.draft.mapping == self.initial.mapping {
             lib::validate(&part)?;
@@ -778,6 +782,9 @@ impl Editor {
             }
         }
         if !sch && !self.locked {
+            self.draft
+                .pad_edits
+                .windows(ui, &mut self.draft.part.footprint);
             pad_stack::custom::masks(
                 ui,
                 &mut self.draft.part.footprint,
@@ -1022,17 +1029,6 @@ impl Editor {
             ] {
                 stroke_path(points, 2., layers::outline(&view, role));
             }
-            for m in &part.footprint.mask_artwork {
-                let color = pad_stack::custom::mask_color(self.mask_selection == Some(m.id));
-                let v: Vec<_> = m.vertices.iter().copied().map(pos).collect();
-                if m.filled {
-                    painter.add(egui::Shape::mesh(super::board_fill(
-                        &v,
-                        color.gamma_multiply(0.23),
-                    )));
-                }
-                painter.add(egui::Shape::closed_line(v, (1.5, color)));
-            }
             for (i, p) in part.footprint.pads.iter().enumerate() {
                 let Some(fill) = layers::pad(&view, p) else {
                     targets.push(Pos2::new(f32::INFINITY, f32::INFINITY));
@@ -1074,6 +1070,35 @@ impl Editor {
                     &p.number,
                     egui::FontId::monospace(12.),
                     color,
+                );
+            }
+            // Process artwork commonly lies entirely inside an opaque copper
+            // land. Draw its independent contours last, including stencil edits.
+            for m in &part.footprint.mask_artwork {
+                let color = pad_stack::custom::mask_color(self.mask_selection == Some(m.id));
+                let v: Vec<_> = m.vertices.iter().copied().map(pos).collect();
+                if m.filled {
+                    painter.add(egui::Shape::mesh(super::board_fill(
+                        &v,
+                        color.gamma_multiply(0.23),
+                    )));
+                }
+                painter.add(egui::Shape::closed_line(v, (1.5, color)));
+            }
+            for w in &part.footprint.process_windows {
+                let color = if w.paste {
+                    Color32::LIGHT_BLUE
+                } else {
+                    Color32::LIGHT_GREEN
+                };
+                let size = vec2(length(w.width) as f32, length(w.height) as f32) * scale;
+                let rect = egui::Rect::from_center_size(pos(w.position), size);
+                painter.rect(
+                    rect,
+                    length(w.radius) as f32 * scale,
+                    color.gamma_multiply(0.25),
+                    (1.5, color),
+                    egui::StrokeKind::Inside,
                 );
             }
         }
@@ -2379,6 +2404,38 @@ mod tests {
             e.build().unwrap().footprint.mask_artwork[0].vertices[0],
             repaired
         );
+    }
+    #[test]
+    fn independent_window_keeps_invalid_input_off_the_saved_geometry() {
+        let mut e = Editor::new();
+        let w = eda_model::schematic::ProcessWindow {
+            mask: false,
+            paste: true,
+            position: Point::default(),
+            width: mm(0.85),
+            height: mm(0.65),
+            radius: 0,
+        };
+        e.draft.part.footprint.process_windows.push(w.clone());
+        let saved = e.build().unwrap();
+        let mut bad = w.clone();
+        bad.width = 0;
+        let id = Id::new_v4();
+        e.draft
+            .pad_edits
+            .update_window(id, &mut e.draft.part.footprint.process_windows[0], bad);
+        assert!(e.build().is_err());
+        e.draft.pad_edits.discard(id);
+        assert!(e.build().unwrap() == saved);
+        let mut changed = w.clone();
+        changed.position.x = mm(1.);
+        e.draft.pad_edits.update_window(
+            id,
+            &mut e.draft.part.footprint.process_windows[0],
+            changed.clone(),
+        );
+        assert_eq!(e.build().unwrap().footprint.process_windows[0], changed);
+        assert_eq!(saved.footprint.process_windows[0], w);
     }
     #[test]
     fn invalid_hole_draft_blocks_save_until_repaired_or_cancelled() {

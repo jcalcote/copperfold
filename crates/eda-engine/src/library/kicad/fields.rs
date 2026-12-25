@@ -182,8 +182,17 @@ pub(crate) fn read(
 }
 
 pub(super) fn derived(units: &mut [eda_model::Symbol], chain: &[(&str, &Node)]) -> Result<()> {
-    for (_, n) in chain.iter().rev().skip(1) {
+    // KiCad flattens the root geometry and DNP with the immediate parent's
+    // four exclusions. Check the other explicit values even when overridden.
+    for (level, (_, n)) in chain.iter().enumerate().rev().skip(1) {
         for sym in &mut *units {
+            if let Some(root) = &mut sym.display.hardware {
+                let mut flags = super::hardware_defaults(n, n.atom(1)?)?;
+                if level == 1 {
+                    flags.dnp = root.dnp;
+                    *root = flags;
+                }
+            }
             let fields = &mut sym.display.fields;
             for f in read(n, fields, None)? {
                 fields.retain(|v| v.id != f.id);

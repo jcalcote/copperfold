@@ -656,6 +656,11 @@ pub struct PartOptions {
     pub source_footprint: Option<String>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub source_parameters: std::collections::BTreeMap<String, String>,
+    /// Synchronized pinless source. Independent manual hardware uses mechanical.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub linked_hardware: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub exclude_from_pos_files: bool,
     /// Pinless mechanical hardware carries parameters without a PCB library link.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mechanical: Option<std::collections::BTreeMap<String, String>>,
@@ -703,9 +708,23 @@ impl PartOptions {
         !self.schematic_only && self.mechanical.is_none()
     }
     pub fn simulated(&self) -> bool {
-        !self.exclude_from_sim && self.mechanical.is_none()
+        !self.exclude_from_sim && self.mechanical.is_none() && !self.linked_hardware
+    }
+    pub fn hardware(&self) -> Option<crate::pcb::Hardware> {
+        self.linked_hardware.then_some(crate::pcb::Hardware {
+            exclude_from_bom: self.exclude_from_bom,
+            exclude_from_pos_files: self.exclude_from_pos_files,
+            dnp: self.dnp,
+        })
     }
     pub fn component_type(&self) -> &'static str {
+        if self.linked_hardware {
+            return if self.exclude_from_bom {
+                "Graphical (linked)"
+            } else {
+                "Mechanical (linked)"
+            };
+        }
         if self.jumper {
             return "Jumper";
         }
@@ -1196,6 +1215,8 @@ impl PinText {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
 pub struct SymbolDisplay {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hardware: Option<HardwareDefaults>,
     #[serde(
         default,
         skip_serializing_if = "crate::connections::Connections::absent"
@@ -1221,6 +1242,25 @@ pub struct SymbolDisplay {
     pub private_artwork: Vec<SymbolStroke>,
     pub private_text: Vec<SymbolText>,
     pub private_source: Vec<String>,
+}
+/// Library intent survives placement independently of each installed board owner.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HardwareDefaults {
+    pub in_bom: Option<bool>,
+    pub in_pos_files: Option<bool>,
+    pub on_board: Option<bool>,
+    pub dnp: Option<bool>,
+    pub exclude_from_sim: Option<bool>,
+}
+impl HardwareDefaults {
+    pub fn apply(&self, opts: &mut PartOptions) {
+        opts.linked_hardware = true;
+        opts.exclude_from_bom = self.in_bom == Some(false);
+        opts.exclude_from_pos_files = self.in_pos_files == Some(false);
+        opts.schematic_only = self.on_board == Some(false);
+        opts.dnp = self.dnp == Some(true);
+        opts.exclude_from_sim = self.exclude_from_sim == Some(true);
+    }
 }
 impl SymbolDisplay {
     pub fn is_default(&self) -> bool {
@@ -1460,7 +1500,28 @@ impl ProcessWindow {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HoleFilms {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_tenting: Option<[Option<bool>; 2]>,
+    /// Footprint-local front and rear. Legacy round holes opened both masks.
+    pub mask: [bool; 2],
+    pub paste: [bool; 2],
+    pub paste_expansion: Option<i64>,
+}
+impl Default for HoleFilms {
+    fn default() -> Self {
+        Self {
+            source_tenting: None,
+            mask: [true; 2],
+            paste: [false; 2],
+            paste_expansion: None,
+        }
+    }
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FootprintHole {
+    #[serde(default)]
+    pub films: HoleFilms,
     /// Local minimum distance from bore edge to copper, in native units.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clearance: Option<i64>,

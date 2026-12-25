@@ -248,7 +248,7 @@ pub(super) fn board<'a>(
     state: &mut ProjectState,
     report: &mut Conversion,
 ) -> Result<BTreeMap<&'a str, Id>> {
-    use eda_model::{BoardComponent, Net, PcbPad};
+    use eda_model::{Net, PcbPad};
     validate_copper(doc)?;
     let source = super::board(doc)?;
     let filename = Path::new(path.file_name().context("Missing PCB name")?);
@@ -359,11 +359,6 @@ pub(super) fn board<'a>(
             !name.trim().is_empty() && references.insert(name.to_lowercase()),
             "Empty or duplicate footprint reference {name}"
         );
-        let mut placed = fp.clone();
-        if let Node::List(fields) = &mut placed {
-            fields.retain(|f| f.atom(0).ok() != Some("version"));
-            fields.push(doc.one("version")?.clone());
-        }
         let mut assignments = BTreeMap::new();
         for (node, pad) in fp.children("pad").zip(&info.pads) {
             if let Some(net) = node.children("net").next() {
@@ -378,23 +373,12 @@ pub(super) fn board<'a>(
                 !pad.number.is_empty() || assigned.is_none(),
                 "Assigned unnumbered pad on {name}"
             );
-            ensure!(
-                assignments
-                    .insert(pad.number.as_str(), assigned)
-                    .is_none_or(|old| old == assigned),
-                "Inconsistent repeated pad assignment at {name}.{}",
-                pad.number
-            );
+            assignments
+                .entry(pad.number.as_str())
+                .or_insert_with(std::collections::VecDeque::new)
+                .push_back(assigned);
         }
-        let model =
-            kicad::local_models(fp, Some(doc), path.parent().context("No board directory")?)?;
-        let mut notes = vec![];
-        let library = kicad::board_footprint(&placed, &info.uuid.to_string(), model, &mut notes)
-            .with_context(|| format!("Reading footprint {name}"))?;
-        report
-            .notices
-            .extend(notes.into_iter().map(|n| format!("{name} · {n}")));
-        let id = Id::new_v4();
+        let (id, library) = owner(path, doc, fp, state, report)?;
         if let Some(link) = info.schematic_path {
             let link = if link
                 .trim_start_matches('/')
@@ -413,26 +397,11 @@ pub(super) fn board<'a>(
                 .insert(id.to_string(), serde_json::to_string(&link)?);
             report.notices.insert(format!("{name} · Unresolved schematic path {link}. Review Component Links before synchronization."));
         }
-        state.pcb.components.push(BoardComponent {
-            kicad_id: library.details.kicad_id.clone(),
-            fab_references: None,
-            connections: Default::default(),
-            condensed: false,
-            id,
-            source_component_id: info.uuid,
-            footprint_id: library.id,
-            designator: name.clone(),
-            position: Default::default(),
-            rotation: 0,
-            bottom: false,
-            legend: None,
-            swap_enabled: None,
-            pending_gate_swap: None,
-        });
         for land in &library.pads {
             let pad_id = Id::new_v4();
             let net_id = if let Some(net) = assignments
-                .get(land.number.as_str())
+                .get_mut(land.number.as_str())
+                .and_then(|nets| nets.pop_front())
                 .context("Missing source pad")?
             {
                 let index = by_name.get(net).context("Undeclared pad net")?;
@@ -443,6 +412,7 @@ pub(super) fn board<'a>(
                 None
             };
             state.pcb.pads.push(PcbPad {
+                source_nc: false,
                 source_tenting: None,
                 id: pad_id,
                 component_id: id,
@@ -478,4 +448,54 @@ pub(super) fn board<'a>(
     report.board_components = report.components;
     report.pcb_groups = state.pcb.nets.len();
     Ok(ids)
+}
+
+/// A board-only owner points to itself, just like a manually unlinked
+/// component. Keep the footprint UUID as the source geometry identity.
+pub(super) fn owner(
+    path: &Path,
+    doc: &Node,
+    fp: &Node,
+    state: &mut ProjectState,
+    report: &mut Conversion,
+) -> Result<(Id, eda_model::Footprint)> {
+    let name = property(fp, "Reference")?;
+    let uuid: Id = fp.scalar("uuid")?.parse()?;
+    ensure!(!uuid.is_nil(), "Missing footprint UUID on {name}");
+    let mut placed = fp.clone();
+    if let Node::List(fields) = &mut placed {
+        fields.retain(|f| f.atom(0).ok() != Some("version"));
+        fields.push(doc.one("version")?.clone());
+    }
+    let model = kicad::local_models(fp, Some(doc), path.parent().context("No board directory")?)?;
+    let mut notes = vec![];
+    let library = kicad::board_footprint(&placed, &uuid.to_string(), model, &mut notes)
+        .with_context(|| format!("Reading footprint {name}"))?;
+    report
+        .notices
+        .extend(notes.into_iter().map(|n| format!("{name} · {n}")));
+    let id = Id::new_v4();
+    state.pcb.components.push(eda_model::BoardComponent {
+        hardware: None,
+        kicad_id: library.details.kicad_id.clone(),
+        fab_references: None,
+        connections: Default::default(),
+        condensed: false,
+        id,
+        source_component_id: if kicad::footprint_attrs(fp)?.contains("board_only") {
+            id
+        } else {
+            uuid
+        },
+        footprint_id: library.id,
+        designator: name.into(),
+        position: Default::default(),
+        rotation: 0,
+        bottom: false,
+        legend: None,
+        swap_enabled: None,
+        pending_gate_swap: None,
+    });
+
+    Ok((id, library))
 }

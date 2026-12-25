@@ -4,6 +4,97 @@ use super::*;
 use crate::{eco, geometry::rotate};
 use eda_model::{Layer, Point, ProjectState, Track, Via, pcb::MountingHole};
 
+// Syntax and declaration consistency are checked before materialization.
+// A quoted scalar "0" is a name. Legacy (net 0 "") is unassigned.
+fn pad_key(pad: &Node) -> Option<&str> {
+    let net = pad.one("net").ok()?;
+    net.atom(1)
+        .ok()
+        .filter(|k| !k.is_empty() && (*k != "0" || matches!(net.items(), [_, Node::QuotedNet(_)])))
+}
+
+/// Equal numbers normally require a single logical assignment. Only keep
+/// distinct nets when each source occurrence is explicitly NC and isolated.
+fn separate_nc<'a>(
+    doc: &'a Node,
+    table: &BTreeMap<&'a str, &'a str>,
+) -> Result<BTreeSet<(&'a str, &'a str)>> {
+    let by_name: BTreeMap<_, _> = table.iter().map(|(&k, &name)| (name, k)).collect();
+    let mut uses = BTreeMap::new();
+    let mut split = BTreeSet::new();
+    for f in doc.children("footprint") {
+        let mut groups = BTreeMap::new();
+        for p in f.children("pad") {
+            let key = pad_key(p);
+            if let Some(k) = key {
+                *uses.entry(k).or_insert(0usize) += 1;
+            }
+            let number = p.atom(1)?;
+            if !number.is_empty() {
+                groups.entry(number).or_insert_with(Vec::new).push((key, p));
+            }
+        }
+        for (number, group) in groups {
+            let keys = group.iter().map(|(key, _)| *key).collect::<BTreeSet<_>>();
+            if keys.len() <= 1 {
+                continue;
+            }
+            let name = property(f, "Reference")?;
+            ensure!(
+                keys.len() == group.len()
+                    && group.iter().all(|(key, p)| key.is_some()
+                        && p.scalar("pintype")
+                            .is_ok_and(|kind| matches!(kind, "passive+no_connect" | "no_connect"))),
+                "Inconsistent repeated pad assignment at {name}.{number}"
+            );
+            let connections = kicad::connections(f, "pad")?;
+            ensure!(
+                connections.duplicates != Some(true)
+                    && !connections
+                        .groups
+                        .iter()
+                        .flatten()
+                        .flatten()
+                        .any(|n| n == number),
+                "Conflicting internal bridge at {name}.{number}"
+            );
+            for key in keys.into_iter().flatten() {
+                split.insert((key, number));
+            }
+        }
+    }
+    for tag in ["segment", "arc", "via", "zone"] {
+        for n in doc.children(tag) {
+            if n.children("keepout").next().is_some() {
+                continue;
+            }
+            if let Ok(k) = n.value("net") {
+                *uses.entry(k).or_insert(0) += 1;
+            }
+            if let Ok(name) = n.value("net_name") {
+                *uses
+                    .entry(by_name.get(name).copied().unwrap_or(name))
+                    .or_insert(0) += 1;
+            }
+        }
+    }
+    for (key, number) in &split {
+        ensure!(
+            uses.get(key) == Some(&1),
+            "Repeated NC pad {number} has another connection on net {key}. Reconcile source assignments."
+        );
+    }
+    Ok(split)
+}
+
+fn board_only_hardware(fp: &Node) -> Result<bool> {
+    Ok(kicad::footprint_attrs(fp)?.contains("board_only")
+        && fp.children("pad").next().is_some()
+        && fp
+            .children("pad")
+            .all(|p| p.atom(2).ok() == Some("np_thru_hole")))
+}
+
 pub(super) fn copper_locked(n: &Node) -> Result<bool> {
     if n.items()
         .iter()
@@ -232,7 +323,7 @@ pub fn convert_project_with_prior(
         "Ambiguous PCB net names"
     );
     let mut residuals = BTreeMap::new();
-    let mut assignments = BTreeMap::new();
+    let separate = separate_nc(&doc, &table)?;
     let mut isolated = BTreeSet::new();
     let world = |n: &Node| -> Result<Point> {
         let p = xy(n)?;
@@ -250,11 +341,65 @@ pub fn convert_project_with_prior(
         let proposal = eco::propose(&state, rev);
         proposal.pending_count()?;
         let ids = proposal.rows.iter().map(|r| r.id).collect::<Vec<_>>();
-        ensure!(
-            eco::execute(&mut state, &proposal, &ids).pending.is_empty(),
-            "Unresolved schematic ECO"
-        );
+        let (trial, result) = eco::preview(&state, &proposal, &ids)
+            .map_err(anyhow::Error::msg)
+            .context("Cannot apply schematic ECO")?;
+        if !result.pending.is_empty() {
+            use eco::EcoOperation as Op;
+            let blockers = proposal
+                .rows
+                .iter()
+                .enumerate()
+                .filter(|(_, r)| result.pending.contains(&r.id))
+                .map(|(i, r)| {
+                    let kind = match &r.operation {
+                        Op::AddComponent { component, .. } => {
+                            format!("Add {}", component.designator)
+                        }
+                        Op::UpsertNet { net } => format!("Net {}", net.name),
+                        Op::ReviewNets { change } => format!(
+                            "Review nets {}",
+                            change
+                                .after
+                                .iter()
+                                .map(|n| n.name.as_str())
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        ),
+                        Op::UpsertConstraint { constraint } => {
+                            format!("Rule {}", constraint.rule_id)
+                        }
+                        _ => "Schematic transfer".to_string(),
+                    };
+                    format!(
+                        "Row {} · {kind} · {}",
+                        i + 1,
+                        r.reason.as_deref().unwrap_or("Check dependencies")
+                    )
+                })
+                .collect::<Vec<_>>();
+            bail!("Unresolved schematic ECO · {}", blockers.join(" / "));
+        }
+        state = trial;
         state.manifest = original;
+        for fp in doc.children("footprint") {
+            if !board_only_hardware(fp)? {
+                continue;
+            }
+            let name = property(fp, "Reference")?;
+            ensure!(
+                !name.trim().is_empty()
+                    && !state
+                        .pcb
+                        .components
+                        .iter()
+                        .any(|c| c.designator.eq_ignore_ascii_case(name)),
+                "Empty or conflicting board_only designator {name}"
+            );
+            let (_, library) = standalone::owner(path, &doc, fp, &mut state, &mut report)?;
+            state.footprints.footprints.push(library);
+            report.board_components += 1;
+        }
         BTreeMap::new()
     };
     let board = &mut state.pcb;
@@ -377,7 +522,7 @@ pub fn convert_project_with_prior(
         let at = fp.one("at")?;
         let position = world(at)?;
         if (loose && fp.children("pad").next().is_none())
-            || (!loose && fp.children("path").next().is_none())
+            || (!loose && !board_only_hardware(fp)? && fp.children("path").next().is_none())
         {
             ensure!(
                 !fp.children("fp_text")
@@ -493,11 +638,16 @@ pub fn convert_project_with_prior(
             .iter()
             .find(|f| f.id == c.footprint_id)
             .context("Unknown footprint")?;
+        if lib.details.mounting_hole {
+            let h = super::hardware(fp)?;
+            if loose || c.source_component_id == c.id {
+                report.notices.insert(format!("{name} · Board-only hardware. PCB BOM {}, Not Fitted {}, positions {}. No linked purchase.",!h.exclude_from_bom,h.dnp,!h.exclude_from_pos_files));
+            }
+            c.hardware = Some(h);
+        }
         for pad in fp.children("pad") {
             let number = pad.atom(1)?;
-            let key = pad.value("net").ok().filter(|&k| {
-                !k.is_empty() && (k != "0" || (table.is_empty() && pad.scalar("net").is_ok()))
-            });
+            let key = pad_key(pad);
             if let Some(k) = key
                 && !table.is_empty()
             {
@@ -508,6 +658,18 @@ pub fn convert_project_with_prior(
             }
             if number.is_empty() {
                 ensure!(key.is_none(), "Assigned unnumbered pad on {name}");
+                if pad.atom(2)? == "smd"
+                    && pad.one("layers")?.items().iter().skip(1).all(|n| {
+                        matches!(n, Node::Atom(layer) if matches!(
+                            layer.as_str(), "F.Paste" | "B.Paste" | "F.Mask" | "B.Mask"
+                        ))
+                    })
+                {
+                    report.notices.insert(format!(
+                        "{name} · independent process windows retained without copper or net."
+                    ));
+                    continue;
+                }
                 if pad.atom(2)? != "np_thru_hole" {
                     report.notices.insert(format!("{name}: unnumbered {} land retained without a net. Check mechanical and shield connections.",pad.atom(2)?));
                 }
@@ -548,12 +710,28 @@ pub fn convert_project_with_prior(
             let part = residual(at)?;
             let delta = Point::new(part.x + local.x, part.y + local.y);
             residuals.insert(p.id, [delta; 2]);
-            ensure!(
-                assignments
-                    .insert((name, number), key)
-                    .is_none_or(|old| old == key),
-                "Inconsistent repeated pad assignment at {name}.{number}"
-            );
+            if let Some(key) = key.filter(|k| separate.contains(&(*k, number))) {
+                let source = table.get(key).copied().unwrap_or(key);
+                p.source_nc = true;
+                if !loose {
+                    ensure!(
+                        p.net_id.is_none() && board.nets.iter().all(|n| n.name != source),
+                        "{name}.{number}: schematic assignment conflicts with independent PCB no-connect {source}"
+                    );
+                    let id = Id::new_v4();
+                    p.net_id = Some(id);
+                    board.nets.push(eda_model::Net {
+                        id,
+                        name: source.into(),
+                        member_pad_ids: vec![p.id],
+                        color: None,
+                        preserve_loops: false,
+                    });
+                }
+                report.notices.insert(format!(
+                    "{name}.{number} · independent PCB no-connect {source}. No internal bridge."
+                ));
+            }
             if let Some(id) = p.net_id {
                 // ECO names a single isolated terminal even when the source
                 // board has no assignment. Never bind any source copper to it.
@@ -1635,6 +1813,23 @@ pub fn suggested_link(s: &ProjectState) -> Option<(String, Track)> {
 mod tests {
     use super::*;
     #[test]
+    fn separate_mount_contacts_distinguish_numeric_names_and_legacy_aliases() {
+        let board = |a: &str, b: &str, extra: &str| {
+            Node::parse(&format!("(kicad_pcb(footprint X(property Reference H1)(pad MP(net {a})(pintype passive+no_connect))(pad MP(net {b})(pintype passive+no_connect))){extra})")).unwrap()
+        };
+        let names = board(r#""0""#, r#""1""#, "");
+        assert_eq!(separate_nc(&names, &BTreeMap::new()).unwrap().len(), 2);
+        let numeric = BTreeMap::from([("1", "A"), ("2", "B")]);
+        for zone in [
+            "(zone(net_name A))",
+            "(zone(net 0)(net_name B))",
+            "(zone(net 1))",
+        ] {
+            assert!(separate_nc(&board("1 A", "2 B", zone), &numeric).is_err());
+        }
+        assert!(separate_nc(&board(r#"0 """#, "2 B", ""), &numeric).is_err());
+    }
+    #[test]
     fn malformed_or_unrepresentable_artwork_stops_import() {
         let polygon = "(gr_poly(pts(xy 0 0)(xy 5 0)(xy 5 4))(stroke(width 0)(type solid))(fill yes)(layer F.Cu))";
         for broken in [
@@ -1661,6 +1856,7 @@ mod tests {
     #[test]
     fn reference_uses_plotted_angle_and_preserves_center_on_both_sides() {
         let mut component = BoardComponent {
+            hardware: None,
             kicad_id: None,
             fab_references: None,
             connections: Default::default(),

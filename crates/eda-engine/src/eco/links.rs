@@ -76,6 +76,12 @@ pub(crate) fn mapping_issue(state: &ProjectState, source: &eda_model::Component)
         if part.footprint_id != source.footprint_id {
             return Some("Package parts use different footprints".into());
         }
+        if part.part_options.linked_hardware && !fp.valid_mounting_hole(sym) {
+            return Some(format!(
+                "{} needs a pinless footprint with nonplated holes",
+                part.designator
+            ));
+        }
         for pin in &sym.pins {
             let pads = mapped_footprint_pads(state, part.id, pin.id, &pin.number);
             let bindings = state

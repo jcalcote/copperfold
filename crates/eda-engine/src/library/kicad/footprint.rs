@@ -382,7 +382,15 @@ fn pad(node: &Node, owner: &str, notices: &mut Vec<String>, bottom: bool) -> Res
     };
     let front_stencil = names == ["*.Cu", "*.Mask", "F.Paste"];
     let (layer_mask, drill) = match node.atom(2)? {
-        "smd" if names == ["B.Cu"] && node.children("drill").next().is_none() => (2, 0),
+        "smd" | "connect"
+            if names.contains(&"B.Cu")
+                && names
+                    .iter()
+                    .all(|l| matches!(*l, "B.Cu" | "B.Mask" | "B.Paste"))
+                && node.children("drill").next().is_none() =>
+        {
+            (2, 0)
+        }
         "smd" | "connect"
             if names.contains(&"F.Cu")
                 && names
@@ -411,21 +419,23 @@ fn pad(node: &Node, owner: &str, notices: &mut Vec<String>, bottom: bool) -> Res
         _ => bail!("unsupported pad type or layers {names:?}"),
     };
     use eda_model::schematic::{Aperture, PadProcess};
-    let process = (front_stencil
-        || names == ["*.Cu"]
-        || (drill == 0 && !(names.contains(&"F.Mask") && names.contains(&"F.Paste"))))
-    .then(|| PadProcess {
-        mask: if front_stencil || names.contains(&"F.Mask") {
-            Aperture::Land
-        } else {
-            Aperture::Closed
-        },
-        paste: if names.contains(&"F.Paste") {
-            Aperture::Land
-        } else {
-            Aperture::Closed
-        },
-    });
+    let mask = names.contains(&"F.Mask") || names.contains(&"B.Mask");
+    let paste = names.contains(&"F.Paste") || names.contains(&"B.Paste");
+    let process = (front_stencil || names == ["*.Cu"] || (drill == 0 && !(mask && paste)))
+        .then_some({
+            PadProcess {
+                mask: if front_stencil || mask {
+                    Aperture::Land
+                } else {
+                    Aperture::Closed
+                },
+                paste: if paste {
+                    Aperture::Land
+                } else {
+                    Aperture::Closed
+                },
+            }
+        });
     let zone_connect = node
         .children("zone_connect")
         .next()
@@ -720,19 +730,9 @@ pub(super) fn footprint(
         mounting_hole,
         ..Default::default()
     };
-    if fp.children("attr").next().is_some() {
-        let attr = fp.one("attr")?;
-        let mut seen = std::collections::HashSet::new();
-        for i in 1..attr.items().len() {
-            let flag = attr.atom(i)?;
-            ensure!(seen.insert(flag), "Duplicate footprint attr {flag}");
-            match flag {
-                "allow_soldermask_bridges" => details.allow_soldermask_bridges = true,
-                "exclude_from_bom" => details.exclude_from_bom = true,
-                _ => (),
-            }
-        }
-    }
+    let flags = super::footprint_attrs(fp)?;
+    details.allow_soldermask_bridges = flags.contains("allow_soldermask_bridges");
+    details.exclude_from_bom = flags.contains("exclude_from_bom");
     if fp.children("zone_connect").next().is_some() {
         let z = fp.scalar("zone_connect")?.parse::<u16>()?;
         ensure!(z <= 3, "Invalid footprint zone connection");
@@ -885,6 +885,9 @@ pub(super) fn footprint(
                                 | "tstamp"
                                 | "clearance"
                                 | "solder_mask_margin"
+                                | "solder_paste_margin"
+                                | "tenting"
+                                | "padstack"
                         ),
                         "unsupported nonplated hole field {}",
                         field.atom(0)?
@@ -904,15 +907,48 @@ pub(super) fn footprint(
                     "nonplated hole has additional land geometry"
                 );
                 let layers = node.one("layers")?;
-                ensure!(
-                    (layers.items().len() == 2 && layers.atom(1)? == "*.Mask")
-                        || layers.items().len() == 3
-                            && matches!(
-                                (layers.atom(1)?, layers.atom(2)?),
-                                ("*.Cu" | "F&B.Cu", "*.Mask") | ("*.Mask", "*.Cu" | "F&B.Cu")
-                            ),
-                    "unsupported nonplated mask layers"
-                );
+                let mut source_tenting = super::protection::pad(node)?;
+                if let Some(flags) = &mut source_tenting {
+                    if placement.is_some_and(|(_, bottom)| bottom) {
+                        flags.reverse();
+                    }
+                    notice(
+                        notices,
+                        "Nonplated hole tenting retained for inspection. Mask layers control openings.",
+                    );
+                }
+                let mut films = eda_model::schematic::HoleFilms {
+                    source_tenting,
+                    mask: [false; 2],
+                    ..Default::default()
+                };
+                let mut copper = false;
+                ensure!(layers.items().len() > 1, "Missing nonplated pad layers");
+                for i in 1..layers.items().len() {
+                    match layers.atom(i)? {
+                        "*.Cu" | "F&B.Cu" if !copper => copper = true,
+                        "*.Mask" if films.mask == [false; 2] => films.mask = [true; 2],
+                        "F.Mask" if !films.mask[0] => films.mask[0] = true,
+                        "B.Mask" if !films.mask[1] => films.mask[1] = true,
+                        "F.Paste" if !films.paste[0] => films.paste[0] = true,
+                        "B.Paste" if !films.paste[1] => films.paste[1] = true,
+                        bad => bail!("Unsupported or duplicate nonplated layer {bad}"),
+                    }
+                }
+                if films.paste.contains(&true) {
+                    films.paste_expansion = margin(node, "solder_paste_margin")?
+                        .filter(specified)
+                        .or(paste_margin);
+                    ensure!(
+                        (1..=i64::from(i32::MAX))
+                            .contains(&(diameter + 2 * films.paste_expansion.unwrap_or_default())),
+                        "Check nonplated paste opening"
+                    );
+                    notice(
+                        notices,
+                        "Stencil opening on a nonplated hole. Check the paste film before manufacturing.",
+                    );
+                }
                 let mask_expansion = margin(node, "solder_mask_margin")?
                     .filter(specified)
                     .or(mask_margin);
@@ -941,6 +977,7 @@ pub(super) fn footprint(
                     );
                 }
                 holes.push(eda_model::schematic::FootprintHole {
+                    films,
                     clearance,
                     position: coord(at)?,
                     diameter,

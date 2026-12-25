@@ -25,9 +25,11 @@ pub(super) struct Edits {
     invalid: std::collections::BTreeMap<(Id, &'static str), String>,
     pub(super) mask_corners: std::collections::BTreeMap<Id, [Point; 2]>,
     holes: std::collections::BTreeMap<Id, [i64; 2]>,
+    windows: std::collections::BTreeMap<Id, eda_model::schematic::ProcessWindow>,
 }
 impl Edits {
     pub(super) fn discard(&mut self, id: Id) {
+        self.windows.remove(&id);
         self.holes.remove(&id);
         self.mask_corners.remove(&id);
         self.invalid.retain(|k, _| k.0 != id);
@@ -37,8 +39,54 @@ impl Edits {
             .keys()
             .next()
             .copied()
+            .or_else(|| self.windows.keys().next().copied())
             .or_else(|| self.mask_corners.keys().next().copied())
             .or_else(|| self.invalid.keys().next().map(|k| k.0))
+    }
+    pub(super) fn update_window(
+        &mut self,
+        id: Id,
+        original: &mut eda_model::schematic::ProcessWindow,
+        draft: eda_model::schematic::ProcessWindow,
+    ) {
+        if draft.valid() && !self.invalid.keys().any(|k| k.0 == id) {
+            *original = draft;
+            self.windows.remove(&id);
+        } else {
+            self.windows.insert(id, draft);
+        }
+    }
+    pub(super) fn windows(&mut self, ui: &mut egui::Ui, fp: &mut eda_model::Footprint) {
+        for (i, w) in fp.process_windows.iter_mut().enumerate() {
+            // Source window order is immutable. Keys live only in this undoable draft.
+            let id = Id::from_u128(fp.id.as_u128() ^ (i as u128 + 1));
+            let label = match (w.paste, w.mask) {
+                (true, true) => "Paste + Solder Mask",
+                (true, false) => "Paste",
+                _ => "Solder Mask",
+            };
+            ui.push_id(id,|ui|{
+                ui.collapsing(format!("Top {label} · Independent window {}",i+1),|ui|{
+                    let mut draft=self.windows.get(&id).unwrap_or(w).clone();
+                    ui.horizontal_wrapped(|ui|{
+                        self.field(ui,id,"X",&mut draft.position.x);
+                        self.field(ui,id,"Y",&mut draft.position.y);
+                        self.field(ui,id,"Width",&mut draft.width);
+                        self.field(ui,id,"Height",&mut draft.height);
+                        self.field(ui,id,"Radius",&mut draft.radius);
+                        if ui.button("Rotate 90°").clicked(){
+                            std::mem::swap(&mut draft.width,&mut draft.height);
+                            draft.position=geometry::rotate(draft.position,90,false);
+                        }
+                    });
+                    self.update_window(id,w,draft);
+                    if self.windows.contains_key(&id){
+                        ui.colored_label(Color32::ORANGE,"Enter positive dimensions and a radius up to half the smaller dimension.");
+                        if ui.button("Discard invalid entries").clicked(){self.discard(id);}
+                    }
+                });
+            });
+        }
     }
     fn value(
         &mut self,
@@ -394,4 +442,180 @@ pub(super) fn properties(
         edits.discard(p.id);
     }
     process(ui, p);
+}
+
+pub(super) fn participation(
+    ui: &mut egui::Ui,
+    c: &eda_model::BoardComponent,
+    opts: Option<&eda_model::schematic::PartOptions>,
+) {
+    let Some(h) = &c.hardware else { return };
+    ui.strong(format!("PCB · {}", c.designator));
+    ui.small(format!(
+        "BOM {} · Positions {} · {}",
+        if h.exclude_from_bom { "no" } else { "yes" },
+        if h.exclude_from_pos_files {
+            "no"
+        } else {
+            "yes"
+        },
+        if h.dnp { "Not Fitted" } else { "Fitted" }
+    ));
+    if let Some(o) = opts {
+        if o.schematic_only {
+            ui.colored_label(
+                Color32::ORANGE,
+                "Already placed. Review removal in ECO before changing the board.",
+            );
+        }
+        if o.hardware().as_ref() != Some(h) {
+            ui.colored_label(Color32::ORANGE,"Schematic and PCB assembly choices differ. Changes here do not update this placement.");
+        }
+    } else {
+        ui.small("Board only · no linked schematic purchase");
+    }
+}
+fn film_rows(
+    ui: &mut egui::Ui,
+    mask: [bool; 2],
+    paste: [bool; 2],
+    solder: [Option<i64>; 2],
+    stencil: Option<i64>,
+) {
+    for (name, mut enabled, margin) in [
+        ("Top Paste", paste[0], stencil),
+        ("Bottom Paste", paste[1], stencil),
+        ("Top Solder Mask", mask[0], solder[0]),
+        ("Bottom Solder Mask", mask[1], solder[1]),
+    ] {
+        let expansion = margin.map_or_else(
+            || "Rule expansion".into(),
+            |v| format!("{:+.5} mm", length(v)),
+        );
+        let label = format!("{name} · {}", if enabled { &expansion } else { "Closed" });
+        ui.add_enabled(false, egui::Checkbox::new(&mut enabled, label));
+    }
+}
+pub(super) fn placed_films(
+    ui: &mut egui::Ui,
+    pad: &eda_model::PcbPad,
+    p: &FootprintPad,
+    bottom: bool,
+) {
+    use eda_model::schematic::Aperture;
+    let mut mask = [false; 2];
+    let mut paste = [false; 2];
+    let mut margin = [None; 2];
+    for side in 0..2 {
+        let i = side ^ usize::from(bottom);
+        let copper = p.layer_mask & (1 << i) != 0;
+        mask[side] = copper
+            && p.mask_side.is_none_or(|b| usize::from(b) == i)
+            && p.process.is_none_or(|a| a.mask != Aperture::Closed)
+            && pad.faces.as_ref().is_none_or(|f| !f.tented[i]);
+        paste[side] = copper
+            && (p.drill == 0 || i == 0)
+            && p.process
+                .map_or(p.drill == 0, |a| a.paste != Aperture::Closed)
+            && pad.faces.as_ref().is_none_or(|f| !f.no_paste);
+        margin[side] = pad
+            .faces
+            .as_ref()
+            .map_or(pad.mask_expansion, |f| f.solder[i]);
+    }
+    ui.small("Read-only · select the PCB pad to edit expansion");
+    film_rows(ui, mask, paste, margin, pad.paste_expansion);
+}
+pub(super) fn free_hole(ui: &mut egui::Ui, h: &eda_model::pcb::MountingHole) {
+    ui.strong(format!(
+        "Free hole · X {:.5} Y {:.5} mm",
+        length(h.position.x),
+        length(h.position.y)
+    ));
+    ui.label(format!(
+        "Multi-Layer · No copper · Round Ø {:.5} mm · Nonplated",
+        length(h.diameter)
+    ));
+    film_rows(ui, h.mask_open, [false; 2], [None; 2], None);
+    ui.small("Read-only · edit in Design → Mounting Holes…");
+}
+pub(super) fn nonconductive(
+    ui: &mut egui::Ui,
+    c: &eda_model::BoardComponent,
+    fp: &eda_model::Footprint,
+) {
+    let at = |p| {
+        let delta = geometry::rotate(p, c.rotation, c.bottom);
+        format!(
+            "X {:.5} Y {:.5} mm",
+            length(c.position.x + delta.x),
+            length(c.position.y + delta.y)
+        )
+    };
+    ui.strong(format!(
+        "{} · {} · {}°",
+        c.designator,
+        if c.bottom { "Bottom" } else { "Top" },
+        c.rotation
+    ));
+    ui.small(
+        "Read-only · protected footprint. Edit the source library and reimport to change geometry.",
+    );
+    for (index, h) in fp.holes.iter().enumerate() {
+        ui.push_id(index, |ui| {
+            ui.label(format!(
+                "Hole {} · Multi-Layer · {}",
+                index + 1,
+                at(h.position)
+            ));
+            ui.label("Copper · None");
+            ui.label(format!(
+                "Hole · Round Ø {:.5} mm · Nonplated",
+                length(h.diameter)
+            ));
+            let mut films = h.films.clone();
+            if c.bottom {
+                films.mask.reverse();
+                films.paste.reverse();
+            }
+            film_rows(
+                ui,
+                films.mask,
+                films.paste,
+                [h.mask_expansion; 2],
+                films.paste_expansion,
+            );
+            if let Some(mut flags) = films.source_tenting {
+                if c.bottom {
+                    flags.reverse();
+                }
+                let [a, b] = flags.map(|v| match v {
+                    None => "none",
+                    Some(true) => "yes",
+                    Some(false) => "no",
+                });
+                ui.small(format!(
+                    "Source tenting · Top {a} · Bottom {b} · mask layers control openings"
+                ));
+            }
+            if films.paste.contains(&true) {
+                ui.colored_label(Color32::ORANGE, "Stencil over nonplated drill");
+            }
+        });
+    }
+    for w in &fp.process_windows {
+        let (x, y) = if matches!(c.rotation, 90 | 270) {
+            (w.height, w.width)
+        } else {
+            (w.width, w.height)
+        };
+        ui.label(format!(
+            "{}{} window · {:.5} × {:.5} mm · {}",
+            if w.paste { "Paste" } else { "" },
+            if w.mask { " Mask" } else { "" },
+            length(x),
+            length(y),
+            at(w.position)
+        ));
+    }
 }

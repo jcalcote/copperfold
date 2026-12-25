@@ -753,6 +753,22 @@ pub fn validate_project(state: &ProjectState) -> Result<(), FormatError> {
                 "placed component differs from catalog selection".into(),
             ));
         }
+        if item.part_options.linked_hardware
+            && (item.part_options.jumper
+                || item.part_options.mechanical.is_some()
+                || !symbols.get(&item.symbol_id).is_some_and(|s| {
+                    s.unit.is_none()
+                        && s.pins.is_empty()
+                        && !s.artwork.is_empty()
+                        && item.footprint_id.is_none_or(|id| {
+                            footprints
+                                .get(&id)
+                                .is_some_and(|f| f.valid_mounting_hole(s))
+                        })
+                }))
+        {
+            return Err(FormatError::Invalid("incompatible linked hardware".into()));
+        }
         if item.part_options.mechanical.is_some()
             && (item.part_options.schematic_only
                 || item.footprint_id.is_some()

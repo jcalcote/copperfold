@@ -360,6 +360,13 @@ impl DesktopApp {
             if kind == Kind::Pins
                 && let Some(c) = s.schematic.components.iter().find(|c| c.id == id)
             {
+                ui.label(format!(
+                    "Component Type · {}",
+                    c.part_options.component_type()
+                ));
+                if c.part_options.linked_hardware || c.part_options.mechanical.is_some() {
+                    return;
+                }
                 ui.weak(format!(
                     "{} · {}",
                     if d.own { "Local" } else { "Symbol" },
@@ -369,7 +376,7 @@ impl DesktopApp {
             if kind.library() {
                 ui.weak(fmt(&d.original));
             }
-            if !kind.library() {
+            if kind == Kind::Pads {
                 ui.label(if d.discrete {
                     "Component Type · Jumper"
                 } else {

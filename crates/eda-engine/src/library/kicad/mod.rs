@@ -475,8 +475,7 @@ impl LibrarySource for Package {
             .clone()
             .unwrap_or_else(|| format!("{}\0{key}", attr("MF").unwrap_or("")));
         let (_, body) = chain.last().context("missing geometry")?;
-        let (mut symbols, mut notices) =
-            embedded_symbols(body, mp, &owner, self.placement.is_some())?;
+        let (mut symbols, mut notices) = embedded_symbols(body, mp, &owner, true)?;
         fields::derived(&mut symbols, &chain)?;
         let family = id(&owner, "symbol", "");
         let mounting_hole = symbols.first().is_some_and(|s| s.pins.is_empty());
@@ -628,6 +627,9 @@ pub(crate) fn embedded_symbols(
                     "{mp} · unit {n} / body style {style} · {e:#}. Correct the symbol and rescan."
                 )
             })?;
+            if pins.is_empty() && !multi && allow_artwork {
+                display.hardware = Some(hardware_defaults(body, mp)?);
+            }
             display.name = names.get(&style).cloned();
             display.placement_value = property(body, "Value")
                 .filter(|v| *v != mp)
@@ -888,17 +890,13 @@ fn localized_footprint(
             continue;
         }
         if tag == "pad" {
-            let flags = protection::pad(field).with_context(|| {
+            protection::pad(field).with_context(|| {
                 format!(
                     "Check pad {}.{} fabrication settings",
                     key,
                     field.atom(1).unwrap_or("?")
                 )
             })?;
-            ensure!(
-                flags.is_none() || field.atom(2)? != "np_thru_hole",
-                "Review tenting on nonplated hole"
-            );
         }
         let mut field = field.clone();
         let bottom = placed.value("layer")? == "B.Cu";
@@ -922,7 +920,9 @@ fn localized_footprint(
                 unreachable!()
             };
             if tag == "pad" {
-                if matches!(children.get(2), Some(Node::Atom(kind)) if kind == "np_thru_hole") {
+                let nonplated =
+                    matches!(children.get(2), Some(Node::Atom(kind)) if kind == "np_thru_hole");
+                if nonplated {
                     ensure!(
                         !children.iter().any(|n| n.atom(0).ok() == Some("net")),
                         "nonplated hole has a net"
@@ -931,10 +931,8 @@ fn localized_footprint(
                 // Placed tenting belongs to the PCB occurrence. The original pad is
                 // validated and read in its physical frame during conversion.
                 children.retain(|f| {
-                    !matches!(
-                        f.atom(0),
-                        Ok("net" | "pintype" | "pinfunction" | "tenting" | "padstack")
-                    )
+                    !matches!(f.atom(0), Ok("net" | "pintype" | "pinfunction"))
+                        && (nonplated || !matches!(f.atom(0), Ok("tenting" | "padstack")))
                 });
             }
             for child in children {
@@ -1111,6 +1109,58 @@ pub(crate) fn connections(node: &Node, kind: &str) -> Result<eda_model::connecti
     Ok(spec)
 }
 
+/// Normalize KiCad's legacy virtual attribute before either library or PCB use.
+pub(crate) fn footprint_attrs(fp: &Node) -> Result<std::collections::BTreeSet<&str>> {
+    let mut flags = std::collections::BTreeSet::new();
+    if fp.children("attr").next().is_some() {
+        let attr = fp.one("attr")?;
+        for i in 1..attr.items().len() {
+            let flag = attr.atom(i)?;
+            ensure!(
+                matches!(
+                    flag,
+                    "virtual"
+                        | "through_hole"
+                        | "smd"
+                        | "board_only"
+                        | "exclude_from_bom"
+                        | "exclude_from_pos_files"
+                        | "allow_missing_courtyard"
+                        | "dnp"
+                        | "allow_soldermask_bridges"
+                ),
+                "Unknown footprint attribute {flag} on {}",
+                fp.atom(1)?
+            );
+            ensure!(flags.insert(flag), "Duplicate footprint attr {flag}");
+        }
+        if flags.contains("virtual") {
+            flags.extend(["exclude_from_bom", "exclude_from_pos_files"]);
+        }
+    }
+    Ok(flags)
+}
+
+fn hardware_defaults(body: &Node, mp: &str) -> Result<eda_model::schematic::HardwareDefaults> {
+    let flag = |key: &str| -> Result<Option<bool>> {
+        if body.children(key).next().is_none() {
+            return Ok(None);
+        }
+        match body.scalar(key)? {
+            "yes" => Ok(Some(true)),
+            "no" => Ok(Some(false)),
+            _ => bail!("Invalid {key} on {mp}. Expected yes or no."),
+        }
+    };
+    Ok(eda_model::schematic::HardwareDefaults {
+        in_bom: flag("in_bom")?,
+        in_pos_files: flag("in_pos_files")?,
+        dnp: flag("dnp")?,
+        on_board: flag("on_board")?,
+        exclude_from_sim: flag("exclude_from_sim")?,
+    })
+}
+
 #[cfg(test)]
 mod placement_tests {
     use super::*;
@@ -1121,6 +1171,7 @@ mod placement_tests {
         let model =
             Node::parse("(model audit.step (offset (xyz 3 -3 1)) (rotate (xyz 0 0 90)))").unwrap();
         let mut c = eda_model::BoardComponent {
+            hardware: None,
             kicad_id: None,
             fab_references: None,
             connections: Default::default(),

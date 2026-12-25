@@ -108,6 +108,17 @@ impl Layout {
 
     fn inspect_stack(&mut self, ui: &mut egui::Ui, s: &ProjectState) {
         let mut rows = vec![];
+        let mut inspected_hole = false;
+        for hole in s
+            .pcb
+            .board
+            .mounting_holes
+            .iter()
+            .filter(|h| self.ids.contains(&h.id))
+        {
+            inspected_hole = true;
+            ui.push_id(hole.id, |ui| pad_stack::free_hole(ui, hole));
+        }
         for c in s.pcb.components.iter().filter(|c| self.ids.contains(&c.id)) {
             let Some(fp) = s
                 .footprints
@@ -117,6 +128,20 @@ impl Layout {
             else {
                 continue;
             };
+            if !fp.holes.is_empty() || !fp.process_windows.is_empty() {
+                inspected_hole = true;
+                ui.push_id(c.id, |ui| {
+                    pad_stack::nonconductive(ui, c, fp);
+                    if c.hardware.is_some() {
+                        let source = s
+                            .schematic
+                            .components
+                            .iter()
+                            .find(|p| p.physical_id() == c.source_component_id);
+                        pad_stack::participation(ui, c, source.map(|p| &p.part_options));
+                    }
+                });
+            }
             for (index, p) in fp.pads.iter().enumerate() {
                 if let Some(child) = s
                     .pcb
@@ -129,7 +154,9 @@ impl Layout {
             }
         }
         if rows.is_empty() {
-            ui.label("Select a component above to inspect a pad.");
+            if !inspected_hole {
+                ui.label("Select a component or free hole above.");
+            }
             return;
         }
         if !rows.iter().any(|r| Some(r.4) == self.inspected) {
@@ -245,7 +272,9 @@ impl Layout {
         } else {
             ui.label("Hole · None (surface mount)");
         }
-        pad_stack::process(ui, p);
+        if let Some(pad) = s.pcb.pads.iter().find(|pad| pad.id == id) {
+            pad_stack::placed_films(ui, pad, p, c.bottom);
+        }
         ui.horizontal_wrapped(|ui|{
             if ui.button("Save as Copy…").clicked(){self.copy=Some((c.id,index));}
             ui.small("Protected definition · Edit a new component in Component Editor > PCB Footprint. Existing placements stay unchanged.");
@@ -287,6 +316,11 @@ impl Layout {
                     ui.horizontal_wrapped(|ui| {
                         for c in &s.pcb.components {
                             tick(ui, &mut self.ids, c.id, &c.designator);
+                        }
+                        if self.mode == Lands {
+                            for (i, h) in b.mounting_holes.iter().enumerate() {
+                                tick(ui, &mut self.ids, h.id, &format!("Free hole {}", i + 1));
+                            }
                         }
                     });
                 });
@@ -783,7 +817,10 @@ impl DesktopApp {
                 }
             }
         }
-        ids.retain(|i| s.pcb.components.iter().any(|c| c.id == *i));
+        ids.retain(|i| {
+            s.pcb.components.iter().any(|c| c.id == *i)
+                || mode == Lands && s.pcb.board.mounting_holes.iter().any(|h| h.id == *i)
+        });
         self.layout_tools = Some(Layout {
             inspected,
             copy_error: None,

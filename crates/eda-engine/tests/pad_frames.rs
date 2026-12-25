@@ -821,3 +821,81 @@ fn mask_bridge_follows_transitive_opening_across_drawings_and_pads() {
         }
     }
 }
+
+#[test]
+fn detached_stencil_copy_keeps_annotated_source_and_hairline() {
+    let src = pair();
+    let project = src.path().join("Pair.kicad_pro");
+    let sheet = project.with_extension("kicad_sch");
+    let board = project.with_extension("kicad_pcb");
+    fs::write(
+        &sheet,
+        fs::read_to_string(&sheet)
+            .unwrap()
+            .replacen("(property Reference R)", "(property Reference R1)", 1)
+            .replace("(width 0.25)", "(width 0)"),
+    )
+    .unwrap();
+    fs::write(
+        &board,
+        fs::read_to_string(&board).unwrap().replace(
+            "(pad \"1\"",
+            r#"
+        (pad "" smd rect(at 0 1)(size 0.65 0.85)(layers F.Paste))
+        (pad "1""#,
+        ),
+    )
+    .unwrap();
+    let (s, _) = convert_project(&project).unwrap();
+    drop(src);
+    let c = s
+        .pcb
+        .components
+        .iter()
+        .find(|c| c.designator == "R1")
+        .unwrap();
+    let mut copy = placed_copy(&s, c.id).unwrap();
+    let origin = s
+        .schematic
+        .components
+        .iter()
+        .find(|x| x.physical_id() == c.source_component_id)
+        .unwrap();
+    let original = s
+        .symbols
+        .symbols
+        .iter()
+        .find(|sym| sym.id == origin.symbol_id)
+        .unwrap();
+    assert_eq!(original.import.as_ref().unwrap().prefix, "R1");
+    assert_eq!(copy.symbol.import.as_ref().unwrap().prefix, "R");
+    assert!(copy.symbol.artwork.iter().any(|line| line.width == 0));
+    let id = copy.footprint.id;
+    let source = c.footprint_id;
+    assert_ne!(id, source);
+    let window = &mut copy.footprint.process_windows[0];
+    let width = window.width;
+    window.width = 0;
+    let mut e = Engine::new(s.clone());
+    let save = |part| Command::SaveCustomPart {
+        part: Box::new(part),
+        previous: None,
+    };
+    assert!(e.execute(e.revision(), save(copy.clone())).is_err());
+    copy.footprint.process_windows[0].width = width + 1;
+    e.execute(e.revision(), save(copy)).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("Pair.cfproj");
+    save_all(&file, e.snapshot()).unwrap();
+    let native = load_project(&file).unwrap();
+    assert_eq!(s.pcb, native.pcb);
+    for (fp, w) in [(id, width + 1), (source, width)] {
+        let fp = native
+            .footprints
+            .footprints
+            .iter()
+            .find(|f| f.id == fp)
+            .unwrap();
+        assert_eq!(fp.process_windows[0].width, w);
+    }
+}

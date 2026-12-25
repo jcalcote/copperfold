@@ -162,6 +162,15 @@ pub fn placed_copy(state: &ProjectState, owner: Id) -> Result<LibraryPart> {
         o.footprint_id == c.footprint_id,
         "Footprint changed. Review ECO before copying"
     );
+    // Embedded KiCad symbols can carry an annotated Reference (e.g. U702).
+    // Only the detached copy needs a reusable designator prefix.
+    if o.provider == "kicad" {
+        o.prefix.truncate(
+            o.prefix
+                .trim_end_matches(|c: char| c.is_ascii_digit())
+                .len(),
+        );
+    }
     o.provider = PROVIDER.into();
     let footprint = state
         .footprints
@@ -313,18 +322,20 @@ pub fn validate(part: &LibraryPart) -> Result<()> {
         );
     }
     ensure!(!sym.artwork.is_empty(), "Draw a symbol outline");
-    for (layer, width, vertices) in sym
+    // Native zero-width symbol strokes represent a hairline or a fill without
+    // an outline. PCB overlay strokes always need an explicit width.
+    for (layer, minimum, width, vertices) in sym
         .artwork
         .iter()
-        .map(|l| ("Symbol artwork", l.width, &l.vertices))
+        .map(|l| ("Symbol artwork", 0, l.width, &l.vertices))
         .chain(
             fp.legend
                 .iter()
-                .map(|l| ("PCB overlay", l.width, &l.vertices)),
+                .map(|l| ("PCB overlay", 1, l.width, &l.vertices)),
         )
     {
         ensure!(
-            (1..=mm(10.)).contains(&width)
+            (minimum..=mm(10.)).contains(&width)
                 && vertices.len() >= 2
                 && vertices.iter().all(|p| valid(*p))
                 && vertices.windows(2).all(|w| w[0] != w[1]),

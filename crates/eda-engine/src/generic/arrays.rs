@@ -306,6 +306,7 @@ pub(super) fn materialize_keyed(
             bounds.push((pos, w, h));
             if hole {
                 fp.holes.push(FootprintHole {
+                    films: Default::default(),
                     clearance: None,
                     position: pos,
                     diameter: w,

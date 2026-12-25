@@ -49,6 +49,7 @@ pub fn field(family: Family) -> ProjectState {
     ];
     let id = Id::new_v4();
     b.components.push(BoardComponent {
+        hardware: None,
         kicad_id: None,
         fab_references: None,
         connections: Default::default(),
@@ -75,6 +76,7 @@ pub fn field(family: Family) -> ProjectState {
             member_pad_ids: vec![pid],
         });
         b.pads.push(PcbPad {
+            source_nc: false,
             source_tenting: None,
             faces: None,
             assembly_accessible: false,

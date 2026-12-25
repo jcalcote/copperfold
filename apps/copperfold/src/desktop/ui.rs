@@ -3453,6 +3453,9 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                         };
                         self.preview_pin = None;
                         self.placement_options = Default::default();
+                        if let Some(h) = &symbol.display.hardware {
+                            h.apply(&mut self.placement_options);
+                        }
                         eda_engine::parameters::primary_visibility(
                             symbol,
                             &mut self.placement_options,
@@ -4065,6 +4068,15 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                                     );
                                 },
                             );
+                            if options.linked_hardware
+                                && let Some(c) = state
+                                    .pcb
+                                    .components
+                                    .iter()
+                                    .find(|c| c.source_component_id == component.physical_id())
+                            {
+                                pad_stack::participation(ui, c, Some(&options));
+                            }
                             if let Some(fp) = &options.source_footprint {
                                 ui.small(format!(
                                     "Source footprint · {}",
@@ -4577,7 +4589,9 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                     if self.tool == Tool::Component
                         && self.model_place.pending.is_none()
                         && !state.symbols.symbols.iter().any(|s| {
-                            Some(s.id) == self.symbol && (s.simulation_only() || s.pins.is_empty())
+                            Some(s.id) == self.symbol
+                                && (s.simulation_only()
+                                    || (s.pins.is_empty() && s.display.hardware.is_none()))
                         })
                     {
                         if let Some(package) = self.placement_package
@@ -4644,6 +4658,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                         .find(|h| Some(h.id) == self.selection.single())
                     {
                         ui.strong("Nonplated Mounting Hole");
+                        pad_stack::free_hole(ui, hole);
                         if ui.button("Edit Hole…").clicked() {
                             self.holes = holes::HoleEditor::edit(hole);
                         }
@@ -4666,7 +4681,8 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                             .iter()
                             .flat_map(|fp| &fp.pads)
                             .find(|p| p.id == pad.footprint_pad_id)
-                            .is_some_and(|p| p.drill == 0 && matches!(p.layer_mask, 1 | 2));
+                            .filter(|p| p.drill == 0)
+                            .map(|p| p.layer_mask == 2);
                         ui.collapsing("Testpoint", |ui| {
                             self.testpoint_properties(ui, &state, pad.id)
                         });
@@ -4804,7 +4820,32 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                             component.position.x as f32 / NATIVE_PER_MM,
                             component.position.y as f32 / NATIVE_PER_MM
                         ));
-                        self.pad_connections(ui, &state, component.id, None);
+                        if component.hardware.is_some() {
+                            let source = state
+                                .schematic
+                                .components
+                                .iter()
+                                .find(|p| p.physical_id() == component.source_component_id);
+                            pad_stack::participation(
+                                ui,
+                                component,
+                                source.map(|p| &p.part_options),
+                            );
+                        } else {
+                            self.pad_connections(ui, &state, component.id, None);
+                        }
+                        if let Some(fp) = state
+                            .footprints
+                            .footprints
+                            .iter()
+                            .find(|f| f.id == component.footprint_id)
+                            && (!fp.holes.is_empty() || !fp.process_windows.is_empty())
+                        {
+                            pad_stack::nonconductive(ui, component, fp);
+                            if ui.button("Pad Stacks…").clicked() {
+                                self.open_layout(layout_tools::Mode::Lands, None);
+                            }
+                        }
                         self.board_units(ui, &state, component);
                         self.position_editor(
                             ui,
@@ -5364,6 +5405,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
             };
             let opts = &self.placement_options;
             let cmd = if opts.jumper
+                || opts.linked_hardware
                 || opts.schematic_only
                 || opts.exclude_from_sim
                 || opts.exclude_from_bom
@@ -5376,6 +5418,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                 || opts.comment.is_some()
             {
                 Command::PlaceWithCaptions {
+                    exclude_from_pos_files: opts.exclude_from_pos_files,
                     jumper: opts.jumper,
                     pin_assignments: opts.pin_assignments.clone(),
                     schematic_only: opts.schematic_only,
@@ -12207,6 +12250,7 @@ mod workspace_tests {
         let (first, last) = (pin("1"), pin("8"));
         let middle = Point::new((first.x + last.x) / 2, (first.y + last.y) / 2);
         let mut placed = eda_model::BoardComponent {
+            hardware: None,
             kicad_id: None,
             fab_references: None,
             connections: Default::default(),

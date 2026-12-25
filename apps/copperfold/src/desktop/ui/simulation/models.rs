@@ -14,7 +14,8 @@ impl Dashboard {
         available: usize,
         unit_excluded: impl Fn(u16) -> bool,
     ) {
-        if component.part_options.mechanical.is_some() {
+        if component.part_options.mechanical.is_some() || component.part_options.linked_hardware {
+            self.property_part = None;
             ui.weak("Pinless component · no simulation terminals");
             return;
         }

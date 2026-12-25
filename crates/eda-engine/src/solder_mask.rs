@@ -101,6 +101,7 @@ pub fn openings(
         .map(|h| (h, None));
     for (hole, margin) in crate::geometry::footprint_bores(state)
         .into_iter()
+        .filter(|(hole, _, _)| hole.mask_open[side])
         .map(|(hole, margin, _)| (hole, margin))
         .chain(mounting)
     {
@@ -156,6 +157,40 @@ pub fn variant_paste_openings(
         }
     });
     append_drawn_windows(state, layer, true, &omitted, &mut apertures);
+    let holes: HashMap<_, _> = state
+        .footprints
+        .footprints
+        .iter()
+        .filter(|f| !f.holes.is_empty())
+        .map(|f| (f.id, &f.holes))
+        .collect();
+    for c in &state.pcb.components {
+        let Some(defs) = holes.get(&c.footprint_id) else {
+            continue;
+        };
+        if omitted.contains(&c.id) {
+            continue;
+        }
+        for h in defs
+            .iter()
+            .filter(|h| h.films.paste[usize::from((layer == 2) ^ c.bottom)])
+        {
+            let delta = crate::geometry::rotate(h.position, c.rotation, c.bottom);
+            let at = eda_model::Point::new(c.position.x + delta.x, c.position.y + delta.y);
+            let radius =
+                h.diameter as f64 / 2. + h.films.paste_expansion.unwrap_or(expansion) as f64;
+            if radius > 0. {
+                apertures.push(Copper {
+                    object_id: c.id,
+                    clearance: 0,
+                    net_id: None,
+                    layers: layer,
+                    drill: None,
+                    shape: Shape::Circle(at.into(), radius),
+                });
+            }
+        }
+    }
     apertures.extend(free_windows(state, layer, true));
     apertures
 }

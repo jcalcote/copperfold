@@ -1044,6 +1044,7 @@ fn j3_eyes_survive_placement_other_parameter_edits_and_refresh() -> anyhow::Resu
     e.execute(
         e.revision(),
         Command::PlaceWithCaptions {
+            exclude_from_pos_files: false,
             jumper: false,
             pin_assignments: Default::default(),
             placement: Box::new(place("R3")),

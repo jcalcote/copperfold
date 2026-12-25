@@ -3362,3 +3362,12 @@ DC-373–376 retain table editing, generated schedules, controlled templates and
 | --- | --- |
 | Design result | Calibrated six-film comparisons across 124 conversions, plus 20 linked opening tests. JP1 land separation and shared window measured against original PIC output. Saved edited copy, placed R3 by ECO, routed to an ordinary pad and read both endpoints. M8N4 owns P101 and H101, M8N5 placement angles, M8R effective zone overrides. |
 | Interaction | [Custom pad stack](https://www.altium.com/documentation/altium-designer/pcb/custom-pad-stack), REF-77. X11 and native Wayland Wizard, Design → Pad Stacks, protected copy, vertex editing, independent opening, correction, Escape, Undo/Redo, F12 by face, L, Ctrl+W and Save All. Local library edit substitutes for direct placed-child changes. DC-230 covers outline conversion and stack authoring. See checks for unverified routes. |
+
+## M8N4 mechanical hardware
+
+2026-12-25 · IO-001/002/005 · DC-452/454/455 · [Contract](013-m08n4.md) · [Evidence](../verification/013-m08n4.md) · [Decision](../adr/0177-linked-hardware.md)
+
+| Check | Evidence |
+| --- | --- |
+| Design result | Six linked holes × 16 settings in three modes, position and BOM comparisons offline. Four plated stacks and eleven mixed hardware controls, independent Gerber and drill comparisons after relocation and flip. 174/175 unchanged isolated owners. J701 footprint dimension pending DC-429 in M8O. Stock PIC naming and Minima geometry and STEP remain release blockers. |
+| Interaction | [Altium pad stack](https://www.altium.com/documentation/altium-designer/pcb/pads-vias), REF-64/78. X11 and native Wayland Import Wizard, Type, BOM switch, bore selection, placement, undo, redo, Save All, ECO, offline reopen and Design → Pad Stacks. Linked pinless items extend manual Mechanical and Graphical types to preserve source synchronization. |

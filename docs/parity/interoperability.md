@@ -82,6 +82,8 @@
 
 [M8N3 custom lands](../verification/013-m08n3.md) · [Acceptance](../specs/workflow-matrix.md#m8n3-custom-lands) · 2026-12-25. IO-001/002/005. JP1 contours, independently editable window and assigned-net exposure passed. H101 identified as DC-454 for M8N4.
 
+[M8N4 mechanical hardware](../verification/013-m08n4.md) · [Acceptance](../specs/workflow-matrix.md#m8n4-mechanical-hardware) · 2026-12-25. IO-001/002/005. Linked pinless hardware, plated stacks, stencil windows and independent mounting contacts. One footprint dimension remains for M8O.
+
 ## Tasks
 
 | ID and user task | Altium source and date | Required for 1.0 | Status | Counterpart | Design evidence | Interaction evidence | Gap, next release or deferral reason |

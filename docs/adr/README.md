@@ -179,3 +179,4 @@ Each dated ADR records a decision, its reason, consequences, and the specificati
 | [0174](0174-embedded-footprint-identity.md) | Keep the schematic footprint request, board identity and physical membership distinct. |
 | [0175](0175-internal-connections.md) | Distinguish assembled connections, PCB metal and discrete wire jumpers. |
 | [0176](0176-custom-land.md) | Preserve custom pad metal and separate mask artwork. |
+| [0177](0177-linked-hardware.md) | Synchronize pinless hardware without inventing contacts. |

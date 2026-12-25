@@ -199,11 +199,20 @@ pub(super) fn items(s: &ProjectState, id: Id, pcb: bool) -> Vec<Primitive<'_>> {
         for (label, n) in [
             ("Clearance", h.clearance),
             ("Mask expansion", h.mask_expansion),
+            ("Paste expansion", h.films.paste_expansion),
         ] {
             if let Some(n) = n {
                 item.record
                     .push_str(&format!("{label} {:.5} mm\n", lib::length(n)));
             }
+        }
+        for (i, side) in ["Front", "Back"].into_iter().enumerate() {
+            let status = |yes| if yes { "Open" } else { "Closed" };
+            item.record.push_str(&format!(
+                "{side} · Mask {} · Paste {}\n",
+                status(h.films.mask[i]),
+                status(h.films.paste[i])
+            ));
         }
         item.size = (h.diameter, h.diameter);
         item.radius = h.diameter / 2;

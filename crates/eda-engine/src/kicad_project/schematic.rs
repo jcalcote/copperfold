@@ -1204,6 +1204,22 @@ impl Source {
                 Some((position, rotation, c.mirrored, opts)),
             )?;
             crate::parameters::primary_visibility(symbol, opts);
+            if symbol.pins.is_empty() && symbol.unit.is_none() {
+                opts.schematic_only = false;
+                opts.linked_hardware = part.on_board;
+                if part.on_board
+                    && footprint_id.is_none()
+                    && [node, self.definition(part)?].iter().any(|source| {
+                        parameters(source).keys().any(|k| {
+                            k.to_lowercase().starts_with("sim.")
+                                || k.to_lowercase().starts_with("spice")
+                        }) || source.children("model").next().is_some()
+                    })
+                {
+                    notices.insert(format!("{} · Electrical model cannot run without terminals. Restore pins or remove the model.",part.reference));
+                }
+                opts.exclude_from_pos_files = !part.in_pos_files;
+            }
             if footprint_id.is_none() {
                 let mut fields = parameters(self.definition(part)?);
                 fields.extend(part.parameters.clone());

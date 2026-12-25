@@ -737,7 +737,6 @@ fn locating_holes_and_front_stencils_follow_linked_footprint() {
         ("(at -3 -2)", "(at -3)"),
         ("(at -3 -2)", "(at -3 -2 (bad))"),
         ("(at -3 -2)", "(at -3 -2 0 0)"),
-        ("\"*.Mask\"", ""),
         ("\"*.Mask\"", "*.Mask *.Mask"),
         ("(drill 0.65)", "(drill 0.65(offset 0 1))"),
         ("(drill 0.65)", "(drill oval 0.65 1)"),
@@ -1391,6 +1390,8 @@ fn mounting_pair_rejects_conflicts_before_conversion() {
         ),
         ("kicad_sch", "in_bom no", "in_bom no yes"),
         ("kicad_sch", "dnp yes", "dnp yes no"),
+        ("kicad_sch", "dnp yes", "in_pos_files 1"),
+        ("kicad_pcb", "exclude_from_pos_files", "dnp"),
         ("kicad_sch", "at 45 80 90", "at 45 80 (angle 90)"),
         ("kicad_sch", "at 45 80 90", "at 45 80 90.0"),
         ("kicad_pcb", "layer F.CrtYd", "layer F.CrtYd F.Cu"),
@@ -1414,11 +1415,7 @@ fn mounting_pair_rejects_conflicts_before_conversion() {
             "end 0 2.6)(stroke(width 0.05",
             "end 0 2.6)(stroke(width 0.00000001",
         ),
-        ("kicad_sch", "in_bom no", "in_bom yes"),
-        ("kicad_sch", "exclude_from_sim yes", "exclude_from_sim no"),
-        ("kicad_sch", "dnp yes", "dnp no"),
         ("kicad_sch", "(on_board yes)", "(on_board yes)(pin 1)"),
-        ("kicad_pcb", "exclude_from_pos_files", ""),
         ("kicad_pcb", "end 0 2.6", "end 0 0"),
         ("kicad_pcb", "(drill 2.7)", "(drill 2.6)"),
         ("kicad_pcb", "(drill 2.7)", "(drill 2.7)(net 1 VCC)"),
@@ -4152,4 +4149,333 @@ fn footprint_membership_disagreement_names_both_contact_sets() {
     for pair in ["D1.A + D2.A", "D1.K + D2.K", "D1.A + D2.K", "D1.K + D2.A"] {
         assert!(error.contains(pair), "{error}");
     }
+}
+
+#[test]
+fn mounting_roles_do_not_rewrite_the_installed_footprint() -> anyhow::Result<()> {
+    use eda_engine::{Command, Engine, assembly, eco, geometry::nonplated_holes};
+    use eda_model::ProjectRevision;
+    let dir = tempfile::tempdir()?;
+    let project = mounting_pair(dir.path());
+    let sch = project.with_extension("kicad_sch");
+    let pcb = project.with_extension("kicad_pcb");
+    let sheet = fs::read_to_string(&sch)?;
+    let board = fs::read_to_string(&pcb)?;
+    for bits in 0..16 {
+        let flag = |b| if bits & b != 0 { "yes" } else { "no" };
+        fs::write(
+            &sch,
+            sheet.replace(
+                "(in_bom no)(exclude_from_sim yes)(dnp yes)",
+                &format!(
+                    "(in_bom {})(in_pos_files {})(dnp {})(exclude_from_sim {})",
+                    flag(1),
+                    flag(2),
+                    flag(4),
+                    flag(8)
+                ),
+            ),
+        )?;
+        // Deliberately disagree on every assembly flag.
+        let attr = [
+            (1, "exclude_from_bom"),
+            (2, "exclude_from_pos_files"),
+            (4, "dnp"),
+        ]
+        .into_iter()
+        .filter_map(|(b, a)| ((bits & b != 0) ^ (b == 4)).then_some(a))
+        .collect::<Vec<_>>()
+        .join(" ");
+        fs::write(
+            &pcb,
+            board.replace("exclude_from_pos_files exclude_from_bom dnp", &attr),
+        )?;
+        let (s, _) = convert_project(&project)?;
+        let p = s
+            .schematic
+            .components
+            .iter()
+            .find(|p| p.designator == "X1")
+            .unwrap();
+        assert_eq!(p.part_options.exclude_from_sim, bits & 8 != 0);
+        assert_eq!(p.part_options.exclude_from_pos_files, bits & 2 == 0);
+        assert!(!p.part_options.simulated());
+        assert_eq!(assembly::bom_csv(&s).contains("X1"), bits & 5 == 1);
+        assert_eq!(assembly::pick_place(&s).contains("X1"), bits & 7 == 4);
+        if bits == 0 {
+            use eda_engine::variants::VariationEdit;
+            let mut e = Engine::new(s.clone());
+            let variant_id = e
+                .execute(
+                    e.revision(),
+                    Command::CreateVariant {
+                        name: "Hardware".into(),
+                        description: String::new(),
+                        copy_from: None,
+                    },
+                )?
+                .changed_object_ids[0];
+            e.execute(
+                e.revision(),
+                Command::SetOutputVariant {
+                    variant_id: Some(variant_id),
+                },
+            )?;
+            for (change, included) in [
+                (VariationEdit::NotFitted(false), true),
+                (VariationEdit::NotFitted(true), false),
+                (VariationEdit::Reset, false),
+            ] {
+                e.execute(
+                    e.revision(),
+                    Command::VaryComponents {
+                        variant_id,
+                        component_ids: vec![p.id],
+                        change,
+                    },
+                )?;
+                assert_eq!(assembly::pick_place(e.snapshot()).contains("X1"), included);
+                assert!(!assembly::bom_csv(e.snapshot()).contains("X1"));
+            }
+        }
+        assert!(
+            eco::propose(&s, ProjectRevision::new_session())
+                .rows
+                .is_empty()
+        );
+    }
+    let (s, _) = convert_project(&project)?;
+    let before = s.pcb.clone();
+    let c = s
+        .schematic
+        .components
+        .iter()
+        .find(|p| p.designator == "X1")
+        .unwrap()
+        .clone();
+    let mut engine = Engine::new(s);
+    let mut options = c.part_options.clone();
+    options.schematic_only = true;
+    options.exclude_from_bom = true;
+    engine.execute(
+        engine.revision(),
+        Command::SetPartOptions {
+            component_id: c.id,
+            options,
+        },
+    )?;
+    let s = engine.snapshot();
+    assert_eq!(before, s.pcb);
+    let proposal = eco::propose(s, engine.revision());
+    let ids = proposal.rows.iter().map(|r| r.id).collect::<Vec<_>>();
+    assert_eq!(ids.len(), 1);
+    let (trial, result) = eco::preview(s, &proposal, &ids).unwrap();
+    assert!(result.pending.is_empty());
+    assert_eq!(nonplated_holes(&trial).len(), 1);
+    assert_eq!(nonplated_holes(s).len(), 2);
+    assert!(
+        eco::propose(&trial, ProjectRevision::new_session())
+            .rows
+            .is_empty()
+    );
+    engine.execute(
+        engine.revision(),
+        Command::Undo {
+            transaction_id: engine.undo_tip().unwrap(),
+        },
+    )?;
+    assert_eq!(engine.snapshot().pcb, before);
+    Ok(())
+}
+
+#[test]
+fn stacked_contacts_and_owner_films_are_independent() -> anyhow::Result<()> {
+    use eda_engine::{
+        geometry::{lands, nonplated_holes},
+        solder_mask::{openings, paste_openings},
+    };
+    let dir = tempfile::tempdir()?;
+    let pcb = dir.path().join("Stack.kicad_pcb");
+    let data = r#"(kicad_pcb(version 20241229)(generator copperfold)(layers(0 F.Cu signal)(1 In1.Cu signal)(2 In2.Cu signal)(31 B.Cu signal))(setup(tenting front back))(net 1 LINK)
+    (gr_rect(start 0 0)(end 30 30)(stroke(width 0.05)(type default))(fill no)(layer Edge.Cuts))
+    (footprint "Test:Multi" (layer F.Cu)(uuid 304fc99a-e966-424a-aa18-8f4ed2a59e08)(at 15 15 90)
+    (property Reference A1(layer F.SilkS))
+    (pad 1 thru_hole circle(at 0 0)(size 2.6 2.6)(drill 2.2)(layers *.Cu *.Mask)(net 1 LINK))
+    (pad 1 connect circle(at 0 0)(size 3.8 3.8)(layers F.Cu F.Mask)(net 1 LINK))
+    (pad 1 connect circle(at 0 0)(size 3.2 3.2)(layers B.Cu B.Mask)(net 1 LINK))
+    (pad "" smd rect(at 5 0 90)(size 0.85 0.65)(layers F.Paste)(tenting(front none)(back none)))
+    (pad "" np_thru_hole circle(at -4 0)(size 1 1)(drill 1)(layers F&B.Cu B.Mask F.Paste)(tenting(front none)(back none)))
+    (pad "" np_thru_hole circle(at 0 -5)(size 1 1)(drill 1)(layers *.Cu))))"#;
+    fs::write(&pcb, data)?;
+    let (mut s, _) = convert_project(&pcb)?;
+    assert_eq!(s.pcb.pads.len(), 3);
+    assert_eq!(s.pcb.nets[0].member_pad_ids.len(), 3);
+    assert_eq!(nonplated_holes(&s).len(), 2);
+    for bottom in [false, true, false] {
+        s.pcb.components[0].bottom = bottom;
+        let shapes = lands(&s);
+        assert_eq!(shapes.iter().filter(|s| s.drill.is_some()).count(), 1);
+        assert_eq!(shapes.iter().filter(|s| s.layers & 4 != 0).count(), 1);
+        let front = if bottom { 2 } else { 1 };
+        assert_eq!(openings(&s, &shapes, front, 0).len(), 2);
+        assert_eq!(openings(&s, &shapes, 3 - front, 0).len(), 3);
+        assert_eq!(paste_openings(&s, &shapes, front, 0).len(), 2);
+        assert!(paste_openings(&s, &shapes, 3 - front, 0).is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+fn repeated_nc_lands_need_explicit_isolated_assignments() -> anyhow::Result<()> {
+    use eda_engine::eco;
+    let dir = tempfile::tempdir()?;
+    let project = copy(dir.path());
+    let pcb = project.with_extension("kicad_pcb");
+    let text = fs::read_to_string(&pcb)?.replace(
+        "(net 1 VCC) (footprint",
+        "(net 1 VCC)(net 2 Left)(net 3 Right)(net 4 Up)(net 5 Down) (footprint",
+    );
+    let land = "(pad A smd rect(at 1 0 90)(size 2 1)(layers F.Cu F.Mask F.Paste))";
+    let pair = |a: &str, b: &str| {
+        format!(
+            "(pad A smd rect(at 1 0 90)(size 2 1)(layers F.Cu F.Mask F.Paste)(net {a})(pintype passive+no_connect))(pad A smd rect(at 4 0 90)(size 2 1)(layers F.Cu F.Mask F.Paste)(net {b})(pintype passive+no_connect))"
+        )
+    };
+    let text = text.replacen(land, &pair("2 Left", "3 Right"), 1).replacen(
+        land,
+        &pair("4 Up", "5 Down"),
+        1,
+    );
+    for path in [&project, &pcb] {
+        fs::write(&pcb, &text)?;
+        let (s, _) = convert_project(path)?;
+        let dest = tempfile::tempdir()?;
+        let f = dest.path().join("Copy.cfproj");
+        save_all(&f, &s)?;
+        let s = load_project(&f)?;
+        assert_eq!(s.pcb.pads.iter().filter(|p| p.source_nc).count(), 4);
+        for name in ["Left", "Right", "Up", "Down"] {
+            let n = s.pcb.nets.iter().find(|n| n.name == name).unwrap();
+            assert_eq!(n.member_pad_ids.len(), 1);
+        }
+        if path == &project {
+            assert!(
+                eco::propose(&s, eda_model::ProjectRevision::new_session())
+                    .rows
+                    .is_empty()
+            );
+        }
+        for bad in [
+            text.replacen("passive+no_connect", "passive", 1),
+            text.replacen("2 Left)(pintype", "1 VCC)(pintype", 1),
+        ] {
+            fs::write(&pcb, bad)?;
+            assert!(convert_project(path).is_err());
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn board_only_holes_keep_their_own_placement_and_virtual_exclusions() -> anyhow::Result<()> {
+    use eda_engine::{assembly, eco, geometry::nonplated_holes};
+    use eda_model::ProjectRevision;
+    let temp = tempfile::tempdir()?;
+    let project = mounting_pair(temp.path());
+    let pcb = project.with_extension("kicad_pcb");
+    let text = fs::read_to_string(&pcb)?;
+    let attrs = "(attr exclude_from_pos_files exclude_from_bom dnp)";
+    for (flag, why) in [
+        ("board_only", "board_only"),
+        ("exclude_from_bomm", "exclude_from_bomm"),
+    ] {
+        fs::write(&pcb, text.replace(attrs, &format!("(attr {flag})")))?;
+        let err = convert_project(&project).err().unwrap();
+        assert!(format!("{err:#}").contains(why), "{err:#}");
+        if flag == "board_only" {
+            let (loose, report) = convert_project(&pcb)?;
+            assert!(
+                report
+                    .notices
+                    .iter()
+                    .any(|note| note.contains("Unresolved schematic path"))
+            );
+            assert!(
+                loose
+                    .pcb
+                    .components
+                    .iter()
+                    .filter(|c| c.designator.starts_with('X'))
+                    .all(|c| c.id == c.source_component_id)
+            );
+        } else {
+            assert!(convert_project(&pcb).is_err());
+        }
+    }
+    let extra = r#"(footprint "Local:Extra"(layer F.Cu)(locked yes)(at 50 46 90)
+          (uuid 22222222-aaaa-4444-8888-000000000003)
+          (property Reference X3(layer F.SilkS)(hide yes))(property Value Spacer(layer F.Fab))
+          (attr board_only)
+          (pad "" np_thru_hole circle(at 0 0)(size 2 2)(drill 2)(layers "*.Cu" "F.Mask")))"#;
+    fs::write(
+        &pcb,
+        format!(
+            "{}{extra})",
+            text.trim()
+                .strip_suffix(')')
+                .unwrap()
+                .replace(attrs, "(attr virtual)")
+        ),
+    )?;
+    for input in [&project, &pcb] {
+        let (s, _) = convert_project(input)?;
+        let saved = temp
+            .path()
+            .join(input.extension().unwrap())
+            .join("Dual.cfproj");
+        save_all(&saved, &s)?;
+        let s = load_project(&saved)?;
+        let independent = s
+            .pcb
+            .components
+            .iter()
+            .find(|c| c.designator == "X3")
+            .unwrap();
+        assert_eq!(independent.source_component_id, independent.id);
+        assert!(s.pcb.board.placement.locked.contains(&independent.id));
+        assert_eq!(nonplated_holes(&s).len(), 3);
+        if input == &project {
+            assembly::review(&s, eda_model::outputs::Generator::PickPlace).unwrap();
+            let mut stale = s.clone();
+            stale
+                .pcb
+                .components
+                .iter_mut()
+                .find(|c| c.id == independent.id)
+                .unwrap()
+                .source_component_id = eda_model::Id::new_v4();
+            assert!(assembly::review(&stale, eda_model::outputs::Generator::PickPlace).is_err());
+        }
+        let positions = assembly::pick_place(&s);
+        assert!(positions.contains("X3"), "{positions}");
+        for name in ["X1", "X2"] {
+            let owner = s
+                .pcb
+                .components
+                .iter()
+                .find(|c| c.designator == name)
+                .unwrap();
+            let h = owner.hardware.as_ref().unwrap();
+            assert!(h.exclude_from_pos_files && h.exclude_from_bom && !h.dnp);
+            assert!(!positions.contains(name));
+        }
+        if input == &project {
+            assert!(
+                eco::propose(&s, ProjectRevision::new_session())
+                    .rows
+                    .is_empty()
+            );
+        }
+    }
+    Ok(())
 }

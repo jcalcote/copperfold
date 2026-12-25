@@ -96,11 +96,13 @@ pub(crate) fn edit_parts(
         match &edit {
             VariationEdit::NotFitted(value) => {
                 part.not_fitted = *value;
+                // A fitted selection also overrides an independent PCB DNP,
+                // even if the linked schematic hardware was already fitted.
                 part.refit = !value
-                    && s.schematic
-                        .components
-                        .iter()
-                        .any(|c| c.physical_id() == *id && c.part_options.dnp);
+                    && s.schematic.components.iter().any(|c| {
+                        c.physical_id() == *id
+                            && (c.part_options.dnp || c.part_options.linked_hardware)
+                    });
             }
             VariationEdit::Comment(value) => part.comment = value.clone(),
             VariationEdit::Alternate(a) => part.alternate = a.clone(),
@@ -315,7 +317,10 @@ pub fn detail_report(s: &ProjectState, v: Option<&AssemblyVariant>) -> String {
         .schematic
         .components
         .iter()
-        .filter(|c| !c.footprint_id.is_some_and(|id| excluded.contains(&id)))
+        .filter(|c| {
+            c.part_options.linked_hardware
+                || !c.footprint_id.is_some_and(|id| excluded.contains(&id))
+        })
         .collect();
     parts.sort_by_key(|p| (&p.designator, p.id));
     let mut seen = HashSet::new();
@@ -435,6 +440,12 @@ pub(crate) fn physical_problems(
     errors.extend(
         physical
             .values()
+            // A self-linked pinless placement or a loose board has its own
+            // assembly flags. Stale schematic links still require review.
+            .filter(|p| {
+                !(p.hardware.is_some()
+                    && (p.source_component_id == p.id || s.schematic.sheets.is_empty()))
+            })
             .map(|p| format!("{} has no schematic source", p.designator)),
     );
     errors.sort();

@@ -259,9 +259,9 @@ fn known_fields(kind: u8, stream: &str, tag: u16) -> Option<&'static [u16]> {
         (2, "Board/Data", 49) => Some(&[1, 2, 3, 4, 5]),
         (2, "Board/Data", 48) => Some(&[1, 2, 3, 4, 5]),
         (2, "Components/Data", 41) => Some(&[
-            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19,
+            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20,
         ]),
-        (2, "Pads/Data", 42) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]),
+        (2, "Pads/Data", 42) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]),
         (2, "Nets/Data", 43) => Some(&[1, 2, 3, 4]),
         (2, "Tracks/Data", 44) => Some(&[1, 2, 3, 4, 5, 6]),
         (2, "Vias/Data", 45) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]),
@@ -2148,6 +2148,9 @@ pub fn encode_pcb(model: &Pcb) -> Result<NativeDocument, FormatError> {
                 serde_json::to_vec(refs).map_err(|e| FormatError::Invalid(e.to_string()))?,
             ));
         }
+        if let Some(hardware) = &component.hardware {
+            fields.push(process_field(20, hardware)?);
+        }
         if !component.connections.is_default() {
             fields.push(process_field(19, &component.connections)?);
         }
@@ -2191,6 +2194,9 @@ pub fn encode_pcb(model: &Pcb) -> Result<NativeDocument, FormatError> {
         ];
         if let Some(net) = pad.net_id {
             fields.push(uuid(4, net));
+        }
+        if pad.source_nc {
+            fields.push(boolean(14, true));
         }
         for (field, value) in [(5, pad.mask_expansion), (6, pad.paste_expansion)] {
             if let Some(length) = value {
@@ -2519,6 +2525,7 @@ pub fn decode_pcb(doc: &NativeDocument) -> Result<Pcb, FormatError> {
             None
         };
         components.push(BoardComponent {
+            hardware: process_value(row, 20)?,
             connections: process_value(row, 19)?.unwrap_or_default(),
             kicad_id: optional(row, 18, 5)?
                 .map(|_| read_text(row, 18))
@@ -2563,6 +2570,7 @@ pub fn decode_pcb(doc: &NativeDocument) -> Result<Pcb, FormatError> {
             continue;
         }
         pads.push(PcbPad {
+            source_nc: read_optional_bool(row, 14)?.unwrap_or(false),
             source_tenting: process_value(row, 13)?,
             faces: read_appearance(row, 12)?,
             assembly_accessible: read_optional_bool(row, 11)?.unwrap_or(false),

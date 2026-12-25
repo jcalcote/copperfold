@@ -86,7 +86,7 @@ fn render(state: &ProjectState, bottom: bool, mut bodies: Option<&mut Bodies>) -
         let Some(fp) = footprints.get(&p.footprint_id) else {
             continue;
         };
-        if fp.details.mounting_hole {
+        if fp.details.mounting_hole && p.hardware.as_ref().is_none_or(|h| h.exclude_from_bom) {
             continue; // Already shown with the nonplated bores.
         }
         let (fitted, comment) = effective(variant, p.source_id, p.value, p.dnp);

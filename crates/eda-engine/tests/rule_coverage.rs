@@ -431,6 +431,7 @@ fn put(s: &mut ProjectState, kind: Primitive, x: i64) -> Id {
                 });
             } else {
                 s.pcb.pads.push(eda_model::pcb::PcbPad {
+                    source_nc: false,
                     source_tenting: None,
                     faces: None,
                     id,
@@ -445,6 +446,7 @@ fn put(s: &mut ProjectState, kind: Primitive, x: i64) -> Id {
                 });
             }
             s.pcb.components.push(eda_model::BoardComponent {
+                hardware: None,
                 kicad_id: None,
                 fab_references: None,
                 connections: Default::default(),

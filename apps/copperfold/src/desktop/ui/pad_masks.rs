@@ -33,7 +33,8 @@ impl From<&PcbPad> for PadMasks {
     }
 }
 impl DesktopApp {
-    pub(super) fn pad_masks(&mut self, ui: &mut egui::Ui, pad: &PcbPad, surface: bool) {
+    pub(super) fn pad_masks(&mut self, ui: &mut egui::Ui, pad: &PcbPad, rear: Option<bool>) {
+        let surface = rear.is_some();
         let draft = self.pad_masks.get_or_insert_with(|| pad.into());
         if draft.original.id != pad.id || draft.original != *pad && !draft.pending_edit() {
             *draft = pad.into();
@@ -50,7 +51,7 @@ impl DesktopApp {
             .into_iter()
             .enumerate()
         {
-            if (i == 1 && !surface) || (i == 2 && surface) {
+            if (i == 1 && !surface) || (i != 1 && rear.is_some_and(|r| r != (i == 2))) {
                 continue;
             }
             if i == 1 {
@@ -97,7 +98,7 @@ impl DesktopApp {
                 {
                     Command::SetPadExpansions {
                         pad_id: pad.id,
-                        mask_expansion: front,
+                        mask_expansion: if rear == Some(true) { back } else { front },
                         paste_expansion,
                     }
                 } else {

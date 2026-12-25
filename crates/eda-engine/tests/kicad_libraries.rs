@@ -644,3 +644,109 @@ fn j3_library_defaults_and_pin_customization_survive_offline_placement() -> anyh
     assert_eq!(labels[1].1.font.color, Some([8, 9, 10]));
     Ok(())
 }
+
+#[test]
+fn pinless_library_is_placeable_after_source_retirement() -> anyhow::Result<()> {
+    let src = tempfile::tempdir()?;
+    let inputs = files(src.path());
+    fs::write(
+        &inputs[0],
+        format!(
+            "{}(in_bom no)(in_pos_files no)(exclude_from_sim yes)(symbol \"CF-D2_1_1\"(circle(center 0 0)(radius 2)(stroke(width 0.15)(type default))(fill(type none))))))",
+            SYMBOL.split_once("(symbol \"CF-D2_1_1\"").unwrap().0
+        ),
+    )?;
+    fs::write(
+        &inputs[1],
+        r#"(footprint "CF-AXIAL"(layer F.Cu)(pad "" np_thru_hole circle(at 0 0)(size 2 2)(drill 2)(layers *.Cu B.Mask)))"#,
+    )?;
+    for selected in [&inputs[..1], &inputs[1..], &inputs[..]] {
+        let (s, _) = convert_selection(None, false, selected)?;
+        let dst = tempfile::tempdir()?;
+        offline(&dst.path().join("Library.cfproj"), &s);
+    }
+    let (s, _) = convert_selection(Some(&dual()), false, &inputs)?;
+    drop(src);
+    let dst = tempfile::tempdir()?;
+    let path = dst.path().join("Dual.cfproj");
+    let mut engine = offline(&path, &s);
+    let sym = s
+        .symbols
+        .symbols
+        .iter()
+        .find(|s| s.pins.is_empty())
+        .unwrap();
+    engine.execute(
+        engine.revision(),
+        Command::AddComponent {
+            symbol_id: sym.id,
+            designator: "D3".into(),
+            value: "Mount".into(),
+            sheet_id: s.schematic.sheets[0].id,
+            position: Coordinate {
+                x: "15".into(),
+                y: "20".into(),
+                unit: Unit::Millimeter,
+            },
+            rotation: 0,
+            mirrored: false,
+            package_id: None,
+            catalog_part: None,
+            footprint_id: None,
+            cut_wire: None,
+        },
+    )?;
+    let c = engine.snapshot().schematic.components.last().unwrap();
+    assert_eq!(c.part_options.component_type(), "Graphical (linked)");
+    assert!(c.part_options.exclude_from_sim && c.part_options.exclude_from_pos_files);
+    transfer(&mut engine, &path, 0);
+    Ok(())
+}
+
+#[test]
+fn derived_hardware_flattens_immediate_parent_exclusions_and_root_dnp() -> anyhow::Result<()> {
+    use eda_engine::library::open_source;
+    use eda_model::schematic::HardwareDefaults;
+    let src = tempfile::tempdir()?;
+    let inputs = files(src.path());
+    let text = format!(
+        r#"{}(in_bom no)(in_pos_files no)(on_board no)(exclude_from_sim yes)(dnp yes)
+        (symbol "CF-D2_1_1"(circle(center 0 0)(radius 2)(stroke(width 0.15)(type default))(fill(type none)))))
+        (symbol Middle(extends CF-D2)(in_bom yes)(in_pos_files yes)(on_board yes)(exclude_from_sim no)(dnp no))
+        (symbol Derived(extends Middle)(in_bom no)(in_pos_files no)(on_board no)(exclude_from_sim yes)(dnp no)))"#,
+        SYMBOL.split_once("(symbol \"CF-D2_1_1\"").unwrap().0
+    );
+    fs::write(&inputs[0], &text)?;
+    fs::write(
+        &inputs[1],
+        r#"(footprint "CF-AXIAL"(layer F.Cu)(pad "" np_thru_hole circle(at 0 0)(size 2 2)(drill 2)(layers *.Cu B.Mask)))"#,
+    )?;
+    let (s, _) = convert_selection(None, false, &inputs)?;
+    let pkg = open_source("kicad", src.path().to_str().unwrap())?;
+    for (name, included) in [("CF-D2", false), ("Middle", false), ("Derived", true)] {
+        let expected = Some(HardwareDefaults {
+            in_bom: Some(included),
+            in_pos_files: Some(included),
+            on_board: Some(included),
+            exclude_from_sim: Some(!included),
+            dnp: Some(true),
+        });
+        let sym = s.symbols.symbols.iter().find(|s| s.name == name).unwrap();
+        assert_eq!(sym.display.hardware, expected);
+        assert_eq!(pkg.resolve(name)?.symbol.display.hardware, expected);
+    }
+    fs::write(
+        &inputs[0],
+        text.replace(
+            "(extends Middle)(in_bom no)",
+            "(extends Middle)(in_bom maybe)",
+        ),
+    )?;
+    assert!(convert_selection(None, false, &inputs).is_err());
+    assert!(
+        open_source("kicad", src.path().to_str().unwrap())?
+            .resolve("Derived")
+            .is_err()
+    );
+    Ok(())
+}

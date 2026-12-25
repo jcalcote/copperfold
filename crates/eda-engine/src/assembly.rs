@@ -13,6 +13,7 @@ use eda_model::{
 use std::collections::HashMap;
 
 pub struct Placement<'a> {
+    pub hardware: Option<&'a eda_model::pcb::Hardware>,
     pub dnp: bool,
     pub footprint_id: Id,
     pub id: Id,
@@ -48,9 +49,15 @@ pub fn placements(state: &ProjectState) -> Vec<Placement<'_>> {
                     .get(&c.source_component_id)
                     .map_or("", |p| p.value.as_str())
             }),
-            dnp: parts
-                .get(&c.source_component_id)
-                .is_some_and(|p| p.part_options.dnp),
+            hardware: c.hardware.as_ref(),
+            dnp: c.hardware.as_ref().map_or_else(
+                || {
+                    parts
+                        .get(&c.source_component_id)
+                        .is_some_and(|p| p.part_options.dnp)
+                },
+                |h| h.dnp,
+            ),
             footprint: footprints.get(&c.footprint_id).copied().unwrap_or(""),
             position: c.position,
             rotation: c.rotation,
@@ -157,20 +164,28 @@ pub fn placement_table(state: &ProjectState) -> PlacementTable {
         .collect();
     let mut rows = Vec::new();
     for p in placements(state) {
-        if sources.get(&p.source_id).is_none_or(|c| {
-            !c.part_options.on_board()
-                || (c.part_options.exclude_from_bom && !report.is_some_and(|r| r.no_bom))
-        }) || report.is_some_and(|r| {
-            r.bottom.is_some_and(|b| b != p.bottom)
-                || (!r.designators.is_empty() && !r.designators.iter().any(|d| d == p.designator))
-        }) {
+        let include_excluded = report.is_some_and(|r| r.no_bom);
+        let excluded = if let Some(h) = p.hardware {
+            h.exclude_from_pos_files || (h.exclude_from_bom && !include_excluded)
+        } else {
+            sources.get(&p.source_id).is_none_or(|c| {
+                !c.part_options.on_board() || (c.part_options.exclude_from_bom && !include_excluded)
+            })
+        };
+        if excluded
+            || report.is_some_and(|r| {
+                r.bottom.is_some_and(|b| b != p.bottom)
+                    || (!r.designators.is_empty()
+                        && !r.designators.iter().any(|d| d == p.designator))
+            })
+        {
             continue;
         }
         let (fitted, value) = fitted_value(variant, p.source_id, p.value, p.dnp);
         if !fitted
-            || footprints
-                .get(&p.footprint_id)
-                .is_none_or(|f| f.details.mounting_hole || f.pads.is_empty())
+            || footprints.get(&p.footprint_id).is_none_or(|f| {
+                (f.details.mounting_hole || f.pads.is_empty()) && p.hardware.is_none()
+            })
         {
             continue;
         }
@@ -371,7 +386,8 @@ fn grouped<'a>(
                 .iter()
                 .any(|s| s.id == part.symbol_id && s.simulation_only())
             || flags.exclude_from_bom
-            || part.footprint_id.is_some_and(|id| excluded.contains(&id))
+            || (!flags.linked_hardware
+                && part.footprint_id.is_some_and(|id| excluded.contains(&id)))
             || (!fitted && !include_not_fitted)
         {
             continue;

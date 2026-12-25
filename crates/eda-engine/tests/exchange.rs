@@ -134,6 +134,7 @@ fn refusal_leaves_no_file() {
             s.footprints.footprints[0]
                 .holes
                 .push(eda_model::schematic::FootprintHole {
+                    films: Default::default(),
                     position: Point::default(),
                     diameter: 10000,
                     clearance: None,

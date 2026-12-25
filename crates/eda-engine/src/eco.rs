@@ -494,6 +494,7 @@ fn propose_with_id(state: &ProjectState, revision: ProjectRevision, id: Id) -> E
                                 .find(|old| old.number == pad.number)
                                 .map_or_else(
                                     || PcbPad {
+                                        source_nc: false,
                                         source_tenting: None,
                                         faces: None,
                                         assembly_accessible: false,
@@ -702,6 +703,7 @@ fn propose_with_id(state: &ProjectState, revision: ProjectRevision, id: Id) -> E
         column_width = column_width.max(hi.x - lo.x);
         next_y += height + GAP;
         let component = BoardComponent {
+            hardware: source.part_options.hardware(),
             kicad_id: footprint.and_then(|f| f.details.kicad_id.clone()),
             fab_references: None,
             connections: crate::connections::transfer(state, source),
@@ -729,6 +731,7 @@ fn propose_with_id(state: &ProjectState, revision: ProjectRevision, id: Id) -> E
                     .iter()
                     .map(|pad| {
                         let pcb_pad = PcbPad {
+                            source_nc: false,
                             source_tenting: None,
                             faces: None,
                             assembly_accessible: false,
@@ -897,6 +900,31 @@ fn propose_with_id(state: &ProjectState, revision: ProjectRevision, id: Id) -> E
                 d.sort_unstable();
                 d.dedup();
             }
+        }
+    }
+    // A source-declared isolated contact belongs to the physical occurrence.
+    // Keep its single-pad net until an actual schematic assignment supersedes it.
+    let physical_nc = state
+        .pcb
+        .pads
+        .iter()
+        .filter(|p| {
+            p.source_nc
+                && pad_lookup.get(&(p.component_id, p.footprint_pad_id)) == Some(&p.id)
+                && source_to_pcb.values().any(|id| *id == p.component_id)
+        })
+        .map(|p| p.id)
+        .collect::<HashSet<_>>();
+    for net in &state.pcb.nets {
+        if let [pad] = net.member_pad_ids.as_slice()
+            && physical_nc.contains(pad)
+            && !assignment.contains_key(pad)
+        {
+            desired.push(net_changes::Desired {
+                net: net.clone(),
+                dependencies: vec![],
+                problem: None,
+            });
         }
     }
     // A shared terminal cannot simultaneously belong to distinct compiled nets.

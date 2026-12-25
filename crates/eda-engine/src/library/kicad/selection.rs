@@ -193,9 +193,12 @@ impl Batch<'_> {
         );
         let mut notes = vec![];
         let owner = format!("wizard-footprint/{revision}");
-        let mut fp = footprint::footprint(node, &owner, &mut notes, false, None)?;
+        let mounting = node
+            .children("pad")
+            .all(|p| p.atom(2).ok() == Some("np_thru_hole"));
+        let mut fp = footprint::footprint(node, &owner, &mut notes, mounting, None)?;
         ensure!(
-            !fp.pads.is_empty(),
+            !fp.pads.is_empty() || (mounting && !fp.holes.is_empty()),
             "Footprint {name} has no supported electrical lands"
         );
         ensure!(
@@ -284,7 +287,7 @@ impl Batch<'_> {
             );
         }
         let (_, body) = chain.last().context("Missing symbol body")?;
-        let (mut units, notes) = embedded_symbols(body, &name, &owner, false)?;
+        let (mut units, notes) = embedded_symbols(body, &name, &owner, true)?;
         super::fields::derived(&mut units, &chain)?;
         for note in notes {
             self.notice(source, note);

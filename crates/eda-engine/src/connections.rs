@@ -702,6 +702,7 @@ pub(crate) fn apply(s: &mut ProjectState, mut edit: Edit) -> Result<ApplyEffects
             }
             let id = Id::new_v4();
             let mut b = BoardComponent {
+                hardware: None,
                 id,
                 source_component_id: id,
                 designator,
@@ -730,6 +731,7 @@ pub(crate) fn apply(s: &mut ProjectState, mut edit: Edit) -> Result<ApplyEffects
                 .pads
                 .iter()
                 .map(|p| PcbPad {
+                    source_nc: false,
                     id: Id::new_v4(),
                     component_id: id,
                     footprint_pad_id: p.id,

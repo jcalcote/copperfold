@@ -528,6 +528,8 @@ pub enum Command {
         #[serde(default)]
         exclude_from_bom: bool,
         #[serde(default)]
+        exclude_from_pos_files: bool,
+        #[serde(default)]
         dnp: bool,
         #[serde(default)]
         symbol_mode: crate::generic::SymbolMode,
@@ -3553,6 +3555,7 @@ fn apply_reporting(
             schematic_only,
             exclude_from_sim,
             exclude_from_bom,
+            exclude_from_pos_files,
             dnp,
             symbol_mode,
             parameters,
@@ -3598,6 +3601,12 @@ fn apply_reporting(
             });
             let opts = &mut state.schematic.components[n].part_options;
             if !sibling {
+                if (opts.linked_hardware && jumper)
+                    || (!opts.linked_hardware && exclude_from_pos_files)
+                {
+                    return Err(EngineError::InvalidGeometry);
+                }
+                opts.exclude_from_pos_files = exclude_from_pos_files;
                 opts.jumper = jumper;
                 opts.schematic_only = schematic_only;
                 opts.exclude_from_bom = exclude_from_bom;
@@ -5672,6 +5681,9 @@ fn apply_reporting(
             part_options.lock_part = locked_by_default;
             part_options.catalog_part = catalog_part;
             if let Some(s) = state.symbols.symbols.iter().find(|v| v.id == symbol_id) {
+                if let Some(h) = &s.display.hardware {
+                    h.apply(&mut part_options);
+                }
                 crate::parameters::primary_visibility(s, &mut part_options);
             }
             if is_generic && catalog_part.is_none() {
@@ -5929,7 +5941,18 @@ fn apply_reporting(
                     }
                 }
             }
-            let package_changed = old.schematic_only != options.schematic_only
+            if old.linked_hardware != options.linked_hardware
+                || old.mechanical != options.mechanical
+                || (options.linked_hardware && options.jumper)
+                || (!options.linked_hardware
+                    && options.exclude_from_pos_files != old.exclude_from_pos_files)
+            {
+                return Err(EngineError::LibraryImport(
+                    "Keep the original electrical or pinless binding".into(),
+                ));
+            }
+            let package_changed = old.exclude_from_pos_files != options.exclude_from_pos_files
+                || old.schematic_only != options.schematic_only
                 || old.dnp != options.dnp
                 || old.exclude_from_bom != options.exclude_from_bom;
             if package_changed || old.exclude_from_sim != options.exclude_from_sim {
@@ -5950,7 +5973,9 @@ fn apply_reporting(
                             .symbols
                             .iter()
                             .find(|s| s.id == source.symbol_id)
-                            .is_none_or(|s| s.pins.is_empty() || s.simulation_only())
+                            .is_none_or(|s| {
+                                (s.pins.is_empty() && !old.linked_hardware) || s.simulation_only()
+                            })
                     {
                         return Err(EngineError::LibraryImport(
                             "Choose an electrical component with pins".into(),
@@ -5991,6 +6016,7 @@ fn apply_reporting(
             c.part_options.pin_assignments = options.pin_assignments;
             c.part_options.schematic_only = options.schematic_only;
             c.part_options.exclude_from_sim = options.exclude_from_sim;
+            c.part_options.exclude_from_pos_files = options.exclude_from_pos_files;
             c.part_options.exclude_from_bom = options.exclude_from_bom;
             c.part_options.dnp = options.dnp;
             c.part_options.locked = options.locked;
@@ -6293,6 +6319,16 @@ fn apply_reporting(
                 if symbol.is_some_and(|s| s.simulation_only()) && footprint_id.flatten().is_some() {
                     return Err(EngineError::LibraryImport(
                         "Replace virtual part and confirm terminal mapping first".into(),
+                    ));
+                }
+                if let Some(Some(fp)) = footprint_id
+                    && let Some(symbol) = symbol
+                    && let Some(target) = state.footprints.footprints.iter().find(|f| f.id == fp)
+                    && (target.details.mounting_hole || component.part_options.linked_hardware)
+                    && !target.valid_mounting_hole(symbol)
+                {
+                    return Err(EngineError::LibraryImport(
+                        "Keep the matching electrical or pinless footprint type".into(),
                     ));
                 }
                 let generic_symbol = symbol.and_then(crate::generic::family_of).is_some();

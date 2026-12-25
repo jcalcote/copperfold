@@ -54,7 +54,8 @@ impl Definition {
             "Embedded physical assets unsupported"
         );
         ensure!(
-            !s.pins.is_empty(),
+            !s.pins.is_empty()
+                || (s.display.hardware.is_some() && s.unit.is_none() && !s.artwork.is_empty()),
             "Empty symbol or part slot · add pins first"
         );
         if let Some(u) = s.unit {

@@ -102,7 +102,16 @@ pub struct MountingHole {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Hardware {
+    pub exclude_from_bom: bool,
+    pub exclude_from_pos_files: bool,
+    pub dnp: bool,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BoardComponent {
+    /// Independent assembly choices of an installed pinless footprint.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hardware: Option<Hardware>,
     #[serde(
         default,
         skip_serializing_if = "crate::connections::BoardConnections::is_default"
@@ -186,6 +195,9 @@ pub struct PadFaces {
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PcbPad {
+    /// Independently assigned, explicit no-connect occurrence of a repeated number.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub source_nc: bool,
     /// Source intent in footprint coordinates. Does not generate mask openings.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_tenting: Option<[Option<bool>; 2]>,

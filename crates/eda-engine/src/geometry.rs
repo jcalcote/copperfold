@@ -403,7 +403,11 @@ pub(crate) fn footprint_bores(state: &ProjectState) -> Vec<PlacedBore> {
             let id = Id::from_bytes(digest.finalize()[..16].try_into().unwrap());
             holes.push((
                 eda_model::pcb::MountingHole {
-                    mask_open: [false; 2],
+                    mask_open: if c.bottom {
+                        [h.films.mask[1], h.films.mask[0]]
+                    } else {
+                        h.films.mask
+                    },
                     id,
                     position: Point::new(c.position.x + delta.x, c.position.y + delta.y),
                     diameter: h.diameter,

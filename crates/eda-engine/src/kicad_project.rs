@@ -51,6 +51,7 @@ pub struct PlacedSymbol {
     pub footprint: String,
     pub on_board: bool,
     pub in_bom: bool,
+    pub in_pos_files: bool,
     pub dnp: bool,
     pub exclude_from_sim: bool,
 }
@@ -71,6 +72,7 @@ pub struct PlacedFootprint {
     pub library_id: String,
     pub reference: String,
     pub schematic_path: Option<String>,
+    pub board_only: bool,
     pub pads: Vec<Pad>,
 }
 
@@ -363,6 +365,7 @@ impl Reader<'_> {
                 },
                 on_board: role("on_board", true),
                 in_bom: role("in_bom", true),
+                in_pos_files: role("in_pos_files", true),
                 dnp: role("dnp", false),
                 exclude_from_sim: role("exclude_from_sim", false),
             };
@@ -483,6 +486,14 @@ fn board(pcb: &Node) -> Result<Board> {
             });
         }
         footprints.push(PlacedFootprint {
+            // Inspect links before resolving parts. Attribute syntax belongs
+            // to the per-part diagnostics so an invalid part can be identified.
+            board_only: fp.children("attr").any(|attr| {
+                attr.items()
+                    .iter()
+                    .skip(1)
+                    .any(|v| matches!(v,Node::Atom(name) if name=="board_only"))
+            }),
             uuid: fp.scalar("uuid")?.parse()?,
             library_id: fp.atom(1)?.into(),
             reference: property(fp, "Reference")?.into(),
@@ -597,6 +608,14 @@ impl Source {
         let mut pcb = pcb_node.as_ref().map(board).transpose()?;
         if let (Some(root), Some(board)) = (report.sheets.first(), pcb.as_mut()) {
             for fp in &mut board.footprints {
+                if fp.board_only
+                    && let Some(path) = &fp.schematic_path
+                {
+                    bail!(
+                        "{} · board_only conflicts with schematic path {path}. Reconcile the footprint attribute and link before importing.",
+                        fp.reference
+                    );
+                }
                 if let Some(path) = &mut fp.schematic_path
                     && let Some(short) = path.strip_prefix(&root.instance_path)
                     && short.starts_with('/')
@@ -738,18 +757,19 @@ impl Source {
     }
 }
 
+fn hardware(fp: &Node) -> Result<eda_model::pcb::Hardware> {
+    let flags = kicad::footprint_attrs(fp)?;
+    Ok(eda_model::pcb::Hardware {
+        exclude_from_bom: flags.contains("exclude_from_bom"),
+        exclude_from_pos_files: flags.contains("exclude_from_pos_files"),
+        dnp: flags.contains("dnp"),
+    })
+}
+
 fn validate_hole(instance: &Node, placed: &Node, symbol: &PlacedSymbol) -> Result<()> {
     ensure!(
-        symbol.on_board
-            && instance.scalar("on_board")? == "yes"
-            && symbol.unit == 1
-            && instance.scalar("unit")? == "1"
-            && instance.children("pin").next().is_none()
-            && instance.scalar("in_bom")? == "no"
-            && instance.scalar("dnp")? == "yes"
-            && (instance.children("exclude_from_sim").next().is_none()
-                || instance.scalar("exclude_from_sim")? == "yes"),
-        "expected a pinless on-board single unit excluded from BOM and simulation and marked DNP"
+        symbol.on_board && symbol.unit == 1 && instance.children("pin").next().is_none(),
+        "expected a pinless on-board single unit"
     );
     let mut references = placed
         .children("property")
@@ -768,14 +788,7 @@ fn validate_hole(instance: &Node, placed: &Node, symbol: &PlacedSymbol) -> Resul
     }
     placed.scalar("path")?;
     placed.scalar("layer")?;
-    let flags = placed.one("attr")?.items();
-    ensure!(
-        flags.len() == 4
-            && ["exclude_from_bom", "exclude_from_pos_files", "dnp"]
-                .iter()
-                .all(|flag| flags.iter().any(|n| matches!(n,Node::Atom(a) if a==flag))),
-        "expected footprint exclusions from BOM and position files and DNP"
-    );
+    hardware(placed)?;
     ensure!(
         placed
             .children("pad")
@@ -899,7 +912,8 @@ impl LibrarySource for Source {
                 .context("Missing linked hole symbol")?;
             validate_hole(instance, placed, symbol)
                 .with_context(|| format!("Mounting hole {}", fp.reference))?;
-            part.notices.push(format!("{}: linked nonplated hole retained despite DNP. Excluded from BOM, pick and place and simulation. Fabrication text, including reference and value, and simulation models omitted from outputs.",fp.reference));
+            let b = hardware(placed)?;
+            part.notices.push(format!("{} · Linked pinless hardware. Schematic BOM {}, Not Fitted {}, positions {}, simulation excluded {}. PCB BOM {}, Not Fitted {}, positions {}. No simulation terminals. Purchasing follows schematic, placement follows PCB.",fp.reference,symbol.in_bom,symbol.dnp,symbol.in_pos_files,symbol.exclude_from_sim,!b.exclude_from_bom,b.dnp,!b.exclude_from_pos_files));
         }
         let mut keys = BTreeSet::new();
         for field in placed.children("property") {
@@ -988,6 +1002,13 @@ impl LibrarySource for Source {
             }
         }
         if part.footprint.details.mounting_hole {
+            if !origin.spice_models.is_empty()
+                || fields.keys().any(|k| {
+                    k.to_lowercase().starts_with("sim.") || k.to_lowercase().starts_with("spice")
+                })
+            {
+                part.notices.push(format!("{} · Electrical model cannot run without terminals. Restore the pins or remove the model.",fp.reference));
+            }
             origin.spice_models.clear();
         }
         for note in &mut part.notices {

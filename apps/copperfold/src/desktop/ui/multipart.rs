@@ -957,7 +957,14 @@ pub(super) fn participation(
             egui::ComboBox::from_id_salt("component_type")
                 .selected_text(opts.component_type())
                 .show_ui(ui, |ui| {
-                    if opts.mechanical.is_some() {
+                    if opts.linked_hardware {
+                        ui.selectable_value(
+                            &mut opts.exclude_from_bom,
+                            false,
+                            "Mechanical (linked)",
+                        );
+                        ui.selectable_value(&mut opts.exclude_from_bom, true, "Graphical (linked)");
+                    } else if opts.mechanical.is_some() {
                         ui.selectable_value(&mut opts.exclude_from_bom, false, "Mechanical");
                         ui.selectable_value(&mut opts.exclude_from_bom, true, "Graphical");
                     } else {
@@ -979,7 +986,16 @@ pub(super) fn participation(
                     }
                 });
         });
-        if opts.schematic_only {
+        if opts.linked_hardware {
+            let mut on_board = !opts.schematic_only;
+            ui.checkbox(&mut on_board, "On board");
+            opts.schematic_only = !on_board;
+            ui.checkbox(
+                &mut opts.exclude_from_pos_files,
+                "Exclude from position files",
+            );
+        }
+        if opts.schematic_only || opts.linked_hardware {
             ui.checkbox(&mut opts.exclude_from_bom, "Exclude from BOM");
         }
         ui.checkbox(&mut opts.dnp, "Not Fitted (base)");
@@ -994,7 +1010,9 @@ pub(super) fn participation(
             },
         );
     }
-    ui.small(if opts.mechanical.is_some() {
+    ui.small(if opts.linked_hardware {
+        "Linked hardware · no simulation terminals. Review placement changes in ECO. Purchasing follows the schematic. Pick and place follows PCB settings."
+    } else if opts.mechanical.is_some() {
         if opts.exclude_from_sim {
             "Pinless · no PCB · simulation excluded"
         } else {
