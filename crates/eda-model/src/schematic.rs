@@ -1994,3 +1994,27 @@ impl LabelStyle {
                 .all(|n| n <= 2)
     }
 }
+
+impl Sheet {
+    /// A migrated KiCad group port can be drawn at several trunk sites.
+    /// Its exact spelling and direction still describe one interface.
+    pub fn repeated_bus_port(&self, t: &SheetTerminal) -> bool {
+        self.port_label_links
+            && t.name.contains('{')
+            && t.name.ends_with('}')
+            && self.ports.iter().any(|p| p.id == t.id)
+            && self.ports.iter().filter(|p| p.name == t.name).all(|p| {
+                p.io == t.io
+                    && self.buses.iter().any(|b| {
+                        !b.entry
+                            && b.vertices.windows(2).any(|edge| {
+                                let (a, b, q) = (edge[0], edge[1], p.position);
+                                (a.x.min(b.x)..=a.x.max(b.x)).contains(&q.x)
+                                    && (a.y.min(b.y)..=a.y.max(b.y)).contains(&q.y)
+                                    && (q.x as i128 - a.x as i128) * (b.y as i128 - a.y as i128)
+                                        == (q.y as i128 - a.y as i128) * (b.x as i128 - a.x as i128)
+                            })
+                    })
+            })
+    }
+}

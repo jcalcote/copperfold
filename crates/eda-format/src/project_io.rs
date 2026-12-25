@@ -346,7 +346,8 @@ pub fn validate_interface_names(
         let mut names = HashSet::new();
         if group.iter().any(|t| {
             !eda_model::schematic::valid_signal(&t.name, manifest.exact_names())
-                || !names.insert(manifest.signal_key(&t.name))
+                || (!names.insert(manifest.signal_key(&t.name))
+                    && !(manifest.exact_names() && sheet.repeated_bus_port(t)))
         }) {
             return Err(FormatError::Invalid(
                 "empty or duplicate interface terminal name".into(),

@@ -408,12 +408,10 @@ fn drawing(
     doc: &Node,
     notices: &mut BTreeSet<String>,
 ) -> Result<()> {
-    for kind in ["bus_alias", "netclass_flag"] {
-        ensure!(
-            doc.children(kind).next().is_none(),
-            "Unsupported schematic object {kind}"
-        );
-    }
+    ensure!(
+        doc.children("netclass_flag").next().is_none(),
+        "Unsupported schematic object netclass_flag"
+    );
     for tag in ["text_box", "rectangle", "image", "rule_area"] {
         if doc.children(tag).next().is_some() {
             notices.insert(format!("Omitted schematic {tag} objects"));
@@ -1465,6 +1463,45 @@ pub fn convert_schematic_with_prior(
         .context("Missing root document")?
         .path = document_name(root)?;
     names::enable(&mut state, &mut notices);
+    let mut options = eda_model::project::BusOptions::default();
+    for (file, doc) in &source.sheets {
+        for alias in doc.children("bus_alias") {
+            let owner = file.display().to_string();
+            let name = alias
+                .atom(1)
+                .with_context(|| format!("{owner} · missing bus alias name"))?
+                .to_owned();
+            let list = alias
+                .one("members")
+                .with_context(|| format!("{owner} · bus alias {name} needs members"))?;
+            let members = (1..list.items().len())
+                .map(|i| list.atom(i).map(str::to_owned))
+                .collect::<Result<Vec<_>>>()
+                .with_context(|| format!("{owner} · invalid bus alias {name}"))?;
+            options.aliases.push(eda_model::project::BusAlias {
+                owner,
+                name,
+                members,
+            });
+        }
+    }
+    if !options.aliases.is_empty()
+        || source
+            .sheets
+            .values()
+            .any(|d| d.children("bus").next().is_some())
+    {
+        state
+            .manifest
+            .extensions
+            .get_mut("extension.schematic_connectivity")
+            .unwrap()
+            .insert("mode".into(), "3".into());
+        if !options.aliases.is_empty() {
+            notices.insert(format!("Bus aliases · {} declarations. Review shared members in Project Options > Bus Aliases.", options.aliases.len()));
+            state.manifest.set_bus_options(&options);
+        }
+    }
     for (note, files) in &report.annotation_notices {
         notices.insert(note.clone());
         notice_sources.insert(note.clone(), files.clone());
@@ -1634,6 +1671,38 @@ pub fn convert_schematic_with_prior(
         visits.insert(sheet.instance_path.as_str(), (sheet, *child, scope));
     }
 
+    sources.insert(root.file.clone(), (parent, Default::default()));
+    for alias in &options.aliases {
+        for member in &alias.members {
+            if options.aliases.iter().any(|a| a.name == *member) {
+                notices.insert(format!("{} · alias {} contains {member} as a literal member. Alias names in member rows never expand recursively.",alias.owner,alias.name));
+            }
+        }
+    }
+    if let Err((i, j, error)) = crate::bus::validate_aliases(&options.aliases) {
+        let alias = &options.aliases[i];
+        notices.insert(format!(
+            "{} · alias {} member {} · {error}. Repair in Project Options > Bus Aliases.",
+            alias.owner,
+            alias.name,
+            j + 1
+        ));
+    }
+    for (sheet, _, at, _, message) in crate::bus::analyze(&state).errors {
+        if let Some((file, _)) = sources.iter().find(|(_, (id, _))| *id == sheet) {
+            let note = format!(
+                "{} · bus at {:.3}, {:.3} mm · {message}",
+                file.display(),
+                at.x as f64 * 0.00000254,
+                at.y as f64 * 0.00000254
+            );
+            notice_sources
+                .entry(note.clone())
+                .or_default()
+                .insert(file.clone());
+            notices.insert(note);
+        }
+    }
     for finding in hierarchy::interface_findings(&state) {
         notices.insert(finding.explanation);
     }
@@ -1819,16 +1888,10 @@ mod paper_tests {
             r#"(hierarchical_label "DATA{D1 D2}" (shape input) (at 5 5 0))"#,
         ] {
             let node = Node::parse(obj).unwrap();
-            assert!(
-                terminal(&node, "input", &mut BTreeSet::new())
-                    .unwrap_err()
-                    .to_string()
-                    .contains("grouped KiCad bus")
+            assert_eq!(
+                terminal(&node, "input", &mut BTreeSet::new()).unwrap().name,
+                "DATA{D1 D2}"
             );
-        }
-        for obj in ["(bus_alias A)", "(label \"{A B}\" (at 1 1))"] {
-            let doc = Node::parse(&format!("(kicad_sch {obj})")).unwrap();
-            assert!(drawing(&mut s, id, &doc, &mut BTreeSet::new()).is_err());
         }
     }
     #[test]

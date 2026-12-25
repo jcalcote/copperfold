@@ -821,6 +821,18 @@ impl DesktopApp {
 }
 
 impl DesktopApp {
+    pub(super) fn open_bus_alias(&mut self, index: usize) {
+        let (Some(s), Some(rev)) = (&self.state, self.revision) else {
+            return;
+        };
+        let draft = self
+            .diagnostics
+            .parameters
+            .get_or_insert_with(|| parameters::Draft::new(rev, &s.manifest));
+        draft.buses.selected = index;
+        self.diagnostics.page = 6;
+        self.show_project_options = true;
+    }
     pub(super) fn project_options(&mut self, ctx: &egui::Context) {
         if !self.show_project_options {
             self.diagnostics.parameters = None;
@@ -837,7 +849,8 @@ impl DesktopApp {
             .parameters
             .get_or_insert_with(|| parameters::Draft::new(revision, &state.manifest));
         surface::tool("Options for PCB Project")
-            .default_width(595.)
+            .default_width(690.)
+            .max_width((ctx.content_rect().width()-36.).max(240.))
             .default_height(590.)
             .vscroll(true)
             .open(&mut self.show_project_options)
@@ -854,6 +867,8 @@ impl DesktopApp {
                         "Parameters",
                         "Comparator",
                         "ECO Generation",
+                        "Class Generation",
+                        "Bus Aliases",
                     ]
                     .into_iter()
                     .enumerate()
@@ -875,7 +890,11 @@ impl DesktopApp {
                 if !draft.error.is_empty() {
                     ui.colored_label(Color32::LIGHT_RED, &draft.error);
                 }
-                if self.diagnostics.page == 4 {
+                if self.diagnostics.page == 6 {
+                    draft.buses.aliases(ui,self.documents.full_schematic.as_ref().unwrap_or(&state.schematic),&state.symbols);
+                } else if self.diagnostics.page == 5 {
+                    draft.buses.generation(ui);
+                } else if self.diagnostics.page == 4 {
                     ui.checkbox(&mut draft.net_colors.generate, "Generate net color changes");
                     ui.label("Net colors transfer only when comparison and ECO generation are both enabled.");
                 } else if self.diagnostics.page == 3 {
@@ -896,13 +915,13 @@ impl DesktopApp {
                     cancel = ui.button("Cancel").clicked();
                     apply = ui
                         .add_enabled(
-                            valid.is_ok() && draft.revision == revision,
-                            egui::Button::new("OK"),
+                            valid.is_ok() && draft.revision == revision && draft.buses.ready(),
+                            egui::Button::new(if self.diagnostics.page==6{"Apply"}else{"OK"}),
                         )
                         .clicked();
                 }));
                 ui.small(
-                    "OK applies parameters, ERC and net color options together. Save the project to persist them.",
+                    "Apply all project options together. Save the project to persist them.",
                 );
             });
         draft.grid.properties(ctx);
@@ -916,8 +935,11 @@ impl DesktopApp {
             let net_colors = (draft.net_colors
                 != eda_engine::appearance::NetColorOptions::read(&state.manifest))
             .then_some(draft.net_colors);
-            if (!pending && modes.is_empty() && net_colors.is_none())
+            let buses = (draft.buses.options != state.manifest.bus_options())
+                .then(|| draft.buses.options.clone());
+            if (!pending && modes.is_empty() && net_colors.is_none() && buses.is_none())
                 || self.execute_result(Command::SetProjectOptions {
+                    buses,
                     net_colors,
                     parameters: pending.then_some(parameters),
                     modes,

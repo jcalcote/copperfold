@@ -1,7 +1,9 @@
+mod classes;
 pub(crate) mod links;
 mod net_changes;
 use crate::connectivity::compile;
 use crate::geometry::{copper, separation};
+pub use classes::GeneratedClass;
 use eda_model::{
     BoardComponent, Constraint, Id, Net, PcbPad, Point, ProjectRevision, ProjectState,
 };
@@ -66,6 +68,10 @@ pub enum EcoOperation {
     },
     RemoveNet {
         net_id: Id,
+    },
+    GeneratedClasses {
+        updates: Vec<GeneratedClass>,
+        remove: Vec<String>,
     },
     DifferentialPairs {
         pairs: Vec<eda_model::signals::Pair>,
@@ -348,6 +354,12 @@ fn propose_with_id(state: &ProjectState, revision: ProjectRevision, id: Id) -> E
     }
     let physical = crate::channels::expanded(state);
     let state = physical.as_ref();
+    if state.manifest.exact_names()
+        && let Some(reason) = crate::bus::analyze(state).unresolved
+    {
+        proposal.unavailable = Some(reason);
+        return proposal;
+    }
     let mut rows = Vec::new();
     let mut source_to_pcb = HashMap::<Id, Id>::new();
     let mut pad_lookup = HashMap::<(Id, Id), Id>::new();
@@ -704,6 +716,7 @@ fn propose_with_id(state: &ProjectState, revision: ProjectRevision, id: Id) -> E
         .map(|p| p.id)
         .collect();
     let mut desired = Vec::new();
+    let mut compiled = HashMap::new();
     for net in compile(state) {
         if net.pins.is_empty() || (net.names.is_empty() && !net.wired) {
             continue;
@@ -751,6 +764,9 @@ fn propose_with_id(state: &ProjectState, revision: ProjectRevision, id: Id) -> E
         } else {
             invalid.then(|| "One or more source pins have no mapped PCB pad".into())
         };
+        if problem.is_none() {
+            compiled.extend(net.drawing_ids.iter().map(|id| (*id, name.clone())));
+        }
         desired.push(net_changes::Desired {
             net: Net {
                 color: crate::appearance::net_color(state, &net),
@@ -1021,6 +1037,7 @@ fn propose_with_id(state: &ProjectState, revision: ProjectRevision, id: Id) -> E
     order_width_updates(&mut rows[first_rule..], &state.pcb.applied_constraints);
     proposal.rows = rows;
     crate::signals::propose(state, &mut proposal, next_id());
+    classes::propose(state, &mut proposal, next_id(), &compiled);
     proposal
 }
 
@@ -1325,6 +1342,9 @@ pub(crate) fn execute_verified(
                     }
                 }
             }
+            EcoOperation::GeneratedClasses { updates, remove } => {
+                classes::apply(&mut state.pcb, updates, remove)
+            }
             EcoOperation::DifferentialPairs { pairs } => {
                 state.pcb.board.signals.pairs = pairs.clone();
             }
@@ -1350,6 +1370,15 @@ pub(crate) fn execute_verified(
         executed.push(row.id);
     }
     if !executed.is_empty() {
+        // A partial ECO can remove board nets before regenerating classes.
+        let policy = &mut state.pcb.board.routing;
+        for class in &mut policy.classes {
+            if policy.generated_classes.contains_key(&class.name) {
+                class
+                    .nets
+                    .retain(|id| state.pcb.nets.iter().any(|n| n.id == *id));
+            }
+        }
         crate::drawings::reconcile(state);
     }
     EcoExecution { executed, pending }

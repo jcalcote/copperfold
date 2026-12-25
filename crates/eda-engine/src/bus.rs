@@ -1,7 +1,11 @@
 //! Bus lines carry named channels. Never put a trunk or the common end
 //! of an entry into the scalar wire union-find.
+mod expression;
+mod migrated;
+mod sections;
 use crate::connectivity::{DisjointSet, compile_islands, on_segment};
 use eda_model::{Id, Point, ProjectState, schematic::Bus};
+pub use expression::{alias_uses, expression, group_expression, validate_aliases};
 use std::collections::{HashMap, HashSet};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -21,8 +25,8 @@ pub(crate) fn check_declaration(name: &str, exact: bool) -> Result<(), crate::En
     Ok(())
 }
 /// A KiCad name can look exactly like a range while naming an ordinary
-/// wire or pin. Only trunk contact makes it a declaration. Native projects
-/// still diagnose detached range labels and malformed declarations.
+/// wire or pin. Grouped sheet interfaces and global groups can also carry
+/// member names without a drawn bus. A scalar contact retains its spelling.
 pub fn declaration(state: &ProjectState, sheet: Id, point: Point, name: &str) -> bool {
     declaration_on(
         &state.schematic.sheets,
@@ -30,7 +34,37 @@ pub fn declaration(state: &ProjectState, sheet: Id, point: Point, name: &str) ->
         sheet,
         point,
         name,
-    )
+    ) || (state.manifest.exact_names()
+        && detached_group(&state.schematic, &state.symbols, sheet, point, name))
+}
+fn detached_group(
+    sch: &eda_model::Schematic,
+    symbols: &eda_model::schematic::SymbolLibrary,
+    sheet: Id,
+    point: Point,
+    name: &str,
+) -> bool {
+    group_expression(name)
+        && !name.starts_with('@')
+        && name.ends_with('}')
+        && !sch.wires.iter().any(|w| {
+            w.sheet_id == sheet && w.vertices.windows(2).any(|e| on_segment(point, e[0], e[1]))
+        })
+        && !sch
+            .components
+            .iter()
+            .filter(|c| c.sheet_id == sheet)
+            .any(|c| {
+                symbols
+                    .symbols
+                    .iter()
+                    .find(|s| s.id == c.symbol_id)
+                    .is_some_and(|s| {
+                        s.pins.iter().any(|p| {
+                            !p.hidden && crate::connectivity::pin_position(c, p.position) == point
+                        })
+                    })
+            })
 }
 pub(crate) fn declaration_on(
     sheets: &[eda_model::Sheet],
@@ -39,7 +73,7 @@ pub(crate) fn declaration_on(
     point: Point,
     name: &str,
 ) -> bool {
-    indexed(name)
+    (indexed(name) || exact && group_expression(name))
         && (!exact
             || sheets
                 .iter()
@@ -54,10 +88,21 @@ pub(crate) fn terminal(
     buses: &[Bus],
     t: &eda_model::schematic::SheetTerminal,
 ) -> bool {
-    indexed(&t.name) && (!exact || on_trunk(buses, t.position))
+    (indexed(&t.name) || exact && group_expression(&t.name))
+        && (!exact || on_trunk(buses, t.position))
 }
 pub fn label(state: &ProjectState, l: &eda_model::NetLabel) -> bool {
-    declaration(state, l.sheet_id, l.position, &l.name)
+    if l.global && l.power.is_none() {
+        declaration(state, l.sheet_id, l.position, &l.name)
+    } else {
+        declaration_on(
+            &state.schematic.sheets,
+            state.manifest.exact_names(),
+            l.sheet_id,
+            l.position,
+            &l.name,
+        )
+    }
 }
 pub fn indexed(name: &str) -> bool {
     if name.starts_with('@') && name.contains('{') && name.contains(':') {
@@ -103,12 +148,6 @@ pub fn parse(name: &str) -> Option<Range> {
 }
 impl Range {
     pub fn contains(&self, name: &str) -> bool {
-        self.contains_member(name, false)
-    }
-    fn contains_member(&self, name: &str, exact: bool) -> bool {
-        if exact && self.harness.is_none() && !name.starts_with(&self.base) {
-            return false;
-        }
         if let Some(h) = &self.harness {
             return h.members.iter().any(|m| m.eq_ignore_ascii_case(name));
         }
@@ -179,9 +218,20 @@ pub fn harness_at(s: &eda_model::Schematic, sheet: Id, p: Point) -> Option<(Id, 
     found
 }
 
+pub(super) struct ClassSource {
+    pub sheet: Id,
+    pub root: usize,
+    pub name: String,
+    pub harness: bool,
+    pub section: bool,
+    pub members: HashSet<Id>,
+}
 #[derive(Default)]
 pub(crate) struct Analysis {
     groups: HashMap<usize, Group>,
+    pub preferred: HashMap<Id, String>,
+    pub unresolved: Option<String>,
+    pub sources: Vec<ClassSource>,
     pub joins: Vec<(Id, Id)>,
     pub errors: Vec<(Id, Id, Point, bool, String)>,
     pub taps: HashSet<(Id, Id)>,
@@ -215,14 +265,16 @@ impl Analysis {
 pub(crate) fn analyze(state: &ProjectState) -> Analysis {
     let sch = &state.schematic;
     let mut out = Analysis::default();
+    let possible =
+        |name: &str| indexed(name) || state.manifest.exact_names() && group_expression(name);
     if !sch.sheets.iter().any(|s| {
         !s.buses.is_empty()
-            || s.ports.iter().any(|p| indexed(&p.name))
+            || s.ports.iter().any(|p| possible(&p.name))
             || s.symbols
                 .iter()
                 .flat_map(|v| &v.entries)
-                .any(|p| indexed(&p.name))
-    }) && !sch.labels.iter().any(|l| indexed(&l.name))
+                .any(|p| possible(&p.name))
+    }) && !sch.labels.iter().any(|l| possible(&l.name))
     {
         return out;
     }
@@ -284,6 +336,9 @@ pub(crate) fn analyze(state: &ProjectState) -> Analysis {
         let first = hits.next()?;
         hits.all(|i| i == first).then_some(first)
     };
+    if migrated {
+        return migrated::analyze(state, &lines, &roots, &root_at, &names, &island);
+    }
     let mut ranges = HashMap::<usize, Range>::new();
     let mut invalid = HashSet::new();
     let mut globals = HashMap::new();
@@ -302,9 +357,6 @@ pub(crate) fn analyze(state: &ProjectState) -> Analysis {
                 .map(|t| (page.id, t.id, t.position, &t.name))
         }))
     {
-        if migrated && !declaration(state, sheet, point, name) {
-            continue;
-        }
         let Some(h) = Harness::fields(name) else {
             continue;
         };
@@ -328,7 +380,25 @@ pub(crate) fn analyze(state: &ProjectState) -> Analysis {
             ));
         }
     }
-    for l in sch.labels.iter().filter(|l| label(state, l)) {
+    let runs = sections::runs(&lines);
+    let run_at = |sheet, point| {
+        let mut hits = lines
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| b.sheet_id == sheet && hit(b, point))
+            .map(|(j, _)| runs[j]);
+        let first = hits.next()?;
+        hits.all(|j| j == first).then_some(first)
+    };
+    let mut declarations = Vec::new();
+    let mut sections = HashMap::<usize, Range>::new();
+    let mut edges = Vec::new();
+    // Process widest declarations first, even when branches were drawn earlier.
+    let mut ordered: Vec<_> = sch.labels.iter().filter(|l| label(state, l)).collect();
+    ordered.sort_by_cached_key(|l| {
+        std::cmp::Reverse(parse(&l.name).map(|r| r.first.abs_diff(r.last)))
+    });
+    for l in ordered {
         let Some(i) = root_at(l.sheet_id, l.position) else {
             out.errors.push((
                 l.sheet_id,
@@ -364,17 +434,26 @@ pub(crate) fn analyze(state: &ProjectState) -> Analysis {
                 ));
             }
         }
-        if let Some(other) = ranges.get(&i) {
-            if !range.same(other) || (migrated && range.base != other.base) {
-                invalid.insert(i);
-                out.errors.push((
-                    l.sheet_id,
-                    l.id,
-                    l.position,
-                    false,
-                    "Conflicting bus ranges".into(),
-                ));
-            } else if range.first != other.first {
+        let parent = ranges.entry(i).or_insert_with(|| range.clone());
+        let section = !range.same(parent);
+        let run = run_at(l.sheet_id, l.position);
+        let assigned = run.and_then(|r| sections.get(&r));
+        if (section && (!parent.includes(&range) || run.is_none()))
+            || assigned.is_some_and(|other| !other.same(&range))
+        {
+            invalid.insert(i);
+            out.errors.push((
+                l.sheet_id,
+                l.id,
+                l.position,
+                false,
+                "Conflicting bus ranges · put a contained section on a separate branch".into(),
+            ));
+        } else {
+            if range.harness.is_none()
+                && (range.first < range.last) != (parent.first < parent.last)
+                && range.first != range.last
+            {
                 out.errors.push((
                     l.sheet_id,
                     l.id,
@@ -383,13 +462,16 @@ pub(crate) fn analyze(state: &ProjectState) -> Analysis {
                     "Mismatched bus label ordering".into(),
                 ));
             }
-        } else {
-            ranges.insert(i, range);
+            if let Some(run) = run {
+                sections.entry(run).or_insert_with(|| range.clone());
+            }
+            declarations.push((i, l, range.clone()));
         }
         if l.global
             && Harness::fields(&l.name).is_none()
             && let Some(j) = globals.insert(state.manifest.signal_key(&l.name), i)
         {
+            edges.push((i, j, range));
             graph.join(i, j)
         }
         out.taps.insert((lines[i].id, l.id));
@@ -406,20 +488,23 @@ pub(crate) fn analyze(state: &ProjectState) -> Analysis {
             ));
         }
     }
+    let range_at = |i, sheet, point| {
+        run_at(sheet, point)
+            .and_then(|r| sections.get(&r))
+            .or_else(|| ranges.get(&i))
+    };
     let mut ports = HashMap::new();
     for page in &sch.sheets {
         for t in page
             .ports
             .iter()
             .chain(page.symbols.iter().flat_map(|v| &v.entries))
-            .filter(|t| terminal(migrated, &page.buses, t))
+            .filter(|t| terminal(false, &page.buses, t))
         {
             if let Some(i) = root_at(page.id, t.position)
                 && !invalid.contains(&i)
-                && let Some(r) = ranges.get(&i)
-                && parse(&t.name).is_some_and(|v| {
-                    v.same(r) && (!migrated || v.base == r.base) && v.first == r.first
-                })
+                && let Some(r) = range_at(i, page.id, t.position)
+                && parse(&t.name).is_some_and(|v| v.same(r) && v.first == r.first)
             {
                 ports.insert(t.id, i);
                 out.taps.insert((lines[i].id, t.id));
@@ -445,12 +530,10 @@ pub(crate) fn analyze(state: &ProjectState) -> Analysis {
         if let Some(child) = sch.sheets.iter().find(|s| s.id == sym.child) {
             for t in &sym.entries {
                 if let Some(&i) = ports.get(&t.id)
-                    && let Some(port) = child
-                        .ports
-                        .iter()
-                        .find(|p| p.matches_name(&t.name, migrated))
+                    && let Some(port) = child.ports.iter().find(|p| p.matches_name(&t.name, false))
                     && let Some(&j) = ports.get(&port.id)
                 {
+                    edges.push((i, j, parse(&t.name).unwrap()));
                     graph.join(i, j);
                 }
             }
@@ -499,6 +582,8 @@ pub(crate) fn analyze(state: &ProjectState) -> Analysis {
         }
     }
     let mut links = HashMap::new();
+    let mut channels = HashMap::new();
+    let mut used = Vec::new();
 
     for page in &sch.sheets {
         let wires: Vec<_> = sch.wires.iter().filter(|w| w.sheet_id == page.id).collect();
@@ -516,7 +601,7 @@ pub(crate) fn analyze(state: &ProjectState) -> Analysis {
                     .or_default()
                     .drawings
                     .insert(entry.id);
-                taps.push((i, w.id, entry.id, b));
+                taps.push((i, w.id, entry.id, b, a));
                 out.taps.insert((lines[i].id, entry.id));
             } else {
                 out.errors.push((
@@ -533,7 +618,7 @@ pub(crate) fn analyze(state: &ProjectState) -> Analysis {
                 if let Some(i) = root_at(page.id, p) {
                     let label = names.get(&w.id).map(|&(_, id)| id);
                     *out.direct.entry((lines[i].id, label)).or_default() += 1;
-                    taps.push((i, w.id, w.id, p))
+                    taps.push((i, w.id, w.id, p, p))
                 } else if lines.iter().any(|b| b.sheet_id == page.id && hit(b, p)) {
                     out.errors.push((
                         page.id,
@@ -545,11 +630,13 @@ pub(crate) fn analyze(state: &ProjectState) -> Analysis {
                 }
             }
         }
-        for (i, wire, obj, p) in taps {
+        for (i, wire, obj, p, at) in taps {
             if invalid.contains(&i) {
                 continue;
             }
-            let Some(r) = ranges.get(&i) else { continue };
+            let Some(r) = range_at(i, page.id, at) else {
+                continue;
+            };
             let Some(&(name, label)) = names.get(&wire) else {
                 out.errors.push((
                     page.id,
@@ -560,7 +647,7 @@ pub(crate) fn analyze(state: &ProjectState) -> Analysis {
                 ));
                 continue;
             };
-            if !r.contains_member(name, migrated) {
+            if !r.contains(name) {
                 out.errors.push((
                     page.id,
                     obj,
@@ -588,20 +675,51 @@ pub(crate) fn analyze(state: &ProjectState) -> Analysis {
                 .or_default()
                 .members
                 .insert(label);
-            if let Some(prev) = links.insert(
-                (
-                    graph.root(i),
-                    if migrated {
-                        name.to_string()
-                    } else {
-                        crate::connectivity::name_key(name, &exact)
-                    },
-                ),
-                label,
-            ) {
-                out.joins.push((prev, label));
+            let key = crate::connectivity::name_key(name, &exact);
+            let channel = channels
+                .entry(key.clone())
+                .or_insert_with(|| {
+                    let mut d = DisjointSet::new(lines.len());
+                    for (a, b, r) in &edges {
+                        if r.contains(name) {
+                            d.join(*a, *b)
+                        }
+                    }
+                    d
+                })
+                .root(i);
+            used.push((channel, label, name, key.clone()));
+            if let Some(prev) = links.insert((channel, key), label) {
+                out.joins.push((prev, label))
             }
         }
+    }
+    for (i, l, r) in &declarations {
+        let root = graph.root(*i);
+        let section = declarations
+            .iter()
+            .any(|(j, _, parent)| graph.root(*j) == root && !r.same(parent) && parent.includes(r));
+        let members = used
+            .iter()
+            .filter(|(channel, _, name, key)| {
+                r.contains(name)
+                    && channels
+                        .get_mut(key)
+                        .is_some_and(|d| d.root(*i) == *channel)
+            })
+            .map(|(_, id, _, _)| *id)
+            .collect();
+        out.sources.push(ClassSource {
+            sheet: l.sheet_id,
+            root,
+            name: r
+                .harness
+                .as_ref()
+                .map_or_else(|| l.name.clone(), |h| h.link.clone()),
+            harness: r.harness.is_some(),
+            section,
+            members,
+        });
     }
     out
 }
@@ -717,7 +835,7 @@ pub(crate) fn extend_interfaces(
                 .iter()
                 .filter(|l| {
                     l.sheet_id == sheet
-                        && indexed(&l.name)
+                        && (indexed(&l.name) || exact && group_expression(&l.name))
                         && (!exact || on_trunk(&target.buses, l.position))
                 })
                 .map(|l| l.position)

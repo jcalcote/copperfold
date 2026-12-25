@@ -331,6 +331,7 @@ impl Grid {
 }
 
 pub(super) struct Draft {
+    pub buses: bus_options::Draft,
     pub net_colors: eda_engine::appearance::NetColorOptions,
     pub manifest: eda_model::Manifest,
     pub modes: std::collections::BTreeMap<String, eda_engine::reporting::ReportMode>,
@@ -348,6 +349,7 @@ impl Draft {
         Self {
             revision,
             manifest: manifest.clone(),
+            buses: bus_options::Draft::new(manifest),
             net_colors: eda_engine::appearance::NetColorOptions::read(manifest),
             modes: Default::default(),
             selected: Default::default(),

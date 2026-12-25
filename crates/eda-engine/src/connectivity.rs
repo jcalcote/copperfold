@@ -421,7 +421,7 @@ pub(crate) fn compile_islands(state: &ProjectState, join_labels: bool) -> Vec<Co
     let mut terminals = Vec::new();
     for sheet in &state.schematic.sheets {
         for port in &sheet.ports {
-            if crate::bus::terminal(state.manifest.exact_names(), &sheet.buses, port) {
+            if crate::bus::declaration(state, sheet.id, port.position, &port.name) {
                 continue;
             }
             let node = add(sheet.id, port.position);
@@ -440,7 +440,7 @@ pub(crate) fn compile_islands(state: &ProjectState, join_labels: bool) -> Vec<Co
         for symbol in &sheet.symbols {
             let child = state.schematic.sheets.iter().find(|s| s.id == symbol.child);
             for entry in &symbol.entries {
-                if crate::bus::terminal(state.manifest.exact_names(), &sheet.buses, entry) {
+                if crate::bus::declaration(state, sheet.id, entry.position, &entry.name) {
                     continue;
                 }
                 let node = add(sheet.id, entry.position);
@@ -506,6 +506,7 @@ pub(crate) fn compile_islands(state: &ProjectState, join_labels: bool) -> Vec<Co
             }
         }
     }
+    let mut preferred = HashMap::new();
     if join_labels {
         for (a, b) in shared {
             groups.join(a, b);
@@ -538,6 +539,7 @@ pub(crate) fn compile_islands(state: &ProjectState, join_labels: bool) -> Vec<Co
             }
         }
         let bus = crate::bus::analyze(state);
+        preferred = bus.preferred;
         if !bus.joins.is_empty() {
             let by_id: HashMap<_, _> = labels.iter().map(|(n, _, _, id)| (*id, *n)).collect();
             for (a, b) in bus.joins {
@@ -608,6 +610,11 @@ pub(crate) fn compile_islands(state: &ProjectState, join_labels: bool) -> Vec<Co
         let root = groups.root(node);
         let net = by_root.entry(root).or_default();
         net.drawing_ids.push(id);
+        let name = if globals.contains(&id) {
+            name
+        } else {
+            preferred.remove(&id).unwrap_or(name)
+        };
         if (repeated.contains_key(&sheet) || global_roots.contains(&root)) && !globals.contains(&id)
         {
             let aliases = local.entry(root).or_default().entry(sheet).or_default();

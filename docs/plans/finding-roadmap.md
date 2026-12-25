@@ -216,7 +216,6 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-188 | Edit schematic lists | Schematic | Usability | Desirable | Large | M14 · Schematic wiring | - |
 | DC-201 | Inspect closely spaced signals | Schematic | Verification | Required | Medium | M14 · Schematic wiring | - |
 | DC-202 | Exchange schematic coordinates | Schematic | Advanced | Desirable | Medium | M14 · Schematic wiring | - |
-| DC-203 | Extend bus sections and links | Schematic | Advanced | Desirable | Large | M14 · Schematic wiring | - |
 | DC-283 | Report live schematic violations | Rules | Fundamental | Required | Large | M14 · Schematic wiring | - |
 | DC-008 | Number sheets by position | Schematic | Usability | Desirable | Medium | M15 · Hierarchy and annotation | - |
 | DC-009 | Retarget one shared sheet | Schematic | Fundamental | Desirable | Large | M15 · Hierarchy and annotation | - |
@@ -298,6 +297,8 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-433 | Keep referenced local documents offline | Library | Fundamental | Required | Large | M21 · Migration | - |
 | DC-434 | Complete large migrated board output requests | Project | Fundamental | Required | Medium | M21 · Migration | - |
 | DC-435 | Preserve KiCad package unit membership | Library | Fundamental | Required | Medium | M21 · Migration | - |
+| DC-437 | Preserve off-board assembly roles | Schematic | Fundamental | Required | Large | M21 · Migration | - |
+| DC-438 | Import per-pad tenting | PCB | Fundamental | Required | Medium | M21 · Migration | - |
 | DC-410 | Verify secondary project first Save As ownership | Desktop | Verification | Required | Medium | M22 · Workspace and input | - |
 | DC-378 | Diagnose virtual Wayland replacement startup | Desktop | Verification | Undecided | Medium | M22 · Workspace and input | - |
 | DC-380 | Review Route menu access keys | Desktop | Usability | Desirable | Medium | M22 · Workspace and input | - |

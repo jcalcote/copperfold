@@ -1045,6 +1045,7 @@ fn project_options_invalid_pair_rolls_back_parameters_and_valid_rule() {
     let mut engine = Engine::new(s.clone());
     let rev = engine.revision();
     let cmd = |key: &str| Command::SetProjectOptions {
+        buses: None,
         net_colors: None,
         parameters: Some(vec![eda_model::parameters::Parameter {
             name: "Engineer".into(),

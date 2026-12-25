@@ -433,6 +433,8 @@ pub enum Command {
     },
     SetProjectOptions {
         #[serde(default)]
+        buses: Option<eda_model::project::BusOptions>,
+        #[serde(default)]
         net_colors: Option<crate::appearance::NetColorOptions>,
         parameters: Option<Vec<eda_model::parameters::Parameter>>,
         modes: std::collections::BTreeMap<String, crate::reporting::ReportMode>,
@@ -4236,11 +4238,24 @@ fn apply_reporting(
             Ok((vec![state.manifest.id], vec![state.manifest.id], vec![]))
         }
         Command::SetProjectOptions {
+            buses,
             parameters,
             modes,
             net_colors,
         } => {
             let mut next = state.manifest.clone();
+            if let Some(options) = buses {
+                if options.aliases != next.bus_options().aliases {
+                    crate::bus::validate_aliases(&options.aliases).map_err(|(i, j, e)| {
+                        EngineError::Signal(format!(
+                            "Alias {} member {} · {e}",
+                            options.aliases[i].name,
+                            j + 1
+                        ))
+                    })?;
+                }
+                next.set_bus_options(&options);
+            }
             if let Some(options) = net_colors {
                 options.store(&mut next);
             }
@@ -4449,6 +4464,17 @@ fn apply_reporting(
             Ok((vec![state.pcb.board.id], vec![state.pcb.id], vec![]))
         }
         Command::SetRoutingPolicy { mut policy } => {
+            let prior = &state.pcb.board.routing;
+            if prior.generated_classes != policy.generated_classes
+                || prior.generated_classes.keys().any(|name| {
+                    prior.classes.iter().find(|c| c.name == *name)
+                        != policy.classes.iter().find(|c| c.name == *name)
+                })
+            {
+                return Err(EngineError::Signal(
+                    "Edit generated membership on the schematic and update the PCB".into(),
+                ));
+            }
             policy
                 .import_notes
                 .clone_from(&state.pcb.board.routing.import_notes);

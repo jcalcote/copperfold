@@ -188,11 +188,20 @@ pub fn parse_project(source: &str) -> Result<Manifest, FormatError> {
                 unit: get_string(&section, "unit")?,
             });
         } else if section_name == "extension.schematic_connectivity"
-            && !matches!(section.get("mode").map(String::as_str), Some("1" | "2"))
+            && !matches!(
+                section.get("mode").map(String::as_str),
+                Some("1" | "2" | "3")
+            )
         {
             return Err(FormatError::Invalid(
                 "Unknown schematic connectivity mode".into(),
             ));
+        } else if section_name == "extension.buses" {
+            serde_json::from_str::<eda_model::project::BusOptions>(&get_string(
+                &section, "settings",
+            )?)
+            .map_err(|e| FormatError::Invalid(format!("Invalid bus options · {e}")))?;
+            extensions.insert(section_name, section);
         } else if let Some(suffix) = section_name.strip_prefix("extension.variant.") {
             let variant_id: Id = suffix
                 .parse()

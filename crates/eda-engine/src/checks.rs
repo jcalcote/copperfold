@@ -584,7 +584,9 @@ pub fn erc(state: &ProjectState) -> Vec<Finding> {
         for group in std::iter::once(&sheet.ports).chain(sheet.symbols.iter().map(|s| &s.entries)) {
             let mut names = HashMap::new();
             for t in group {
-                if let Some(prev) = names.insert(state.manifest.signal_key(&t.name), t.id) {
+                if let Some(prev) = names.insert(state.manifest.signal_key(&t.name), t.id)
+                    && !(state.manifest.exact_names() && sheet.repeated_bus_port(t))
+                {
                     findings.push(located(
                         finding(
                             "ERC_DUPLICATE_TERMINAL",

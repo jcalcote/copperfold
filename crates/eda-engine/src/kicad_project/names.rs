@@ -16,7 +16,7 @@ pub(super) fn enable(state: &mut eda_model::ProjectState, notices: &mut BTreeSet
 pub(crate) fn decode(raw: &str) -> String {
     resolve_slashes(unescape(raw))
 }
-fn resolve_slashes(decoded: String) -> String {
+pub(crate) fn resolve_slashes(decoded: String) -> String {
     // KiCad reserves slash for path boundaries. Resolve the remaining
     // slash spelling only, never recursively interpret other escapes.
     if !decoded.contains("{slash}") {
@@ -82,16 +82,13 @@ fn unescape(mut raw: &str) -> String {
 }
 
 pub(super) fn signal(raw: &str, notices: &mut BTreeSet<String>) -> Result<String> {
-    // Check the original grammar. An escaped space is part of one name.
-    for (i, _) in raw.match_indices('{') {
-        if !raw[..i].ends_with(['~', '_', '^', '$'])
-            && let Some((body, _)) = raw[i + 1..].split_once('}')
-            && body.chars().any(char::is_whitespace)
-        {
-            bail!("Unsupported grouped KiCad bus {raw}");
-        }
-    }
-    let name = schematic_name(raw);
+    // Keep the original group spelling for display and edits. The compiler
+    // decodes the inline body before splitting its member fields.
+    let name = if crate::bus::group_expression(raw) {
+        raw.to_owned()
+    } else {
+        schematic_name(raw)
+    };
     ensure!(
         eda_model::schematic::valid_signal(&name, true),
         "Empty or invalid signal name. Give the label, supply or terminal a name and rescan."

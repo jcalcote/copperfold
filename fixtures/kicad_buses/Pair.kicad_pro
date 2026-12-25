@@ -1,0 +1,16 @@
+{
+  "board": {"design_settings": {"rules": {
+    "min_clearance": 0.12, "min_hole_clearance": 0.2, "min_copper_edge_clearance": 0.3,
+    "min_track_width": 0.1, "min_via_diameter": 0.5,
+    "min_through_hole_diameter": 0.2, "min_via_annular_width": 0.1
+  }}},
+  "net_settings": {
+    "classes": [
+      {"name": "Default", "clearance": 0.2, "track_width": 0.25, "via_diameter": 0.6, "via_drill": 0.3},
+      {"name": "Supplies", "priority": 2, "track_width": 0.35, "via_diameter": 0.8},
+      {"name": "Local", "priority": 1, "track_width": 0.4, "clearance": 0.15}
+    ],
+    "netclass_assignments": null,
+    "netclass_patterns": [{"netclass":"Local", "pattern":"VCC"}, {"netclass": "Supplies", "pattern": "VC*"}]
+  }
+}

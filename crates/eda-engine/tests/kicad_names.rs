@@ -110,11 +110,10 @@ fn exact_signals_decode_once_and_preserve_literal_text() -> anyhow::Result<()> {
     )?;
     assert_eq!(contacts(&dollar, "X$ Q"), ["R1.1"]);
     assert_eq!(contacts(&dollar, "X${space}Q"), ["R2.2"]);
-    for bad in ["", "{return}", "IO{A B}"] {
+    for bad in ["", "{return}"] {
         let error = format!("{:#}", pair(&PAIR.replace("Data", bad)).err().unwrap());
         assert!(
-            error.contains("Pair.kicad_sch")
-                && (error.contains("rescan") || error.contains("grouped KiCad bus")),
+            error.contains("Pair.kicad_sch") && error.contains("rescan"),
             "{error}"
         );
     }

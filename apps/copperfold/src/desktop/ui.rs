@@ -7,6 +7,7 @@ mod board_move;
 mod board_nets;
 mod board_reports;
 mod board_shape;
+mod bus_options;
 mod buses;
 mod cam;
 mod captions;
@@ -2272,6 +2273,7 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|self.polygon_place(ui))
                 }
             });
             ui.menu_button("Design", |ui| {
+                if active && self.tab==Tab::Pcb && ui.button("Classes…").clicked(){self.open_physical_tab(1);ui.close();}
                 if active&&self.drawing_target().is_some(){self.template_menu(ui);}
  if active&&self.tab==Tab::Pcb{self.timing_button(ui);self.signal_button(ui,signal_tools::Page::Pairs,"Differential Pairs Editor…");self.layout_button(ui,layout_tools::Mode::Lands,"Pad Stacks…",None);}
  if active && self.tab==Tab::Pcb {ui.menu_button("Rooms",|ui|{

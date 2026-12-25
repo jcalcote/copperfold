@@ -141,6 +141,9 @@ pub struct Policy {
     pub planning: crate::planning::Plan,
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub generated: std::collections::BTreeMap<Id, Id>,
+    /// ECO-owned class name to declaration kind and physical hierarchy path.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub generated_classes: std::collections::BTreeMap<String, String>,
     pub classes: Vec<NetClass>,
     pub rules: Vec<Rule>,
     pub profiles: Vec<Profile>,
@@ -172,6 +175,11 @@ impl Policy {
             if c.nets.iter().any(|&n| !on_board(n) || !members.insert(n)) {
                 return Err("Class contains a duplicate or missing net");
             }
+        }
+        if self.generated_classes.iter().any(|(name, origin)| {
+            origin.trim().is_empty() || !self.classes.iter().any(|c| c.name == *name)
+        }) {
+            return Err("Missing generated class or schematic origin");
         }
         names.clear();
         for r in &self.rules {

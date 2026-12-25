@@ -208,6 +208,13 @@ impl DesktopApp {
             .state
             .as_ref()
             .is_some_and(|s| s.manifest.exact_names());
+        if self
+            .state
+            .as_ref()
+            .is_some_and(|s| eda_engine::bus::label(s, label))
+        {
+            self.bus_members(ui, &label.name);
+        }
         let draft = self.label_draft.as_mut().expect("selected label");
         if draft.source != *label {
             let clean = draft.name == draft.source.name

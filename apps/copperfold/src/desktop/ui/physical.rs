@@ -270,6 +270,14 @@ impl Editor {
         let Some(c) = p.classes.get_mut(self.class) else {
             return;
         };
+        if let Some(origin) = p.generated_classes.get(&c.name) {
+            ui.strong(format!("{} · Generated · {origin}", c.name));
+            ui.label("Edit membership on the schematic and use Update PCB Document.");
+            for net in s.pcb.nets.iter().filter(|n| c.nets.contains(&n.id)) {
+                ui.label(&net.name);
+            }
+            return;
+        }
         let old = c.name.clone();
         let mut remove = false;
         ui.horizontal(|ui| {

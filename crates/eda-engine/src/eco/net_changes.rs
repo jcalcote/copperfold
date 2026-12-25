@@ -439,7 +439,11 @@ fn protected(state: &ProjectState, id: Id) -> bool {
             c.scope_kind == "net" && c.scope_id == id
                 || crate::requirements::group(c).is_some_and(|g| g.nets.contains(&id))
         })
-        || board.routing.classes.iter().any(|c| c.nets.contains(&id))
+        || board.routing.classes.iter().any(|c| {
+            c.nets.contains(&id)
+                && (!board.routing.generated_classes.contains_key(&c.name)
+                    || super::classes::referenced(state, &c.name))
+        })
         || board.routing.rules.iter().any(|r| {
             r.net == Some(id) || r.opposing_net == Some(id) || r.exclude_nets.contains(&id)
         })

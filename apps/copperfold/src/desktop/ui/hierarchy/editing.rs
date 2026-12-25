@@ -462,6 +462,11 @@ impl DesktopApp {
                 } else {
                     "Sheet Entry"
                 });
+                if eda_engine::bus::declaration(s, page.id, t.position, &t.name)
+                    && eda_engine::bus::Harness::read(&t.name).is_none()
+                {
+                    self.bus_members(ui, &t.name);
+                }
                 let draft = &mut self.documents.hierarchy.property;
                 if draft.as_ref().is_none_or(|d| &d.0 != t) {
                     self.documents.hierarchy.numbers = [

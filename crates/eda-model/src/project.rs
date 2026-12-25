@@ -406,7 +406,7 @@ impl Manifest {
         self.extensions
             .get("extension.schematic_connectivity")
             .and_then(|e| e.get("mode"))
-            .is_some_and(|v| v == "2")
+            .is_some_and(|v| v == "2" || v == "3")
     }
     pub fn signal_key(&self, name: &str) -> String {
         if self.exact_names() {
@@ -502,5 +502,41 @@ impl Manifest {
             s.get("mode")
                 .is_some_and(|v| matches!(v.as_str(), "\"managed\"" | "\"rules\""))
         })
+    }
+}
+
+/// One source declaration, independent of how often the sheet is placed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BusAlias {
+    pub owner: String,
+    pub name: String,
+    pub members: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BusOptions {
+    pub aliases: Vec<BusAlias>,
+    pub buses: bool,
+    pub sections: bool,
+    pub harnesses: bool,
+}
+
+impl Manifest {
+    pub fn bus_options(&self) -> BusOptions {
+        self.extensions
+            .get("extension.buses")
+            .and_then(|s| s.get("settings"))
+            .and_then(|s| serde_json::from_str::<String>(s).ok())
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default()
+    }
+    pub fn set_bus_options(&mut self, options: &BusOptions) {
+        let data = serde_json::to_string(options).expect("serializable bus settings");
+        self.extensions
+            .entry("extension.buses".into())
+            .or_default()
+            .insert("settings".into(), serde_json::to_string(&data).unwrap());
     }
 }

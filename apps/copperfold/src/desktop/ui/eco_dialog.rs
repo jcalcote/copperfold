@@ -203,6 +203,15 @@ pub(super) fn describe(
                 .map_or_else(|| net_id.to_string(), |n| n.name.clone()),
         ),
         EcoOperation::UpsertConstraint { constraint } => ("Update rule", rule(constraint)),
+        EcoOperation::GeneratedClasses { updates, remove } => (
+            "Update net classes",
+            updates
+                .iter()
+                .map(|c| format!("{} · {} · {}", c.name, c.origin, c.members.join(", ")))
+                .chain(remove.iter().map(|name| format!("Remove {name}")))
+                .collect::<Vec<_>>()
+                .join("  /  "),
+        ),
         EcoOperation::DifferentialPairs { pairs } => (
             "Update differential pairs",
             if pairs.is_empty() {

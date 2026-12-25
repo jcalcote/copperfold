@@ -430,14 +430,10 @@ impl DesktopApp {
             if !b.entry
                 && l.sheet_id == b.sheet_id
                 && eda_engine::bus::hit(b, l.position)
-                && let Some(r) = eda_engine::bus::parse(&l.name)
-                && r.harness.is_none()
+                && eda_engine::bus::label(s, l)
+                && Harness::read(&l.name).is_none()
             {
-                ui.label(format!(
-                    "{} · {} signals",
-                    l.name,
-                    1 + r.first.abs_diff(r.last)
-                ));
+                self.bus_members(ui, &l.name);
             }
         }
         ui.weak("Drag to move · Ctrl toggles connectivity preservation");
