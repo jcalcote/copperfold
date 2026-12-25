@@ -49,6 +49,8 @@ impl BoardGraphic {
 
 #[derive(Default, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Board {
+    #[serde(default, skip_serializing_if = "crate::drawings::Drawings::empty")]
+    pub drawings: crate::drawings::Drawings,
     #[serde(default, skip_serializing_if = "Drops::empty")]
     pub drops: Drops,
     #[serde(default, skip_serializing_if = "crate::timing::Plan::empty")]

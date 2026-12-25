@@ -31,6 +31,7 @@ pub enum Face {
     TopOverlay,
     BottomOverlay,
     Mechanical,
+    Drawing(Id),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -62,6 +63,8 @@ fn default_value<T: Default + PartialEq>(value: &T) -> bool {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Primitive {
+    #[serde(skip_serializing_if = "crate::drawings::Ink::empty")]
+    pub ink: crate::drawings::Ink,
     #[serde(skip_serializing_if = "default_value")]
     pub references: [Option<Reference>; 2],
     #[serde(skip_serializing_if = "default_value")]
@@ -200,7 +203,19 @@ impl Primitive {
             return false;
         }
         let size = 1..=400_000_000;
-        if !size.contains(&self.width)
+        if matches!(self.face, Face::Drawing(_)) {
+            if self.net_id.is_some()
+                || self.drill != 0
+                || self.mask_expansion.is_some()
+                || self.paste_expansion.is_some()
+                || !matches!(self.kind, Kind::Line | Kind::Arc | Kind::Text)
+            {
+                return false;
+            }
+        } else if !self.ink.empty() {
+            return false;
+        }
+        if !(size.contains(&self.width) || self.width == 0 && self.ink.fill)
             || self
                 .points
                 .iter()
@@ -216,6 +231,12 @@ impl Primitive {
                     && self.net_id.is_none()
                     && self.drill == 0
                     && size.contains(&self.height)
+            }
+            Kind::Text if matches!(self.face, Face::Drawing(_)) => {
+                self.points.len() == 1
+                    && size.contains(&self.height)
+                    && self.rotation < 360
+                    && self.text.len() <= 1048576
             }
             Kind::Text | Kind::Dimension => {
                 matches!(
@@ -268,6 +289,9 @@ impl Primitive {
                     && self.face == Face::Multi
                     && (1..self.width).contains(&self.drill)
             }
+            Kind::Line if matches!(self.face, Face::Drawing(_)) => {
+                self.points.windows(2).any(|p| p[0] != p[1])
+            }
             Kind::Line | Kind::Arc => {
                 self.face != Face::Multi
                     && self
@@ -318,14 +342,20 @@ impl crate::Pcb {
     }
     pub fn valid_primitives(&self) -> bool {
         let mut ids: std::collections::HashSet<_> = self.vias.iter().map(|v| v.id).collect();
-        self.board.primitives.iter().all(|p| {
-            (p.kind != Kind::Via || p.net_id.is_none())
-                && !p.id.is_nil()
-                && ids.insert(p.id)
-                && p.valid()
-                && p.net_id
-                    .is_none_or(|id| self.nets.iter().any(|n| n.id == id))
-        })
+        self.board.drawings.validate().is_ok()
+            && self.board.primitives.iter().all(|p| {
+                if let Face::Drawing(id) = p.face
+                    && self.board.drawings.get(id).is_none()
+                {
+                    return false;
+                }
+                (p.kind != Kind::Via || p.net_id.is_none())
+                    && !p.id.is_nil()
+                    && ids.insert(p.id)
+                    && p.valid()
+                    && p.net_id
+                        .is_none_or(|id| self.nets.iter().any(|n| n.id == id))
+            })
     }
 }
 

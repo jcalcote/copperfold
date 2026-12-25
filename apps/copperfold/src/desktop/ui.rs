@@ -16,6 +16,7 @@ mod component_editor;
 mod copper_lock;
 mod cross_select;
 mod diagnostics;
+mod drawing_layers;
 mod eco_dialog;
 mod eco_links;
 mod eco_nets;
@@ -721,6 +722,7 @@ pub struct DesktopApp {
     variants: variants::Manager,
     assembly_search: String,
     dimension_prompt: Option<(ProjectRevision, Box<Command>)>,
+    drawing_layers: drawing_layers::Panel,
     artwork: Option<usize>,
     annotation_visible: [bool; 3],
     mask_visible: [bool; 2],
@@ -1060,6 +1062,7 @@ impl DesktopApp {
             variants: Default::default(),
             assembly_search: String::new(),
             dimension_prompt: None,
+            drawing_layers: Default::default(),
             artwork: None,
             annotation_visible: [true; 3],
             mask_visible: [false; 2],
@@ -2887,6 +2890,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
             });
             self.layer_set_controls(ui);
             self.layer_visibility(ui);
+            self.mechanical_layers(ui);
             for (i, name) in ["Top Overlay", "Bottom Overlay", "Mechanical 1"]
                 .iter()
                 .enumerate()

@@ -827,6 +827,42 @@ impl Editor {
                     layers::paint(view.standard[2 + usize::from(stroke.bottom)]),
                 );
             }
+            for d in &part.footprint.details.drawings {
+                if d.ink.hidden {
+                    continue;
+                }
+                let color = match eda_engine::drawings::pair(&d.layer) {
+                    Some((role, _, bottom)) => {
+                        view.mechanical.iter().find(|m| m.role == role).map_or_else(
+                            || layers::outline(&view, role),
+                            |m| {
+                                layers::paint(
+                                    if d.layer == bottom {
+                                        m.bottom.as_ref().unwrap_or(&m.first)
+                                    } else {
+                                        &m.first
+                                    }
+                                    .style,
+                                )
+                            },
+                        )
+                    }
+                    None => Some(Color32::LIGHT_RED),
+                };
+                let Some(color) = color else { continue };
+                if d.filled {
+                    painter.add(egui::Shape::mesh(super::board_fill(
+                        &d.points.iter().copied().map(pos).collect::<Vec<_>>(),
+                        color,
+                    )));
+                }
+                let primitive = eda_engine::drawings::primitive(d, Id::nil(), Id::nil());
+                for mark in eda_engine::drawings::marks(&primitive) {
+                    let points = [mark.from, mark.to]
+                        .map(|p| Point::new(p.x.round() as i64, p.y.round() as i64));
+                    stroke_path(&points, length(d.width) as f32 * scale, Some(color));
+                }
+            }
             for (role, points) in [
                 ("Assembly", &part.footprint.details.assembly),
                 ("Courtyard", &part.footprint.details.courtyard),
@@ -1261,6 +1297,30 @@ impl Editor {
                     pin.lead=Some(Point::new(mm(2.54),0));
                     self.selected=pins.len();pins.push(pin);
                     self.pin=None;self.tool=ToolMode::Select;self.start=None;self.paused=false;
+                }
+                if !sch&&!part.footprint.details.drawings.is_empty(){
+                    ui.collapsing("Mechanical drawings",|ui|{
+                        for(i,d)in part.footprint.details.drawings.iter_mut().enumerate(){
+                            ui.push_id(i,|ui|{
+                                ui.horizontal(|ui|{
+                                    ui.strong(format!("{} · {}",d.layer,i+1));
+                                    ui.checkbox(&mut d.ink.locked,"Locked");
+                                });
+                                ui.add_enabled_ui(!d.ink.locked,|ui|{
+                                    ui.horizontal(|ui|{
+                                        ui.label("Width");dim(ui,&mut d.width,0.);
+                                        if let Some(text)=&mut d.text{
+                                            ui.checkbox(&mut d.ink.hidden,"Hidden");
+                                            ui.text_edit_singleline(text);
+                                            ui.label("Height");dim(ui,&mut d.height,0.001);
+                                            ui.add(egui::DragValue::new(&mut d.rotation).range(0..=359).suffix("°"));
+                                        }else if d.points.len()>2{ui.checkbox(&mut d.filled,"Filled");}
+                                    });
+                                    for p in &mut d.points{ui.horizontal(|ui|xy(ui,p));}
+                                });
+                            });
+                        }
+                    });
                 }
                 ui.collapsing(if sch { "Symbol artwork" } else { "Top overlay" }, |ui| {
                     if sch {

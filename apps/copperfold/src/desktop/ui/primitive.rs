@@ -37,6 +37,16 @@ pub(super) struct Editor {
     drag: Option<(Point, bool, Option<usize>)>,
 }
 impl Editor {
+    pub(super) fn drawing(&mut self, id: Id) {
+        if self.placing
+            && let Some(o) = &mut self.draft
+            && (o.stroke() || o.kind == Kind::Text)
+        {
+            o.face = Face::Drawing(id);
+            o.net_id = None;
+            o.mask_expansion = None;
+        }
+    }
     pub(super) fn set_layer(&mut self, layer: Layer) {
         if self.placing
             && let Some(p) = &mut self.draft
@@ -114,6 +124,66 @@ fn fields(ui: &mut egui::Ui, s: &ProjectState, o: &mut Primitive, mut auto: Opti
         });
     }
     ui.strong(label(o.kind));
+    if (o.stroke() || o.kind == Kind::Text) && !s.pcb.board.drawings.layers.is_empty() {
+        let layers = || {
+            s.pcb.board.drawings.layers.iter().flat_map(|m| {
+                m.sides()
+                    .map(|(id, l)| (Face::Drawing(id), format!("{} · {}", m.label(id), l.number)))
+            })
+        };
+        egui::ComboBox::from_id_salt("drawing layer")
+            .selected_text(
+                layers()
+                    .find(|(f, _)| *f == o.face)
+                    .map(|(_, n)| n)
+                    .unwrap_or_else(|| "Mechanical Layers".into()),
+            )
+            .show_ui(ui, |ui| {
+                for (face, name) in layers() {
+                    if ui.selectable_value(&mut o.face, face, name).changed() {
+                        o.net_id = None;
+                        o.mask_expansion = None;
+                    }
+                }
+            });
+        if matches!(o.face, Face::Drawing(_)) {
+            if o.stroke() {
+                egui::ComboBox::from_label("Line style")
+                    .selected_text(if o.ink.pattern.is_empty() {
+                        "solid"
+                    } else {
+                        &o.ink.pattern
+                    })
+                    .show_ui(ui, |ui| {
+                        for pattern in ["", "dash", "dot", "dash_dot", "dash_dot_dot"] {
+                            ui.selectable_value(
+                                &mut o.ink.pattern,
+                                pattern.to_owned(),
+                                if pattern.is_empty() { "solid" } else { pattern },
+                            );
+                        }
+                    });
+                if o.points.len() > 2 {
+                    ui.checkbox(&mut o.ink.fill, "Filled");
+                }
+            } else {
+                ui.text_edit_multiline(&mut o.text);
+                ui.checkbox(&mut o.ink.hidden, "Hidden");
+                ui.checkbox(&mut o.mirror_x, "Mirror X");
+                ui.checkbox(&mut o.mirror_y, "Mirror Y");
+                ui.add(
+                    egui::DragValue::new(&mut o.rotation)
+                        .range(0..=359)
+                        .suffix("°"),
+                );
+                length(ui, "Height", &mut o.height);
+                length(ui, "Character width", &mut o.ink.font_width);
+                length(ui, "Stroke", &mut o.width);
+                ui.checkbox(&mut o.locked, "Locked");
+                return;
+            }
+        }
+    }
     if o.kind == Kind::Via {
         egui::ComboBox::from_id_salt("manual-span")
             .selected_text(o.span.map_or_else(
@@ -582,6 +652,9 @@ fn paint(p: &egui::Painter, v: &View, o: &Primitive, color: Color32) {
         ));
     }
 }
+fn drawing_visible(s: &ProjectState, o: &Primitive) -> bool {
+    matches!(o.face,Face::Drawing(id) if !o.ink.hidden&&s.pcb.board.drawings.get(id).is_some_and(|l|l.style.visible))
+}
 fn hit(o: &Primitive, v: &View, pos: Pos2) -> bool {
     if o.annotation() {
         return eda_engine::legend::marks(o).into_iter().any(|l| {
@@ -590,7 +663,7 @@ fn hit(o: &Primitive, v: &View, pos: Pos2) -> bool {
         });
     }
     if o.stroke() || o.keepout() || o.cut() {
-        if o.region() {
+        if o.region() || o.ink.fill {
             let path = o.path();
             if o.cut() {
                 return path
@@ -639,9 +712,32 @@ pub(super) fn drawings(p: &egui::Painter, s: &ProjectState, v: &View, visible: [
         .board
         .primitives
         .iter()
-        .filter(|o| o.layers() == 0 && !o.cut() && visible[artwork::annotation(o)])
+        .chain(&eda_engine::drawings::placed(s))
+        .filter(|o| o.layers() == 0 && !o.cut())
     {
         let color = match o.face {
+            Face::Drawing(id) => {
+                if !o.ink.hidden
+                    && let Some(color) = s
+                        .pcb
+                        .board
+                        .drawings
+                        .get(id)
+                        .and_then(|l| footprint_layers::paint(l.style))
+                {
+                    if o.ink.fill {
+                        let pts = o
+                            .path()
+                            .into_iter()
+                            .map(|q| v.screen(q))
+                            .collect::<Vec<_>>();
+                        p.add(egui::Shape::mesh(board_fill(&pts, color)));
+                    }
+                    paint_annotation(p, v, o, color);
+                }
+                continue;
+            }
+            _ if !visible[artwork::annotation(o)] => continue,
             Face::Mechanical => Color32::from_rgb(210, 130, 255),
             Face::BottomOverlay => Color32::LIGHT_BLUE,
             _ => Color32::LIGHT_YELLOW,
@@ -1127,6 +1223,18 @@ impl DesktopApp {
                     .filter(|l| s.pcb.board.signal(*l))
                     .map(face)
                     .collect::<Vec<_>>();
+                if o.stroke() {
+                    layers.extend(
+                        s.pcb
+                            .board
+                            .drawings
+                            .layers
+                            .iter()
+                            .flat_map(|m| m.sides())
+                            .filter(|(_, l)| l.style.visible)
+                            .map(|(id, _)| Face::Drawing(id)),
+                    )
+                }
                 if o.keepout() {
                     layers.push(Face::Multi)
                 }
@@ -1379,6 +1487,7 @@ impl DesktopApp {
             } else {
                 let side = usize::from(o.face == Face::Bottom);
                 let hidden = match o.kind {
+                    _ if matches!(o.face, Face::Drawing(_)) => !drawing_visible(s, o),
                     Kind::Mask => !self.mask_visible[side],
                     Kind::Paste => !self.paste_visible[side],
                     Kind::Text | Kind::Dimension => {
@@ -1413,6 +1522,9 @@ impl DesktopApp {
                 r.hover_pos()
             };
             let visible = |o: &Primitive| {
+                if matches!(o.face, Face::Drawing(_)) {
+                    return drawing_visible(s, o);
+                }
                 let side = usize::from(o.face == Face::Bottom);
                 match o.kind {
                     Kind::Text | Kind::Dimension => self.annotation_visible[artwork::annotation(o)],
@@ -1485,7 +1597,13 @@ impl DesktopApp {
                                 "{} {} · {}",
                                 label(o.kind),
                                 i + 1,
-                                if o.keepout() {
+                                if let Face::Drawing(id) = o.face {
+                                    s.pcb
+                                        .board
+                                        .drawings
+                                        .get(id)
+                                        .map_or("Missing layer", |l| l.name.as_str())
+                                } else if o.keepout() {
                                     "Keepout"
                                 } else {
                                     fixed::label(s, o.net_id)

@@ -44,6 +44,9 @@ pub(super) fn footprint_arc(item: &Node) -> Result<Vec<Point>> {
             "unsupported silkscreen arc stroke"
         );
     }
+    drawing_arc(item)
+}
+pub(super) fn drawing_arc(item: &Node) -> Result<Vec<Point>> {
     if item.children("angle").next().is_none() {
         return Ok(three_point_arc(item)?.0);
     }

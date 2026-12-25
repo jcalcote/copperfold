@@ -264,7 +264,9 @@ fn unused_flashes(
     if !b.pours.polygons.is_empty()
         || !b.fixed_copper.is_empty()
         || !b.graphics.is_empty()
-        || !b.primitives.is_empty()
+        || b.primitives
+            .iter()
+            .any(|p| !matches!(p.face, eda_model::primitive::Face::Drawing(_)))
         || b.stack
             .iter()
             .any(|l| l.layer.bit() == bit && l.plane.is_some())

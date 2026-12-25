@@ -236,7 +236,7 @@ fn known_fields(kind: u8, stream: &str, tag: u16) -> Option<&'static [u16]> {
         (1, "Main", 5) => Some(&[1, 2, 3, 4, 5, 6, 7, 8]),
         (1, "Main", 6) => Some(&[1, 2, 3]),
         (2, "Board/Data", 40) => Some(&[
-            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20,
+            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21,
         ]),
         (2, "Board/Data", 49) => Some(&[1, 2, 3, 4, 5]),
         (2, "Board/Data", 48) => Some(&[1, 2, 3, 4, 5]),
@@ -1733,6 +1733,14 @@ pub fn encode_pcb(model: &Pcb) -> Result<NativeDocument, FormatError> {
             .routing
             .validate(model)
             .map_err(|e| FormatError::Invalid(e.into()))?;
+        if !model.board.drawings.empty() {
+            fields.push(field(
+                21,
+                5,
+                serde_json::to_vec(&model.board.drawings)
+                    .map_err(|e| FormatError::Invalid(e.to_string()))?,
+            ));
+        }
         if !model.board.drops.empty() {
             fields.push(field(
                 19,
@@ -2172,6 +2180,7 @@ pub fn decode_pcb(doc: &NativeDocument) -> Result<Pcb, FormatError> {
         ));
     }
     let board = Board {
+        drawings: read_appearance(board_rows[0], 21)?,
         stack_details: optional(board_rows[0], 17, 5)?
             .map(serde_json::from_slice)
             .transpose()

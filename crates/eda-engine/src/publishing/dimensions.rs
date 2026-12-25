@@ -148,9 +148,13 @@ pub fn features(s: &ProjectState) -> Vec<Feature> {
         };
         path(&fp.details.assembly);
         let mut has_fab = false;
-        for drawing in fp
-            .details
+        for drawing in s
+            .pcb
+            .board
             .drawings
+            .overrides
+            .get(&c.id)
+            .unwrap_or(&fp.details.drawings)
             .iter()
             .filter(|d| d.layer == "F.Fab" && d.text.is_none())
         {

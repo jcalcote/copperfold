@@ -533,6 +533,7 @@ fn build_power_io(starter_library: bool) -> ProjectState {
         id: Id::new_v4(),
         revision: 0,
         board: Board {
+            drawings: Default::default(),
             drops: Default::default(),
             primitives: vec![],
             fixed_copper: vec![],

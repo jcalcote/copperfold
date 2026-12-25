@@ -195,10 +195,17 @@ pub(crate) fn bounds(s: &ProjectState, c: &BoardComponent) -> Option<[Point; 2]>
         .footprints
         .iter()
         .find(|f| f.id == c.footprint_id)?;
+    let local = s.pcb.board.drawings.overrides.get(&c.id).map(|paths| {
+        paths
+            .iter()
+            .filter(|d| d.layer == "F.CrtYd" && d.text.is_none())
+            .flat_map(|d| d.points.iter().copied())
+            .collect::<Vec<_>>()
+    });
+    let q = local.as_ref().unwrap_or(&f.details.courtyard);
     let [a, b] = geometry::placed_footprint_corners(
         c,
-        if f.details.courtyard.len() >= 3 {
-            let q = &f.details.courtyard;
+        if q.len() >= 3 {
             q.iter().fold((q[0], q[0]), |(a, b), p| {
                 (
                     Point::new(p.x.min(a.x), p.y.min(a.y)),

@@ -23,7 +23,11 @@ fn changed_artwork_reopens_without_source_and_preserves_stack() -> anyhow::Resul
     )?;
     let (state, report) = convert_project(&path)?;
     fs::remove_file(path)?;
-    assert!(report.notices.iter().any(|n| n.contains("F.Fab")));
+    assert!(
+        report.layers.rows.iter().any(|r| r.name == "F.Fab"
+            && r.destination.contains("Assembly")
+            && r.warning.is_none())
+    );
     assert!(report.layers.rows[1].label().contains("Power rail"));
     assert!(
         report

@@ -7,12 +7,12 @@ pub(super) struct Panel {
     edit: Option<(Option<usize>, Mechanical)>,
     error: String,
 }
-fn style(ui: &mut Ui, s: &mut Style) {
+pub(super) fn eye(ui: &mut Ui, visible: &mut bool) {
     let (rect, response) = ui.allocate_exact_size(egui::vec2(24., 20.), egui::Sense::click());
     if response.clicked() {
-        s.visible = !s.visible;
+        *visible = !*visible;
     }
-    let ink = ui.style().interact_selectable(&response, s.visible);
+    let ink = ui.style().interact_selectable(&response, *visible);
     let stroke = ink.fg_stroke;
     ui.painter().rect_filled(rect, 4., ink.bg_fill);
     let center = rect.center();
@@ -29,7 +29,7 @@ fn style(ui: &mut Ui, s: &mut Style) {
     .map(|(x, y)| center + egui::vec2(x, y));
     ui.painter()
         .add(egui::Shape::closed_line(path.to_vec(), stroke));
-    if s.visible {
+    if *visible {
         ui.painter().circle_filled(center, 2.6, stroke.color);
     } else {
         ui.painter().line_segment(
@@ -37,11 +37,10 @@ fn style(ui: &mut Ui, s: &mut Style) {
             stroke,
         );
     }
-    response.on_hover_text(if s.visible {
-        "Hide layer"
-    } else {
-        "Show layer"
-    });
+    response.on_hover_text(if *visible { "Hide layer" } else { "Show layer" });
+}
+pub(super) fn style(ui: &mut Ui, s: &mut Style) {
+    eye(ui, &mut s.visible);
     ui.color_edit_button_srgb(&mut s.color);
 }
 fn automatic(role: &str, number: u16, side: &str) -> String {

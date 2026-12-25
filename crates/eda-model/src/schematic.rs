@@ -1396,6 +1396,12 @@ pub enum ArrayOrder {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DrawingPath {
+    /// Local source field values for text variables, even if the source
+    /// property is hidden or appears on another layer.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub variables: std::collections::BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "crate::drawings::Ink::empty")]
+    pub ink: crate::drawings::Ink,
     pub layer: String,
     pub points: Vec<Point>,
     pub width: i64,

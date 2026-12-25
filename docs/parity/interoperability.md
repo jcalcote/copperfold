@@ -36,6 +36,8 @@
 
 [M8A multiple mechanical dependencies](../verification/013-m08a.md) · [Acceptance](../specs/workflow-matrix.md#m8a-multiple-mechanical-dependencies) · 2026-12-24. IO-001/002/004/005. Occurrence-specific STEP transforms, opacity, source scope, preview and partial export.
 
+[M8b mechanical drawings](../verification/013-m08b.md) · [Acceptance](../specs/workflow-matrix.md#m8b-mechanical-drawings) · 2026-12-24. IO-001/002/005. Named and paired drawing layers, independent artwork and isolated print. See DC-417.
+
 ## Tasks
 
 | ID and user task | Altium source and date | Required for 1.0 | Status | Counterpart | Design evidence | Interaction evidence | Gap, next release or deferral reason |

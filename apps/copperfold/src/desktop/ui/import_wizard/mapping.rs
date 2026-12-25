@@ -271,7 +271,11 @@ impl ImportWizard {
                             [
                                 key(row),
                                 row.label(),
-                                format!("{}{hint}{warn}", target(row)),
+                                if row.copper.is_none() && !row.artwork.is_empty() {
+                                    format!("{} · {}", target(row), row.artwork)
+                                } else {
+                                    format!("{}{hint}{warn}", target(row))
+                                },
                             ],
                             selected,
                             row.warning.is_some(),

@@ -58,6 +58,15 @@ fn layers(s: &ProjectState) -> Vec<Layer> {
             }],
         });
     }
+    for m in &s.pcb.board.drawings.layers {
+        for (id, l) in m.sides() {
+            rows.push(Layer {
+                key: eda_engine::drawings::key(id),
+                label: format!("{} · Mechanical {}", m.label(id), l.number),
+                group: GROUPS[if m.bottom_id.is_some() { 1 } else { 2 }],
+            });
+        }
+    }
     rows
 }
 fn toggle(p: &mut Print, rows: &[&Layer]) {

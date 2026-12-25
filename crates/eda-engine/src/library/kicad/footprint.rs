@@ -560,108 +560,6 @@ fn keepout(zone: &Node) -> Result<eda_model::schematic::FootprintKeepout> {
     })
 }
 
-fn eco_line(node: &Node, layer: &str) -> Result<eda_model::schematic::DrawingPath> {
-    for field in &node.items()[1..] {
-        let tag = field.atom(0)?;
-        ensure!(
-            matches!(
-                tag,
-                "start" | "end" | "layer" | "width" | "stroke" | "uuid" | "tstamp" | "locked"
-            ),
-            "unsupported line field {tag}"
-        );
-    }
-    let point = |tag: &str| -> Result<Point> {
-        let field = node.one(tag)?;
-        ensure!(field.items().len() == 3, "invalid {tag} coordinates");
-        coord(field)
-    };
-    let start = point("start")?;
-    let end = point("end")?;
-    ensure!(start != end, "degenerate line");
-    let width = if node.children("stroke").next().is_some() {
-        ensure!(
-            node.children("width").next().is_none(),
-            "conflicting stroke and width"
-        );
-        let stroke = node.one("stroke")?;
-        let style = stroke.scalar("type")?;
-        ensure!(
-            matches!(style, "solid" | "default"),
-            "unsupported stroke type {style}"
-        );
-        ensure!(stroke.items().len() == 3, "invalid stroke fields");
-        mm(stroke.scalar("width")?)?
-    } else {
-        mm(node.scalar("width")?)?
-    };
-    ensure!(width > 0, "nonpositive line width after rounding");
-    Ok(eda_model::schematic::DrawingPath {
-        layer: layer.into(),
-        points: vec![start, end],
-        width,
-        ..Default::default()
-    })
-}
-
-fn drawing(node: &Node, layer: &str) -> Result<eda_model::schematic::DrawingPath> {
-    let mut d = eda_model::schematic::DrawingPath {
-        layer: layer.into(),
-        ..Default::default()
-    };
-    if node.atom(0)? == "fp_text" {
-        let at = node.one("at")?;
-        d.points.push(coord(at)?);
-        d.rotation = quarter(at.atom(3).unwrap_or("0"))? as u16 * 90;
-        d.text = Some(node.atom(2)?.to_owned());
-        d.height = mm(node.one("effects")?.one("font")?.one("size")?.atom(2)?)?;
-        return Ok(d);
-    }
-    d.width = mm(node
-        .value("width")
-        .or_else(|_| node.one("stroke")?.value("width"))?)?;
-    d.filled = silk_filled(node)?;
-    d.points = match node.atom(0)? {
-        "fp_line" => vec![coord(node.one("start")?)?, coord(node.one("end")?)?],
-        "fp_arc" => footprint_arc(node)?,
-        "fp_rect" => {
-            let a = coord(node.one("start")?)?;
-            let b = coord(node.one("end")?)?;
-            vec![a, Point::new(b.x, a.y), b, Point::new(a.x, b.y), a]
-        }
-        "fp_poly" => {
-            let mut v = node.one("pts")?.items()[1..]
-                .iter()
-                .map(|p| {
-                    ensure!(p.atom(0)? == "xy", "curved polygon");
-                    coord(p)
-                })
-                .collect::<Result<Vec<_>>>()?;
-            ensure!(v.len() >= 3, "invalid polygon");
-            if v.first() != v.last() {
-                v.push(v[0]);
-            }
-            v
-        }
-        "fp_circle" => {
-            let c = coord(node.one("center")?)?;
-            let p = coord(node.one("end")?)?;
-            let r = ((c.x - p.x) as f64).hypot((c.y - p.y) as f64);
-            (0..=64)
-                .map(|i| {
-                    let a = std::f64::consts::TAU * (i % 64) as f64 / 64.;
-                    Point::new(
-                        c.x + (r * a.cos()).round() as i64,
-                        c.y + (r * a.sin()).round() as i64,
-                    )
-                })
-                .collect()
-        }
-        _ => bail!("unsupported drawing"),
-    };
-    Ok(d)
-}
-
 pub(super) fn footprint(
     fp: &Node,
     owner: &str,
@@ -725,6 +623,20 @@ pub(super) fn footprint(
                 "KiCad source sheet metadata is omitted from the library footprint.",
             ),
             "property" if node.atom(1)? == "ki_fp_filters" && node.items().len() == 3 => (),
+            _ if (tag.starts_with("fp_") || tag == "property")
+                && node.value("layer").is_ok_and(crate::drawings::supported) =>
+            {
+                if tag == "property" && node.children("at").next().is_none() {
+                    continue;
+                }
+                let layer = node.scalar("layer")?;
+                let mut d = super::drawing::read(fp, node, layer)
+                    .with_context(|| format!("Invalid {tag} on {layer}"))?;
+                if d.ink.field.eq_ignore_ascii_case("reference") {
+                    d.text = Some("${REFERENCE}".into());
+                }
+                details.drawings.push(d)
+            }
             "property" if node.children("hide").any(|h| h.atom(1).ok() == Some("yes")) => (),
             "embedded_fonts" | "duplicate_pad_numbers_are_jumpers" if node.atom(1)? == "no" => (),
             "pad"
@@ -938,50 +850,6 @@ pub(super) fn footprint(
             | "generator_version" | "embedded_files" | "model" | "uuid" => (),
             _ if tag.starts_with("fp_") || tag == "property" => {
                 let layer = node.value("layer")?;
-                let eco = crate::library::kicad_eco_layer(layer).is_some();
-                let technical = matches!(
-                    layer,
-                    "F.Fab" | "B.Fab" | "F.CrtYd" | "B.CrtYd" | "Dwgs.User" | "Cmts.User"
-                ) || layer.starts_with("User.");
-                if technical || eco {
-                    if tag == "property" {
-                        if eco {
-                            notice(notices, &format!("Review omitted property on {layer}"));
-                        }
-                        continue;
-                    }
-                    if eco {
-                        notice(
-                            notices,
-                            &format!(
-                                "{layer} mapped to an unpaired technical drawing layer in footprint preview only. Excluded from fabrication and mechanical plots."
-                            ),
-                        );
-                        if tag == "fp_line" {
-                            details.drawings.push(
-                                eco_line(node, layer)
-                                    .with_context(|| format!("Invalid fp_line on {layer}"))?,
-                            );
-                            continue;
-                        }
-                        if node.children("stroke").next().is_some() {
-                            ensure!(
-                                matches!(node.one("stroke")?.scalar("type")?, "solid" | "default"),
-                                "Unsupported {tag} stroke on {layer}"
-                            );
-                        }
-                    }
-                    match drawing(node, layer) {
-                        Ok(path) => details.drawings.push(path),
-                        Err(err) if mounting_hole && tag == "fp_circle" => {
-                            return Err(err).with_context(|| {
-                                format!("Invalid mounting hole circle on {layer}")
-                            });
-                        }
-                        Err(err) => notice(notices, &format!("Review {tag} on {layer}: {err}")),
-                    }
-                    continue;
-                }
                 ensure!(
                     matches!(layer, "F.SilkS" | "B.SilkS"),
                     "unsupported fabrication graphic {tag} on {layer}"

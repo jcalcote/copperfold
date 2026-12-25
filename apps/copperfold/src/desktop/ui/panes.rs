@@ -394,7 +394,12 @@ impl DesktopApp {
             body.max.y = strip.min.y - 2.;
             let mut tabs = ui.new_child(egui::UiBuilder::new().id_salt("layers").max_rect(strip));
             if active {
-                self.layer_tabs(&mut tabs);
+                egui::ScrollArea::horizontal()
+                    .id_salt("pcb layer tabs")
+                    .scroll_bar_visibility(
+                        egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded,
+                    )
+                    .show(&mut tabs, |ui| self.layer_tabs(ui));
             } else {
                 tabs.label("PCB");
             }

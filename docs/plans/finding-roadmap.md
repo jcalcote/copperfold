@@ -100,7 +100,6 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-290 | Review multiple waivers | Rules | Usability | Desirable | Medium | M03 · Live board checks | - |
 | DC-295 | Explain winning binary rules | Rules | Usability | Desirable | Medium | M03 · Live board checks | - |
 | DC-281 | Cross-probe from constraints | Rules | Usability | Desirable | Medium | M03 · Live board checks | - |
-| DC-417 | Retain mechanical drawing layers and side pairs | PCB | Advanced | Desirable | Large | M21 · Migration | - |
 | DC-076 | Convert board boundaries | PCB | Fundamental | Desirable | Large | M04 · Board geometry | - |
 | DC-077 | Draw arbitrary curved edges | PCB | Fundamental | Required | Large | M04 · Board geometry | - |
 | DC-079 | Define holes and plated slots | PCB | Fundamental | Required | Large | M04 · Board geometry | - |

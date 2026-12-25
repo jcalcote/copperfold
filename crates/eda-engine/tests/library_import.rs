@@ -1649,12 +1649,15 @@ fn eco_layer_spellings_are_preserved_and_validated_in_library_parts() {
                 Point::new(mm("-3"), mm("-4"))
             ]
         );
+        let dashed = resolve(&line.replace("default", "dash")).unwrap();
         assert!(
-            part.notices
+            dashed
+                .footprint
+                .details
+                .drawings
                 .iter()
-                .any(|n| n.contains(layer) && n.contains("preview") && n.contains("plots"))
+                .any(|d| d.layer == layer && d.ink.pattern == "dash")
         );
-        assert!(resolve(&line.replace("default", "dash")).is_err());
         assert!(resolve(&line.replace("(layer", "(layer F.Paste)(layer")).is_err());
         assert!(resolve(&line.replace("0.127", "-1")).is_err());
     }

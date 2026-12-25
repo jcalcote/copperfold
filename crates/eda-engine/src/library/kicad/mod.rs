@@ -1,4 +1,5 @@
 //! Local modern KiCad symbol and footprint packages.
+pub(crate) mod drawing;
 mod footprint;
 mod models;
 pub(crate) use models::local_models;
@@ -778,6 +779,32 @@ fn localized_footprint(
         }
         // Fixed overlay strings need the absolute angle and original mirror flag
         // to apply keep-upright before reducing to local coordinates.
+        if (tag.starts_with("fp_") || tag == "property")
+            && field.value("layer").is_ok_and(crate::drawings::supported)
+        {
+            let mut field = field.clone();
+            if placed.value("layer")? == "B.Cu" {
+                unflip(&mut field)?;
+            }
+            if let Node::List(fields) = &mut field {
+                for child in fields {
+                    if child.atom(0).ok() == Some("at") {
+                        let absolute = child.atom(3).unwrap_or("0").parse::<f64>()?;
+                        let local = if placed.value("layer")? == "B.Cu" {
+                            angle - absolute
+                        } else {
+                            absolute - angle
+                        };
+                        if let Node::List(at) = child {
+                            at.truncate(3);
+                            at.push(Node::Atom(local.to_string()));
+                        }
+                    }
+                }
+            }
+            items.push(field);
+            continue;
+        }
         if tag == "fp_text"
             && field.atom(1)? == "user"
             && matches!(field.scalar("layer")?, "F.SilkS" | "B.SilkS")

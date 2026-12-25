@@ -323,6 +323,14 @@ pub enum Command {
         id: Id,
         position: Point,
     },
+    DrawingVisibility {
+        layers: Vec<(Id, bool)>,
+    },
+    DrawingLayer {
+        id: Option<Id>,
+        value: Option<eda_model::footprint_view::Mechanical>,
+        confirm: bool,
+    },
     DrawStroke {
         items: Vec<eda_model::primitive::Primitive>,
         previous: Option<Id>,
@@ -1969,6 +1977,11 @@ impl Engine {
             ));
         }
         if documents.contains(&next.pcb.id) {
+            if next.pcb.components != self.state.pcb.components
+                || next.footprints != self.state.footprints
+            {
+                crate::drawings::reconcile(&mut next);
+            }
             let p = &mut next.pcb;
             if !preserve_generated && !p.board.routing.generated.is_empty() {
                 p.board.routing.generated.retain(|id, _| {
@@ -3698,6 +3711,33 @@ fn apply_reporting(
         }
         Command::DragFreePad { id, position } => Ok((
             crate::route_nodes::drag_pad(state, id, position)?,
+            vec![state.pcb.id],
+            vec![],
+        )),
+        Command::DrawingVisibility { layers } => {
+            let d = &mut state.pcb.board.drawings;
+            let mut ids = vec![];
+            for (id, visible) in layers {
+                let m = d
+                    .layers
+                    .iter_mut()
+                    .find(|m| m.contains(id))
+                    .ok_or(EngineError::InvalidGeometry)?;
+                let layer = if id == m.id {
+                    &mut m.definition.first
+                } else {
+                    m.definition
+                        .bottom
+                        .as_mut()
+                        .ok_or(EngineError::InvalidGeometry)?
+                };
+                layer.style.visible = visible;
+                ids.push(id);
+            }
+            Ok((ids, vec![state.pcb.id], vec![]))
+        }
+        Command::DrawingLayer { id, value, confirm } => Ok((
+            crate::drawings::edit(state, id, value, confirm).map_err(EngineError::Signal)?,
             vec![state.pcb.id],
             vec![],
         )),

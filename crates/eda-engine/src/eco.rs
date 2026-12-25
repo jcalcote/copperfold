@@ -1342,6 +1342,9 @@ pub(crate) fn execute_verified(
         }
         executed.push(row.id);
     }
+    if !executed.is_empty() {
+        crate::drawings::reconcile(state);
+    }
     EcoExecution { executed, pending }
 }
 

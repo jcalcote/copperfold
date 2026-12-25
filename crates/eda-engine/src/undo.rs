@@ -59,6 +59,7 @@ impl Command {
             Self::DragFreePad { .. } => "Drag free pad",
             Self::DrawStroke { .. } => "Place line",
             Self::ResolveDimensions { .. } => "Resolve dimension references",
+            Self::DrawingVisibility { .. } | Self::DrawingLayer { .. } => "Change mechanical layer",
             Self::EditPrimitive { .. } => "Edit PCB primitive",
             Self::SetFixedCopper { .. } => "Place or edit fixed copper",
             Self::RemoveFixedCopper { .. } => "Delete fixed copper",

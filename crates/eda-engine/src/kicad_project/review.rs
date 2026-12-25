@@ -113,7 +113,8 @@ pub(super) fn inspect(
             _ if copper || matches!(layer, "F.Mask" | "B.Mask" | "F.Paste" | "B.Paste") => {
                 bail!("Unsupported {tag} on {layer}")
             }
-            _ if layer == "Edge.Cuts" => (),
+            _ if layer == "Edge.Cuts"
+                || tag.starts_with("gr_") && crate::drawings::supported(layer) => {}
             "gr_rect" | "gr_text" | "gr_line" | "gr_poly" | "gr_text_box"
                 if matches!(layer, "F.SilkS" | "B.SilkS") => {}
             _ => *omitted.entry((tag, layer)).or_insert(0) += 1,

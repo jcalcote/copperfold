@@ -248,6 +248,9 @@ pub fn drawing(s: &ProjectState, face: Face) -> Vec<LegendStroke> {
 }
 /// One stroke list for the interactive preview, the physical overlay and the plots.
 pub fn marks(o: &Primitive) -> Vec<LegendStroke> {
+    if matches!(o.face, Face::Drawing(_)) {
+        return crate::drawings::marks(o);
+    }
     let mut out = Vec::new();
     let mut line = |from: P, to: P| {
         out.push(LegendStroke {

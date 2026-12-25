@@ -1312,6 +1312,7 @@ fn read_masks(state: &mut eda_model::ProjectState, pcb: &Node) -> Result<()> {
     Ok(())
 }
 
+mod drawings;
 mod edges;
 mod layers;
 mod options;

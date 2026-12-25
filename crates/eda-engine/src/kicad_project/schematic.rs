@@ -1241,14 +1241,6 @@ fn check_repeated_footprint(
         fp.reference,
         differences.into_iter().collect::<Vec<_>>().join(", ")
     );
-    fn eco_paths(
-        fp: &eda_model::Footprint,
-    ) -> impl Iterator<Item = &eda_model::schematic::DrawingPath> {
-        fp.details
-            .drawings
-            .iter()
-            .filter(|d| crate::library::kicad_eco_layer(&d.layer).is_some())
-    }
     fn labels(
         fp: &eda_model::Footprint,
     ) -> std::collections::HashMap<&eda_model::schematic::FixedLegendText, usize> {
@@ -1262,37 +1254,16 @@ fn check_repeated_footprint(
         labels(shared) == labels(&part.footprint),
         "Repeated channels must share fixed silkscreen text and placement"
     );
-    ensure!(
-        eco_paths(shared).eq(eco_paths(&part.footprint)),
-        "Repeated channels must share Eco drawing geometry and layer spelling"
-    );
-    if shared.details.mounting_hole || part.footprint.details.mounting_hole {
-        ensure!(
-            shared.details.mounting_hole
-                && part.footprint.details.mounting_hole
-                && shared.details.drawings == part.footprint.details.drawings,
-            "Repeated channels must share mounting hole geometry"
-        );
-    }
     notices.extend(part.notices);
     let mut shared = local_geometry(shared.clone())?;
     let mut current = local_geometry(part.footprint)?;
-    // Fab reference placeholders are annotations, not fixed graphics.
-    // Compare copies only. The library retains the first occurrence.
     if shared.details.drawings != current.details.drawings {
-        for candidate in [&mut shared, &mut current] {
-            candidate.details.drawings.retain(|path| {
-                !(matches!(path.layer.as_str(), "F.Fab" | "B.Fab")
-                    && matches!(
-                        path.text.as_deref(),
-                        Some("${REFERENCE}" | "%R" | "REF**" | ".Designator")
-                    ))
-            });
-        }
-        notices.insert(format!(
-            "{} has a different assembly reference annotation. Assembly captions follow the individual placement.",
-            fp.reference
-        ));
+        notices.insert(format!("{} has different assembly reference or drawing artwork. Individual placements retain their own paths.",fp.reference));
+    }
+    // Local artwork is independently associated with each placement in layout.
+    for candidate in [&mut shared, &mut current] {
+        candidate.details.drawings.clear();
+        candidate.details.courtyard.clear();
     }
     let lengths = |f: &eda_model::Footprint| {
         f.pads

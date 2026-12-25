@@ -615,15 +615,15 @@ pub(super) fn preview_models(
                         ));
                     }
                 }
-                for d in &fp.details.drawings {
+                for d in fp.details.drawings.iter().filter(|d| !d.ink.hidden) {
                     let color = drawing_color(&d.layer);
-                    if let Some(text) = &d.text
+                    if d.text.is_some()
                         && let Some(at) = d.points.first()
                     {
                         painter.text(
                             screen(*at),
                             egui::Align2::CENTER_CENTER,
-                            text,
+                            eda_engine::drawings::lettering(d, &fp.details.drawings),
                             egui::FontId::proportional((d.height as f32 * scale).clamp(4., 36.)),
                             color,
                         );

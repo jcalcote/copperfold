@@ -783,6 +783,8 @@ impl Command {
             | Self::SetViaDimensions { .. }
             | Self::DragFreePad { .. }
             | Self::DrawStroke { .. }
+            | Self::DrawingVisibility { .. }
+            | Self::DrawingLayer { .. }
             | Self::EditPrimitive { .. }
             | Self::SetFixedCopper { .. }
             | Self::RemoveFixedCopper { .. }

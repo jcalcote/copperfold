@@ -167,9 +167,13 @@ fn render(state: &ProjectState, bottom: bool, mut bodies: Option<&mut Bodies>) -
             writeln!(svg,r##"<polyline class="assembly-body" points="{outline}" fill="none" stroke="#333" stroke-width="0.10"/>"##).unwrap();
         }
         let mut has_fab = false;
-        for d in fp
-            .details
+        for d in state
+            .pcb
+            .board
             .drawings
+            .overrides
+            .get(&p.id)
+            .unwrap_or(&fp.details.drawings)
             .iter()
             .filter(|d| d.layer == "F.Fab" && d.text.is_none())
         {

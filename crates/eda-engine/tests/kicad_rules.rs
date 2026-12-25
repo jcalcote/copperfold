@@ -1560,8 +1560,12 @@ fn eco_drawings_follow_repeated_footprints_without_changing_the_board() {
                 1,
             );
         fs::write(&board, input).unwrap();
-        let err = convert_project(&project).err().unwrap();
-        assert!(format!("{err:#}").contains("Eco drawing"), "{err:#}");
+        let (s, _) = convert_project(&project).unwrap();
+        assert_eq!(s.pcb.board.drawings.overrides.len(), 1);
+        assert_eq!(
+            eda_engine::drawings::placed(&s).len(),
+            if other.is_empty() { 4 } else { 6 }
+        );
     }
 }
 
@@ -1574,10 +1578,13 @@ fn invalid_eco_lines_block_inspection_and_conversion() {
     let template = fs::read_to_string(&board).unwrap();
     let line = "(fp_line(start 1 2)(end 1 4)(stroke(width 0.1)(type dash))(layer User.Eco2))";
     for invalid in [
-        line.to_owned(),
-        line.replace("User.Eco2", "User.Eco1"),
-        line.replace("User.Eco2", "Eco1.User"),
-        line.replace("User.Eco2", "Eco2.User"),
+        line.replace("dash", "unknown"),
+        line.replace("dash", "unknown")
+            .replace("User.Eco2", "User.Eco1"),
+        line.replace("dash", "unknown")
+            .replace("User.Eco2", "Eco1.User"),
+        line.replace("dash", "unknown")
+            .replace("User.Eco2", "Eco2.User"),
         line.replace("User.Eco2", "Eco3.User")
             .replace("dash", "solid"),
         line.replace("dash", "default")
@@ -2526,7 +2533,308 @@ fn repeated_fab_reference_differences_are_reported_but_fixed_text_is_checked() {
                 .any(|p| p.text.as_deref() == Some("${REFERENCE}"))
         }));
         fs::write(&board, input.replace("${REFERENCE}", "FIXED")).unwrap();
-        let err = convert_project(&pro).err().expect("fixed text mismatch");
-        assert!(format!("{err:#}").contains("footprint geometry"), "{err:#}");
+        let (s, _) = convert_project(&pro).unwrap();
+        let text = eda_engine::drawings::placed(&s);
+        assert_eq!(text.len(), if other.is_empty() { 1 } else { 2 });
+        assert!(text.iter().all(|p| p.text == "FIXED"));
     }
+}
+
+#[test]
+fn mechanical_layers_stay_independent_through_print_and_reopen() -> anyhow::Result<()> {
+    use eda_engine::{
+        Command, Engine, drawings,
+        publishing::{Print, pages, pdf},
+    };
+    let dir = tempfile::tempdir()?;
+    let pro = copy(dir.path());
+    let file = pro.with_extension("kicad_pcb");
+    let source=fs::read_to_string(&file)?.replace("(31 B.Cu signal)",r#"(31 B.Cu signal)(40 Dwgs.User user "Datum")(51 User.2 front "Lid")(53 User.3 back "Base")(77 User.26 user "F.Mask")"#)
+        .replace("(pad A",r#"(fp_line(start 1 1)(end 3 1)(stroke(width 0.18)(type solid))(layer F.Fab))
+        (fp_text user "WRITE"(at 3 0)(layer User.2)(effects(font(size 0.6 0.6))))
+        (fp_text user "HIDDEN"(at -2 -1)(hide yes)(layer User.2)(effects(font(size 0.6 0.6))))
+        (fp_curve(pts(xy 1 1)(xy 2 3)(xy 3 4)(xy 5 7))(width 0.12)(layer User.3))(pad A"#)
+        .replace("(gr_rect(start 40",r#"(gr_line(start 42 44)(end 63 44)(stroke(width 0.2)(type dash))(layer Dwgs.User))
+        (gr_rect(start 43 52)(end 65 56)(stroke(width 0)(type solid))(fill yes)(layer User.26))
+        (gr_arc(start 61 48)(mid 62 47)(end 63 48)(width 0.25)(layer Eco1.User))
+        (gr_rect(start 40"#);
+    fs::write(&file, &source)?;
+    for input in [&pro, &file] {
+        let (s, report) = convert_project(input)?;
+        assert!(report.layers.rows.iter().any(|r| r.name == "User.2"
+            && r.artwork.starts_with('4')
+            && r.destination.contains("Lid")));
+        let layers = &s.pcb.board.drawings;
+        let fab = layers.source("F.Fab").unwrap();
+        let user = layers.source("User.2").unwrap();
+        assert_eq!(user.definition.bottom.as_ref().unwrap().name, "Base");
+        let mut printed = s.clone();
+        let c = &s.pcb.components[0];
+        let local = drawings::placed(&s);
+        let mark = local
+            .iter()
+            .find(|o| o.id == c.id && o.face == Face::Drawing(fab.id))
+            .unwrap();
+        assert_eq!(mark.points[0].x, c.position.x + native_um(1000));
+        assert_eq!(mark.points[1].y, c.position.y + native_um(3000));
+        printed.pcb.components[0].bottom = true;
+        let flipped = drawings::placed(&printed);
+        let back = flipped
+            .iter()
+            .find(|o| o.id == c.id && o.face == Face::Drawing(fab.bottom_id.unwrap()))
+            .unwrap();
+        assert_eq!(back.points[1].y, c.position.y - native_um(3000));
+        printed.pcb.components[0].bottom = false;
+        assert_eq!(drawings::placed(&printed), local);
+        let print = Print {
+            layers: vec![drawings::key(user.id)],
+            scale: Some(1.),
+            ..Default::default()
+        };
+        let page = pages(&s, "pcb", &print)?;
+        assert!(pdf(&page)?.starts_with(b"%PDF"));
+        printed
+            .pcb
+            .board
+            .drawings
+            .layers
+            .iter_mut()
+            .find(|m| m.id == user.id)
+            .unwrap()
+            .definition
+            .first
+            .style
+            .visible = false;
+        for f in &mut printed.footprints.footprints {
+            f.details.drawings.retain(|d| !d.ink.hidden);
+        }
+        assert_eq!(pages(&printed, "pcb", &print)?[0].svg, page[0].svg);
+        let datum = layers.source("Dwgs.User").unwrap();
+        let id = datum.id;
+        let mut def = datum.definition.clone();
+        def.first.number = 99;
+        def.first.name = "Layout datum".into();
+        let mut e = Engine::new(s.clone());
+        let edit = |id, value, confirm| Command::DrawingLayer {
+            id: Some(id),
+            value,
+            confirm,
+        };
+        e.execute(e.revision(), edit(id, Some(def), false))?;
+        assert!(e.execute(e.revision(), edit(id, None, false)).is_err());
+        assert!(e.execute(e.revision(), edit(user.id, None, true)).is_err());
+        let tx = e
+            .execute(e.revision(), edit(id, None, true))?
+            .transaction_id
+            .unwrap();
+        assert!(e.snapshot().pcb.board.drawings.get(id).is_none());
+        e.execute(e.revision(), Command::Undo { transaction_id: tx })?;
+        let out = tempfile::tempdir()?;
+        let path = out.path().join("Layers.edaproj");
+        save_all(&path, e.snapshot())?;
+        let reopened = load_project(&path)?;
+        assert_eq!(reopened.pcb.board.drawings.get(id).unwrap().number, 99);
+        let line = reopened
+            .pcb
+            .board
+            .primitives
+            .iter()
+            .find(|p| p.face == Face::Drawing(id))
+            .unwrap();
+        assert_eq!(line.ink.pattern, "dash");
+        assert_eq!(drawings::placed(&reopened), local);
+    }
+    Ok(())
+}
+
+#[test]
+fn asymmetric_back_artwork_stays_local_and_layer_deletion_protects_locks() -> anyhow::Result<()> {
+    use eda_engine::{Command, Engine, drawings};
+    let dir = tempfile::tempdir()?;
+    let pro = copy(dir.path());
+    let file = pro.with_extension("kicad_pcb");
+    let raw = fs::read_to_string(&file)?;
+    let (a, b) = raw
+        .split_once(" (footprint \"Board:Edited\" (layer F.Cu)(uuid 7b74")
+        .unwrap();
+    let a = a.replace(
+        "(pad A",
+        "(fp_line(start 1 1)(end 3 1)(width 0.18)(layer F.Fab))(pad A",
+    );
+    let b=b.replace("(at 60 50 90)","(at 60 50 180)").replace("(property Reference D2 (layer F.SilkS))","(property Reference D2 (layer B.SilkS))(fp_line(start 1 -2)(end 4 -2)(width 0.18)(layer B.Fab))")
+        .replace("(pad A smd rect(at 1 0 90)","(pad A smd rect(at -1 0 180)").replace("(pad K smd rect(at -1 0)","(pad K smd rect(at 1 0 270)")
+        .replace("(layers F.Cu F.Mask F.Paste)","(layers B.Cu B.Mask B.Paste)")
+        .replace("(gr_rect(start 40","(gr_poly(pts(xy 45 45)(xy 49 42)(xy 48 46))(width 0.1)(fill yes)(locked yes)(layer F.Adhes))(gr_rect(start 40");
+    fs::write(
+        &file,
+        format!("{a} (footprint \"Board:Edited\" (layer B.Cu)(uuid 7b74{b}"),
+    )?;
+    let (s, _) = convert_project(&pro)?;
+    let out = dir.path().join("Placed.edaproj");
+    save_all(&out, &s)?;
+    fs::remove_file(file)?;
+    let s = load_project(&out)?;
+    let p = drawings::placed(&s);
+    assert_eq!(p.len(), 2);
+    let d = &s.pcb.board.drawings;
+    let fab = d.source("F.Fab").unwrap();
+    for (face, xs, y) in [
+        (fab.id, [11, 11], 11),
+        (fab.bottom_id.unwrap(), [19, 16], 8),
+    ] {
+        let mark = p.iter().find(|o| o.face == Face::Drawing(face)).unwrap();
+        for (i, x) in xs.into_iter().enumerate() {
+            assert!(mark.points[i].x.abs_diff(native_um(x * 1000)) <= 2);
+        }
+        assert!(mark.points[0].y.abs_diff(native_um(y * 1000)) <= 2);
+    }
+    let glue = d.source("B.Adhes").unwrap();
+    assert_eq!(glue.definition.role, "Glue Points");
+    let id = glue.id;
+    let mut e = Engine::new(s);
+    assert!(
+        e.execute(
+            e.revision(),
+            Command::DrawingLayer {
+                id: Some(id),
+                value: None,
+                confirm: true
+            }
+        )
+        .is_err()
+    );
+    assert!(e.snapshot().pcb.board.drawings.get(id).is_some());
+    Ok(())
+}
+
+#[test]
+fn legacy_drawing_locks_and_field_text_survive_source_retirement() -> anyhow::Result<()> {
+    use eda_engine::{Command, Engine, drawings};
+    let dir = tempfile::tempdir()?;
+    let pro = copy(dir.path());
+    let file = pro.with_extension("kicad_pcb");
+    let raw = fs::read_to_string(&file)?
+        .replace(
+            "(gr_rect(start 40",
+            r#"(gr_line locked (start 42 44)(end 63 44)(width 0.2)(layer Dwgs.User))
+            (gr_text "Ø10 ±0.1°" (at 54 57)(layer Cmts.User)(effects(font(size 1 1))))
+            (gr_rect(start 40"#,
+        )
+        .replace(
+            "(pad A",
+            r#"(property Value "10k" (at 0 0)(layer F.Fab)(effects(font(size 1 1))))
+            (fp_text user "${VALUE}" (at 1 1)(layer F.Fab)(effects(font(size 1 1))))
+            (fp_text user "hide" (at 2 2)(layer F.Fab)(effects(font(size 1 1))))
+            (fp_text user "locked" (at 3 3)(layer F.Fab)(effects(font(size 1 1))))
+            (pad A"#,
+        )
+        .replacen("10k", "12k", 1);
+    fs::write(&file, raw)?;
+    let (s, report) = convert_project(&pro)?;
+    assert!(
+        report
+            .layers
+            .rows
+            .iter()
+            .any(|r| r.name == "Dwgs.User" && r.artwork == "1 drawing object")
+    );
+    let out = dir.path().join("Issue.edaproj");
+    save_all(&out, &s)?;
+    fs::remove_file(file)?;
+    let s = load_project(&out)?;
+    let local = drawings::placed(&s);
+    for c in &s.pcb.components {
+        let text = local.iter().filter(|p| p.id == c.id).collect::<Vec<_>>();
+        let value = if c.designator == "D1" { "12k" } else { "10k" };
+        assert_eq!(text.iter().filter(|p| p.text == value).count(), 2);
+        assert!(text.iter().all(|p| !p.ink.hidden && !p.locked));
+    }
+    let board = &s.pcb.board;
+    let mark = board
+        .primitives
+        .iter()
+        .find(|o| o.text == "Ø10 ±0.1°")
+        .unwrap();
+    let strokes = |text: &str| {
+        let mut p = mark.clone();
+        p.text = text.to_owned();
+        drawings::marks(&p)
+            .into_iter()
+            .map(|l| (l.from.x, l.from.y, l.to.x, l.to.y))
+            .collect::<Vec<_>>()
+    };
+    for glyph in ["Ø", "±", "°", "µ", "Ω", "×", "⌀"] {
+        assert!(!strokes(glyph).is_empty());
+        assert_ne!(strokes(glyph), strokes("?"));
+    }
+    let id = board.drawings.source("Dwgs.User").unwrap().id;
+    let line = board
+        .primitives
+        .iter()
+        .find(|p| p.face == Face::Drawing(id))
+        .unwrap();
+    assert!(line.locked);
+    let mut e = Engine::new(s.clone());
+    assert!(
+        e.execute(
+            e.revision(),
+            Command::EditPrimitive {
+                object_id: Some(line.id),
+                item: None
+            }
+        )
+        .is_err()
+    );
+    assert!(
+        e.execute(
+            e.revision(),
+            Command::DrawingLayer {
+                id: Some(id),
+                value: None,
+                confirm: true
+            }
+        )
+        .is_err()
+    );
+    Ok(())
+}
+
+#[test]
+fn ambiguous_or_unknown_optional_drawing_tokens_are_rejected() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let pro = copy(dir.path());
+    let file = pro.with_extension("kicad_pcb");
+    let raw = fs::read_to_string(&file)?;
+    for (a, b) in [
+        ("(hide yes)", "(hide yes)(hide yes)"),
+        ("(hide yes)", "(hide yes)(hide no)"),
+        ("(hide yes)", "(hide huh)"),
+        ("(hide yes)", "hide (hide no)"),
+        ("(hide yes)", "(hide yes extra)"),
+        ("(hide yes)", "(locked true)(locked true)"),
+        ("(hide yes)", "(locked huh)"),
+        ("(hide yes)", "(locked yes) locked"),
+        ("(fill no)", "(fill no)(fill yes)"),
+        ("(fill no)", "(fill yes extra)"),
+        ("(fill no)", "(fill unknown)"),
+        ("(fill no)", "mystery"),
+        ("(thickness 0.1)", "(thickness 0.1)(thickness 0.2)"),
+        ("(thickness 0.1)", "(thickness 0.1 extra)"),
+        ("(justify left)", "(justify unknown)"),
+        ("(justify left)", "(justify left)(justify right)"),
+        ("(justify left)", "(justify left right)"),
+    ] {
+        let text = "(fp_text user TEMP (at 3 3)(layer F.Fab)(hide yes)(effects(font(size 1 1)(thickness 0.1))(justify left)))";
+        let rect = "(gr_rect(start 42 44)(end 53 53)(width 0.2)(fill no)(layer User.9))";
+        fs::write(
+            &file,
+            raw.replace("(pad A", &format!("{}(pad A", text.replace(a, b)))
+                .replace(
+                    "(gr_rect(start 40",
+                    &format!("{}(gr_rect(start 40", rect.replace(a, b)),
+                ),
+        )?;
+        assert!(convert_project(&pro).is_err(), "accepted {b}");
+    }
+    Ok(())
 }

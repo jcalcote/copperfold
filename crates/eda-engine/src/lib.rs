@@ -12,6 +12,7 @@ pub mod commands;
 mod compile_mask;
 mod component_drag;
 pub mod component_library;
+pub mod drawings;
 pub mod job_default;
 pub mod keepout;
 pub mod legend;

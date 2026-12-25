@@ -28,6 +28,8 @@ pub struct MappingRow {
     pub target: Option<Layer>,
     pub destination: String,
     pub artwork: String,
+    #[serde(skip)]
+    pub(super) drawing_count: usize,
     pub warning: Option<String>,
 }
 
@@ -64,6 +66,7 @@ impl MappingRow {
             target: copper,
             destination: destination.into(),
             artwork: String::new(),
+            drawing_count: 0,
             warning,
         }
     }
@@ -128,7 +131,13 @@ fn declarations(doc: &Node) -> Result<Vec<MappingRow>> {
                     "Ambiguous copper layer {name} ({kind})"
                 );
             } else {
-                ensure!(kind == "user", "Unsupported layer class {kind} on {name}");
+                ensure!(
+                    kind == "user"
+                        || matches!(kind, "front" | "back")
+                            && name.starts_with("User.")
+                            && crate::drawings::supported(name),
+                    "Unsupported layer class {kind} on {name}"
+                );
             }
             rows.push(MappingRow::new(name, Some(key), kind, alias));
         }
@@ -447,6 +456,7 @@ pub(super) fn analyze(doc: &Node, board: &mut Board, report: &mut Conversion) ->
             .notices
             .insert("Missing stackup. Review estimated dielectric and copper thicknesses.".into());
     }
+    drawings::map(board, map)?;
     for row in &map.rows {
         if let Some(warning) = &row.warning {
             report.notices.insert(warning.clone());

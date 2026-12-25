@@ -222,6 +222,17 @@ pub fn convert_project(path: &Path) -> Result<(ProjectState, Conversion)> {
         report.notices.insert(format!("Retained {} internal Edge.Cuts profiles as non-plated cutouts or slots. Review shared edge locks.",profiles.len()));
     }
     board.board.primitives.extend(profiles);
+    drawings::free(
+        &mut board.board,
+        &doc,
+        Point::new(-origin.x, -origin.y),
+        0,
+        false,
+        &mut report.layers,
+    )?;
+    if !board.board.drawings.layers.is_empty() {
+        report.notices.insert("Mechanical artwork retained separately. Curved graphics use chord paths and text uses native glyphs. Check font spacing and layer print choices.".into());
+    }
     for n in doc.children("gr_rect") {
         use eda_model::primitive::{Face, Kind, Primitive};
         let layer = n.scalar("layer")?;
@@ -272,13 +283,22 @@ pub fn convert_project(path: &Path) -> Result<(ProjectState, Conversion)> {
         if (loose && fp.children("pad").next().is_none())
             || (!loose && fp.children("path").next().is_none())
         {
+            drawings::free(
+                &mut board.board,
+                fp,
+                position,
+                angle(at.atom(3).unwrap_or("0"))?,
+                true,
+                &mut report.layers,
+            )?;
             if let Ok(pad) = fp.one("pad")
                 && pad.atom(2)? == "np_thru_hole"
                 && pad.atom(3)? == "circle"
                 && xy(pad.one("at")?)? == Point::default()
             {
                 ensure!(
-                    fp.children("fp_poly").next().is_none(),
+                    fp.children("fp_poly")
+                        .all(|p| p.value("layer").is_ok_and(crate::drawings::supported)),
                     "Unsupported polygon on standalone mounting hole {name}. Separate the artwork before conversion"
                 );
                 ensure!(
@@ -331,7 +351,7 @@ pub fn convert_project(path: &Path) -> Result<(ProjectState, Conversion)> {
                     }
                 }
                 board.board.graphics.extend(grouped);
-                report.notices.insert(format!("Review unlinked graphic footprint {} ({count} graphic polygons retained, other primitives omitted)",fp.atom(1)?));
+                report.notices.insert(format!("Review unlinked graphic footprint {} ({count} graphic polygons retained, mechanical drawings retained separately)",fp.atom(1)?));
             }
             continue;
         }
@@ -429,6 +449,7 @@ pub fn convert_project(path: &Path) -> Result<(ProjectState, Conversion)> {
                 report.notices.insert(format!("{name}.{number}: retained without a net. Check mechanical, shield or no-connect intent."));
             }
         }
+        drawings::link(&mut board.board, fp, c, lib, &mut report.layers)?;
         c.fab_references = Some(fab_references(fp, c, &mut report.notices)?);
         c.legend = reference_style(fp, c, &mut report.notices)?;
         if c.legend.as_ref().is_some_and(|style| style.visible)

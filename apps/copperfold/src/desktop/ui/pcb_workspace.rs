@@ -249,6 +249,7 @@ impl DesktopApp {
             self.pcb_ui.mode = LayerMode::Normal;
         }
         self.set_fixed_layer(layer);
+        self.drawing_layers.active = None;
         self.artwork = None;
         self.primitive.set_layer(layer);
         if self.path.is_empty() || self.layer == layer {
@@ -297,7 +298,7 @@ impl DesktopApp {
         self.pcb_ui.picker = None;
     }
     pub(super) fn layer_tabs(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal_wrapped(|ui| {
+        ui.horizontal(|ui| {
             if self.pcb_ui.outline.planning {
                 ui.strong("Board Planning Mode");
             }
@@ -310,7 +311,9 @@ impl DesktopApp {
                 if !self.layer_shown(layer) {
                     continue;
                 }
-                let active = self.artwork.is_none() && self.layer == layer;
+                let active = self.drawing_layers.active.is_none()
+                    && self.artwork.is_none()
+                    && self.layer == layer;
                 let text = egui::RichText::new(self.numbered_title(layer));
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 2.;
@@ -364,6 +367,7 @@ impl DesktopApp {
                     }
                 });
             }
+            self.drawing_tabs(ui);
             if self.pcb_ui.mode != LayerMode::Normal {
                 ui.separator();
                 ui.label(self.pcb_ui.mode.name());

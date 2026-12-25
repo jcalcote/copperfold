@@ -42,6 +42,7 @@ impl DesktopApp {
                     .selectable_label(self.artwork == Some(i), *name)
                     .clicked()
                 {
+                    self.drawing_layers.active = None;
                     self.artwork = Some(i);
                     match i {
                         0 | 1 => self.mask_visible[i] = true,
@@ -70,6 +71,17 @@ impl DesktopApp {
     }
     pub(super) fn placement_layer(&self, o: &mut Primitive) {
         normalize_aperture_face(o);
+        if (o.stroke() || o.kind == Kind::Text)
+            && let Some(id) = self.drawing_layers.active
+            && self
+                .state
+                .as_ref()
+                .and_then(|s| s.pcb.board.drawings.get(id))
+                .is_some_and(|l| l.style.visible)
+        {
+            o.face = Face::Drawing(id);
+            return;
+        }
         if let Some(i) = self.artwork
             && o.kind == LAYERS[i].1
         {

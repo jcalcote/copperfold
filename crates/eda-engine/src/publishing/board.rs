@@ -289,7 +289,11 @@ pub fn print(s: &ProjectState, settings: &Print) -> Result<Page> {
     f.paper.get_or_insert([297., 210.]);
     ensure!(!f.layers.is_empty(), "Select one or more layers");
     ensure!(
-        eda_model::OutputJob::valid_layers(&f.layers),
+        f.layers
+            .iter()
+            .collect::<std::collections::HashSet<_>>()
+            .len()
+            == f.layers.len(),
         "Invalid or duplicate print layers"
     );
     for layer in f.layers.iter().chain(f.layer_colors.keys()) {
@@ -299,6 +303,8 @@ pub fn print(s: &ProjectState, settings: &Print) -> Result<Page> {
                 bit & s.pcb.board.mask() != 0
             } else {
                 eda_model::OutputJob::GERBER_LAYERS.contains(&layer.as_str())
+                    || crate::drawings::layer_id(layer)
+                        .is_some_and(|id| s.pcb.board.drawings.get(id).is_some())
             },
             "Missing layer {layer}. Remove it in Pages."
         );
@@ -313,11 +319,18 @@ pub fn print(s: &ProjectState, settings: &Print) -> Result<Page> {
     let mut extent = b.size;
     let mut layers = Vec::new();
     for layer in &f.layers {
-        let items = plot_items(s, layer, &art)?;
+        let drawing = crate::drawings::layer_id(layer);
+        let items = if let Some(id) = drawing {
+            crate::drawings::plot(s, id)
+        } else {
+            plot_items(s, layer, &art)?
+        };
         for item in &items {
             b.measure(&mut extent, item);
         }
-        let span = if copper {
+        let span = if drawing.is_some() {
+            0
+        } else if copper {
             foil(layer)
         } else if layer.starts_with("top_") {
             1
