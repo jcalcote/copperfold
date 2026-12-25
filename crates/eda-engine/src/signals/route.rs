@@ -145,9 +145,17 @@ fn section(
     for path in paths {
         let base = physical::settings(s, path.net, l.bit());
         width = width.max(crate::planning::route_width(&base));
-        gap = gap
-            .max(base.copper_clearance)
-            .max(physical::floor(&s.pcb, Some(path.net), l.bit()).0);
+        for other in paths.iter().filter(|p| p.net != path.net) {
+            gap = physical::object_gap(
+                &s.pcb,
+                Some(path.net),
+                Some(other.net),
+                l.bit(),
+                gap,
+                || [physical::TRACK; 2],
+            )
+            .0;
+        }
     }
     if let Some(v) = b.width_um.or(r.width_um) {
         width = native_um(v)

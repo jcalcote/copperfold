@@ -187,7 +187,14 @@ pub fn designator(component: &eda_model::BoardComponent) -> Vec<LegendStroke> {
     let (pixel, width) = component.legend.map_or((unit * 0.28, unit * 0.12), |s| {
         ((s.height - s.stroke) as f64 / 6., s.stroke as f64)
     });
-    let world = |x, y| {
+    // Keep the source center, stroke and height while compressing the advance.
+    let world = |x: f64, y| {
+        let x = if component.condensed {
+            let center = (component.designator.chars().count() as f64 * 6. - 1.) * pixel / 2.;
+            center + (x - center) * 0.72
+        } else {
+            x
+        };
         let (mut x, y, rotation) = if let Some(style) = component.legend {
             let (x, y) = turn(x, y, style.rotation);
             (

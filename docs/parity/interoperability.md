@@ -30,6 +30,8 @@
 
 [M11 audit](../verification/0.10.0-audit.md) · 2026-12-20 · Current chapter comparison and follow-up schedule.
 
+[M7 board migration](../verification/013-m07.md) · [Acceptance](../specs/workflow-matrix.md#m7-board-migration) · 2026-12-24. IO-001/002. Exact testpoint designators and font, physical captions, named clearances and differential constraints. Review scope and precision notices before routing.
+
 ## Tasks
 
 | ID and user task | Altium source and date | Required for 1.0 | Status | Counterpart | Design evidence | Interaction evidence | Gap, next release or deferral reason |

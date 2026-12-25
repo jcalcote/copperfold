@@ -287,11 +287,7 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-117 | Migrate projects in batches | Project | Advanced | Desirable | Medium | M21 · Migration | - |
 | DC-119 | Configure import reporting | Project | Usability | Desirable | Medium | M21 · Migration | - |
 | DC-175 | Translate custom power symbols | Schematic | Specialized | Post-1.0 | Large | M21 · Migration | - |
-| DC-299 | Transfer KiCad pair constraints | Rules | Advanced | Desirable | Medium | M21 · Migration | - |
-| DC-384 | Preserve per-instance assembly reference layout | Drawings | Advanced | Desirable | Medium | M21 · Migration | - |
 | DC-412 | Explain mismatched source connectivity before writing | Project | Fundamental | Required | Medium | M21 · Migration | - |
-| DC-414 | Review testpoint and font conversion | PCB | Advanced | Desirable | Medium | M21 · Migration | - |
-| DC-415 | Preserve two-net clearance scope | Rules | Fundamental | Required | Medium | M21 · Migration | - |
 | DC-410 | Verify secondary project first Save As ownership | Desktop | Verification | Required | Medium | M22 · Workspace and input | - |
 | DC-378 | Diagnose virtual Wayland replacement startup | Desktop | Verification | Undecided | Medium | M22 · Workspace and input | - |
 | DC-380 | Review Route menu access keys | Desktop | Usability | Desirable | Medium | M22 · Workspace and input | - |

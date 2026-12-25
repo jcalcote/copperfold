@@ -884,6 +884,15 @@ fn localized_footprint(
         if bottom {
             unflip(&mut field)?;
         }
+        if tag == "fp_text"
+            && field.atom(1)? == "reference"
+            && matches!(field.value("layer")?, "F.Fab" | "B.Fab")
+        {
+            field.atom(2)?;
+            if let Node::List(fields) = &mut field {
+                fields[2] = Node::Atom("${REFERENCE}".into());
+            }
+        }
         if tag == "pad" || tag == "fp_text" {
             let Node::List(children) = &mut field else {
                 unreachable!()
@@ -1042,6 +1051,8 @@ mod placement_tests {
         let model =
             Node::parse("(model audit.step (offset (xyz 3 -3 1)) (rotate (xyz 0 0 90)))").unwrap();
         let mut c = eda_model::BoardComponent {
+            fab_references: None,
+            condensed: false,
             position: Default::default(),
             rotation: 0,
             bottom: true,

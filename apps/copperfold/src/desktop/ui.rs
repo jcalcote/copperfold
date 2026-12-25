@@ -11592,6 +11592,8 @@ mod workspace_tests {
         let (first, last) = (pin("1"), pin("8"));
         let middle = Point::new((first.x + last.x) / 2, (first.y + last.y) / 2);
         let mut placed = eda_model::BoardComponent {
+            fab_references: None,
+            condensed: false,
             id: eda_model::Id::new_v4(),
             source_component_id: eda_model::Id::new_v4(),
             swap_enabled: None,

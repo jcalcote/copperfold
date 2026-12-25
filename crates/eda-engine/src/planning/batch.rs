@@ -325,7 +325,7 @@ fn summarize(
                 use eda_model::stack::native_um;
                 let layers = item.layers.iter().fold(0, |m, l| m | l.bit()) & t.layers;
                 let center = Shape::Circle(t.position.into(), 0.);
-                let nominal = crate::checks::physical::settings(state, item.net, layers);
+                let nominal = crate::checks::physical::candidate_settings(state, item.net, layers);
                 let width = super::route_width(&nominal);
                 let probe = Copper {
                     object_id: Id::nil(),

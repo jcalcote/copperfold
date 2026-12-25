@@ -804,7 +804,7 @@ pub fn route_preview_warning(
     if !plan.permits_layer(net, layer) {
         return Some("Track on forbidden layer");
     }
-    let rules = physical::settings(state, net, mask);
+    let rules = physical::candidate_settings(state, net, mask);
     if width < rules.default_track_width || rules.maximum_track_width.is_some_and(|m| width > m) {
         return Some("Outside routing width limits");
     }

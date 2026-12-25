@@ -222,8 +222,11 @@ mod tests {
         };
         assert_eq!(options(&w), changed);
         w.next();
+        assert_eq!(w.page, Page::Pcb);
+        w.next();
         assert_eq!(w.page, Page::Mapping);
         w.next();
+        w.back();
         w.back();
         w.back();
         assert_eq!(w.page, Page::Schematic);
@@ -246,6 +249,7 @@ mod tests {
         w.change_schematic(changed)?;
         w.next();
         w.next();
+        w.next();
         assert_eq!(w.page, Page::Review);
         let folder = Path::new(&w.destination);
         assert!(!folder.exists());
@@ -259,7 +263,7 @@ mod tests {
         ] {
             assert!(log.contains(line));
         }
-        for _ in 0..5 {
+        for _ in 0..6 {
             w.back();
         }
         assert_eq!(w.page, Page::Libraries);

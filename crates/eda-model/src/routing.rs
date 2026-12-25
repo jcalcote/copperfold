@@ -29,12 +29,23 @@ pub fn pair_name(a: usize, b: usize) -> &'static str {
 /// Pair floors must be exactly representable. Parse decimal digits before
 /// converting units so a fractional minimum can never round down silently.
 pub fn pair_microns(text: &str, default_unit: &str) -> Option<u32> {
+    let (numerator, denominator) = micron_ratio(text, default_unit)?;
+    let um = numerator / denominator;
+    (numerator.is_multiple_of(denominator) && (1..=100000).contains(&um)).then_some(um as u32)
+}
+
+/// Exact decimal distance in micrometres, before applying a rule-specific
+/// representability or rounding policy.
+pub fn micron_ratio(text: &str, default_unit: &str) -> Option<(u64, u64)> {
     let t = text.trim().to_ascii_lowercase();
     let (number, unit) = ["mm", "mil", "µm", "um", "μm"]
         .into_iter()
         .find_map(|unit| t.strip_suffix(unit).map(|n| (n.trim(), unit)))
         .unwrap_or((&t, default_unit));
     let (whole, fraction) = number.split_once('.').unwrap_or((number, ""));
+    if whole.is_empty() && fraction.is_empty() {
+        return None;
+    }
     let fraction = fraction.trim_end_matches('0');
     let digits = whole
         .bytes()
@@ -50,8 +61,7 @@ pub fn pair_microns(text: &str, default_unit: &str) -> Option<u32> {
         _ => return None,
     })?;
     let divisor = 10u64.checked_pow(u32::try_from(fraction.len()).ok()?.checked_add(1)?)?;
-    let um = tenths / divisor;
-    (tenths.is_multiple_of(divisor) && (1..=100000).contains(&um)).then_some(um as u32)
+    Some((tenths, divisor))
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -76,6 +86,9 @@ pub struct Rule {
     pub layer: Option<Layer>,
     pub width: Option<[Option<u32>; 3]>,
     pub clearance: Option<u32>,
+    /// Stop at this row across both operands when its clearance matches.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub ordered_clearance: bool,
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub pair_um: std::collections::BTreeMap<String, u32>,
     #[serde(skip_serializing_if = "Option::is_none")]

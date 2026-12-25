@@ -581,7 +581,7 @@ fn generate(s: &mut ProjectState, action: &Action) -> Result<Summary> {
         ),
         _ => return Err(fail("Choose a positive pitch")),
     };
-    let rules = physical::settings(s, net, b.mask());
+    let rules = physical::candidate_settings(s, net, b.mask());
     let (diameter, drill) = via::size(&rules, rules.default_track_width, via::SizeMode::Preferred)?;
     via::validate_span(s, b.mask(), &rules, diameter, drill)?;
     if b.via_type(3)
@@ -669,7 +669,19 @@ fn generate(s: &mut ProjectState, action: &Action) -> Result<Summary> {
         if copper.iter().zip(&outlines).any(|(i, o)| {
             i.net != net
                 && !planes.contains(&i.bit)
-                && within(circle, o, rules.copper_clearance as f64)
+                && within(
+                    circle,
+                    o,
+                    physical::object_gap(
+                        &s.pcb,
+                        Some(net),
+                        Some(i.net),
+                        i.bit,
+                        rules.copper_clearance,
+                        || [physical::VIA, physical::POLYGON],
+                    )
+                    .0 as f64,
+                )
         }) {
             continue;
         }

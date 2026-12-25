@@ -109,6 +109,66 @@ fn assign(
     Ok(())
 }
 
+/// In KiCad 10 Default is a constituent when the other assigned classes
+/// together leave a setting inherited. Freeze it like all source classes.
+fn default_class(settings: &Value, names: &BTreeMap<String, Id>, p: &Policy) -> NetClass {
+    let fields = [
+        "clearance",
+        "track_width",
+        "via_diameter",
+        "via_drill",
+        "microvia_diameter",
+        "microvia_drill",
+        "diff_pair_gap",
+        "diff_pair_width",
+        "bus_width",
+        "wire_width",
+    ];
+    let mut inherited = names
+        .values()
+        .map(|&id| (id, 0u16))
+        .collect::<BTreeMap<_, _>>();
+    for class in &p.classes {
+        if let Some(source) = settings["classes"]
+            .as_array()
+            .and_then(|cs| cs.iter().find(|c| c["name"] == class.name))
+        {
+            let supplied = fields.iter().enumerate().fold(0u16, |mask, (i, &key)| {
+                mask | (u16::from(source[key].is_number()) << i)
+            });
+            for net in &class.nets {
+                if let Some(bits) = inherited.get_mut(net) {
+                    *bits |= supplied;
+                }
+            }
+        }
+    }
+    NetClass {
+        name: "Default".into(),
+        nets: inherited
+            .into_iter()
+            .filter_map(|(net, bits)| (bits.count_ones() as usize != fields.len()).then_some(net))
+            .collect(),
+    }
+}
+
+fn ratio(raw: &str) -> Result<(u64, u64)> {
+    ensure!(
+        raw.ends_with("mm") || raw.ends_with("mil"),
+        "unsupported dimension {raw}"
+    );
+    eda_model::routing::micron_ratio(raw, "").with_context(|| format!("invalid dimension {raw}"))
+}
+fn exact(raw: &str, zero: bool) -> Result<u32> {
+    let (value, scale) = ratio(raw)?;
+    let result = value / scale;
+    ensure!(
+        value.is_multiple_of(scale) && result <= 100000 && (zero || result > 0),
+        "{raw} requires a whole µm value within native limits"
+    );
+    Ok(result as u32)
+}
+
 fn dimension(raw: &str) -> Result<u32> {
     if let Some(s) = raw.strip_suffix("mm") {
         um(s.trim().parse()?)
@@ -192,6 +252,88 @@ fn timing(n: &Node, pcb: &mut Pcb, names: &BTreeMap<String, Id>) -> Result<()> {
     path.max_vias = path.max_vias.or(vias);
     Ok(())
 }
+fn selected_layers(n: &Node, layers: &[Layer]) -> Result<Option<Vec<Layer>>> {
+    if n.children("layer").next().is_none() {
+        return Ok(None);
+    }
+    let key = n.scalar("layer")?;
+    let selected: Vec<_> = layers
+        .iter()
+        .copied()
+        .filter(|l| match key {
+            "inner" => l.bit() > 2,
+            "outer" => l.bit() <= 2,
+            _ => copper_layer(key) == Some(*l),
+        })
+        .collect();
+    ensure!(!selected.is_empty(), "unmatched layer {key}");
+    Ok(Some(selected))
+}
+
+fn header(n: &Node) -> Result<()> {
+    let name = n.atom(1)?;
+    ensure!(
+        !name.is_empty()
+            && name.trim() == name
+            && !name.chars().any(char::is_control)
+            && name.len() <= 110,
+        "invalid or long name"
+    );
+    for field in n.items().iter().skip(2) {
+        let key = field.atom(0)?;
+        match key {
+            "condition" | "layer" => {
+                n.scalar(key)?;
+            }
+            "severity" => ensure!(n.scalar(key)? == "error", "unsupported severity"),
+            "constraint" => {
+                field.atom(1)?;
+            }
+            _ => bail!("unsupported rule property {key}"),
+        }
+    }
+    ensure!(
+        n.children("constraint").next().is_some(),
+        "missing constraint"
+    );
+    Ok(())
+}
+
+fn exact_net_pair(n: &Node, names: &BTreeMap<String, Id>) -> Result<Option<[Id; 2]>> {
+    let Some(cond) = n.children("condition").next() else {
+        return Ok(None);
+    };
+    let expr = cond.atom(1)?;
+    if !expr.contains("B.NetName") {
+        return Ok(None);
+    }
+    let mut ids = [None; 2];
+    for term in expr.split("&&") {
+        let (attr, value) = term
+            .split_once("==")
+            .context("need exact net conjunction")?;
+        let side = match attr.trim() {
+            "A.NetName" => 0,
+            "B.NetName" => 1,
+            _ => bail!("mixed binary scope"),
+        };
+        ensure!(ids[side].is_none(), "repeated net operand");
+        let name = quoted(value)?;
+        ensure!(!name.is_empty(), "empty net");
+        ensure!(!name.contains(['*', '?']), "wildcard net");
+        ids[side] = Some(
+            *names
+                .get(name)
+                .with_context(|| format!("unmatched net {name}"))?,
+        );
+    }
+    let [Some(a), Some(b)] = ids else {
+        bail!("need both net operands")
+    };
+    ensure!(a != b, "need distinct nets");
+    Ok(Some([a, b]))
+}
+
 fn custom(
     n: &Node,
     p: &Policy,
@@ -239,8 +381,13 @@ fn custom(
             pair = Some(eda_model::routing::pair_name(a, b));
         }
     }
+    let binary = exact_net_pair(n, names)?;
+    if let Some([a, b]) = binary {
+        row.net = Some(a);
+        row.opposing_net = Some(b);
+    }
     let mut via_only = false;
-    if pair.is_none() && n.children("condition").next().is_some() {
+    if binary.is_none() && pair.is_none() && n.children("condition").next().is_some() {
         for term in n.value("condition")?.split("&&").map(str::trim) {
             if let Some((attr, rhs)) = term.split_once("!=")
                 && attr.trim() == "A.NetName"
@@ -252,6 +399,7 @@ fn custom(
             }
             let class = if let Some(v) = term
                 .strip_prefix("A.inNetClass(")
+                .or_else(|| term.strip_prefix("A.hasNetclass("))
                 .and_then(|s| s.strip_suffix(')'))
             {
                 quoted(v)?
@@ -285,7 +433,15 @@ fn custom(
     );
     for c in n.children("constraint") {
         let kind = c.atom(1)?;
-        if let Some(key) = pair {
+        if kind == "clearance" {
+            ensure!(
+                c.items().len() == 3 && row.clearance.is_none(),
+                "expected one clearance minimum"
+            );
+            c.scalar("min")?;
+            row.ordered_clearance = true;
+        }
+        if pair.is_some() || binary.is_some() {
             ensure!(
                 kind == "clearance"
                     && row.pair_um.is_empty()
@@ -303,7 +459,12 @@ fn custom(
             );
             let floor = eda_model::routing::pair_microns(raw, "")
                 .with_context(|| format!("pair minimum {raw} requires whole µm in 1–100000"))?;
-            row.pair_um.insert(key.into(), floor);
+            if let Some(key) = pair {
+                row.pair_um.insert(key.into(), floor);
+            } else {
+                row.pair_um
+                    .extend(eda_model::routing::PAIRS.map(|k| (k.to_owned(), floor)));
+            }
             continue;
         }
         match kind {
@@ -312,7 +473,22 @@ fn custom(
             "track_width" if !via_only => row.width = Some(limits(c)?),
             "via_diameter" => row.diameter = Some(limits(c)?),
             "hole_size" if via_only => row.drill = Some(limits(c)?),
-            "clearance" if !via_only => row.clearance = Some(dimension(c.value("min")?)?),
+            "clearance" if !via_only => {
+                let raw = c.scalar("min")?;
+                let (value, scale) = ratio(raw)?;
+                let minimum = value.div_ceil(scale);
+                ensure!(
+                    (1..=100000).contains(&minimum),
+                    "clearance {raw} outside native range"
+                );
+                if !value.is_multiple_of(scale) {
+                    notes.insert(format!(
+                        "Review custom rule {} · clearance {raw} rounded up to {minimum} µm.",
+                        row.name
+                    ));
+                }
+                row.clearance = Some(minimum as u32);
+            }
             _ => {
                 notes.insert(format!(
                     "Review custom rule {} · unsupported {kind} constraint.",
@@ -329,20 +505,9 @@ fn custom(
     {
         return Ok(vec![]);
     }
-    if n.children("layer").next().is_none() {
+    let Some(selected) = selected_layers(n, layers)? else {
         return Ok(vec![row]);
-    }
-    let key = n.value("layer")?;
-    let selected: Vec<_> = layers
-        .iter()
-        .copied()
-        .filter(|l| match key {
-            "inner" => l.bit() > 2,
-            "outer" => l.bit() <= 2,
-            _ => copper_layer(key) == Some(*l),
-        })
-        .collect();
-    ensure!(!selected.is_empty(), "unmatched layer {key}");
+    };
     Ok(selected
         .into_iter()
         .map(|layer| Rule {
@@ -397,6 +562,14 @@ pub(super) fn read(
     } else if !angle_rules.is_empty() {
         rule_notes.insert("Review track_angle rules. Only one unconditional integer minimum from 1 to 180 degrees can transfer.".into());
     }
+    for element in doc.items().iter().skip(1) {
+        if !matches!(element.atom(0), Ok("rule" | "version")) {
+            rule_notes.insert(format!(
+                "Review unsupported rule file entry {} · expected rule or version.",
+                element.atom(0).unwrap_or("(unnamed)")
+            ));
+        }
+    }
     let mut classes: Vec<_> = settings["classes"]
         .as_array()
         .context("No KiCad classes")?
@@ -447,12 +620,46 @@ pub(super) fn read(
         }
     }
     assign(settings, names, &mut p, notes)?;
+    if doc
+        .children("rule")
+        .any(|r| r.value("condition").is_ok_and(|s| s.contains("'Default'")))
+        && !p
+            .classes
+            .iter()
+            .any(|c| c.name.eq_ignore_ascii_case("Default"))
+    {
+        p.classes.push(default_class(settings, names, &p));
+    }
+    let defaults_pair = std::mem::take(&mut pcb.board.signals.rules);
     {
         let notes = &mut *rule_notes;
         for n in doc.children("rule").collect::<Vec<_>>().into_iter().rev() {
+            let differential = n
+                .children("constraint")
+                .any(|c| matches!(c.atom(1), Ok("diff_pair_gap" | "diff_pair_uncoupled")));
+            let checked = header(n).and_then(|()| {
+                if differential {
+                    differential_rule(n, pcb, names)
+                } else {
+                    Ok(())
+                }
+            });
+            if let Err(e) = checked {
+                notes.insert(format!(
+                    "Review custom rule {} · {e}. No broader override applied.",
+                    n.atom(1).unwrap_or("(unnamed)")
+                ));
+                continue;
+            }
+            if differential {
+                continue;
+            }
             if let Some((name, gap)) = super::internal_gap(n)
                 && pcb.components.iter().any(|c| c.designator == name)
             {
+                for later in p.rules.iter().filter(|r| r.opposing_net.is_some()) {
+                    notes.insert(format!("Review custom rule {} · internal pad clearance {} takes precedence inside {name}. Verify any shared pad pairs manually.",later.name,n.atom(1)?));
+                }
                 notes.insert(format!(
                     "{}: internal pad clearance {gap} mm on {name} only.",
                     n.atom(1)?
@@ -481,6 +688,23 @@ pub(super) fn read(
                 }
             }
         }
+    }
+    pcb.board.signals.rules.extend(defaults_pair);
+    let mut used_signal = BTreeSet::new();
+    for row in &mut pcb.board.signals.rules {
+        let base = row.name.clone();
+        let mut i = 1;
+        while !used_signal.insert(row.name.to_lowercase()) {
+            i += 1;
+            row.name = format!("{base} ({i})");
+        }
+    }
+    if !p
+        .rules
+        .iter()
+        .any(|r| r.class.as_deref() == Some("Default"))
+    {
+        p.classes.retain(|c| c.name != "Default");
     }
     p.rules.extend(defaults);
     let width = value(minima, "min_track_width")?;
@@ -592,4 +816,153 @@ fn classes_have_special_sizes(settings: &Value) -> bool {
             .iter()
             .any(|k| c[*k].is_number())
         })
+}
+
+/// Resolve source spellings before using native physical IDs. Never discover
+/// extra pairs from the rest of the board, or infer a wildcard's intent.
+fn differential_rule(n: &Node, pcb: &mut Pcb, names: &BTreeMap<String, Id>) -> Result<()> {
+    use eda_model::signals::{Pair, Rule};
+    let scope = n
+        .scalar("condition")?
+        .trim()
+        .strip_prefix("A.inDiffPair(")
+        .and_then(|s| s.strip_suffix(')'))
+        .context("need literal A.inDiffPair scope")?;
+    let name = quoted(scope)?;
+    ensure!(
+        !name.is_empty()
+            && !name.contains(['*', '?'])
+            && name.trim() == name
+            && name.len() <= 160
+            && !name.chars().any(char::is_control),
+        "unsupported pair name or wildcard"
+    );
+    // KiCad accepts an optional separator before the polarity and
+    // optional trailing index. More than one matched index is ambiguous.
+    let mut candidates = Vec::new();
+    for (net, &id) in names {
+        let Some(suffix) = net.strip_prefix(name) else {
+            continue;
+        };
+        let polarity = suffix.strip_prefix('_').unwrap_or(suffix);
+        let Some((positive, negative)) = [('P', 'N'), ('+', '-')]
+            .into_iter()
+            .find(|(pos, _)| polarity.starts_with(*pos))
+        else {
+            continue;
+        };
+        let index = &polarity[positive.len_utf8()..];
+        let digits = index.strip_prefix('_').unwrap_or(index);
+        if (!index.is_empty() && digits.is_empty()) || !digits.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        let root = &net[..net.len() - polarity.len()];
+        if let Some(&other) = names.get(&format!("{root}{negative}{index}")) {
+            candidates.push((id, other));
+        }
+    }
+    let &[(positive, negative)] = candidates.as_slice() else {
+        bail!("missing or ambiguous complementary nets for {name}")
+    };
+    ensure!(positive != negative, "pair members resolve to one net");
+    let name = pcb
+        .board
+        .signals
+        .pairs
+        .iter()
+        .find(|p| p.nets() == [positive, negative])
+        .map_or(name, |p| p.name.as_str());
+    let pair = Pair {
+        name: name.into(),
+        positive,
+        negative,
+        class: String::new(),
+        schematic: false,
+    };
+    let mut row = Rule {
+        name: n.atom(1)?.into(),
+        pair: name.into(),
+        kicad_window: true,
+        ..Default::default()
+    };
+    for c in n.children("constraint") {
+        match c.atom(1)? {
+            "diff_pair_gap" if [row.min_gap_um, row.gap_um, row.max_gap_um] == [None; 3] => {
+                for bound in c.items().iter().skip(2) {
+                    let key = bound.atom(0)?;
+                    ensure!(matches!(key, "min" | "opt" | "max"), "unknown gap bound");
+                    c.scalar(key)?;
+                }
+                let mut gap = [None; 3];
+                for (i, key) in ["min", "opt", "max"].iter().enumerate() {
+                    if c.children(key).next().is_some() {
+                        gap[i] = Some(exact(c.scalar(key)?, false)?);
+                    }
+                }
+                ensure!(gap.iter().any(Option::is_some), "missing gap bounds");
+                ensure!(
+                    gap.into_iter().flatten().is_sorted(),
+                    "contradictory gap bounds"
+                );
+                [row.min_gap_um, row.gap_um, row.max_gap_um] = gap;
+            }
+            "diff_pair_uncoupled" if row.uncoupled_um.is_none() && c.items().len() == 3 => {
+                let max = c.scalar("max")?;
+                row.uncoupled_um = Some(exact(max, true)?);
+            }
+            kind => bail!("unsupported or repeated {kind} constraint"),
+        }
+    }
+    let layers = selected_layers(n, &pcb.board.layers())?;
+    if let Some(ls) = &layers {
+        ensure!(
+            ls.iter().all(|&l| pcb.board.signal(l)),
+            "non-signal pair layer"
+        );
+    }
+    let plan = &mut pcb.board.signals;
+    if !plan.pairs.contains(&pair) {
+        ensure!(
+            !plan
+                .pairs
+                .iter()
+                .any(|p| p.name.to_lowercase() == pair.name.to_lowercase()
+                    || p.nets().iter().any(|id| pair.nets().contains(id))),
+            "ambiguous pair identity"
+        );
+        plan.pairs.push(pair);
+    }
+    if let Some(layers) = layers {
+        plan.rules.extend(layers.into_iter().map(|layer| Rule {
+            layer: Some(layer),
+            name: format!("{} · {}", row.name, layer.key()),
+            ..row.clone()
+        }));
+    } else {
+        plan.rules.push(row);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn ambiguous_indexed_pair_does_not_assign_any_rule() {
+        let n=Node::parse(r#"(rule "clock" (condition "A.inDiffPair('CLK')") (constraint diff_pair_gap (max 2mm)))"#).unwrap();
+        let mut s = crate::fixture::empty_project("Groups");
+        let mut nets = BTreeMap::new();
+        for key in ["CLK_P", "CLK_N", "CLK+1", "CLK-1"] {
+            nets.insert(key.to_string(), Id::new_v4());
+        }
+        assert!(differential_rule(&n, &mut s.pcb, &nets).is_err());
+        assert!(s.pcb.board.signals.empty());
+        nets.remove("CLK_P");
+        nets.remove("CLK_N");
+        differential_rule(&n, &mut s.pcb, &nets).unwrap();
+        assert_eq!(
+            s.pcb.board.signals.pairs[0].nets(),
+            [nets["CLK+1"], nets["CLK-1"]]
+        );
+    }
 }

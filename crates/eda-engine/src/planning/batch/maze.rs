@@ -119,7 +119,7 @@ impl<'a> Map<'a> {
         let planes: Vec<_> = layers
             .iter()
             .map(|&layer| {
-                let rules = checks::physical::settings(s, net, layer.bit());
+                let rules = checks::physical::candidate_settings(s, net, layer.bit());
                 let mut valid = true;
                 let mut references = vec![];
                 let mut specified = None;
@@ -237,11 +237,7 @@ impl<'a> Map<'a> {
                 }
             }
         }
-        let radius = b
-            .routing
-            .rules
-            .iter()
-            .filter_map(|r| r.clearance.map(u))
+        let radius = std::iter::once(checks::physical::max_gap(&s.pcb))
             .chain(copper.iter().map(|c| c.clearance))
             .max()
             .unwrap_or(0);

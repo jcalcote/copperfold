@@ -109,7 +109,7 @@ pub(super) fn apply(s: &mut ProjectState, ids: &mut Vec<Id>) -> Result<(), Engin
         let mut corridor = Corridor {
             state: s,
             obstacles: &obstacles,
-            rules: checks::physical::settings(s, t.net_id, t.layer.bit()),
+            rules: checks::physical::candidate_settings(s, t.net_id, t.layer.bit()),
             visits: 0,
         };
         let mut runs = Vec::new();

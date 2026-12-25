@@ -850,7 +850,10 @@ pub fn import_pours_with_notices(
     read_pours(state, path, &pcb, None)
 }
 fn internal_gap(rule: &Node) -> Option<(&str, f64)> {
-    let cond = rule.value("condition").ok()?;
+    if rule.items().len() != 4 {
+        return None;
+    }
+    let cond = rule.scalar("condition").ok()?;
     let name = cond.split('\'').nth(1)?;
     if cond != format!("A.memberOfFootprint('{name}') && B.memberOfFootprint('{name}')")
         || rule.children("layer").next().is_some()
@@ -859,10 +862,10 @@ fn internal_gap(rule: &Node) -> Option<(&str, f64)> {
         return None;
     }
     let c = rule.one("constraint").ok()?;
-    if c.atom(1).ok()? != "clearance" {
+    if c.items().len() != 3 || c.atom(1).ok()? != "clearance" {
         return None;
     }
-    let gap: f64 = c.value("min").ok()?.strip_suffix("mm")?.parse().ok()?;
+    let gap: f64 = c.scalar("min").ok()?.strip_suffix("mm")?.parse().ok()?;
     (gap.is_finite() && gap >= 0.).then_some((name, gap))
 }
 
@@ -1306,6 +1309,8 @@ pub use options::{SchematicOptions, SchematicReview, configure_schematic};
 mod layout;
 pub use layers::{LayerMapping, MappingRow, remap_layers};
 mod policy;
+mod probes;
+pub use probes::PcbOptions;
 mod review;
 mod zones;
 use eda_model::Layer;

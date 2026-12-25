@@ -56,6 +56,8 @@ fn populate(state: &mut ProjectState, count: usize) -> Vec<Record> {
     for i in 0..count / 10 {
         let position = Point::new((i % 500) as i64 * 2_000_000, (i / 500) as i64 * 2_000_000);
         let component = BoardComponent {
+            fab_references: None,
+            condensed: false,
             swap_enabled: None,
             pending_gate_swap: None,
             legend: None,

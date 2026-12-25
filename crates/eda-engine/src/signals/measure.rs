@@ -56,15 +56,17 @@ fn report(s: &ProjectState, pair: &Pair) -> Report {
         problems: vec![],
     };
     let mut skew = u32::MAX;
-    let mut free = u32::MAX;
+    // Aggregate only tracks governed by the same winning length rule.
+    let mut free = vec![[0.0; 2]; pcb.board.signals.rules.len()];
     let mut problems = std::collections::BTreeSet::new();
     let mut over = false;
+    let mut strict_over = false;
     for i in 0..2 {
         for &t in &lanes[i] {
             out.tracks.push(t.id);
-            let r = effective(pcb, &pcb.board.signals, pair, t.layer);
+            let (r, owner) = applicable(pcb, &pcb.board.signals, pair, t.layer);
             skew = skew.min(r.skew_um.unwrap_or(u32::MAX));
-            free = free.min(r.uncoupled_um.unwrap_or(u32::MAX));
+
             if r.min_width_um
                 .is_some_and(|w| eda_model::stack::native_um(w) > t.width)
                 || r.max_width_um
@@ -85,7 +87,8 @@ fn report(s: &ProjectState, pair: &Pair) -> Report {
                     for v in other.vertices.windows(2) {
                         let gap = separation(capsule(edge, t), capsule(v, other)) * MM;
                         out.minimum_gap_mm = Some(out.minimum_gap_mm.map_or(gap, |g| g.min(gap)));
-                        if r.min_gap_um.is_some_and(|m| gap * 1000. + 0.01 < m as f64) {
+                        let under = r.min_gap_um.is_some_and(|m| gap * 1000. + 0.01 < m as f64);
+                        if under {
                             problems.insert("Spacing below minimum pair gap".into());
                         }
                         let (dx, dy) = vector(v[0], v[1]);
@@ -101,14 +104,18 @@ fn report(s: &ProjectState, pair: &Pair) -> Report {
                         if hi <= lo {
                             continue;
                         }
-                        let limit = r.max_gap_um.or(r.gap_um).map_or_else(
-                            || crate::checks::constraints(s).copper_clearance as f64 * MM,
-                            |m| m as f64 / 1000.,
-                        );
-                        if r.max_gap_um.is_some() {
+                        let limit = if r.kicad_window && r.max_gap_um.is_none() {
+                            f64::INFINITY
+                        } else {
+                            r.max_gap_um.or(r.gap_um).map_or_else(
+                                || crate::checks::constraints(s).copper_clearance as f64 * MM,
+                                |m| m as f64 / 1000.,
+                            )
+                        };
+                        if r.max_gap_um.is_some() && !under {
                             projected.push((lo, hi));
                         }
-                        if gap <= limit + 0.00001 {
+                        if !under && gap <= limit + 0.00001 {
                             ranges.push((lo, hi))
                         }
                     }
@@ -116,8 +123,17 @@ fn report(s: &ProjectState, pair: &Pair) -> Report {
                 let coupled = coverage(ranges);
                 // A nearby valid lane takes precedence over a more distant
                 // parallel segment of that same lane (e.g. a tuning loop).
-                over |= coverage(projected) > coupled + 1.;
+                if coverage(projected) > coupled + 1. {
+                    over = true;
+                    // Imported gap windows check every parallel run. Existing
+                    // native routes permit short parallel pad escapes before
+                    // converging to pitch. They still consume uncoupled length.
+                    strict_over |= r.kicad_window;
+                }
                 out.coupled_mm[i] += coupled * MM;
+                if let Some(j) = owner {
+                    free[j][i] += (len - coupled).max(0.) * MM;
+                }
             }
         }
         out.uncoupled_mm[i] = (out.length_mm[i] - out.coupled_mm[i]).max(0.);
@@ -153,15 +169,27 @@ fn report(s: &ProjectState, pair: &Pair) -> Report {
     if out.skew_mm * 1000. > skew as f64 + 0.01 {
         problems.insert("Length mismatch exceeds skew limit".into());
     }
-    if over && out.coupled_mm[0] == 0. {
-        problems.insert("No parallel run within maximum pair gap".into());
+    if strict_over || (over && out.coupled_mm[0] == 0.) {
+        problems.insert(
+            if out.coupled_mm[0] == 0. {
+                "No parallel run within maximum pair gap"
+            } else {
+                "Parallel spacing exceeds maximum pair gap"
+            }
+            .into(),
+        );
     }
-    if out
-        .uncoupled_mm
-        .iter()
-        .any(|d| d * 1000. > free as f64 + 0.01)
-    {
-        problems.insert("Uncoupled length exceeds limit".into());
+    for (row, lanes) in pcb.board.signals.rules.iter().zip(free) {
+        if let Some(limit) = row.uncoupled_um {
+            let longest = lanes[0].max(lanes[1]);
+            if longest * 1000. > limit as f64 + 0.01 {
+                problems.insert(format!(
+                    "Uncoupled length exceeds limit · {} · {longest:.4} mm > {:.4} mm",
+                    row.name,
+                    limit as f64 / 1000.
+                ));
+            }
+        }
     }
     out.problems = problems.into_iter().collect();
     out

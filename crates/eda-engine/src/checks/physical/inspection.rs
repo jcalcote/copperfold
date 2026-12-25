@@ -168,16 +168,20 @@ pub fn pair_limits(s: &ProjectState, first: Id, second: Id) -> Vec<PairLimit> {
             let mut matrix = None;
             if internal.is_none() {
                 let key = eda_model::routing::pair_name(a.kind, b.kind);
-                let (scalar, _) = super::gap(p, a.net_id, b.net_id, bit, required);
+
                 let (limit, row) =
                     object_gap(p, a.net_id, b.net_id, bit, required, || [a.kind, b.kind]);
                 if let Some(i) = row {
+                    let is_matrix = p.board.routing.rules[i]
+                        .pair_um
+                        .get(key)
+                        .is_some_and(|&v| native_um(v) == limit);
                     let mut sides = vec![];
                     for (side, id, other) in [
                         ("First", a.net_id, b.net_id),
                         ("Second", b.net_id, a.net_id),
                     ] {
-                        let winner = if limit > scalar {
+                        let winner = if is_matrix {
                             matrix_floor(p, id, other, bit, key) == Some((limit, i))
                         } else {
                             floor(p, id, bit) == (limit, Some(i))
@@ -186,7 +190,7 @@ pub fn pair_limits(s: &ProjectState, first: Id, second: Id) -> Vec<PairLimit> {
                             sides.push(side);
                         }
                     }
-                    let source = if limit > scalar {
+                    let source = if is_matrix {
                         matrix = Some((i, key));
                         format!("Matrix · {key}")
                     } else {

@@ -14,6 +14,7 @@ use std::{
 };
 
 mod mapping;
+mod pcb;
 mod schematic;
 
 const LOG: &str = "KiCad import.txt";
@@ -197,6 +198,10 @@ fn messages(r: &Conversion) -> String {
         lines.push(Page::Schematic.title().into());
         lines.extend(review.effects.iter().cloned());
     }
+    if !r.pcb_effects.is_empty() {
+        lines.push(Page::Pcb.title().into());
+        lines.extend(r.pcb_effects.iter().cloned());
+    }
     mapping::append_log(&mut lines, &r.layers);
     // Default conservatively to review. Never demote a new loss notice by omission.
     let advisory = |n: &str| {
@@ -264,6 +269,7 @@ enum Page {
     Analysis,
     Output,
     Schematic,
+    Pcb,
     Mapping,
     Review,
     Publishing,
@@ -278,6 +284,7 @@ impl Page {
             Self::Analysis => "Log of Analyzing",
             Self::Output => "General Import Options",
             Self::Schematic => "Schematic Import Options",
+            Self::Pcb => "PCB Import Options",
             Self::Mapping => "Current Board Layer Mapping",
             Self::Review => "Review Conversion",
             Self::Publishing => "Saving Project",
@@ -299,6 +306,8 @@ pub(super) struct ImportWizard {
     companions: Vec<(PathBuf, bool)>,
     schematic_only: bool,
     mapping: mapping::Editor,
+    pcb: eda_engine::kicad_project::PcbOptions,
+    before_probes: Option<Arc<Preview>>,
     analysis: Option<Arc<Preview>>,
     repair: bool,
     accept_micro: bool,
@@ -430,7 +439,8 @@ impl ImportWizard {
                     .get_or_insert_with(|| self.preview.clone().unwrap());
                 self.page = Page::Schematic;
             }
-            Page::Output | Page::Schematic if self.has_board() => {
+            Page::Output | Page::Schematic if self.has_board() => self.page = Page::Pcb,
+            Page::Pcb => {
                 self.mapping
                     .source
                     .get_or_insert_with(|| self.preview.clone().unwrap());
@@ -438,6 +448,21 @@ impl ImportWizard {
             }
             Page::Output | Page::Schematic => self.page = Page::Review,
             Page::Mapping if self.mapping.pending.is_none() && !self.mapping.choosing => {
+                let original = self.preview.as_ref().unwrap().clone();
+                let preview = Arc::make_mut(self.preview.as_mut().unwrap());
+                if let Err(e) = self.pcb.configure(&mut preview.state, &mut preview.report) {
+                    self.error = format!("Cannot apply PCB options · {e:#}");
+                    self.preview = Some(original);
+                    return;
+                }
+                if !self.pcb.names.trim().is_empty() {
+                    preview.link = if preview.report.drc_count == 1 {
+                        suggested_link(&preview.state)
+                    } else {
+                        None
+                    };
+                }
+                self.before_probes = Some(original);
                 self.page = Page::Review
             }
             Page::Review => {
@@ -455,10 +480,18 @@ impl ImportWizard {
         self.scroll_to_top = true;
         self.error.clear();
         self.page = match self.page {
-            Page::Review if self.has_board() => Page::Mapping,
+            Page::Review if self.has_board() => {
+                if let Some(original) = self.before_probes.take() {
+                    self.preview = Some(original);
+                }
+                Page::Mapping
+            }
             Page::Mapping => {
                 self.mapping.pending = None;
                 self.mapping.choosing = false;
+                Page::Pcb
+            }
+            Page::Pcb => {
                 if self.analysis.is_some() {
                     Page::Schematic
                 } else {
@@ -474,6 +507,8 @@ impl ImportWizard {
                 self.focused = false;
                 self.preview = None;
                 self.mapping = Default::default();
+                self.pcb = Default::default();
+                self.before_probes = None;
                 self.analysis = None;
                 self.destination.clear();
                 self.repair = false;
@@ -518,7 +553,8 @@ impl ImportWizard {
             self.mapping.choosing = false;
             self.mapping.refocus = true;
         }
-        let escape = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        let escape =
+            !egui::Popup::is_any_open(ctx) && ctx.input(|i| i.key_pressed(egui::Key::Escape));
         self.poll(ctx);
         let mut finish = false;
         let page = self.page;
@@ -555,7 +591,7 @@ impl ImportWizard {
                 .fill(
                     if matches!(
                         page,
-                        Page::Source | Page::Libraries | Page::Output | Page::Schematic
+                        Page::Source | Page::Libraries | Page::Output | Page::Schematic | Page::Pcb
                     ) {
                         ui.visuals().panel_fill
                     } else {
@@ -658,6 +694,7 @@ impl ImportWizard {
                 )
                 .inner
             }
+            Page::Pcb => self.pcb_page(ui),
             Page::Mapping => self.mapping_page(ui),
             Page::Review | Page::Complete => self.review(ui),
             Page::Publishing => {
@@ -1335,6 +1372,9 @@ mod tests {
         assert_eq!(wizard.page, Page::Schematic);
         render(&mut wizard, Some((egui::Key::Enter, true)));
         assert_eq!(wizard.page, Page::Schematic);
+        wizard.next();
+        assert_eq!(wizard.page, Page::Pcb);
+        render(&mut wizard, None);
         wizard.next();
         assert_eq!(wizard.page, Page::Mapping);
         render(&mut wizard, Some((egui::Key::Enter, true)));

@@ -146,6 +146,11 @@ pub(super) fn draw(
                     let l = crate::legend::editable_style(c);
                     visible &= l.visible;
                     Some((l.offset, l.height, l.rotation))
+                } else if let Some(refs) = &c.fab_references {
+                    refs.iter().find(|r| !r.opposite).map(|r| {
+                        visible &= r.visible;
+                        (r.offset, r.height, r.rotation)
+                    })
                 } else {
                     footprints
                         .get(&c.footprint_id)

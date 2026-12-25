@@ -1,0 +1,18 @@
+(kicad_sch (version 20250114)(generator "copperfold") (uuid 78a13ac9-fe0a-44a2-9fa3-e3c402515dbb)(paper "A4") (lib_symbols
+  (symbol "CF-D2"
+    (property "Reference" "D")
+    (property "MP" "CF-D2")
+    (property "MF" "Copperfold")
+    (property "Footprint" "Copperfold:CF-AXIAL")
+    (symbol "CF-D2_1_1"
+      (rectangle (start -1 -1) (end 1 1) (stroke (width 0.15)) (fill (type none)))
+      (pin passive line (at -3 0 0) (length 2) (name "Anode") (number "A"))
+      (pin passive line (at -3 -3 0)(length 2)(name "Ref")(number "R"))(pin passive line (at 3 0 180) (length 2) (name "Cathode") (number "K")))))
+
+       (global_label "VCC" (at 53 50 0))
+
+       (global_label "GND" (at 47 50 0))(global_label "REF" (at 47 53 0))
+       (symbol (lib_name "CF-D2")(lib_id "Diode:External")(at 50 50 0)(unit 1)(uuid 6142e955-c146-42f8-8bbd-24553833cbc9)(on_board yes)
+       (property "Reference" "D1")(property "Value" "LED")(property "Footprint" "Library:Unpublished")
+       (instances (project Dual (path "/90129555-d370-4e4a-ade1-f6f82cd4287b/8e9bdcce-9f59-4f62-abcf-fb302a6276ac"(reference D1)(unit 1)))
+                  (project "" (path "/90129555-d370-4e4a-ade1-f6f82cd4287b/3ff7bc87-1d33-4b72-8b53-2f19f321feb2"(reference D2)(unit 1))))))

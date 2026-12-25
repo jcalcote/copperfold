@@ -352,6 +352,8 @@ mod tests {
         };
         fs::remove_file(board)?;
         w.next();
+        assert_eq!(w.page, Page::Pcb);
+        w.next();
         let ctx = egui::Context::default();
         let render = |w: &mut ImportWizard, key: Option<Key>| {
             for pressed in [true, false] {
@@ -407,7 +409,10 @@ mod tests {
         w.back();
         assert_eq!(w.page, Page::Mapping);
         w.back();
+        assert_eq!(w.page, Page::Pcb);
+        w.back();
         assert_eq!(w.page, Page::Output);
+        w.next();
         w.next();
         assert!(w.preview.as_ref().unwrap().report.layers.changed);
         let folder = Path::new(&w.destination);
@@ -417,6 +422,7 @@ mod tests {
         assert!(fs::read_to_string(folder.join(LOG))?.contains("In1.Cu to Mid-Layer 2"));
         w.exchange(Layer::Inner(1), Layer::Inner(1));
         assert!(!w.preview.as_ref().unwrap().report.layers.changed);
+        w.back();
         w.back();
         w.back();
         w.back();

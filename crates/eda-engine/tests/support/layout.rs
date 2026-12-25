@@ -49,6 +49,8 @@ pub fn field(family: Family) -> ProjectState {
     ];
     let id = Id::new_v4();
     b.components.push(BoardComponent {
+        fab_references: None,
+        condensed: false,
         swap_enabled: None,
         pending_gate_swap: None,
         id,

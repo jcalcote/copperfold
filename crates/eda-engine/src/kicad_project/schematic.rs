@@ -9,6 +9,8 @@ use eda_model::{
 
 #[derive(Clone, Default, Serialize)]
 pub struct Conversion {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub pcb_effects: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub schematic: Option<SchematicReview>,
     #[serde(skip_serializing_if = "LayerMapping::empty")]
@@ -1275,11 +1277,14 @@ fn check_repeated_footprint(
         for candidate in [&mut shared, &mut current] {
             candidate.details.drawings.retain(|path| {
                 !(matches!(path.layer.as_str(), "F.Fab" | "B.Fab")
-                    && path.text.as_deref() == Some("${REFERENCE}"))
+                    && matches!(
+                        path.text.as_deref(),
+                        Some("${REFERENCE}" | "%R" | "REF**" | ".Designator")
+                    ))
             });
         }
         notices.insert(format!(
-            "{} has a different assembly reference annotation. The shared footprint uses {first_ref}’s Fab reference layout. Review assembly drawing labels.",
+            "{} has a different assembly reference annotation. Assembly captions follow the individual placement.",
             fp.reference
         ));
     }
@@ -1643,6 +1648,7 @@ pub fn convert_schematic(project: &Path) -> Result<(ProjectState, Conversion)> {
         notices.insert(format!("Review connectivity before PCB update. {} schematic groups and {} PCB groups have no exact match.",groups.len()-matching_groups,pcb.len()-matching_groups));
     }
     let result = Conversion {
+        pcb_effects: vec![],
         schematic: Some(SchematicReview::analyze(&state)),
         library_summary: None,
         input: source.kind,

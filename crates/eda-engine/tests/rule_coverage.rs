@@ -440,6 +440,8 @@ fn put(s: &mut ProjectState, kind: Primitive, x: i64) -> Id {
                 });
             }
             s.pcb.components.push(eda_model::BoardComponent {
+                fab_references: None,
+                condensed: false,
                 id: if matches!(kind, Primitive::LandRegion) {
                     id
                 } else {

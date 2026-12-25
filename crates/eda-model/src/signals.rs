@@ -38,6 +38,9 @@ pub struct Rule {
     pub width_um: Option<u32>,
     pub min_width_um: Option<u32>,
     pub max_width_um: Option<u32>,
+    /// A KiCad gap rule replaces the entire window. Only an explicit maximum bounds coupling.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub kicad_window: bool,
     pub gap_um: Option<u32>,
     pub min_gap_um: Option<u32>,
     pub max_gap_um: Option<u32>,

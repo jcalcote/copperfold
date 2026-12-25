@@ -240,7 +240,9 @@ fn known_fields(kind: u8, stream: &str, tag: u16) -> Option<&'static [u16]> {
         ]),
         (2, "Board/Data", 49) => Some(&[1, 2, 3, 4, 5]),
         (2, "Board/Data", 48) => Some(&[1, 2, 3, 4, 5]),
-        (2, "Components/Data", 41) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]),
+        (2, "Components/Data", 41) => {
+            Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17])
+        }
         (2, "Pads/Data", 42) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]),
         (2, "Nets/Data", 43) => Some(&[1, 2, 3, 4]),
         (2, "Tracks/Data", 44) => Some(&[1, 2, 3, 4, 5]),
@@ -1896,6 +1898,16 @@ pub fn encode_pcb(model: &Pcb) -> Result<NativeDocument, FormatError> {
             small(6, u16::from(component.bottom)),
             text(7, &component.designator),
         ];
+        if let Some(refs) = &component.fab_references {
+            fields.push(field(
+                16,
+                5,
+                serde_json::to_vec(refs).map_err(|e| FormatError::Invalid(e.to_string()))?,
+            ));
+        }
+        if component.condensed {
+            fields.push(boolean(17, true));
+        }
         if let Some(enabled) = component.swap_enabled {
             fields.push(boolean(15, enabled));
         }
@@ -2241,6 +2253,14 @@ pub fn decode_pcb(doc: &NativeDocument) -> Result<Pcb, FormatError> {
             None
         };
         components.push(BoardComponent {
+            fab_references: optional(row, 16, 5)?
+                .map(serde_json::from_slice)
+                .transpose()
+                .map_err(|e| FormatError::Invalid(e.to_string()))?,
+            condensed: optional(row, 17, 1)?
+                .map(|_| read_bool(row, 17))
+                .transpose()?
+                .unwrap_or_default(),
             swap_enabled: optional(row, 15, 1)?
                 .map(|_| read_bool(row, 15))
                 .transpose()?,

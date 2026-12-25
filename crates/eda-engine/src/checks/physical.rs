@@ -49,18 +49,63 @@ pub fn floor(p: &Pcb, net: Option<Id>, mask: u64) -> (i64, Option<usize>) {
     (0, None)
 }
 pub fn gap(p: &Pcb, a: Option<Id>, b: Option<Id>, mask: u64, base: i64) -> (i64, Option<usize>) {
+    scoped_gap(p, a, b, mask, base, None)
+}
+/// Native scalar and matrix floors combine by maximum. An ordered custom
+/// clearance shadows lower priority rows on *both* operands for this foil.
+/// Generic routing queries also recognize a uniform all-object pair.
+fn scoped_gap(
+    p: &Pcb,
+    a: Option<Id>,
+    b: Option<Id>,
+    mut bits: u64,
+    base: i64,
+    key: Option<&str>,
+) -> (i64, Option<usize>) {
     let mut best = (base, None);
     if p.board.routing.rules.is_empty() {
         return best;
     }
-    let mut bits = mask;
     while bits != 0 {
         let bit = 1 << bits.trailing_zeros();
         bits &= bits - 1;
-        for net in [a, b] {
-            let next = floor(p, net, bit);
-            if next.0 > best.0 {
-                best = next;
+        let mut scalar = [false; 2];
+        let mut matrix = [false; 2];
+        for (i, r) in p.board.routing.rules.iter().enumerate() {
+            let cell = if let Some(k) = key {
+                r.pair_um.get(k).copied()
+            } else if r.ordered_clearance && r.pair_um.len() == eda_model::routing::PAIRS.len() {
+                let first = r.pair_um.values().next().copied();
+                first.filter(|v| r.pair_um.values().all(|x| x == v))
+            } else {
+                None
+            };
+            if cell.is_none() && r.clearance.is_none() {
+                continue;
+            }
+            let mut hit = false;
+            for (j, (net, other)) in [(a, b), (b, a)].into_iter().enumerate() {
+                if !matches(p, r, net, bit) {
+                    continue;
+                }
+                let mut record = |value, seen: &mut bool| {
+                    hit = true;
+                    if !*seen && native_um(value) > best.0 {
+                        best = (native_um(value), Some(i));
+                    }
+                    *seen = true;
+                };
+                if let Some(value) = r.clearance {
+                    record(value, &mut scalar[j]);
+                }
+                if let Some(value) = cell
+                    && r.opposing_net.is_none_or(|n| Some(n) == other)
+                {
+                    record(value, &mut matrix[j]);
+                }
+            }
+            if hit && r.ordered_clearance {
+                break;
             }
         }
     }
@@ -130,26 +175,17 @@ pub(crate) fn object_gap(
     base: i64,
     kinds: impl FnOnce() -> [usize; 2],
 ) -> (i64, Option<usize>) {
-    let mut best = gap(p, a, b, mask, base);
-    let rows = &p.board.routing.rules;
-    if !rows.iter().any(|r| !r.disabled && !r.pair_um.is_empty()) {
-        return best;
-    }
-    let [first, second] = kinds();
-    let key = eda_model::routing::pair_name(first, second);
-    let mut bits = mask;
-    while bits != 0 {
-        let bit = 1 << bits.trailing_zeros();
-        bits &= bits - 1;
-        for (net, opposite) in [(a, b), (b, a)] {
-            if let Some((value, i)) = matrix_floor(p, net, opposite, bit, key)
-                && value > best.0
-            {
-                best = (value, Some(i));
-            }
-        }
-    }
-    best
+    let key = p
+        .board
+        .routing
+        .rules
+        .iter()
+        .any(|r| !r.disabled && !r.pair_um.is_empty())
+        .then(|| {
+            let [first, second] = kinds();
+            eda_model::routing::pair_name(first, second)
+        });
+    scoped_gap(p, a, b, mask, base, key)
 }
 pub fn apply_profile(p: &Pcb, r: &mut RuleSettings) {
     if let Some(profile) = p.board.routing.profile() {
@@ -325,6 +361,15 @@ pub fn via_settings(s: &ProjectState, net: Id, mask: u64) -> RuleSettings {
 
 pub fn settings(s: &ProjectState, net: Id, mask: u64) -> RuleSettings {
     resolve(s, net, mask, &constraints(s)).settings
+}
+
+/// Candidate width and process still use unary scopes. Leave clearance at
+/// the board floor until the other object and shared layers are known.
+pub(crate) fn candidate_settings(s: &ProjectState, net: Id, mask: u64) -> RuleSettings {
+    let base = constraints(s);
+    let mut candidate = resolve(s, net, mask, &base).settings;
+    candidate.copper_clearance = base.copper_clearance;
+    candidate
 }
 
 pub(super) fn explain(f: &mut Finding, p: &Pcb, index: Option<usize>) {

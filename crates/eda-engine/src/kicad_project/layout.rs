@@ -428,6 +428,7 @@ pub fn convert_project(path: &Path) -> Result<(ProjectState, Conversion)> {
                 report.notices.insert(format!("{name}.{number}: retained without a net. Check mechanical, shield or no-connect intent."));
             }
         }
+        c.fab_references = Some(fab_references(fp, c, &mut report.notices)?);
         c.legend = reference_style(fp, c, &mut report.notices)?;
         if c.legend.as_ref().is_some_and(|style| style.visible)
             && let Some(field) = fp
@@ -844,6 +845,76 @@ fn font(n: &Node, label: &str, notes: &mut BTreeSet<String>) -> Result<(i64, i64
     ensure!(h > w, "Invalid silk font size");
     Ok((h, w))
 }
+fn hidden(n: &Node) -> bool {
+    matches!(n.value("hide"), Ok("yes" | "true" | "1"))
+        || n.items()
+            .iter()
+            .any(|x| matches!(x,Node::Atom(v) if v=="hide"))
+}
+fn fab_references(
+    fp: &Node,
+    c: &BoardComponent,
+    notes: &mut BTreeSet<String>,
+) -> Result<Vec<eda_model::pcb::FabReference>> {
+    let mut refs = Vec::new();
+    for n in fp.children("fp_text").chain(fp.children("property")) {
+        if !matches!(n.value("layer"), Ok("F.Fab" | "B.Fab"))
+            || !(matches!(n.atom(1), Ok("Reference" | "reference"))
+                || matches!(
+                    n.atom(2),
+                    Ok("${REFERENCE}" | "%R" | "REF**" | ".Designator")
+                ))
+        {
+            continue;
+        }
+        let read = || -> Result<eda_model::pcb::FabReference> {
+            let at = n.one("at")?;
+            let mut offset = xy(at)?;
+            if c.bottom {
+                offset.x = -offset.x;
+            }
+            let absolute = angle(at.atom(3).unwrap_or("0"))?;
+            let rotation = if c.bottom {
+                (360 + c.rotation - absolute) % 360
+            } else {
+                (360 + absolute - c.rotation) % 360
+            };
+            let size = n.one("effects")?.one("font")?.one("size")?;
+            let height = mm(size.atom(1)?.parse()?)?;
+            let width = mm(size.atom(2)?.parse()?)?;
+            ensure!(width > 0 && height > 0, "invalid Fab reference size");
+            Ok(eda_model::pcb::FabReference {
+                offset,
+                rotation,
+                height,
+                width,
+                opposite: (n.value("layer")? == "B.Fab") != c.bottom,
+                visible: !hidden(n),
+            })
+        };
+        match read() {
+            Ok(r) => {
+                if r.opposite || r.width != r.height {
+                    notes.insert(format!(
+                        "{}: assembly captions use component-side Fab text and native proportions.",
+                        c.designator
+                    ));
+                }
+                refs.push(r);
+            }
+            Err(err) => {
+                notes.insert(format!("{}: omitted Fab reference ({err}).", c.designator));
+            }
+        }
+    }
+    if refs.iter().filter(|r| !r.opposite).count() > 1 {
+        notes.insert(format!(
+            "{}: multiple Fab references retained. Assembly uses the first on the component side.",
+            c.designator
+        ));
+    }
+    Ok(refs)
+}
 fn reference_style(
     fp: &Node,
     c: &BoardComponent,
@@ -855,8 +926,7 @@ fn reference_style(
     else {
         return Ok(None);
     };
-    if n.value("hide").ok() == Some("yes") || !matches!(n.value("layer"), Ok("F.SilkS" | "B.SilkS"))
-    {
+    if hidden(n) || !matches!(n.value("layer"), Ok("F.SilkS" | "B.SilkS")) {
         return Ok(Some(DesignatorStyle {
             visible: false,
             ..Default::default()
@@ -1243,6 +1313,8 @@ mod tests {
     #[test]
     fn reference_uses_plotted_angle_and_preserves_center_on_both_sides() {
         let mut component = BoardComponent {
+            fab_references: None,
+            condensed: false,
             swap_enabled: None,
             pending_gate_swap: None,
             id: Id::new_v4(),

@@ -597,15 +597,15 @@ fn build_pass(
         let avoid = matches!(z.same_net, Some(SameNet::None | SameNet::PolygonsOnly));
         use crate::checks::physical as phys;
         let raises_floor = |other, distance: f64, base: i64| {
-            distance
-                > phys::gap(
-                    pcb,
-                    Some(net),
-                    other,
-                    bit,
-                    base.max(z.clearance).max(rules.copper_clearance),
-                )
-                .0 as f64
+            let (floor, owner) = phys::gap(
+                pcb,
+                Some(net),
+                other,
+                bit,
+                base.max(z.clearance).max(rules.copper_clearance),
+            );
+            distance > floor as f64
+                || owner.is_some_and(|i| pcb.board.routing.rules[i].opposing_net.is_some())
         };
         let spacing = |other, kind| {
             phys::object_gap(

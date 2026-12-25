@@ -95,6 +95,11 @@ pub struct MountingHole {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BoardComponent {
+    /// None inherits library artwork. Some(empty) explicitly has no reference.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fab_references: Option<Vec<FabReference>>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub condensed: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub swap_enabled: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -108,6 +113,17 @@ pub struct BoardComponent {
     pub rotation: u16,
     pub bottom: bool,
     pub designator: String,
+}
+
+/// Footprint-local assembly annotation. The text follows the placement designator.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FabReference {
+    pub offset: Point,
+    pub rotation: u16,
+    pub height: i64,
+    pub width: i64,
+    pub opposite: bool,
+    pub visible: bool,
 }
 
 /// Occurrences and their reviewed pre-swap definitions, saved with the board.

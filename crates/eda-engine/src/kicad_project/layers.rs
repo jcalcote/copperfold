@@ -499,7 +499,9 @@ pub(super) fn describe(state: &ProjectState, report: &mut Conversion) {
         map.locks
             .insert("Plane or via construction depends on physical foil order.".into());
     }
-    if board.routing.rules.iter().any(|r| r.layer.is_some()) {
+    if board.routing.rules.iter().any(|r| r.layer.is_some())
+        || board.signals.rules.iter().any(|r| r.layer.is_some())
+    {
         map.locks
             .insert("Layer-scoped routing rules require the original mapping.".into());
     }

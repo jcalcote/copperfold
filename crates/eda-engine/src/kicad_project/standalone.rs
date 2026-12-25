@@ -411,6 +411,8 @@ pub(super) fn board<'a>(
             report.notices.insert(format!("{name} · Unresolved schematic path {link}. Review Component Links before synchronization."));
         }
         state.pcb.components.push(BoardComponent {
+            fab_references: None,
+            condensed: false,
             id,
             source_component_id: info.uuid,
             footprint_id: library.id,

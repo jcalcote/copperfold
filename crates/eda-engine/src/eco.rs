@@ -643,6 +643,8 @@ fn propose_with_id(state: &ProjectState, revision: ProjectRevision, id: Id) -> E
         column_width = column_width.max(hi.x - lo.x);
         next_y += height + GAP;
         let component = BoardComponent {
+            fab_references: None,
+            condensed: false,
             swap_enabled: None,
             pending_gate_swap: None,
             legend: footprint.filter(|f| f.details.mounting_hole).map(|_| {

@@ -113,8 +113,13 @@ fn text(s: &str) -> bool {
     !s.trim().is_empty() && s.trim() == s && s.len() <= 160 && !s.chars().any(char::is_control)
 }
 pub fn effective(p: &Pcb, plan: &Plan, pair: &Pair, layer: Layer) -> Rule {
+    applicable(p, plan, pair, layer).0
+}
+fn applicable(p: &Pcb, plan: &Plan, pair: &Pair, layer: Layer) -> (Rule, Option<usize>) {
+    let mut owner = None;
+    let mut window = false;
     let mut out = Rule::default();
-    for r in &plan.rules {
+    for (i, r) in plan.rules.iter().enumerate() {
         if r.layer.is_some_and(|l| l != layer)
             || (!r.pair.is_empty() && r.pair != pair.name)
             || (!r.class.is_empty() && r.class != pair.class)
@@ -128,13 +133,23 @@ pub fn effective(p: &Pcb, plan: &Plan, pair: &Pair, layer: Layer) -> Rule {
         out.min_width_um = out.min_width_um.or(r.min_width_um);
         out.max_width_um = out.max_width_um.or(r.max_width_um);
         out.width_um = out.width_um.or(r.width_um);
-        out.gap_um = out.gap_um.or(r.gap_um);
-        out.min_gap_um = out.min_gap_um.or(r.min_gap_um);
-        out.max_gap_um = out.max_gap_um.or(r.max_gap_um);
-        out.uncoupled_um = out.uncoupled_um.or(r.uncoupled_um);
+        if !window {
+            window = r.kicad_window
+                && [r.gap_um, r.min_gap_um, r.max_gap_um]
+                    .iter()
+                    .any(Option::is_some);
+            out.kicad_window |= r.kicad_window;
+            out.gap_um = out.gap_um.or(r.gap_um);
+            out.min_gap_um = out.min_gap_um.or(r.min_gap_um);
+            out.max_gap_um = out.max_gap_um.or(r.max_gap_um);
+        }
+        if out.uncoupled_um.is_none() && r.uncoupled_um.is_some() {
+            owner = Some(i);
+            out.uncoupled_um = r.uncoupled_um;
+        }
         out.skew_um = out.skew_um.or(r.skew_um);
     }
-    out
+    (out, owner)
 }
 pub(crate) fn validate(p: &Pcb, plan: &Plan) -> Result<()> {
     if plan.empty() {

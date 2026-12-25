@@ -3126,3 +3126,12 @@ DC-373–376 retain table editing, generated schedules, controlled templates and
 | --- | --- |
 | Design S2–5 | KiCad 10.0.6 XML versus native pin membership, repeated RETURN scope, shared VCC, changed ERC, saved colors, empty ECO, connected rotation and physical assignments after offline reopen. DC-418 retains coincident text. DC-175 separate OrCAD/xDX graphics remain outside this import. |
 | Interaction S1–5 | [Guide p.11](https://files.resources.altium.com/sites/default/files/2022-11/Migration%20Guide%20KiCad%20Layout%20to%20Altium%20Designer-2.pdf#page=11) and [editing preferences](https://www.altium.com/documentation/altium-designer/preferences/schematic). X11 and native Wayland. File → Import Wizard, toggle, Back, completion, Project → Validate PCB Project, drag body with Space, Edit → Move → Drag, Escape, Undo/Redo and reopen. Native passive option defaults off to preserve electrical roles. |
+
+### M7 board migration
+
+2026-12-24 · IO-001/002 · DC-299/384/414/415 · [Contract](013-m07.md) · [Review](../verification/013-m07.md) · [Plan](../plans/0.13.0.md)
+
+| Check | Observation |
+| --- | --- |
+| Design | Three-net and differential controls compared with KiCad CLI 10.0.6. Placement-specific Fab captions followed rotation in Draftsman PDF. Native reopen, MCP stage/side reports and independently parsed legends confirm only the assigned reference changed. Rule-specific unsupported precision requires manual review. |
+| Interaction | [KiCad import](https://www.altium.com/documentation/altium-designer/design-tools-interfacing/kicad-import) and REF-57 p.11. File → Import Wizard, General → PCB Import Options → mapping → review → completion, Tools → Testpoint Manager. Linux X11 and native Wayland. Explicit stage and portable fonts. No alternate menu, Windows or macOS verification. |

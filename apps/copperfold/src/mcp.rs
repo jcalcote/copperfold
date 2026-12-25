@@ -239,7 +239,7 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
         let pairs = json!({"type":"array","items":{"type":"object","required":["name","positive","negative"],"properties":{"positive":id,"negative":id,"name":{"type":"string"},"class":{"type":"string"},"schematic":{"type":"boolean"}}}});
         let dim = json!({"type":["integer","null"],"minimum":0});
         let optional = json!({"anyOf":[layer,{"type":"null"}]});
-        let rule = json!({"type":"object","required":["name"],"properties":{"name":{"type":"string"},"pair":{"type":"string"},"class":{"type":"string"},"net_class":{"type":"string"},"layer":optional,"min_width_um":dim,"max_width_um":dim,"width_um":dim,"gap_um":dim,"min_gap_um":dim,"max_gap_um":dim,"uncoupled_um":dim,"skew_um":dim}});
+        let rule = json!({"type":"object","required":["name"],"properties":{"name":{"type":"string"},"pair":{"type":"string"},"class":{"type":"string"},"net_class":{"type":"string"},"layer":optional,"min_width_um":dim,"max_width_um":dim,"width_um":dim,"gap_um":dim,"kicad_window":{"type":"boolean"},"min_gap_um":dim,"max_gap_um":dim,"uncoupled_um":dim,"skew_um":dim}});
         let bundle = json!({"type":"object","required":["lanes"],"properties":{"lanes":{"type":"array","minItems":2,"maxItems":32,"items":{"type":"object","required":["start","end"],"properties":{"start":id,"end":id}}},"pair":{"type":["null","string"]},"layer":layer,"exit":optional,"width_um":dim,"gap_um":dim,"mode":{"enum":["stop","walk","push"]},"offset_um":{"type":"integer"},"via_offset_um":{"type":"integer"},"via_size":{"enum":["minimum","preferred","maximum"]},"replace":{"type":"boolean"}}});
         let leg =
             json!({"type":"object","required":["start","end"],"properties":{"start":id,"end":id}});
@@ -318,7 +318,7 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
         let triple = json!({"type":["array","null"],"minItems":3,"maxItems":3,"items":{"anyOf":[dim,{"type":"null"}]}});
         let class = json!({"type":"object","additionalProperties":false,"required":["name","nets"],"properties":{"name":text,"nets":{"type":"array","uniqueItems":true,"items":id}}});
         let rule = json!({"type":"object","additionalProperties":false,"required":["name"],"properties":{
-            "pair_um":{"type":"object","propertyNames":{"enum":eda_model::routing::PAIRS},"additionalProperties":dim},"opposing_net":{"type":["string","null"],"format":"uuid"},
+            "ordered_clearance":{"type":"boolean"},"pair_um":{"type":"object","propertyNames":{"enum":eda_model::routing::PAIRS},"additionalProperties":dim},"opposing_net":{"type":["string","null"],"format":"uuid"},
             "name":text,"exclude_nets":{"type":"array","uniqueItems":true,"items":id},"laser":{"type":["boolean","null"]},"disabled":{"type":"boolean"},"class":{"type":["string","null"]},"net":{"type":["string","null"],"format":"uuid"},"component":{"type":["string","null"],"format":"uuid"},
             "layer":{"anyOf":[layer,{"type":"null"}]},"width":triple,"diameter":triple,"drill":triple,"clearance":{"anyOf":[dim,{"type":"null"}]}
         }});
