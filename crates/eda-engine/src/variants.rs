@@ -94,7 +94,14 @@ pub(crate) fn edit_parts(
     for id in &physical {
         let part = v.parts.entry(*id).or_default();
         match &edit {
-            VariationEdit::NotFitted(value) => part.not_fitted = *value,
+            VariationEdit::NotFitted(value) => {
+                part.not_fitted = *value;
+                part.refit = !value
+                    && s.schematic
+                        .components
+                        .iter()
+                        .any(|c| c.physical_id() == *id && c.part_options.dnp);
+            }
             VariationEdit::Comment(value) => part.comment = value.clone(),
             VariationEdit::Alternate(a) => part.alternate = a.clone(),
             VariationEdit::Reset => *part = PartVariation::default(),
@@ -110,7 +117,37 @@ pub fn sorted(s: &ProjectState) -> Vec<(Id, &AssemblyVariant)> {
     rows.sort_unstable_by(|a, b| a.1.name.cmp(&b.1.name));
     rows
 }
-/// Effective assembly state. New components inherit the base design automatically.
+/// For assembly only. Base DNP does not suppress electrical simulation.
+pub fn population<'a>(
+    variant: Option<&'a AssemblyVariant>,
+    id: Id,
+    base: &'a str,
+    dnp: bool,
+) -> (bool, &'a str) {
+    let (enabled, value) = effective(variant, id, base);
+    let refit = variant
+        .and_then(|v| v.parts.get(&id))
+        .is_some_and(|p| p.refit);
+    (enabled && (!dnp || refit), value)
+}
+
+pub fn absent(s: &ProjectState, variant: Option<&AssemblyVariant>) -> HashSet<Id> {
+    let mut ids: HashSet<_> = crate::channels::occurrences(&s.schematic)
+        .filter(|(c, id, _)| !population(variant, *id, &c.value, c.part_options.dnp).0)
+        .map(|(_, id, _)| id)
+        .collect();
+    if let Some(v) = variant {
+        ids.extend(
+            v.parts
+                .iter()
+                .filter(|(_, p)| p.not_fitted)
+                .map(|(&id, _)| id),
+        );
+    }
+    ids
+}
+
+/// Explicit variant exclusions and comment overrides.
 pub fn effective<'a>(
     variant: Option<&'a AssemblyVariant>,
     id: Id,
@@ -283,7 +320,7 @@ pub fn detail_report(s: &ProjectState, v: Option<&AssemblyVariant>) -> String {
     parts.sort_by_key(|p| (&p.designator, p.id));
     let mut seen = HashSet::new();
     for p in parts.into_iter().filter(|c| seen.insert(c.physical_id())) {
-        let (fitted, comment) = effective(v, p.physical_id(), &p.value);
+        let (fitted, comment) = population(v, p.physical_id(), &p.value, p.part_options.dnp);
         let mut extra = String::new();
         if sourced {
             let fields = lines
@@ -295,7 +332,7 @@ pub fn detail_report(s: &ProjectState, v: Option<&AssemblyVariant>) -> String {
                 .and_then(|p| p.alternate.as_ref())
             {
                 None => "Base".into(),
-                Some(a) if !fitted || p.part_options.dnp => {
+                Some(a) if !fitted => {
                     format!("{} {}", alternate_status(s, v, p, a), a.mpn)
                 }
                 Some(_) => "Alternate".into(),
@@ -313,11 +350,7 @@ pub fn detail_report(s: &ProjectState, v: Option<&AssemblyVariant>) -> String {
             escape_markup(&p.designator),
             escape_markup(&p.value),
             escape_markup(comment),
-            if fitted && !p.part_options.dnp {
-                "Fitted"
-            } else {
-                "Not Fitted"
-            }
+            if fitted { "Fitted" } else { "Not Fitted" }
         )
         .unwrap();
     }
@@ -376,10 +409,10 @@ pub(crate) fn physical_problems(
         .schematic
         .components
         .iter()
-        .filter(|c| c.part_options.mechanical.is_none() && seen.insert(c.physical_id()))
+        .filter(|c| c.part_options.on_board() && seen.insert(c.physical_id()))
     {
         let pcb = physical.remove(&p.physical_id());
-        if (!effective(v, p.physical_id(), &p.value).0 || p.part_options.dnp) && !include_absent {
+        if !population(v, p.physical_id(), &p.value, p.part_options.dnp).0 && !include_absent {
             continue;
         }
         match pcb {
@@ -413,7 +446,7 @@ pub fn alternatives(
     v: Option<&AssemblyVariant>,
     c: &eda_model::Component,
 ) -> Vec<eda_model::project::Alternate> {
-    if c.part_options.dnp || !effective(v, c.physical_id(), &c.value).0 {
+    if !population(v, c.physical_id(), &c.value, c.part_options.dnp).0 {
         return vec![];
     }
     reviewed_choices(s, v, c)
@@ -458,7 +491,7 @@ pub fn alternate_status(
     c: &eda_model::Component,
     a: &eda_model::project::Alternate,
 ) -> &'static str {
-    let suspended = c.part_options.dnp || !effective(v, c.physical_id(), &c.value).0;
+    let suspended = !population(v, c.physical_id(), &c.value, c.part_options.dnp).0;
     let approved = reviewed_choices(s, v, c).iter().any(|other| {
         other.design == a.design && other.manufacturer == a.manufacturer && other.mpn == a.mpn
     });
@@ -486,8 +519,7 @@ pub fn check_alternates(s: &ProjectState, v: &AssemblyVariant) -> Result<(), Str
             });
         };
         let Some(a) = &part.alternate else { continue };
-        if !part.not_fitted
-            && !c.part_options.dnp
+        if population(Some(v), id, &c.value, c.part_options.dnp).0
             && !alternatives(s, Some(v), c).iter().any(|other| {
                 other.design == a.design
                     && other.manufacturer == a.manufacturer

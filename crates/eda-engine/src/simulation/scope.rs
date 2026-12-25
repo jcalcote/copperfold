@@ -202,7 +202,15 @@ pub fn scoped_targets(s: &ProjectState, scope: &Scope) -> (Catalog, Targets) {
             ));
         }
     }
-    if doc.is_none() && variant.is_none() && c.notes.is_empty() {
+    if doc.is_none()
+        && variant.is_none()
+        && c.notes.is_empty()
+        && physical
+            .schematic
+            .components
+            .iter()
+            .all(|p| p.part_options.simulated())
+    {
         c.inspect(&physical);
         return compiled_targets(&physical, c);
     }
@@ -242,7 +250,7 @@ pub fn scoped_targets(s: &ProjectState, scope: &Scope) -> (Catalog, Targets) {
     view.schematic.components.retain_mut(|part| {
         let id = part.physical_id();
         let (fitted, value) = crate::variants::effective(variant, id, &part.value);
-        if !fitted {
+        if !fitted || !part.part_options.simulated() {
             return false;
         }
         if variant

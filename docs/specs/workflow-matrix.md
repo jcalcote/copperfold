@@ -3236,3 +3236,12 @@ DC-373–376 retain table editing, generated schedules, controlled templates and
 | --- | --- |
 | Design | Paired alternate resistor is twice Normal height. Changed drawing while preserving links. Saved Alternate 1 as a library preference with the placement still Normal. No ECO after source retirement. New R3 used Alternate 1. Six schematic stroke controls and both loose stock schematics matched XML pin groups. Caption placement remains open in M8J3. |
 | Interaction | [Altium symbol display modes](https://www.altium.com/documentation/altium-designer/components-libraries/creating-schematic-symbol) and [Part Properties](https://www.altium.com/documentation/altium-designer/schematic/placed-components). X11 and native Wayland File → Import Wizard, zoom, select, Properties → Graphical → Mode, Ctrl+Z/Y, SCH Library, filter, Tools → Mode, View → Toolbars → Mode, save default, Save All, reopen, Alt+Right/Left, Place, click and Escape. Local explicit default button. Windows and macOS unverified. |
+
+## M8J2 component participation
+
+2026-12-24 · IO-001/002 · [Contract](013-m08j2.md) · [Evidence](../verification/013-m08j2.md) · [Data model](../adr/0163-component-participation.md)
+
+| Check | Observation |
+| --- | --- |
+| Design | Projected four schematic LINK pins to two pads. Sixteen board/BOM/fitting/simulation combinations compared with KiCad exports and native outputs. Refit and reset variant changed purchasing and placement, optional paste openings fell from four to two with copper and mask unchanged. Retired sources and reopened. All 221 isolated Minima schematic groups match. Stock Minima still requires drawing and board work. |
+| Interaction | [Altium component Type](https://www.altium.com/documentation/altium-designer/schematic/placed-components) and [Variants](https://www.altium.com/documentation/altium-designer/design-variants). X11 and native Wayland Import Wizard, Back, Finish, select and double-click, General → Type, recover missing mapping, Tab, Resume, placement, Escape, delete, undo, redo, Project → Variants or C,V, refit, switch in Projects, reset, ECO validation and execution, Save All. Schematic Only is a local electrical role. Missing common search and tab structure DC-440. Context-menu variant route, mixed selection and non-Linux desktops unverified here. |

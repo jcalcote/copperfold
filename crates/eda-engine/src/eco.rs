@@ -1,7 +1,7 @@
 mod classes;
 pub(crate) mod links;
 mod net_changes;
-use crate::connectivity::compile;
+use crate::connectivity::board_nets;
 use crate::geometry::{copper, separation};
 pub use classes::GeneratedClass;
 use eda_model::{
@@ -255,7 +255,7 @@ pub fn reference_target(
         .schematic
         .components
         .iter()
-        .filter(|c| c.physical_id() == package)
+        .filter(|c| c.part_options.on_board() && c.physical_id() == package)
     {
         let point =
             if let Some(land) = land {
@@ -427,10 +427,11 @@ fn propose_with_id(state: &ProjectState, revision: ProjectRevision, id: Id) -> E
         + GAP;
     let mut next_y = bottom;
     let mut column_width = 0;
-    for source in
-        state.schematic.components.iter().filter(|c| {
-            c.part_options.mechanical.is_none() && seen_packages.insert(c.physical_id())
-        })
+    for source in state
+        .schematic
+        .components
+        .iter()
+        .filter(|c| c.part_options.on_board() && seen_packages.insert(c.physical_id()))
     {
         let mapping_issue = links::mapping_issue(state, source);
         if let Some(existing_id) = source_to_pcb.get(&source.physical_id()) {
@@ -717,8 +718,8 @@ fn propose_with_id(state: &ProjectState, revision: ProjectRevision, id: Id) -> E
         .collect();
     let mut desired = Vec::new();
     let mut compiled = HashMap::new();
-    for net in compile(state) {
-        if net.pins.is_empty() || (net.names.is_empty() && !net.wired) {
+    for net in board_nets(state) {
+        if net.names.is_empty() && !net.wired {
             continue;
         }
         let mut member_ids = Vec::new();
@@ -875,6 +876,7 @@ fn propose_with_id(state: &ProjectState, revision: ProjectRevision, id: Id) -> E
         .schematic
         .components
         .iter()
+        .filter(|c| c.part_options.on_board())
         .map(|component| component.physical_id())
         .collect();
     for component in &state.pcb.components {
@@ -899,7 +901,7 @@ fn propose_with_id(state: &ProjectState, revision: ProjectRevision, id: Id) -> E
     let mut owners = HashMap::new();
     let mut duplicates = HashSet::new();
     for part in &state.schematic.components {
-        if part.part_options.mechanical.is_some() || part.designator.ends_with('?') {
+        if !part.part_options.on_board() || part.designator.ends_with('?') {
             continue;
         }
         let key = part.designator.trim().to_lowercase();

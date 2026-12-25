@@ -119,22 +119,7 @@ pub fn variant_paste_openings(
     expansion: i64,
     variant: Option<&eda_model::project::AssemblyVariant>,
 ) -> Vec<Copper> {
-    let omitted: std::collections::HashSet<_> = variant
-        .filter(|v| v.vary_paste)
-        .into_iter()
-        .flat_map(|v| {
-            state
-                .pcb
-                .components
-                .iter()
-                .filter(move |c| {
-                    v.parts
-                        .get(&c.source_component_id)
-                        .is_some_and(|p| p.not_fitted)
-                })
-                .map(|c| c.id)
-        })
-        .collect();
+    let omitted = omitted_paste(state, variant);
     let mut pads = margins(state, layer, true);
     if !omitted.is_empty() {
         for p in &state.pcb.pads {
@@ -171,6 +156,23 @@ fn free_windows(
         .filter(move |p| p.kind == kind && p.layers() == layer)
         .map(crate::primitive::pad)
 }
+fn omitted_paste(
+    state: &ProjectState,
+    variant: Option<&eda_model::project::AssemblyVariant>,
+) -> std::collections::HashSet<Id> {
+    if !variant.is_some_and(|v| v.vary_paste) {
+        return Default::default();
+    }
+    let absent = crate::variants::absent(state, variant);
+    state
+        .pcb
+        .components
+        .iter()
+        .filter(|c| absent.contains(&c.source_component_id))
+        .map(|c| c.id)
+        .collect()
+}
+
 pub fn process_artwork(
     state: &ProjectState,
     layer: u64,
@@ -213,15 +215,10 @@ pub fn process_artwork(
     if defs.is_empty() {
         return result;
     }
+    let omitted = omitted_paste(state, variant);
     for component in &state.pcb.components {
         if layer != (if component.bottom { 2 } else { 1 })
-            || paste
-                && variant.is_some_and(|v| {
-                    v.vary_paste
-                        && v.parts
-                            .get(&component.source_component_id)
-                            .is_some_and(|p| p.not_fitted)
-                })
+            || paste && omitted.contains(&component.id)
         {
             continue;
         }

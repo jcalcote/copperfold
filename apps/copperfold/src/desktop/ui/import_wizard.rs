@@ -151,8 +151,8 @@ fn summary(r: &Conversion, repair: Option<&str>) -> String {
         ));
     } else {
         lines.push(format!(
-            "{} sheets · {} instances · {} physical components",
-            r.documents, r.occurrences, r.components
+            "{} sheets · {} instances · {} components · {} for PCB",
+            r.documents, r.occurrences, r.components, r.board_components
         ));
     }
     if r.comparison_available {

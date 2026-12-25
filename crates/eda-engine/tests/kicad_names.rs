@@ -514,3 +514,277 @@ fn only_attached_ranges_declare_buses_in_migrated_designs() -> anyhow::Result<()
     }
     Ok(())
 }
+
+// M8J2. The PCB is unchanged. Two more electrical symbols share LINK.
+fn role_pair() -> String {
+    let start = PAIR.find("(symbol(lib_id").unwrap();
+    let part = &PAIR[start..PAIR[start + 1..].find("(symbol(lib_id").unwrap() + start + 1];
+    let mut text = PAIR.split_once("(global_label").unwrap().0.to_owned();
+    for (reference, x, id, options, footprint) in [
+        (
+            "R3",
+            "66.04",
+            "58f05",
+            "(in_bom yes)(exclude_from_sim yes)(property Sim.Device R)",
+            "Audit:Pair",
+        ),
+        ("R4", "58.42", "58f06", "(in_bom no)(dnp yes)", ""),
+    ] {
+        text += &part
+            .replace("50.8 50.8", &format!("{x} 63.5"))
+            .replace("R1", reference)
+            .replace("58f01", id)
+            .replace("(on_board yes)", &format!("(on_board no){options}"))
+            .replace("Audit:Pair", footprint);
+    }
+    text += &PAIR[PAIR.find("(wire").unwrap()..PAIR.len() - 1];
+    text + "(label LINK(at 63.5 63.5 0))(label LINK(at 55.88 63.5 0)))"
+}
+fn role_project(sch: &str) -> anyhow::Result<ProjectState> {
+    let dir = tempfile::tempdir()?;
+    let pro = dir.path().join("Pair.kicad_pro");
+    fs::write(&pro, PROJECT)?;
+    fs::write(pro.with_extension("kicad_sch"), sch)?;
+    fs::write(pro.with_extension("kicad_pcb"), BOARD)?;
+    let (state, report) = convert_project(&pro)?;
+    assert_eq!(
+        (
+            report.components,
+            report.board_components,
+            report.matching_groups
+        ),
+        (4, 2, 1)
+    );
+    Ok(state)
+}
+
+#[test]
+fn role_projection_survives_source_retirement_and_role_edits() -> anyhow::Result<()> {
+    use eda_engine::{assembly, checks, simulation};
+    let text = role_pair();
+    for state in [pair(&text)?, role_project(&text)?] {
+        let s = reopen(&state)?;
+        assert_eq!(contacts(&s, "LINK"), ["R1.2", "R2.1", "R3.1", "R4.1"]);
+        let [_, _, r3, r4] = s.schematic.components.as_slice() else {
+            panic!()
+        };
+        assert_eq!(r3.part_options.source_parameters["Sim.Device"], "R");
+        assert_eq!(
+            r3.part_options.source_footprint.as_deref(),
+            Some("Audit:Pair")
+        );
+        assert_eq!(r4.part_options.source_footprint.as_deref(), Some(""));
+        assert!(r3.footprint_id.is_none() && r4.footprint_id.is_none());
+        assert!(
+            checks::erc(&s)
+                .iter()
+                .filter(|f| f.rule_id == "ERC_MISSING_FOOTPRINT")
+                .all(|f| !f.explanation.contains("R3") && !f.explanation.contains("R4"))
+        );
+        let parts = simulation::catalog(&s);
+        assert_eq!(
+            parts.keys().map(String::as_str).collect::<Vec<_>>(),
+            ["R1", "R2", "R4"]
+        );
+        assert_eq!(parts["R4"].pins["1"], "LINK");
+        assert_eq!(
+            assembly::bom_for(&s, None, true)
+                .iter()
+                .flat_map(|l| &l.designators)
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            ["R1", "R2", "R3"]
+        );
+    }
+    let mut e = Engine::new(role_project(&text)?);
+    let proposal = || eco::propose(e.snapshot(), e.revision());
+    assert!(proposal().rows.is_empty() && proposal().unavailable.is_none());
+    assert_eq!(e.snapshot().pcb.nets[0].member_pad_ids.len(), 2);
+    assert_eq!(e.snapshot().pcb.components.len(), 2);
+    let edit = |c: &eda_model::Component| {
+        let mut options = c.part_options.clone();
+        options.schematic_only = !options.schematic_only;
+        Command::SetPartOptions {
+            component_id: c.id,
+            options,
+        }
+    };
+    let rev = e.revision();
+    assert!(
+        e.execute(rev, edit(&e.snapshot().schematic.components[2]))
+            .is_err()
+    );
+    let r1 = e.snapshot().schematic.components[0].clone();
+    e.execute(rev, edit(&r1))?;
+    assert!(e.execute(rev, edit(&r1)).is_err());
+    assert!(eco::reference_target(e.snapshot(), r1.id, None).is_none());
+    assert!(
+        eco::propose(e.snapshot(), e.revision())
+            .rows
+            .iter()
+            .any(|r| matches!(r.operation, eco::EcoOperation::RemoveComponent { .. }))
+    );
+    assert_eq!(e.snapshot().pcb.tracks.len(), 1);
+    e.execute(
+        e.revision(),
+        Command::Undo {
+            transaction_id: e.undo_tip().unwrap(),
+        },
+    )?;
+    assert!(eco::propose(e.snapshot(), e.revision()).rows.is_empty());
+    e.execute(
+        e.revision(),
+        Command::Redo {
+            transaction_id: e.redo_tip().unwrap(),
+        },
+    )?;
+    e.execute(e.revision(), edit(&e.snapshot().schematic.components[0]))?;
+    assert!(eco::propose(e.snapshot(), e.revision()).rows.is_empty());
+    Ok(())
+}
+
+#[test]
+fn base_not_fitted_has_an_explicit_resettable_refit() -> anyhow::Result<()> {
+    use eda_engine::{
+        assembly, geometry::copper, simulation, solder_mask::variant_paste_openings,
+        variants::VariationEdit,
+    };
+    let mut e = Engine::new(role_project(&role_pair().replacen(
+        "(on_board yes)",
+        "(dnp yes)",
+        1,
+    ))?);
+    let id = e.snapshot().schematic.components[0].id;
+    assert!(simulation::catalog(e.snapshot()).contains_key("R1"));
+    assert_eq!(assembly::placement_table(e.snapshot()).rows.len(), 1);
+    assert!(!assembly::bom_csv(e.snapshot()).contains("R1"));
+    let variant_id = e
+        .execute(
+            e.revision(),
+            Command::CreateVariant {
+                name: "Refit".into(),
+                description: String::new(),
+                copy_from: None,
+            },
+        )?
+        .changed_object_ids[0];
+    let areas = |s: &ProjectState| {
+        variant_paste_openings(s, &copper(s), 1, 0, s.manifest.variants.get(&variant_id)).len()
+    };
+    assert_eq!(areas(e.snapshot()), 4);
+    e.execute(
+        e.revision(),
+        Command::SetVariantPaste {
+            variant_id,
+            enabled: true,
+        },
+    )?;
+    assert_eq!(areas(e.snapshot()), 2);
+    let vary = |change| Command::VaryComponents {
+        variant_id,
+        component_ids: vec![id],
+        change,
+    };
+    e.execute(e.revision(), vary(VariationEdit::NotFitted(false)))?;
+    let mut saved = reopen(e.snapshot())?;
+    saved.output_job.variant_id = Some(variant_id);
+    assert_eq!(assembly::placement_table(&saved).rows.len(), 2);
+    assert!(assembly::bom_csv(&saved).contains("R1"));
+    assert_eq!(areas(&saved), 4);
+    let mut e = Engine::new(saved);
+    e.execute(e.revision(), vary(VariationEdit::Reset))?;
+    assert_eq!(areas(e.snapshot()), 2);
+    assert_eq!(assembly::placement_table(e.snapshot()).rows.len(), 1);
+    assert!(simulation::catalog(e.snapshot()).contains_key("R1"));
+    Ok(())
+}
+
+#[test]
+fn placement_can_include_standard_no_bom_but_never_schematic_only() -> anyhow::Result<()> {
+    use eda_engine::{assembly, export};
+    use eda_model::outputs::{Generator, Report};
+    let text = role_pair().replacen("(on_board yes)", "(in_bom no)", 1);
+    let s = role_project(&text)?;
+    let settings = export::DirectReport {
+        generator: Generator::PickPlace,
+        report: Report {
+            no_bom: true,
+            ..Default::default()
+        },
+        flags: vec![],
+        variant: None,
+    };
+    assert_eq!(assembly::placement_table(&s).rows.len(), 1);
+    let direct = settings.snapshot(&s).map_err(anyhow::Error::msg)?;
+    assert_eq!(assembly::placement_table(&direct).rows.len(), 2);
+    for field in ["on_board", "dnp", "in_bom", "exclude_from_sim"] {
+        for flag in ["maybe", "yes no", ""] {
+            let bad = text.replacen("(in_bom no)", &format!("({field} {flag})"), 1);
+            assert!(pair(&bad).is_err(), "{field} {flag}");
+        }
+    }
+    assert!(role_project(&text.replacen("(in_bom no)", "(on_board no)", 1)).is_err());
+    Ok(())
+}
+
+#[test]
+fn board_projection_retains_one_connected_land_and_drops_zero_land_nets() -> anyhow::Result<()> {
+    let sch = role_pair().replace(
+        "(wire(pts",
+        r#"
+      (label Solo(at 48.26 50.8 0))(label Solo(at 68.58 63.5 0))
+      (label Private(at 60.96 63.5 0))
+      (wire(pts"#,
+    );
+    let s = reopen(&role_project(&sch)?)?;
+    assert_eq!(contacts(&s, "Solo"), ["R1.1", "R3.2"]);
+    assert_eq!(contacts(&s, "Private"), ["R4.2"]);
+    assert_eq!(s.pcb.nets.len(), 2);
+    assert!(
+        s.pcb
+            .nets
+            .iter()
+            .any(|n| n.name == "Solo" && n.member_pad_ids.len() == 1)
+    );
+    assert!(
+        !eda_engine::requirements::nets(&s)
+            .values()
+            .any(|name| name == "Private")
+    );
+    let e = Engine::new(s);
+    assert!(eco::propose(e.snapshot(), e.revision()).rows.is_empty());
+    Ok(())
+}
+
+#[test]
+fn repeated_schematic_only_components_remain_separate_instances() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let inputs = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/kicad_names");
+    for file in ["Dual.kicad_sch", "Branch.kicad_sch", "Channel.kicad_sch"] {
+        fs::write(
+            dir.path().join(file),
+            fs::read_to_string(inputs.join(file))?.replace("on_board yes", "on_board no"),
+        )?;
+    }
+    let (s, report) = convert_project(&dir.path().join("Dual.kicad_sch"))?;
+    assert_eq!(
+        (
+            report.components,
+            report.board_components,
+            report.schematic_groups
+        ),
+        (4, 0, 0)
+    );
+    let s = reopen(&s)?;
+    assert_eq!(
+        eda_engine::simulation::catalog(&s)
+            .keys()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        ["D1", "D2", "D3", "D4"]
+    );
+    let lines = eda_engine::assembly::bom_for(&s, None, false);
+    assert_eq!(lines[0].designators, ["D1", "D2", "D3", "D4"]);
+    assert_eq!(lines[0].occurrences.len(), 4);
+    Ok(())
+}

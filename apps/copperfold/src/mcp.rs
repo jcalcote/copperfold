@@ -982,7 +982,7 @@ fn definitions() -> Vec<Tool> {
         ("eda.schematic_synchronize_channel_entries","Apply the source port name and direction to all sibling entries matching the target entry’s current name. Requires a match in every instance.",vec!["expected_revision","source","target"]),
         ("eda.schematic_synchronize_sheet_terminals","Use one terminal name and I/O type for its counterpart.",vec!["expected_revision","source","target"]),
         ("eda.library_update_units","Update a complete native unit family, preserving used pin identities and footprint mapping.",vec!["expected_revision","family_id","units"]),
-        ("eda.schematic_set_part_options","Update component and unit locks, designator lock, caption options or PartId. Omitted options are preserved.",vec!["expected_revision","component_id","options"]),
+        ("eda.schematic_set_part_options","Update package schematic_only, exclude_from_bom, dnp, unit exclude_from_sim, locks, caption options or PartId. Omitted options are preserved.",vec!["expected_revision","component_id","options"]),
         ("eda.schematic_pack_components","Pack compatible unannotated units into existing allocated packages.",vec!["expected_revision","strict_matching"]),
         ("eda.pcb_stage_gate_swap","Exchange pad nets and their attached copper on two interchangeable gates. Save or review the pending back-annotation.",vec!["expected_revision","first","second"]),
         ("eda.pcb_resolve_gate_swap","Apply a pending board gate swap to the schematic, or discard its back-annotation request.",vec!["expected_revision","board_component_id","back_annotate"]),

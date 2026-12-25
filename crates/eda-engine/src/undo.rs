@@ -137,7 +137,7 @@ impl Command {
             Self::SetPlacementMode { .. } => "Set placement mode",
             Self::SetGraphicalMode { .. } => "Change graphical mode",
             Self::SetSymbolMode { .. } => "Change symbol mode",
-            Self::SetPartOptions { .. } => "Edit package annotation options",
+            Self::SetPartOptions { .. } => "Edit component properties",
             Self::PackComponents { .. } => "Pack schematic components",
             Self::InteractiveGateSwap { .. } | Self::StageBoardGateSwap { .. } => "Swap PCB gates",
             Self::ResolveBoardGateSwap { .. } => "Resolve board gate swap",

@@ -250,15 +250,6 @@ impl DesktopApp {
         state: &ProjectState,
         c: &eda_model::Component,
     ) {
-        if c.part_options.mechanical.is_some() {
-            ui.label("Mechanical · BOM only");
-        }
-        if c.part_options.dnp {
-            ui.label("Not Fitted");
-        }
-        if c.part_options.exclude_from_bom {
-            ui.label("Excluded from BOM");
-        }
         let origin = state
             .symbols
             .symbols
@@ -269,6 +260,10 @@ impl DesktopApp {
             .part_options
             .mechanical
             .as_ref()
+            .or_else(|| {
+                (!c.part_options.source_parameters.is_empty())
+                    .then_some(&c.part_options.source_parameters)
+            })
             .or_else(|| origin.map(|o| &o.parameters));
         let pdf = origin
             .map(|o| o.datasheet_pdf.as_slice())
@@ -888,5 +883,69 @@ impl DesktopApp {
                 self.swap_message("Choose a highlighted eligible pad · Esc cancels".into());
             }
         }
+    }
+}
+
+/// Package choices do not affect the simulation mask on other units.
+pub(super) fn participation(
+    ui: &mut egui::Ui,
+    opts: &mut eda_model::schematic::PartOptions,
+    package_editable: bool,
+    multipart: bool,
+) {
+    ui.add_enabled_ui(package_editable, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Type");
+            egui::ComboBox::from_id_salt("component_type")
+                .selected_text(opts.component_type())
+                .show_ui(ui, |ui| {
+                    if opts.mechanical.is_some() {
+                        ui.selectable_value(&mut opts.exclude_from_bom, false, "Mechanical");
+                        ui.selectable_value(&mut opts.exclude_from_bom, true, "Graphical");
+                    } else {
+                        for (name, only, no_bom) in [
+                            ("Standard", false, false),
+                            ("Standard (No BOM)", false, true),
+                            ("Schematic Only", true, opts.exclude_from_bom),
+                        ] {
+                            if ui
+                                .selectable_label(opts.component_type() == name, name)
+                                .clicked()
+                            {
+                                opts.schematic_only = only;
+                                opts.exclude_from_bom = no_bom;
+                            }
+                        }
+                    }
+                });
+        });
+        if opts.schematic_only {
+            ui.checkbox(&mut opts.exclude_from_bom, "Exclude from BOM");
+        }
+        ui.checkbox(&mut opts.dnp, "Not Fitted (base)");
+    });
+    if opts.mechanical.is_none() {
+        ui.checkbox(
+            &mut opts.exclude_from_sim,
+            if multipart {
+                "Exclude unit from simulation"
+            } else {
+                "Exclude from simulation"
+            },
+        );
+    }
+    ui.small(if opts.mechanical.is_some() {
+        if opts.exclude_from_sim {
+            "Pinless · no PCB · simulation excluded"
+        } else {
+            "Pinless · no PCB · no simulation terminals"
+        }
+    } else if opts.schematic_only {
+        "Electrical pins stay connected · no PCB transfer"
+    } else {
+        "Transfers to PCB with a mapped footprint"
+    });
+    if multipart {
+        ui.small("Type and fitting apply to the whole package.");
     }
 }

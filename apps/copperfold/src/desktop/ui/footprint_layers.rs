@@ -8,6 +8,9 @@ pub(super) struct Panel {
     error: String,
 }
 pub(super) fn eye(ui: &mut Ui, visible: &mut bool) {
+    visibility_eye(ui, visible, "layer");
+}
+pub(super) fn visibility_eye(ui: &mut Ui, visible: &mut bool, field: &str) {
     let (rect, response) = ui.allocate_exact_size(egui::vec2(24., 20.), egui::Sense::click());
     if response.clicked() {
         *visible = !*visible;
@@ -37,7 +40,10 @@ pub(super) fn eye(ui: &mut Ui, visible: &mut bool) {
             stroke,
         );
     }
-    response.on_hover_text(if *visible { "Hide layer" } else { "Show layer" });
+    response.on_hover_text(format!(
+        "{} {field}",
+        if *visible { "Hide" } else { "Show" }
+    ));
 }
 pub(super) fn style(ui: &mut Ui, s: &mut Style) {
     eye(ui, &mut s.visible);

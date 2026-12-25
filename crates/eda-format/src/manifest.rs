@@ -238,7 +238,12 @@ pub fn parse_project(source: &str) -> Result<Manifest, FormatError> {
                 }
                 let variation = parts.entry(id).or_default();
                 match field {
-                    "not_fitted" if get_u64(&section, key)? == 1 => variation.not_fitted = true,
+                    "refit" if !variation.not_fitted && get_u64(&section, key)? == 1 => {
+                        variation.refit = true
+                    }
+                    "not_fitted" if !variation.refit && get_u64(&section, key)? == 1 => {
+                        variation.not_fitted = true
+                    }
                     "alternate" => {
                         variation.alternate = Some(
                             serde_json::from_str(&get_string(&section, key)?)
@@ -402,6 +407,12 @@ pub fn write_project(manifest: &Manifest) -> Result<String, FormatError> {
                     format!("alternate.{part}"),
                     q(&serde_json::to_string(a).unwrap()),
                 );
+            }
+            if variation.refit {
+                if variation.not_fitted {
+                    return Err(FormatError::Invalid("contradictory population".into()));
+                }
+                fields.insert(format!("refit.{part}"), "1".into());
             }
             if variation.not_fitted {
                 fields.insert(format!("not_fitted.{part}"), "1".into());

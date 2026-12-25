@@ -1,4 +1,4 @@
-use crate::variants::effective;
+use crate::variants::population as fitted_value;
 use eda_model::outputs::{Generator as G, Report};
 pub fn population(s: &ProjectState, g: G) -> Option<&AssemblyVariant> {
     s.output_job
@@ -153,20 +153,16 @@ pub fn placement_table(state: &ProjectState) -> PlacementTable {
         .collect();
     let mut rows = Vec::new();
     for p in placements(state) {
-        if p.dnp
-            || sources.get(&p.source_id).is_none_or(|c| {
-                c.part_options.mechanical.is_some()
-                    || (c.part_options.exclude_from_bom && !report.is_some_and(|r| r.no_bom))
-            })
-            || report.is_some_and(|r| {
-                r.bottom.is_some_and(|b| b != p.bottom)
-                    || (!r.designators.is_empty()
-                        && !r.designators.iter().any(|d| d == p.designator))
-            })
-        {
+        if sources.get(&p.source_id).is_none_or(|c| {
+            !c.part_options.on_board()
+                || (c.part_options.exclude_from_bom && !report.is_some_and(|r| r.no_bom))
+        }) || report.is_some_and(|r| {
+            r.bottom.is_some_and(|b| b != p.bottom)
+                || (!r.designators.is_empty() && !r.designators.iter().any(|d| d == p.designator))
+        }) {
             continue;
         }
-        let (fitted, value) = effective(variant, p.source_id, p.value);
+        let (fitted, value) = fitted_value(variant, p.source_id, p.value, p.dnp);
         if !fitted
             || footprints
                 .get(&p.footprint_id)
@@ -338,8 +334,7 @@ fn grouped<'a>(
     for (part, id, designator) in
         crate::channels::occurrences(&state.schematic).filter(|(_, id, _)| seen.insert(*id))
     {
-        let (fitted, comment) = effective(variant, id, &part.value);
-        let fitted = fitted && !part.part_options.dnp;
+        let (fitted, comment) = fitted_value(variant, id, &part.value, part.part_options.dnp);
         if report.is_some_and(|r| !r.designators.is_empty() && !r.designators.contains(&designator))
             || state
                 .symbols
@@ -367,6 +362,11 @@ fn grouped<'a>(
                     .map_or(part.symbol_id, |u| u.family),
                 comment,
                 part.footprint_id,
+                if part.part_options.schematic_only {
+                    part.part_options.source_footprint.as_deref()
+                } else {
+                    None
+                },
                 part.part_options.catalog_part,
                 part.part_options.generic.as_ref(),
                 fitted,
@@ -381,7 +381,7 @@ fn grouped<'a>(
         .into_iter()
         .map(
             |(
-                (symbol, value, fp, catalog, generic, fitted, _, _),
+                (symbol, value, fp, hint, catalog, generic, fitted, _, _),
                 (alternate, mut designators),
             )| {
                 designators.sort_unstable();
@@ -399,7 +399,10 @@ fn grouped<'a>(
                     fitted,
                     library_reference: symbols.get(&symbol).copied().unwrap_or(""),
                     value,
-                    footprint: fp.and_then(|id| footprints.get(&id).copied()).unwrap_or(""),
+                    footprint: fp
+                        .and_then(|id| footprints.get(&id).copied())
+                        .or(hint)
+                        .unwrap_or(""),
                     designators,
                 }
             },

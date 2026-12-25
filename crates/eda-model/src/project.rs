@@ -66,6 +66,9 @@ impl AssemblyVariant {
 pub struct PartVariation {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub alternate: Option<Alternate>,
+    /// Explicit refit of a base Not Fitted occurrence.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub refit: bool,
     pub not_fitted: bool,
     pub comment: Option<String>,
 }

@@ -388,7 +388,8 @@ impl Dashboard {
 
 #[test]
 fn narrow_pin_cells_and_unplaced_property_actions() {
-    let (parts, mut targets) = sim::schematic_targets(&eda_engine::fixture::power_io());
+    let state = eda_engine::fixture::power_io();
+    let (parts, mut targets) = sim::schematic_targets(&state);
     let pkg = targets.packages.get_mut("U1").unwrap();
     pkg.count = 3;
     let id = pkg.sections[&1].component;
@@ -410,7 +411,13 @@ fn narrow_pin_cells_and_unplaced_property_actions() {
             },
             |ui| {
                 ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
-                d.component_models(ui, id, "U1", 0);
+                let c = state
+                    .schematic
+                    .components
+                    .iter()
+                    .find(|c| c.id == id)
+                    .unwrap();
+                d.component_models(ui, id, c, 0, |_| false);
                 symbol_map(
                     ui,
                     &d.targets.packages["U1"].sections[&1],
@@ -454,4 +461,34 @@ fn narrow_pin_cells_and_unplaced_property_actions() {
     }
     assert!(!d.open && !d.review.pending() && d.focus_part.is_none());
     assert_eq!(d.property_part, Some((id, 2)));
+}
+
+#[test]
+fn excluded_properties_explain_recovery_without_model_actions() {
+    let mut state = eda_engine::fixture::power_io();
+    let c = &mut state.schematic.components[0];
+    c.part_options.exclude_from_sim = true;
+    let ctx = egui::Context::default();
+    let mut d = Dashboard {
+        initialized: true,
+        ..Default::default()
+    };
+    let mut frame = ctx.run_ui(egui::RawInput::default(), |ui| {
+        d.component_models(ui, c.id, c, 1, |_| false);
+    });
+    frame.textures_delta.clear();
+    let text = frame
+        .shapes
+        .into_iter()
+        .filter_map(|s| {
+            if let egui::Shape::Text(t) = s.shape {
+                Some(t.galley.text().to_owned())
+            } else {
+                None
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(text.contains("Excluded from simulation") && text.contains("Clear Exclude"));
+    assert!(!text.contains("Model…") && !text.contains("Missing or ambiguous"));
 }

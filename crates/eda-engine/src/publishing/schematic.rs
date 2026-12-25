@@ -763,8 +763,12 @@ impl Page {
                 }
             }
         }
-        let (fit, value) =
-            crate::variants::effective(crate::assembly::job_variant(s), c.physical_id(), &c.value);
+        let (fit, value) = crate::variants::population(
+            crate::assembly::job_variant(s),
+            c.physical_id(),
+            &c.value,
+            c.part_options.dnp,
+        );
         let reference = s
             .symbols
             .symbols

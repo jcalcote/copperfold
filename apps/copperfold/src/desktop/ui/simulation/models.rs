@@ -10,9 +10,25 @@ impl Dashboard {
         &mut self,
         ui: &mut egui::Ui,
         id: Id,
-        logical: &str,
+        component: &eda_model::Component,
         available: usize,
+        unit_excluded: impl Fn(u16) -> bool,
     ) {
+        if component.part_options.mechanical.is_some() {
+            ui.weak("Pinless component · no simulation terminals");
+            return;
+        }
+        if component.part_options.exclude_from_sim {
+            self.property_part = None;
+            ui.strong("Excluded from simulation");
+            ui.weak(if component.package_id.is_some() {
+                "Clear Exclude unit from simulation in General to assign a model."
+            } else {
+                "Clear Exclude from simulation in General to assign a model."
+            });
+            return;
+        }
+        let logical = component.designator.as_str();
         self.inspecting = true;
         if !self.initialized {
             ui.ctx().request_repaint();
@@ -47,6 +63,10 @@ impl Dashboard {
             }
         });
         self.property_part = pkg.map(|_| (id, unit));
+        if unit_excluded(unit) {
+            ui.weak(format!("Part {unit} is excluded from simulation. Select that unit and clear Exclude unit from simulation in General."));
+            return;
+        }
         let Some(section) = pkg.and_then(|p| p.sections.get(&unit)) else {
             if pkg.is_some() {
                 ui.weak(format!("Part {unit} is unplaced · choose a placed part"));

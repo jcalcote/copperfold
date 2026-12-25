@@ -614,6 +614,16 @@ pub struct PartOptions {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub value_rotation: Option<u16>,
 
+    /// Electrical symbols can be omitted from board transfer without losing pins.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub schematic_only: bool,
+    /// Unit-local, including within a shared physical package.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub exclude_from_sim: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_footprint: Option<String>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub source_parameters: std::collections::BTreeMap<String, String>,
     /// Pinless mechanical hardware carries parameters without a PCB library link.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mechanical: Option<std::collections::BTreeMap<String, String>>,
@@ -657,6 +667,25 @@ impl GenericRatings {
     }
 }
 impl PartOptions {
+    pub fn on_board(&self) -> bool {
+        !self.schematic_only && self.mechanical.is_none()
+    }
+    pub fn simulated(&self) -> bool {
+        !self.exclude_from_sim && self.mechanical.is_none()
+    }
+    pub fn component_type(&self) -> &'static str {
+        match (
+            self.mechanical.is_some(),
+            self.schematic_only,
+            self.exclude_from_bom,
+        ) {
+            (true, _, true) => "Graphical",
+            (true, _, false) => "Mechanical",
+            (_, true, _) => "Schematic Only",
+            (_, _, true) => "Standard (No BOM)",
+            _ => "Standard",
+        }
+    }
     pub fn visible_comment(&self) -> Option<&str> {
         self.comment.as_deref().filter(|_| !self.hide_comment)
     }

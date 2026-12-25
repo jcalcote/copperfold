@@ -32,6 +32,7 @@ pub struct Conversion {
     pub documents: usize,
     pub occurrences: usize,
     pub components: usize,
+    pub board_components: usize,
     pub nets: Vec<Vec<(String, String)>>,
     #[serde(skip)]
     pub(crate) singletons: BTreeMap<(String, String), String>,
@@ -51,9 +52,15 @@ fn power_stock<'a>(
     notices: &mut BTreeSet<String>,
 ) -> Result<Option<(&'a str, bool)>> {
     let stock = part.lib_id.strip_prefix("power:");
-    if !part.reference.starts_with('#') || !part.footprint.is_empty() {
+    if !part.reference.starts_with('#') {
         return Ok(None);
     }
+    ensure!(
+        part.footprint.is_empty(),
+        "{} {}: a reserved power symbol carries a footprint. Remove the assignment or give the component an ordinary designator and rescan.",
+        part.sheet_file.display(),
+        part.reference
+    );
     let mut declared = placed.children("pin");
     let placed_pin = declared.next().map(|pin| pin.atom(1)).transpose()?;
     ensure!(
@@ -734,7 +741,7 @@ fn document_name(sheet: &SheetInstance) -> Result<String> {
     Ok(format!("{stem}.cfsch"))
 }
 
-fn flag(node: &Node, key: &str, default: bool) -> Result<bool> {
+pub(super) fn flag(node: &Node, key: &str, default: bool) -> Result<bool> {
     if node.children(key).next().is_none() {
         return Ok(default);
     }
@@ -819,32 +826,40 @@ impl Source {
         ensure!(candidates.next().is_none(), "Ambiguous footprint claim");
         if !part.on_board {
             ensure!(
-                node.scalar("on_board")? == "no"
-                    && part.unit == 1
-                    && part.style == 1
-                    && part.footprint.is_empty()
-                    && fp.is_none()
-                    && flag(node, "in_bom", true)?
-                    && node.children("pin").next().is_none(),
-                "Unsupported off-board component"
+                fp.is_none(),
+                "{} {}: excluded from PCB but a matching board footprint remains. Reconcile on_board and the PCB link before importing.",
+                part.sheet_file.display(),
+                part.reference
             );
-            for source in [node, def] {
+            if def.children("pin").next().is_none()
+                && def
+                    .children("symbol")
+                    .all(|s| s.children("pin").next().is_none())
+            {
                 ensure!(
-                    !parameters(source)
-                        .keys()
-                        .any(|k| k.to_ascii_lowercase().starts_with("sim.")
-                            || k.to_ascii_lowercase().starts_with("spice"))
-                        && source.children("model").next().is_none(),
-                    "Unsupported electrical model on mechanical component"
+                    part.unit == 1 && part.style == 1 && node.children("pin").next().is_none(),
+                    "Check the pinless symbol's unit and pin declarations"
                 );
+                for source in [node, def] {
+                    ensure!(
+                        !parameters(source).keys().any(|k| {
+                            let name = k.to_ascii_lowercase();
+                            name.starts_with("sim.") || name.starts_with("spice")
+                        }) && source.children("model").next().is_none(),
+                        "Pinless component cannot map an electrical model. Correct the model or restore its pins."
+                    );
+                }
+                notices.insert(format!(
+                    "{} · Simulation suppressed for pinless component.",
+                    part.reference
+                ));
+                let symbol = kicad::mechanical_symbol(def)?;
+                let id = symbol.id;
+                state.symbols.symbols.push(symbol);
+                return Ok((id, None, None));
             }
-            let symbol = kicad::mechanical_symbol(def)?;
-            let id = symbol.id;
-            state.symbols.symbols.push(symbol);
-            notices.insert(format!("{}: pinless Mechanical component, BOM only. Simulation suppressed (exclude_from_sim {}).",part.reference,if flag(node,"exclude_from_sim",false)? {"yes"}else{"no"}));
-            return Ok((id, None, None));
         }
-        if self.kind == Input::Schematic {
+        if self.kind == Input::Schematic || !part.on_board {
             let owner = format!("standalone-kicad/{}", part.reference);
             let (symbols, notes) =
                 kicad::embedded_symbols(def, &part.embedded_symbol, &owner, true)?;
@@ -865,6 +880,7 @@ impl Source {
                             .values()
                             .filter(|s| s.reference == part.reference)
                             .all(|s| s.lib_id == part.lib_id
+                                && s.on_board == part.on_board
                                 && s.footprint == part.footprint
                                 && s.parameters == part.parameters),
                     "Conflicting package definitions"
@@ -888,7 +904,9 @@ impl Source {
             } else {
                 &part.footprint
             };
-            notices.insert(format!("{} · Unbound footprint (source hint: {hint}). Assign and check a footprint before PCB update.",part.reference));
+            if part.on_board {
+                notices.insert(format!("{} · Unbound footprint (source hint: {hint}). Assign and check a footprint before PCB update.",part.reference));
+            }
             return Ok((symbol_id, None, package));
         }
         let fp = fp.context("Missing footprint")?;
@@ -1034,7 +1052,7 @@ impl Source {
             }
             let (symbol_id, footprint_id, package_id) = self
                 .placement(state, node, part, notices)
-                .with_context(|| format!("Reading {}", part.reference))?;
+                .with_context(|| format!("Reading {} in {}. Check package units, parameters and role assignments and retry.", part.reference,part.sheet_file.display()))?;
             let rotation = match mirror {
                 None => -angle,
                 Some("x") => 180 + angle,
@@ -1070,27 +1088,54 @@ impl Source {
                 .components
                 .last_mut()
                 .context("missing placed component")?;
-            let dnp = flag(node, "dnp", false)?;
-            let exclude = !flag(node, "in_bom", true)?;
+            let dnp = part.dnp;
+            let exclude = !part.in_bom;
+            let opts = &mut c.part_options;
             ensure!(
                 package_id.is_none()
-                    || (c.part_options.dnp == dnp && c.part_options.exclude_from_bom == exclude),
-                "Conflicting assembly flags on {}",
-                part.reference
+                    || (opts.dnp == dnp
+                        && opts.exclude_from_bom == exclude
+                        && opts.on_board() == part.on_board),
+                "{} {} unit {}: conflicting package roles. Match on_board, dnp and in_bom for all units and retry.",
+                part.sheet_file.display(),
+                part.reference,
+                part.unit
             );
-            c.part_options.dnp = dnp;
-            c.part_options.exclude_from_bom = exclude;
-            if !part.on_board {
-                let mut fields = parameters(self.definition(part)?);
-                fields.extend(part.parameters.clone());
-                c.part_options.mechanical = Some(fields);
-            }
+            opts.dnp = dnp;
+            opts.exclude_from_bom = exclude;
+            opts.exclude_from_sim = part.exclude_from_sim;
+            opts.source_footprint = node
+                .children("property")
+                .any(|p| p.atom(1).is_ok_and(|k| k.eq_ignore_ascii_case("Footprint")))
+                .then(|| part.footprint.clone());
             let symbol = state
                 .symbols
                 .symbols
                 .iter()
                 .find(|s| s.id == c.symbol_id)
                 .context("missing symbol")?;
+            if footprint_id.is_none() {
+                let mut fields = parameters(self.definition(part)?);
+                fields.extend(part.parameters.clone());
+                if !part.on_board && symbol.pins.is_empty() && symbol.unit.is_none() {
+                    opts.mechanical = Some(fields);
+                } else {
+                    opts.schematic_only = !part.on_board;
+                    opts.source_parameters = fields;
+                }
+            }
+            if !part.on_board || opts.exclude_from_sim || opts.exclude_from_bom || opts.dnp {
+                notices.insert(format!(
+                    "{} unit {} · {} · {} · {} · {} · exclude_from_sim {}",
+                    part.reference,
+                    part.unit,
+                    opts.component_type(),
+                    if opts.on_board() { "PCB" } else { "No PCB" },
+                    if exclude { "No BOM" } else { "In BOM" },
+                    if dnp { "Not Fitted" } else { "Fitted" },
+                    if opts.exclude_from_sim { "yes" } else { "no" }
+                ));
+            }
             anchors.record(doc, part, node, c, symbol)?;
             packages.insert(uuid, c.physical_id());
         }
@@ -1750,8 +1795,28 @@ pub fn convert_schematic_with_prior(
         .iter()
         .flat_map(|c| c.part_options.no_connect.iter().map(move |p| (c.id, p)))
         .collect();
+    let board_ids: BTreeSet<_> = physical
+        .schematic
+        .components
+        .iter()
+        .filter(|c| c.part_options.on_board())
+        .map(|c| c.id)
+        .collect();
+    let mut groups = BTreeSet::new();
     for net in connectivity::compile(&physical) {
-        if let ([pin], [name]) = (net.pins.as_slice(), net.names.as_slice())
+        let contacts: Vec<_> = net
+            .pins
+            .iter()
+            .filter(|p| board_ids.contains(&p.component_id))
+            .collect();
+        let projected: BTreeSet<_> = contacts
+            .iter()
+            .map(|p| (refs[&p.component_id].clone(), p.number.clone()))
+            .collect();
+        if projected.len() > 1 {
+            groups.insert(projected.into_iter().collect::<Vec<_>>());
+        }
+        if let ([pin], [name]) = (contacts.as_slice(), net.names.as_slice())
             && !pin.hidden
             && pin.electrical_type != eda_model::ElectricalType::NoConnect
             && !marked.contains(&(pin.component_id, &pin.number))
@@ -1810,7 +1875,7 @@ pub fn convert_schematic_with_prior(
             }
         }
     }
-    let groups: BTreeSet<_> = nets.iter().filter(|g| g.len() > 1).cloned().collect();
+
     let pcb: BTreeSet<Vec<_>> = pads
         .into_values()
         .filter(|g| g.len() > 1)
@@ -1845,6 +1910,14 @@ pub fn convert_schematic_with_prior(
         documents: state.schematic.sheets.len(),
         occurrences: report.sheets.len(),
         components: identities.len(),
+        board_components: physical
+            .schematic
+            .components
+            .iter()
+            .filter(|c| c.part_options.on_board())
+            .map(|c| c.physical_id())
+            .collect::<BTreeSet<_>>()
+            .len(),
         nets,
         singletons,
         notices,

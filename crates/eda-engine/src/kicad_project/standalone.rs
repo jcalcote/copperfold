@@ -457,6 +457,7 @@ pub(super) fn board<'a>(
         report.notices.insert("Additional board setup preferences omitted. Review mask, paste, routing, origins and output options.".into());
     }
     report.components = state.pcb.components.len();
+    report.board_components = report.components;
     report.pcb_groups = state.pcb.nets.len();
     Ok(ids)
 }

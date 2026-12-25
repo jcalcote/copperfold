@@ -54,6 +54,8 @@
 
 [M8j symbol display modes](../verification/013-m08j.md) · [Acceptance](../specs/workflow-matrix.md#m8j-symbol-display-modes) · 2026-12-24. IO-001/002/005. Imported drawings switch without changing physical contacts. Tested paired placement, reuse after source retirement and schematic PDF paths. Field placement remains open in M8J3.
 
+[M8j2 component participation](../verification/013-m08j2.md) · [Acceptance](../specs/workflow-matrix.md#m8j2-component-participation) · 2026-12-24. IO-001/002. Verified independent board projection, BOM, fitting, simulation and variant refit. Original paired Minima still requires artwork and board handling.
+
 ## Tasks
 
 | ID and user task | Altium source and date | Required for 1.0 | Status | Counterpart | Design evidence | Interaction evidence | Gap, next release or deferral reason |

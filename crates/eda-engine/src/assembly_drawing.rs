@@ -1,7 +1,7 @@
 //! Assembly-side drawings use millimetres and keep lettering legible from the viewing side.
 use crate::{
     assembly::{placements, population},
-    variants::{effective, escape_markup},
+    variants::{escape_markup, population as effective},
 };
 use eda_model::{PadShape, Point, ProjectState};
 use std::{collections::HashMap, fmt::Write};
@@ -89,8 +89,7 @@ fn render(state: &ProjectState, bottom: bool, mut bodies: Option<&mut Bodies>) -
         if fp.details.mounting_hole {
             continue; // Already shown with the nonplated bores.
         }
-        let (fitted, comment) = effective(variant, p.source_id, p.value);
-        let fitted = fitted && !p.dnp;
+        let (fitted, comment) = effective(variant, p.source_id, p.value, p.dnp);
         let world = |at| {
             let d = crate::geometry::rotate(at, p.rotation, p.bottom);
             project(Point::new(p.position.x + d.x, p.position.y + d.y))

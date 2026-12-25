@@ -934,6 +934,52 @@ fn split_package_and_mechanical_hardware_roundtrip() {
     assert_eq!(assembly::bill_of_materials(&fitted).len(), 1);
     assert!(!fitted.schematic.components[1].part_options.dnp);
     fs::write(at("First.kicad_sch"), &first).unwrap();
+    // Simulation masks belong to units, even when the physical package is edited.
+    fs::write(
+        at("Second.kicad_sch"),
+        second.replace("(dnp yes)", "(dnp yes)(exclude_from_sim yes)"),
+    )
+    .unwrap();
+    let (mixed, _) = kicad_project::convert_schematic(&project).unwrap();
+    let mut mixed = Engine::new(mixed);
+    let c = &mixed.snapshot().schematic.components[1];
+    let mut options = c.part_options.clone();
+    options.dnp = false;
+    options.schematic_only = true;
+    mixed
+        .execute(
+            mixed.revision(),
+            Command::SetPartOptions {
+                component_id: c.id,
+                options,
+            },
+        )
+        .unwrap();
+    let mixed = mixed.snapshot();
+    let units = &mixed.schematic.components[1..];
+    assert!(
+        units
+            .iter()
+            .all(|c| !c.part_options.dnp && c.part_options.schematic_only)
+    );
+    assert_ne!(
+        units[0].part_options.exclude_from_sim,
+        units[1].part_options.exclude_from_sim
+    );
+    assert!(
+        eda_engine::connectivity::compile(mixed)
+            .iter()
+            .any(|n| n.pins.len() == 2)
+    );
+    let parts = eda_engine::simulation::catalog(mixed);
+    assert_eq!(
+        parts["U1"]
+            .pins
+            .keys()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        ["1"]
+    );
     let alternate = second
         .replace("(lib_id Gate)", "(lib_id Gate)(convert 2)")
         .replace("(label BUS(at 12.7 10.16", "(label BUS(at 12.7 15.24");

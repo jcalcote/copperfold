@@ -422,30 +422,121 @@ struct ComponentDraft {
     conflicted: bool,
 }
 
+fn component_lock(ui: &mut egui::Ui, locked: &mut bool, target: &str) {
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(23., 20.), egui::Sense::click());
+    if response.clicked() {
+        *locked = !*locked;
+    }
+    let ink = ui.style().interact_selectable(&response, *locked);
+    let center = rect.center();
+    let painter = ui.painter();
+    painter.rect_filled(rect, 3., ink.bg_fill);
+    let body = Rect::from_center_size(center + egui::vec2(0., 2.), egui::vec2(10., 8.));
+    painter.rect_filled(body, 1., ink.fg_stroke.color);
+    painter.circle_filled(body.center(), 1.4, ink.bg_fill);
+    let offset = if *locked { 0. } else { 4. };
+    let arch = [
+        (-3., -1.),
+        (-3., -5.),
+        (-1., -7.),
+        (1., -7.),
+        (3., -5.),
+        (3., -1.),
+    ];
+    painter.add(egui::Shape::line(
+        arch.into_iter()
+            .map(|(x, y)| center + egui::vec2(x + offset, y))
+            .collect(),
+        Stroke::new(1.5, ink.fg_stroke.color),
+    ));
+    response.on_hover_text(format!(
+        "{} {target}",
+        if *locked { "Unlock" } else { "Lock" }
+    ));
+}
+
 impl ComponentDraft {
     // The warning changes widget order while editing. Keep text focus and
     // local undo tied to the field, component and project session.
-    fn fields(&mut self, ui: &mut egui::Ui, session: Id) -> (egui::Response, egui::Response) {
+    fn fields(
+        &mut self,
+        ui: &mut egui::Ui,
+        session: Id,
+        options: &mut eda_model::schematic::PartOptions,
+    ) -> (egui::Response, egui::Response) {
         if self.conflicted {
             ui.colored_label(
                 Color32::YELLOW,
                 "This part changed in another client. Review before applying.",
             );
         }
-        ui.label("Ctrl+Arrow nudges one grid; Ctrl+Shift+Arrow nudges ten");
-        ui.label("Designator");
-        let name = ui.add(egui::TextEdit::singleline(&mut self.designator).id_salt((
-            "component designator",
-            session,
-            self.id,
-        )));
-        ui.label("Value");
-        let value_edit = ui.add(egui::TextEdit::singleline(&mut self.value).id_salt((
-            "component value",
-            session,
-            self.id,
-        )));
-
+        let compact = ui.available_width() < 218.;
+        let field = |ui: &mut egui::Ui,
+                     label: &str,
+                     text: &mut String,
+                     hide: &mut bool,
+                     locked: &mut bool,
+                     reference: bool,
+                     owner_locked: bool| {
+            let title = if reference { "designator" } else { "value" };
+            if compact {
+                ui.label(label);
+            }
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.;
+                if !compact {
+                    ui.add_sized([75., 20.], egui::Label::new(label));
+                }
+                let edit = ui
+                    .add_enabled(
+                        !owner_locked && !*locked,
+                        egui::TextEdit::singleline(text)
+                            .desired_width((ui.available_width() - 67.).max(32.))
+                            .id_salt((title, session, self.id)),
+                    )
+                    .on_hover_text(if reference {
+                        "Package designator"
+                    } else {
+                        "Component value"
+                    });
+                ui.add_enabled_ui(!owner_locked && (reference || !*locked), |ui| {
+                    let mut visible = !*hide;
+                    footprint_layers::visibility_eye(ui, &mut visible, title);
+                    *hide = !visible;
+                });
+                ui.add_enabled_ui(!reference || !owner_locked, |ui| {
+                    component_lock(
+                        ui,
+                        locked,
+                        if reference {
+                            "package designator"
+                        } else {
+                            "component"
+                        },
+                    );
+                });
+                edit
+            })
+            .inner
+        };
+        let name = field(
+            ui,
+            "Designator",
+            &mut self.designator,
+            &mut options.hide_designator,
+            &mut options.lock_designator,
+            true,
+            options.locked,
+        );
+        let value_edit = field(
+            ui,
+            "Comment",
+            &mut self.value,
+            &mut options.hide_value,
+            &mut options.locked,
+            false,
+            false,
+        );
         (name, value_edit)
     }
 }
@@ -3850,13 +3941,110 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                     .find(|component| Some(component.id) == self.selection.single())
                     .filter(|_| self.tool != Tool::Component)
                 {
+                    ui.strong("General");
+                    if self.component_draft.as_ref().map(|draft| draft.id) != Some(component.id) {
+                        self.component_draft = Some(ComponentDraft {
+                            id: component.id,
+                            designator: component.designator.clone(),
+                            value: component.value.clone(),
+                            footprint_id: component.footprint_id,
+                            conflicted: false,
+                        });
+                    }
+                    let allow_caption_edit = self.documents.hierarchy.compiled.is_none()
+                        && self.sch_filter.components
+                        && self.allows(component.id);
+                    let draft = self.component_draft.as_mut().expect("component draft");
+                    if draft.conflicted
+                        && (component.part_options.generic.is_some()
+                            || component.part_options.catalog_part.is_some())
+                    {
+                        ui.colored_label(
+                            Color32::YELLOW,
+                            "Project changed. Reload the part before editing.",
+                        );
+                        if ui.button("Reload Properties").clicked() {
+                            self.component_draft = None;
+                        }
+                        return;
+                    }
+                    let mut captions = component.part_options.clone();
+                    let (name, value_edit) = ui
+                        .add_enabled_ui(allow_caption_edit, |ui| {
+                            draft.fields(ui, self.client.record.session_id, &mut captions)
+                        })
+                        .inner;
+                    if captions != component.part_options {
+                        self.execute(Command::SetPartOptions {
+                            component_id: component.id,
+                            options: captions,
+                        });
+                        return;
+                    }
                     if self.documents.hierarchy.compiled.is_none() {
                         let enabled = self.sch_filter.components
                             && self.allows(component.id)
                             && component.package_id.is_none()
                             && !component.part_options.lock_part
                             && !component.part_options.locked;
-                        ui.strong("General");
+                        if let Some(sym) = state
+                            .symbols
+                            .symbols
+                            .iter()
+                            .find(|s| s.id == component.symbol_id && !s.simulation_only())
+                        {
+                            let mut options = component.part_options.clone();
+                            ui.label(format!(
+                                "Description · {}",
+                                options
+                                    .source_parameters
+                                    .get("Description")
+                                    .or_else(|| options.mechanical.as_ref()?.get("Description"))
+                                    .or_else(|| sym.import.as_ref()?.parameters.get("Description"))
+                                    .unwrap_or(&component.value)
+                            ));
+                            ui.add_enabled_ui(
+                                !options.locked
+                                    && self.sch_filter.components
+                                    && self.allows(component.id),
+                                |ui| {
+                                    multipart::participation(
+                                        ui,
+                                        &mut options,
+                                        true,
+                                        component.package_id.is_some(),
+                                    );
+                                },
+                            );
+                            if let Some(fp) = &options.source_footprint {
+                                ui.small(format!(
+                                    "Source footprint · {}",
+                                    if fp.is_empty() { "none" } else { fp }
+                                ));
+                            }
+                            if component.footprint_id.is_none() && options.mechanical.is_none() {
+                                ui.small("Unbound · assign a footprint before PCB transfer.");
+                            }
+                            let key = ui.make_persistent_id(("role_error", component.id));
+                            if options != component.part_options {
+                                let ok = self.execute_result(Command::SetPartOptions {
+                                    component_id: component.id,
+                                    options,
+                                });
+                                ui.data_mut(|d| {
+                                    d.insert_temp(key, (!ok).then(|| self.status.clone()))
+                                });
+                                return;
+                            }
+                            if let Some(message) =
+                                ui.data(|d| d.get_temp::<Option<String>>(key)).flatten()
+                            {
+                                ui.colored_label(Color32::ORANGE, message);
+                                if ui.small_button("Dismiss").clicked() {
+                                    ui.data_mut(|d| d.remove::<Option<String>>(key));
+                                }
+                            }
+                        }
                         ui.horizontal_wrapped(|ui| {
                             ui.label("Design Item ID");
                             if ui
@@ -3966,12 +4154,17 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                     let physical = scope.map_or(component.id, |id| {
                         eda_engine::channels::scoped(id, component.id)
                     });
-                    self.simulation.component_models(
-                        ui,
-                        physical,
-                        &component.designator,
-                        available,
-                    );
+                    self.simulation
+                        .component_models(ui, physical, component, available, |unit| {
+                            full.components.iter().any(|c| {
+                                c.physical_id() == component.physical_id()
+                                    && c.part_options.exclude_from_sim
+                                    && state.symbols.symbols.iter().any(|s| {
+                                        s.id == c.symbol_id
+                                            && s.unit.is_some_and(|u| u.number == unit)
+                                    })
+                            })
+                        });
                     self.auto_text_button(
                         ui,
                         component.id,
@@ -3998,30 +4191,9 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                         ui.label("Unlock component before editing.");
                         return;
                     }
-                    if self.component_draft.as_ref().map(|draft| draft.id) != Some(component.id) {
-                        self.component_draft = Some(ComponentDraft {
-                            id: component.id,
-                            designator: component.designator.clone(),
-                            value: component.value.clone(),
-                            footprint_id: component.footprint_id,
-                            conflicted: false,
-                        });
-                    }
-                    let draft = self.component_draft.as_mut().expect("component draft");
-                    if draft.conflicted
-                        && (component.part_options.generic.is_some()
-                            || component.part_options.catalog_part.is_some())
-                    {
-                        ui.colored_label(
-                            Color32::YELLOW,
-                            "Project changed. Reload the part before editing.",
-                        );
-                        if ui.button("Reload Properties").clicked() {
-                            self.component_draft = None;
-                        }
+                    let Some(draft) = self.component_draft.as_mut() else {
                         return;
-                    }
-                    let (name, value_edit) = draft.fields(ui, self.client.record.session_id);
+                    };
                     if virtual_symbol.is_none() {
                         ui.label("Footprint");
                         egui::ComboBox::from_id_salt("component_footprint")
@@ -4110,6 +4282,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                         }
                         return;
                     }
+                    ui.label("Ctrl+Arrow nudges one grid; Ctrl+Shift+Arrow nudges ten");
                     let mut rotation = component.rotation;
                     egui::ComboBox::from_label("Rotation")
                         .selected_text(format!("{}°", (360 - rotation) % 360))
@@ -4330,6 +4503,27 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                         offline::placement_value(spec, &self.value);
                     }
                     self.offline.placement_notice(ui);
+                    if self.tool == Tool::Component
+                        && self.model_place.pending.is_none()
+                        && !state.symbols.symbols.iter().any(|s| {
+                            Some(s.id) == self.symbol && (s.simulation_only() || s.pins.is_empty())
+                        })
+                    {
+                        if let Some(package) = self.placement_package
+                            && let Some(c) = state
+                                .schematic
+                                .components
+                                .iter()
+                                .find(|c| c.package_id == Some(package))
+                        {
+                            let mut opts = c.part_options.clone();
+                            opts.exclude_from_sim = self.placement_options.exclude_from_sim;
+                            multipart::participation(ui, &mut opts, false, true);
+                            self.placement_options.exclude_from_sim = opts.exclude_from_sim;
+                        } else {
+                            multipart::participation(ui, &mut self.placement_options, true, false);
+                        }
+                    }
                     caption_options(ui, &mut self.placement_options);
                 }
             }
@@ -5065,12 +5259,20 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                 }
             };
             let opts = &self.placement_options;
-            let cmd = if !opts.symbol_mode.is_default()
+            let cmd = if opts.schematic_only
+                || opts.exclude_from_sim
+                || opts.exclude_from_bom
+                || opts.dnp
+                || !opts.symbol_mode.is_default()
                 || opts.hide_designator
                 || opts.hide_value
                 || opts.comment.is_some()
             {
                 Command::PlaceWithCaptions {
+                    schematic_only: opts.schematic_only,
+                    exclude_from_sim: opts.exclude_from_sim,
+                    exclude_from_bom: opts.exclude_from_bom,
+                    dnp: opts.dnp,
                     placement: Box::new(cmd),
                     symbol_mode: opts.symbol_mode,
                     hide_designator: opts.hide_designator,
@@ -10606,7 +10808,14 @@ fn draw_schematic(
                     placed_labels.push(rect);
                 }
             }
-            if variant.is_some() {
+            if !eda_engine::variants::population(
+                variant,
+                component.physical_id(),
+                &component.value,
+                component.part_options.dnp,
+            )
+            .0
+            {
                 let points = symbol_body_corners(symbol).map(|at| {
                     view.screen(symbol_world(
                         component.position,
@@ -10614,12 +10823,7 @@ fn draw_schematic(
                         (component.rotation, component.mirrored),
                     ))
                 });
-                variants::mark_absent(
-                    painter,
-                    Rect::from_points(&points),
-                    variant,
-                    component.physical_id(),
-                );
+                variants::mark_absent(painter, Rect::from_points(&points));
             }
         }
     }
@@ -11228,6 +11432,11 @@ fn draw_pcb_overlay(
     let variant = options
         .variant
         .and_then(|id| state.manifest.variants.get(&id));
+    let absent = if options.assembly_overlay && !options.plotted {
+        eda_engine::variants::absent(state, variant)
+    } else {
+        Default::default()
+    };
     let values: HashMap<_, _> = if options.comments {
         state
             .schematic
@@ -11364,8 +11573,8 @@ fn draw_pcb_overlay(
             );
             labels.push((component.id, hit));
         }
-        if options.assembly_overlay && !options.plotted {
-            variants::mark_absent(painter, rect, variant, component.source_component_id);
+        if absent.contains(&component.source_component_id) {
+            variants::mark_absent(painter, rect);
         }
         if let Some(value) = values.get(&component.source_component_id) {
             let (_, value) =
@@ -12419,7 +12628,7 @@ mod workspace_tests {
                         ..Default::default()
                     },
                     |ui| {
-                        let (name, field) = draft.fields(ui, session);
+                        let (name, field) = draft.fields(ui, session, &mut Default::default());
                         let editing = if value { field } else { name };
                         if frame == 0 {
                             editing.request_focus()

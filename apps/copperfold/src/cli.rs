@@ -133,6 +133,52 @@ pub fn run(arguments: &[String]) -> Result<()> {
         return Ok(());
     }
     let response = match action.as_str() {
+        "part-options" => {
+            let revision = client.request(Operation::ProjectGet)?.project_revision;
+            let state = client.snapshot()?;
+            let [id, changes @ ..] = rest else {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&state.schematic.components)?
+                );
+                return Ok(());
+            };
+            let component_id = id.parse()?;
+            let mut options = state
+                .schematic
+                .components
+                .iter()
+                .find(|c| c.id == component_id)
+                .context("Unknown component ID")?
+                .part_options
+                .clone();
+            if changes.is_empty() {
+                println!("{}", serde_json::to_string_pretty(&options)?);
+                return Ok(());
+            }
+            for pair in changes {
+                let (key, value) = pair
+                    .split_once('=')
+                    .context("Use name=true or name=false")?;
+                let field = match key {
+                    "schematic_only" => &mut options.schematic_only,
+                    "exclude_from_sim" => &mut options.exclude_from_sim,
+                    "exclude_from_bom" => &mut options.exclude_from_bom,
+                    "dnp" => &mut options.dnp,
+                    _ => {
+                        bail!("Expected schematic_only, exclude_from_sim, exclude_from_bom or dnp")
+                    }
+                };
+                *field = value.parse()?;
+            }
+            client.execute(
+                revision,
+                Command::SetPartOptions {
+                    component_id,
+                    options,
+                },
+            )?
+        }
         "step-attach" => {
             let [reference, file] = rest else {
                 bail!("Expected designator and STEP path")
@@ -370,6 +416,7 @@ pub fn run(arguments: &[String]) -> Result<()> {
         "set-constraints"
             | "set-active-bom"
             | "add-document"
+            | "part-options"
             | "apply-eco"
             | "library-import"
             | "step-attach"

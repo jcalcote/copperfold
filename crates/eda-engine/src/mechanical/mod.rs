@@ -572,6 +572,7 @@ impl Scene {
         let mut parts = Vec::new();
         let mut issues = Vec::new();
         let mut models = HashMap::new();
+        let absent = crate::variants::absent(s, variant);
         for c in &s.pcb.components {
             let fp = s
                 .footprints
@@ -579,7 +580,7 @@ impl Scene {
                 .iter()
                 .find(|f| f.id == c.footprint_id)
                 .context("Missing footprint")?;
-            let fitted = crate::variants::effective(variant, c.source_component_id, "").0;
+            let fitted = !absent.contains(&c.source_component_id);
             let mut part = Part {
                 bodies: vec![],
                 attachments: 0,

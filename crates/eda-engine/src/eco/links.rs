@@ -8,7 +8,7 @@ pub(crate) fn apply(
     changes: Vec<(Id, Option<Id>)>,
 ) -> Result<Vec<Id>, EngineError> {
     let sources: HashSet<_> = crate::channels::occurrences(&state.schematic)
-        .filter(|(c, _, _)| c.part_options.mechanical.is_none())
+        .filter(|(c, _, _)| c.part_options.on_board())
         .map(|(_, id, _)| id)
         .collect();
     if state.pcb.components.iter().any(|c| sources.contains(&c.id)) {
@@ -49,7 +49,7 @@ pub(crate) fn apply(
     Ok(ids)
 }
 
-pub(super) fn mapping_issue(state: &ProjectState, source: &eda_model::Component) -> Option<String> {
+pub(crate) fn mapping_issue(state: &ProjectState, source: &eda_model::Component) -> Option<String> {
     let Some(fp) = state
         .footprints
         .footprints

@@ -269,6 +269,25 @@ pub fn compile(state: &ProjectState) -> Vec<CompiledNet> {
     compile_islands(&crate::channels::expanded(state), true)
 }
 
+/// Compile the whole circuit first. Board participation changes only the
+/// terminal set, never the conductors, aliases or original net spelling.
+pub(crate) fn board_nets(state: &ProjectState) -> Vec<CompiledNet> {
+    let expanded = crate::channels::expanded(state);
+    let eligible: std::collections::HashSet<_> = expanded
+        .schematic
+        .components
+        .iter()
+        .filter(|c| c.part_options.on_board())
+        .map(|c| c.id)
+        .collect();
+    let mut nets = compile_islands(&expanded, true);
+    nets.retain_mut(|net| {
+        net.pins.retain(|pin| eligible.contains(&pin.component_id));
+        !net.pins.is_empty()
+    });
+    nets
+}
+
 // Include unpopulated islands and all hierarchical occurrences. A graphical
 // conversion can change the legacy case comparison even on remote sheets.
 pub(crate) fn membership(state: &ProjectState) -> Vec<crate::schematic_selection::IslandMembers> {

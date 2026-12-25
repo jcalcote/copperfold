@@ -168,6 +168,7 @@ pub fn packing_review(
         for (target, owner, used) in &mut dest {
             if review.per_sheet && owner.sheet_id != first.sheet_id
                 || owner.footprint_id != first.footprint_id
+                || owner.part_options.on_board() != first.part_options.on_board()
                 || owner.part_options.dnp != first.part_options.dnp
                 || owner.part_options.exclude_from_bom != first.part_options.exclude_from_bom
                 || owner.value != first.value

@@ -95,25 +95,11 @@ pub(super) fn choice(ui: &mut egui::Ui, s: &ProjectState, key: &str, id: &mut Op
             }
         });
 }
-fn mark(p: &egui::Painter, rect: Rect) {
+pub(super) fn mark_absent(p: &egui::Painter, rect: Rect) {
     let stroke = Stroke::new(2., Color32::from_rgb(206, 60, 69));
     p.line_segment([rect.left_top(), rect.right_bottom()], stroke);
     p.line_segment([rect.left_bottom(), rect.right_top()], stroke);
 }
-pub(super) fn mark_absent(
-    p: &egui::Painter,
-    rect: Rect,
-    variant: Option<&AssemblyVariant>,
-    source: Id,
-) {
-    if variant
-        .and_then(|v| v.parts.get(&source))
-        .is_some_and(|p| p.not_fitted)
-    {
-        mark(p, rect);
-    }
-}
-
 impl DesktopApp {
     pub(super) fn variant_keys(&mut self, ui: &egui::Ui) {
         let prefix = &mut self.variants.project_key;
@@ -454,9 +440,8 @@ impl DesktopApp {
                     })
                     .filter(|p| seen.insert(p.physical_id()))
                     .filter_map(|p| {
-                        let mut actual = effective(current, p.physical_id(), &p.value);
-                        let mut compare = effective(comparison, p.physical_id(), &p.value);
-                        if p.part_options.dnp{actual.0=false;compare.0=false;}
+                        let actual = eda_engine::variants::population(current,p.physical_id(),&p.value,p.part_options.dnp);
+                        let compare = eda_engine::variants::population(comparison,p.physical_id(),&p.value,p.part_options.dnp);
                         ((!m.differences || actual != compare || alternate(current,p.physical_id())!=alternate(comparison,p.physical_id()))
                             && [p.designator.as_str(), actual.1, compare.1]
                                 .iter()

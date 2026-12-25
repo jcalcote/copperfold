@@ -50,6 +50,9 @@ pub struct PlacedSymbol {
     pub sheet_file: PathBuf,
     pub footprint: String,
     pub on_board: bool,
+    pub in_bom: bool,
+    pub dnp: bool,
+    pub exclude_from_sim: bool,
 }
 
 #[derive(Serialize)]
@@ -283,6 +286,17 @@ impl Reader<'_> {
                 )?
             };
             ensure!(!reference.trim().is_empty(), "Empty component reference");
+            // Keep inspecting other symbols for the analysis log. Any diagnostic
+            // blocks conversion before an inspected value can be placed.
+            let mut role = |name, default| {
+                schematic::flag(symbol, name, default).unwrap_or_else(|error| {
+                    self.report.diagnostics.push(format!(
+                        "{} {reference} unit {unit} at {key}: {error}. Set {name} to yes or no and rescan",
+                        relative.display()
+                    ));
+                    default
+                })
+            };
             let part = PlacedSymbol {
                 style: style.unwrap_or(1),
                 reference: reference.clone(),
@@ -299,16 +313,15 @@ impl Reader<'_> {
                 sheet_file: relative.into(),
                 parameters: parameters(symbol),
                 datasheet: property(symbol, "Datasheet").ok().map(str::to_owned),
-                footprint: if self.loose
-                    && !keys.iter().any(|k| k.eq_ignore_ascii_case("Footprint"))
-                {
+                footprint: if !keys.iter().any(|k| k.eq_ignore_ascii_case("Footprint")) {
                     String::new()
                 } else {
                     property(symbol, "Footprint")?.into()
                 },
-                on_board: ((self.loose || reference.starts_with('#'))
-                    && symbol.children("on_board").next().is_none())
-                    || symbol.scalar("on_board")? == "yes",
+                on_board: role("on_board", true),
+                in_bom: role("in_bom", true),
+                dnp: role("dnp", false),
+                exclude_from_sim: role("exclude_from_sim", false),
             };
             ensure!(
                 self.report.symbols.insert(key.clone(), part).is_none(),
@@ -596,6 +609,9 @@ impl Source {
                         fp.reference
                     )),
                     Some(s) => {
+                        if !s.on_board {
+                            report.diagnostics.push(format!("{} {} at {path}: excluded from PCB but a linked footprint remains. Reconcile on_board and the PCB link before importing.",s.sheet_file.display(),s.reference));
+                        }
                         if !linked.insert(path) {
                             bail!("multiple footprints link to {path}");
                         }

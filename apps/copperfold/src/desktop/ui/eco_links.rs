@@ -229,7 +229,7 @@ impl DesktopApp {
             .unwrap_or(&s.schematic);
         let mut ids = HashSet::new();
         for (c, id, name) in eda_engine::channels::occurrences(sch) {
-            if c.part_options.mechanical.is_none() && ids.insert(id) {
+            if c.part_options.on_board() && ids.insert(id) {
                 d.sides[0].push(Item::new(id, name, c.footprint_id, s));
             }
         }

@@ -449,6 +449,14 @@ pub enum Command {
     PlaceWithCaptions {
         placement: Box<Command>,
         #[serde(default)]
+        schematic_only: bool,
+        #[serde(default)]
+        exclude_from_sim: bool,
+        #[serde(default)]
+        exclude_from_bom: bool,
+        #[serde(default)]
+        dnp: bool,
+        #[serde(default)]
         symbol_mode: crate::generic::SymbolMode,
         hide_designator: bool,
         hide_value: bool,
@@ -3398,6 +3406,10 @@ fn apply_reporting(
     match command {
         Command::PlaceWithCaptions {
             placement,
+            schematic_only,
+            exclude_from_sim,
+            exclude_from_bom,
+            dnp,
             symbol_mode,
             hide_designator,
             hide_value,
@@ -3434,7 +3446,18 @@ fn apply_reporting(
                     bind,
                 )?;
             }
+            let sibling = state.schematic.components[n].package_id.is_some_and(|id| {
+                state.schematic.components[..n]
+                    .iter()
+                    .any(|c| c.package_id == Some(id))
+            });
             let opts = &mut state.schematic.components[n].part_options;
+            if !sibling {
+                opts.schematic_only = schematic_only;
+                opts.exclude_from_bom = exclude_from_bom;
+                opts.dnp = dnp;
+            }
+            opts.exclude_from_sim = exclude_from_sim;
             opts.hide_designator = hide_designator;
             opts.hide_value = hide_value;
             opts.hide_comment = hide_comment;
@@ -5314,6 +5337,7 @@ fn apply_reporting(
                 .map(|c| c.part_options.clone())
                 .unwrap_or_default();
             part_options.no_connect.clear();
+            part_options.exclude_from_sim = false;
             part_options.locked = false;
             part_options.swap_groups = None;
             part_options.comment = None;
@@ -5458,6 +5482,49 @@ fn apply_reporting(
             component_id,
             options,
         } => {
+            let source = state
+                .schematic
+                .components
+                .iter()
+                .find(|c| c.id == component_id)
+                .ok_or(EngineError::UnknownId)?;
+            let old = &source.part_options;
+            let package_changed = old.schematic_only != options.schematic_only
+                || old.dnp != options.dnp
+                || old.exclude_from_bom != options.exclude_from_bom;
+            if package_changed || old.exclude_from_sim != options.exclude_from_sim {
+                if old.locked
+                    || package_changed
+                        && state.schematic.components.iter().any(|c| {
+                            c.physical_id() == source.physical_id() && c.part_options.locked
+                        })
+                {
+                    return Err(EngineError::LibraryImport(
+                        "Unlock the affected parts first".into(),
+                    ));
+                }
+                if old.schematic_only != options.schematic_only {
+                    if old.mechanical.is_some()
+                        || state
+                            .symbols
+                            .symbols
+                            .iter()
+                            .find(|s| s.id == source.symbol_id)
+                            .is_none_or(|s| s.pins.is_empty() || s.simulation_only())
+                    {
+                        return Err(EngineError::LibraryImport(
+                            "Choose an electrical component with pins".into(),
+                        ));
+                    }
+                    if !options.schematic_only
+                        && let Some(issue) = crate::eco::links::mapping_issue(state, source)
+                    {
+                        return Err(EngineError::LibraryImport(format!(
+                            "{issue}. Assign a compatible footprint before choosing Standard."
+                        )));
+                    }
+                }
+            }
             let c = state
                 .schematic
                 .components
@@ -5475,6 +5542,10 @@ fn apply_reporting(
             c.part_options
                 .no_connect
                 .retain(|n| options.no_connect.contains(n));
+            c.part_options.schematic_only = options.schematic_only;
+            c.part_options.exclude_from_sim = options.exclude_from_sim;
+            c.part_options.exclude_from_bom = options.exclude_from_bom;
+            c.part_options.dnp = options.dnp;
             c.part_options.locked = options.locked;
             c.part_options.hide_designator = options.hide_designator;
             c.part_options.hide_value = options.hide_value;
@@ -5493,6 +5564,9 @@ fn apply_reporting(
                 .iter_mut()
                 .filter(|p| p.package_id == pkg)
             {
+                p.part_options.schematic_only = options.schematic_only;
+                p.part_options.exclude_from_bom = options.exclude_from_bom;
+                p.part_options.dnp = options.dnp;
                 p.part_options.lock_designator = options.lock_designator;
                 p.part_options.matching_id.clone_from(&options.matching_id);
                 ids.push(p.id);

@@ -689,7 +689,8 @@ pub fn validate_project(state: &ProjectState) -> Result<(), FormatError> {
             ));
         }
         if item.part_options.mechanical.is_some()
-            && (item.footprint_id.is_some()
+            && (item.part_options.schematic_only
+                || item.footprint_id.is_some()
                 || !symbols.get(&item.symbol_id).is_some_and(|s| {
                     s.import.is_none()
                         && s.unit.is_none()
@@ -706,6 +707,7 @@ pub fn validate_project(state: &ProjectState) -> Result<(), FormatError> {
                     unit.family,
                     &item.designator,
                     &item.value,
+                    item.part_options.schematic_only,
                     item.part_options.dnp,
                     item.part_options.exclude_from_bom,
                     item.footprint_id,

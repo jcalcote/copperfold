@@ -165,3 +165,4 @@ Each dated ADR records a decision, its reason, consequences, and the specificati
 | [0160](0160-exact-signal-names.md) | Retain exact electrical identifiers on fresh KiCad design imports. |
 | [0161](0161-bus-members-and-classes.md) | Preserve shared bus definitions and generated net class ownership through ECO. |
 | [0162](0162-symbol-display-modes.md) | Keep placed drawings, physical terminals and library defaults distinct. |
+| [0163](0163-component-participation.md) | Separate PCB, purchase, population and unit simulation choices. |

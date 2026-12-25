@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 pub use eda_model::requirements::{GROUP, Group, WIDTH, group, number, scoped};
 /// A name may change. A split, merge or changed pin set needs explicit review.
 pub fn nets(s: &ProjectState) -> BTreeMap<Id, String> {
-    crate::connectivity::compile(s)
+    crate::connectivity::board_nets(s)
         .into_iter()
         .filter_map(|n| {
             if n.pins.is_empty() || n.names.len() != 1 {

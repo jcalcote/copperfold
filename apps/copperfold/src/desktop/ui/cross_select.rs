@@ -21,6 +21,9 @@ fn counterparts(
         .collect();
     let mut matched: Vec<_> = eda_engine::channels::physical_occurrences(full)
         .filter_map(|(part, physical, channel, _)| {
+            if !part.part_options.on_board() {
+                return None;
+            }
             let b = board.get(&physical)?;
             if from.is_schematic()
                 && compiled.is_none_or(|tab| Some(tab) == channel)
@@ -83,7 +86,11 @@ impl DesktopApp {
             .map(|p| p.source_component_id)
             .collect();
         let mut tabs = eda_engine::channels::physical_occurrences(full)
-            .filter(|(c, p, _, _)| selected.contains(p) && self.tab_for_object(c.id) == target)
+            .filter(|(c, p, _, _)| {
+                c.part_options.on_board()
+                    && selected.contains(p)
+                    && self.tab_for_object(c.id) == target
+            })
             .map(|(_, _, tab, _)| tab);
         let tab = tabs.next()?;
         tabs.all(|other| other == tab).then_some(tab).flatten()
@@ -204,7 +211,8 @@ impl DesktopApp {
             .unwrap_or(&state.schematic);
         let mut links = eda_engine::channels::physical_occurrences(full)
             .filter(|(part, _, tab, _)| {
-                part.id == component.id
+                part.part_options.on_board()
+                    && part.id == component.id
                     && self
                         .documents
                         .hierarchy
@@ -293,7 +301,9 @@ impl DesktopApp {
             .unwrap_or(&state.schematic);
         let owners: Vec<_> = eda_engine::channels::physical_occurrences(full)
             .filter(|(c, id, _, _)| {
-                *id == board.source_component_id && c.footprint_id == Some(board.footprint_id)
+                c.part_options.on_board()
+                    && *id == board.source_component_id
+                    && c.footprint_id == Some(board.footprint_id)
             })
             .map(|(c, _, tab, name)| (c.clone(), tab, name))
             .collect();
@@ -375,7 +385,8 @@ impl DesktopApp {
             .unwrap_or(&s.schematic);
         let sheet: HashSet<_> = s.schematic.components.iter().map(|c| c.id).collect();
         for (c, physical, channel, designator) in eda_engine::channels::physical_occurrences(full) {
-            if !sheet.contains(&c.id)
+            if !c.part_options.on_board()
+                || !sheet.contains(&c.id)
                 || self
                     .documents
                     .hierarchy

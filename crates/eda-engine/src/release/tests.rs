@@ -385,6 +385,7 @@ fn per_set_population_overrides_separate_rows_and_rejects_mismatched_drawings() 
             parts: BTreeMap::from([(
                 part,
                 PartVariation {
+                    refit: false,
                     not_fitted: true,
                     comment: None,
                     alternate: None,
