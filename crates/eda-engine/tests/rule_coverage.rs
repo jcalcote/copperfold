@@ -446,6 +446,7 @@ fn put(s: &mut ProjectState, kind: Primitive, x: i64) -> Id {
                 });
             }
             s.pcb.components.push(eda_model::BoardComponent {
+                standalone: None,
                 hardware: None,
                 kicad_id: None,
                 fab_references: None,
@@ -459,7 +460,7 @@ fn put(s: &mut ProjectState, kind: Primitive, x: i64) -> Id {
                 footprint_id: fp.id,
                 source_component_id: component,
                 position: at,
-                rotation: 0,
+                rotation: 0.into(),
                 bottom: false,
                 designator: "X".into(),
                 legend: None,

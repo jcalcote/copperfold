@@ -125,10 +125,7 @@ pub fn generate(s: &ProjectState) -> Result<String, ExportError> {
         let (reference, pin, w, h, rotation) = if let Some(p) = pads.get(&g.object_id) {
             let land = lands[&p.footprint_pad_id];
             let part = comps[&p.component_id];
-            if land.layer_mask & !3 != 0
-                || board.placement.inner.contains_key(&p.id)
-                || !matches!(part.rotation, 0 | 90 | 180 | 270)
-            {
+            if land.layer_mask & !3 != 0 || board.placement.inner.contains_key(&p.id) {
                 return Err(ExportError::Netlist(
                     "Unsupported pad stack or rotation".into(),
                 ));

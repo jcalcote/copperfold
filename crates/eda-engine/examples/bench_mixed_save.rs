@@ -56,6 +56,7 @@ fn populate(state: &mut ProjectState, count: usize) -> Vec<Record> {
     for i in 0..count / 10 {
         let position = Point::new((i % 500) as i64 * 2_000_000, (i / 500) as i64 * 2_000_000);
         let component = BoardComponent {
+            standalone: None,
             hardware: None,
             kicad_id: None,
             fab_references: None,
@@ -68,7 +69,7 @@ fn populate(state: &mut ProjectState, count: usize) -> Vec<Record> {
             source_component_id: Id::new_v4(),
             footprint_id,
             position,
-            rotation: 0,
+            rotation: 0.into(),
             bottom: false,
             designator: format!("B{i}"),
         };

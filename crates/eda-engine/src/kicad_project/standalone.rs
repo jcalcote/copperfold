@@ -476,6 +476,9 @@ pub(super) fn owner(
         .extend(notes.into_iter().map(|n| format!("{name} · {n}")));
     let id = Id::new_v4();
     state.pcb.components.push(eda_model::BoardComponent {
+        standalone: (!library.details.mounting_hole)
+            .then(|| super::hardware(fp))
+            .transpose()?,
         hardware: None,
         kicad_id: library.details.kicad_id.clone(),
         fab_references: None,
@@ -490,7 +493,7 @@ pub(super) fn owner(
         footprint_id: library.id,
         designator: name.into(),
         position: Default::default(),
-        rotation: 0,
+        rotation: 0.into(),
         bottom: false,
         legend: None,
         swap_enabled: None,

@@ -575,7 +575,7 @@ fn build_pass(
     let rotations = pcb
         .components
         .iter()
-        .map(|c| (c.id, (c.rotation as f64, c.bottom)))
+        .map(|c| (c.id, (c.rotation.degrees(), c.bottom)))
         .collect::<std::collections::HashMap<_, _>>();
     let owners: std::collections::HashMap<_, _> =
         pcb.pads.iter().map(|p| (p.id, p.component_id)).collect();

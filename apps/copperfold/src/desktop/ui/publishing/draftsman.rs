@@ -1191,7 +1191,7 @@ mod tests {
                 let style = e.book.documents[e.doc].sheets[e.index].items[0]
                     .captions
                     .overrides[&caption.component];
-                assert_eq!(style.rotation, (caption.rotation + 90) % 360);
+                assert_eq!(style.rotation, caption.rotation + 90.into());
                 assert_eq!(style.position, pubdoc::CaptionPosition::Manual);
             }
         }

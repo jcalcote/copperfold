@@ -86,7 +86,7 @@ impl Default for SelectionFilter {
     }
 }
 
-/// Axis-aligned local extents rotate with the quarter-turn footprint transforms.
+/// Axis-aligned local extents rotate with the footprint.
 #[derive(Clone, Copy)]
 pub(super) struct FootprintBody {
     min: Point,
@@ -109,7 +109,17 @@ impl FootprintBody {
         };
         let margin = (NATIVE_PER_MM * 0.45).round() as i64;
         for p in &fp.pads {
-            include(p.position, p.width / 2 + margin, p.height / 2 + margin);
+            let (a, b) = eda_engine::geometry::placed_land(p, p.position.into(), 0, false).bounds();
+            include(
+                Point::new(a.x.floor() as i64, a.y.floor() as i64),
+                margin,
+                margin,
+            );
+            include(
+                Point::new(b.x.ceil() as i64, b.y.ceil() as i64),
+                margin,
+                margin,
+            );
         }
         for stroke in &fp.legend {
             for &vertex in &stroke.vertices {
@@ -123,9 +133,22 @@ impl FootprintBody {
         Self { min: lo, max: hi }
     }
 
+    pub(super) fn shape(
+        self,
+        c: &eda_model::BoardComponent,
+        view: &View,
+    ) -> eda_engine::geometry::Shape {
+        selection::screen_shape(
+            view,
+            eda_engine::geometry::placed_body(c, (self.min, self.max)),
+        )
+    }
     pub(super) fn screen(self, c: &eda_model::BoardComponent, view: &View) -> Rect {
-        let screen = |p| view.screen(symbol_world(c.position, p, (c.rotation, c.bottom)));
-        Rect::from_two_pos(screen(self.min), screen(self.max))
+        let (a, b) = self.shape(c, view).bounds();
+        Rect::from_two_pos(
+            Pos2::new(a.x as f32, a.y as f32),
+            Pos2::new(b.x as f32, b.y as f32),
+        )
     }
 }
 
@@ -186,11 +209,15 @@ impl Default for PcbWorkspace {
     }
 }
 impl PcbWorkspace {
-    pub fn clear_gesture(&mut self) {
+    pub fn clear_gesture(&mut self, status: &mut String) {
         self.setting_origin = false;
         self.grid_dialog = false;
         self.legend = None;
         self.pickup.anchor = None;
+        if self.pickup.rotate.take().is_some() {
+            *status = "Rotation canceled".into();
+        }
+        self.pickup.draft = None;
         self.pickup.command = None;
         self.pickup.connection = None;
         self.pickup.choose = false;
@@ -494,11 +521,7 @@ impl DesktopApp {
         if self.dragging && self.route_drag.is_none() {
             if key(egui::Modifiers::NONE, egui::Key::L) && !self.pcb_ui.pickup.connected {
                 self.preview_mirrored ^= true;
-                if self.preview_rotation.is_multiple_of(180) {
-                    self.drag_offset.x = -self.drag_offset.x;
-                } else {
-                    self.drag_offset.y = -self.drag_offset.y;
-                }
+                self.set_move_rotation(-self.pcb_ui.pickup.rotation);
             }
             return;
         }
@@ -633,8 +656,21 @@ impl DesktopApp {
                 if !self.allows(c.id) || !self.pick_layer(side) {
                     return None;
                 }
-                let rect = self.pcb_ui.bodies.get(&c.footprint_id)?.screen(c, view);
-                rect.expand(3.5).contains(pos).then_some((c, side, rect))
+                let body = self.pcb_ui.bodies.get(&c.footprint_id)?;
+                let rect = body.screen(c, view);
+                use eda_engine::geometry::{P, Shape, separation};
+                (rect.expand(3.5).contains(pos)
+                    && separation(
+                        body.shape(c, view),
+                        Shape::Circle(
+                            P {
+                                x: pos.x.into(),
+                                y: pos.y.into(),
+                            },
+                            3.5,
+                        ),
+                    ) <= 0.)
+                    .then_some((c, side, rect))
             })
             .collect();
         hits.sort_by(|(a, side_a, ra), (b, side_b, rb)| {
@@ -768,6 +804,7 @@ impl DesktopApp {
     }
     pub(super) fn workspace_dialogs(&mut self, ctx: &egui::Context) {
         self.choose_part(ctx);
+        self.rotation_dialog(ctx);
         if self.pcb_ui.grid_dialog {
             let modal = surface::dialog(ctx, "grid_menu").show(ctx, |ui| {
                 ui.heading("Snap Grid");

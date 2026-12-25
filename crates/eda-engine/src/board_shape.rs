@@ -188,8 +188,12 @@ pub(crate) fn translate_board(
             .iter()
             .find(|fp| fp.id == c.footprint_id)
             .ok_or(EngineError::UnknownId)?;
-        let [a, b] = geometry::placed_footprint_corners(c, geometry::footprint_bounds(fp));
-        let yes = member(&eda_model::pcb::FixedCopper::rectangle(a, b), true, 0)?;
+        let boundary: Vec<_> = geometry::placed_body(c, geometry::footprint_bounds(fp))
+            .outline(1)
+            .into_iter()
+            .map(|p| Point::new(p.x.round() as i64, p.y.round() as i64))
+            .collect();
+        let yes = member(&boundary, true, 0)?;
         parts.insert(c.id, yes);
         if yes {
             translate(&mut c.position)?;

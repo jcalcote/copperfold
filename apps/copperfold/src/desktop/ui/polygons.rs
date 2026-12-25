@@ -998,7 +998,7 @@ impl DesktopApp {
                                     [("Move Component", false), ("Drag Component", true)]
                                 {
                                     if ui.button(label).clicked() {
-                                        self.pickup_part(c, drag);
+                                        self.pickup_part(c, drag); if let Some(pos)=self.selection.wire_context{self.set_pickup_anchor(c,s,v,pos);}
                                         ui.close();
                                     }
                                 }

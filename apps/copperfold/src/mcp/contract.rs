@@ -163,7 +163,7 @@ pub(super) fn complete(tool: &str, p: &mut Map<String, Value>) -> bool {
             {
                 *v = coordinate_schema("Decimal position or displacement")
             }
-            "rotation" => v["enum"] = json!([0, 90, 180, 270]),
+            "rotation" if tool != "eda.pcb_move_component" => v["enum"] = json!([0, 90, 180, 270]),
             "vertices" if tool == "eda.pcb_set_board_outline" => {
                 *v = json!({"type":"array","minItems":3,"items":coordinate_schema("Board vertex")})
             }
@@ -386,6 +386,7 @@ fn check(rule: &Value, value: &Value) -> Result<(), String> {
     };
     if let Some(types) = rule.get("type")
         && types != ty
+        && !(ty == "integer" && types == "number")
         && !types.as_array().is_some_and(|a| a.iter().any(|t| t == ty))
     {
         return Err(format!("Expected {types}"));
@@ -409,6 +410,11 @@ fn check(rule: &Value, value: &Value) -> Result<(), String> {
     {
         return Err("Expected UUID".into());
     }
+    if let Some(s) = value.as_str()
+        && rule["format"] == "decimal-degrees"
+    {
+        eda_model::Angle::parse_micro(s)?;
+    }
     if let Some(a) = value.as_array() {
         if (a.len() as u64) < rule["minItems"].as_u64().unwrap_or(0)
             || (a.len() as u64) > rule["maxItems"].as_u64().unwrap_or(u64::MAX)
@@ -425,7 +431,10 @@ fn check(rule: &Value, value: &Value) -> Result<(), String> {
             }
         }
     }
-    if value.is_number()
+    if rule["type"] == "number" && rule["multipleOf"] == 0.000001 {
+        eda_model::Angle::exact(value.as_f64().ok_or("Expected numeric rotation")?)
+            .map_err(str::to_string)?;
+    } else if value.is_number()
         && (rule["minimum"]
             .as_u64()
             .is_some_and(|min| value.as_u64().is_none_or(|n| n < min))
@@ -576,4 +585,39 @@ fn room_unroute_requires_revision_and_explicit_boundary_choice() {
     }
     args["include_crossing"] = json!("no");
     assert!(!valid(&args));
+}
+
+#[test]
+fn precise_placement_schema_keeps_integer_calls_and_rejects_extra_fields() {
+    let id = Id::new_v4();
+    let mut a = json!({"expected_revision":{"session_id":id,"sequence":0},"position":{"x":"12","y":"20","unit":"native"},"component_id":id,"bottom":true,"rotation":37});
+    let valid = |a: &Value| validate("eda.pcb_move_component", a.as_object().unwrap()).is_ok();
+    for val in [
+        json!(37),
+        json!(-0.000001),
+        json!(22.375001),
+        json!(360),
+        json!("-22.375001"),
+    ] {
+        a["rotation"] = val;
+        assert!(valid(&a), "{a}")
+    }
+    for val in [
+        json!(360.001),
+        json!(-361),
+        json!("1e-500"),
+        json!("37.0000000000000001"),
+        json!("-360.000000000000001"),
+        json!("NaN"),
+        json!(20.0000001),
+    ] {
+        a["rotation"] = val;
+        assert!(!valid(&a))
+    }
+    let mut spec = json!({"spec":{"action":"transform", "rotation":"-22.375001"}});
+    super::placement_rotation("eda.pcb_board_tools", spec.as_object_mut().unwrap()).unwrap();
+    assert_eq!(spec["spec"]["rotation"], json!(337.624999));
+    a["rotation"] = json!(0);
+    a["angle"] = json!(1);
+    assert!(!valid(&a));
 }

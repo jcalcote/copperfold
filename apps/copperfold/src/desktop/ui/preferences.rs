@@ -51,6 +51,7 @@ pub(super) struct Preferences {
     pub components_cut_wires: bool,
     pub directional_selection: bool,
     pub wheel: WheelBindings,
+    pub rotation_step: String,
     pub scene_steps: [String; 2],
     pub new_sheet: sheet_page::PageFormat,
 }
@@ -121,6 +122,7 @@ impl Default for Preferences {
             components_cut_wires: true,
             directional_selection: true,
             wheel: Default::default(),
+            rotation_step: "90".into(),
             scene_steps: ["30".into(), "500".into()],
             new_sheet: Default::default(),
         }
@@ -239,7 +241,15 @@ impl Preferences {
     pub(super) fn load() -> anyhow::Result<Self> {
         Self::load_at(&Self::path()?)
     }
+    fn valid_rotation_step(&self) -> Option<eda_model::Angle> {
+        let micro = eda_model::Angle::parse_micro(self.rotation_step.trim()).ok()?;
+        (micro >= 1000).then(|| eda_model::Angle::from_micro(micro))
+    }
+    pub(super) fn step(&self) -> eda_model::Angle {
+        self.valid_rotation_step().unwrap_or_else(|| 90.into())
+    }
     pub(super) fn scene_steps(&self) -> Option<[f64; 2]> {
+        self.valid_rotation_step()?;
         let [rotation, mils] = self
             .scene_steps
             .each_ref()
@@ -623,7 +633,7 @@ macro_rules! pages {
  };
 }
 pages!(
- Scene=>[scene_steps,routing.protect_locked],
+ Scene=>[rotation_step,scene_steps,routing.protect_locked],
  Navigation=>[navigation_dim,cross_select,probe_zoom,probe_dim],
  Backup=>[recovery.backup],LocalHistory=>[recovery.history],
  Projects=>[click_mode,files], Insight=>[previews],
@@ -850,6 +860,8 @@ impl DesktopApp {
                 }
                 Scene => {
                     band(ui, "PCB Editor · General");
+                    ui.label("Rotation Step (°)");
+                    ui.text_edit_singleline(&mut draft.rotation_step);
                     ui.checkbox(&mut draft.routing.protect_locked,"Protect Locked Objects").on_hover_text("Ignore locked tracks and vias during graphical selection. Use All Locked to inspect or unlock them.");
                     for (value, label) in draft
                         .scene_steps
@@ -1536,6 +1548,17 @@ fn scene_steps_survive_restart_and_reject_invalid_input() {
         }
         draft.restore_page(PreferencePage::Scene);
     }
+    for bad in [
+        "1e-500",
+        "37.0000000000000001",
+        "360.000000000000001",
+        "-22.375",
+    ] {
+        draft.rotation_step = bad.into();
+        assert!(draft.scene_steps().is_none());
+    }
+    draft.rotation_step = "22.375001".into();
+    assert_eq!(draft.step().micro(), 22_375_001);
     draft.scene_steps = ["22.5".into(), "1000".into()];
     draft.save_at(&path, &original).unwrap();
     assert_eq!(

@@ -1093,13 +1093,25 @@ impl Editor {
                 };
                 let size = vec2(length(w.width) as f32, length(w.height) as f32) * scale;
                 let rect = egui::Rect::from_center_size(pos(w.position), size);
-                painter.rect(
-                    rect,
-                    length(w.radius) as f32 * scale,
+                let point = |p: egui::Pos2| eda_engine::geometry::P {
+                    x: p.x.into(),
+                    y: p.y.into(),
+                };
+                let shape = eda_engine::geometry::Shape::Oriented(
+                    point(rect.min),
+                    point(rect.max),
+                    length(w.radius) * f64::from(scale),
+                    -w.rotation.degrees(),
+                );
+                painter.add(egui::Shape::convex_polygon(
+                    shape
+                        .outline(8)
+                        .iter()
+                        .map(|p| egui::pos2(p.x as f32, p.y as f32))
+                        .collect(),
                     color.gamma_multiply(0.25),
                     (1.5, color),
-                    egui::StrokeKind::Inside,
-                );
+                ));
             }
         }
         if r.secondary_clicked()
@@ -2409,6 +2421,7 @@ mod tests {
     fn independent_window_keeps_invalid_input_off_the_saved_geometry() {
         let mut e = Editor::new();
         let w = eda_model::schematic::ProcessWindow {
+            rotation: Default::default(),
             mask: false,
             paste: true,
             position: Point::default(),

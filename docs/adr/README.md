@@ -180,3 +180,4 @@ Each dated ADR records a decision, its reason, consequences, and the specificati
 | [0175](0175-internal-connections.md) | Distinguish assembled connections, PCB metal and discrete wire jumpers. |
 | [0176](0176-custom-land.md) | Preserve custom pad metal and separate mask artwork. |
 | [0177](0177-linked-hardware.md) | Synchronize pinless hardware without inventing contacts. |
+| [0178](0178-component-angles.md) | Preserve placed component orientation and local geometry. |

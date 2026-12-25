@@ -702,13 +702,14 @@ pub(crate) fn apply(s: &mut ProjectState, mut edit: Edit) -> Result<ApplyEffects
             }
             let id = Id::new_v4();
             let mut b = BoardComponent {
+                standalone: None,
                 hardware: None,
                 id,
                 source_component_id: id,
                 designator,
                 position,
                 footprint_id: footprint,
-                rotation: 0,
+                rotation: 0.into(),
                 bottom: false,
                 kicad_id: f.details.kicad_id.clone(),
                 fab_references: None,

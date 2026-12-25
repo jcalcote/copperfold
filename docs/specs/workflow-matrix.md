@@ -3371,3 +3371,12 @@ DC-373–376 retain table editing, generated schedules, controlled templates and
 | --- | --- |
 | Design result | Six linked holes × 16 settings in three modes, position and BOM comparisons offline. Four plated stacks and eleven mixed hardware controls, independent Gerber and drill comparisons after relocation and flip. 174/175 unchanged isolated owners. J701 footprint dimension pending DC-429 in M8O. Stock PIC naming and Minima geometry and STEP remain release blockers. |
 | Interaction | [Altium pad stack](https://www.altium.com/documentation/altium-designer/pcb/pads-vias), REF-64/78. X11 and native Wayland Import Wizard, Type, BOM switch, bore selection, placement, undo, redo, Save All, ECO, offline reopen and Design → Pad Stacks. Linked pinless items extend manual Mechanical and Graphical types to preserve source synchronization. |
+
+## M8N5 placed component angles
+
+2026-12-25 · IO-001/002/005 · [Contract](013-m08n5.md) · [Evidence](../verification/013-m08n5.md)
+
+| Check | Evidence |
+| --- | --- |
+| Design result | Signed noncardinal placements on either side. Compared 636 films, 180 placements, 32 plated slots and six STEP models. Offline edits and group transforms retained contact and ECO results. Restricted IPC profiles still refuse unsupported geometry (DC-459). |
+| Interaction | [Altium placement tutorial](https://www.altium.com/documentation/altium-designer/tutorial/component-placement-routing-board), REF-79. X11 and native Wayland paired import, Properties, hold and rotate, flip, reset at eccentric pad, pause and cancel, group pivot, lock refusal, undo, redo, save and reopen. Same-side mirroring and panel details remain DC-458/460. |

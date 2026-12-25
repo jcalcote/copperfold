@@ -43,7 +43,7 @@ pub struct CaptionStyle {
     pub position: CaptionPosition,
     pub hidden: bool,
     pub offset: XY,
-    pub rotation: u16,
+    pub rotation: eda_model::Angle,
     pub height: Option<f64>,
     pub color: [u8; 3],
 }
@@ -64,8 +64,6 @@ impl Captions {
     pub(super) fn valid(&self) -> bool {
         self.overrides.values().chain([&self.defaults]).all(|s| {
             s.offset.iter().all(|n| n.abs() <= 10000.)
-                && s.rotation < 360
-                && s.rotation.is_multiple_of(90)
                 && s.height.is_none_or(|h| (0.1..=100.).contains(&h))
         })
     }
@@ -79,7 +77,7 @@ pub struct CaptionGeometry {
     pub center: XY,
     pub body: [XY; 2],
     pub at: XY,
-    pub rotation: u16,
+    pub rotation: eda_model::Angle,
     pub bounds: [XY; 2],
     pub visible: bool,
     pub image: Id,
@@ -164,18 +162,12 @@ pub(super) fn draw(
                                     && d.height > 0
                             })
                         })
-                        .and_then(|d| Some((*d.points.first()?, d.height, d.rotation)))
+                        .and_then(|d| Some((*d.points.first()?, d.height, d.ink.angle(d.rotation))))
                 };
                 if let Some((offset, height, angle)) = source {
                     let local = crate::geometry::rotate(offset, c.rotation, c.bottom);
                     h = height as f64 * MM * z;
-                    rotation = (angle % 360
-                        + if c.bottom {
-                            360 - c.rotation % 360
-                        } else {
-                            c.rotation % 360
-                        })
-                        % 360;
+                    rotation = angle + c.rotation.reflected(c.bottom);
                     [
                         center[0] + local.x as f64 * MM * z * if c.bottom { -1. } else { 1. },
                         center[1] - local.y as f64 * MM * z,

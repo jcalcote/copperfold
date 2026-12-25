@@ -96,7 +96,7 @@ fn adding_a_surface_test_point_keeps_every_original_route_and_placement() {
             Command::MovePcbComponent {
                 component_id: tp6,
                 position: location.clone(),
-                rotation: 0,
+                rotation: 0.into(),
                 bottom: false,
             },
         )

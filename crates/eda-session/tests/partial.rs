@@ -181,7 +181,7 @@ fn sheet_to_board(reviewed: bool) {
                 y: "15".into(),
                 unit: Unit::Millimeter,
             },
-            rotation: 90,
+            rotation: 90.into(),
             bottom: false,
         });
         let transaction_id = c
@@ -213,7 +213,7 @@ fn sheet_to_board(reviewed: bool) {
     assert_eq!(both.pcb.components.len(), 1);
     if reviewed {
         assert_eq!(both.pcb.board.outline, b.outline);
-        assert_eq!(both.pcb.components[0].rotation, 90);
+        assert_eq!(both.pcb.components[0].rotation, 90.into());
     } else {
         assert_eq!(
             both.pcb.board.outline[2],

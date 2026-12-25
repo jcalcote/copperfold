@@ -41,7 +41,7 @@ fn room_limits() {
         members: plan.locked.clone(),
         origin: s.pcb.components[1].position,
         delta: Point::new(u(200), 0),
-        rotation: 90,
+        rotation: 90.into(),
         flip: true,
         room: Some("B".into()),
     };
@@ -243,7 +243,7 @@ fn routed_room_translation_and_cancel() {
         members: a.members.clone(),
         origin: a.outline[0],
         delta: Point::new(0, u(200)),
-        rotation: 0,
+        rotation: 0.into(),
         flip: false,
         room: Some(a.name.clone()),
     };
@@ -329,7 +329,7 @@ fn room_geometry_group_and_position_locks_have_separate_lifetimes() {
                         y: "10.2".into(),
                         unit: Unit::Millimeter
                     },
-                    rotation: 90,
+                    rotation: 90.into(),
                     bottom: false
                 }
             )
@@ -340,7 +340,7 @@ fn room_geometry_group_and_position_locks_have_separate_lifetimes() {
         members: vec![c],
         origin: engine.snapshot().pcb.components[1].position,
         delta: Point::new(0, u(100)),
-        rotation: 90,
+        rotation: 90.into(),
         flip: false,
         room: Some("B".into()),
     };
@@ -633,4 +633,135 @@ fn thermal_containment_checks_the_actual_land_on_the_package_foil() {
         lands_um: vec![(Layer::TopCopper, 1000)],
     });
     assert!(placement::preview(&s, &thermal).is_err());
+}
+
+#[test]
+fn precise_placement_round_trip_and_revision_guard() {
+    use eda_engine::{Coordinate, geometry};
+    let mut s = field(Family::Qfn);
+    let part = &mut s.pcb.components[0];
+    let id = part.id;
+    part.legend = Some(pcb::DesignatorStyle {
+        rotation: Angle::exact(16.125).unwrap(),
+        ..Default::default()
+    });
+    let mut e = Engine::new(s);
+    let rev = e.revision();
+    let cmd = Command::MovePcbComponent {
+        component_id: id,
+        position: Coordinate {
+            x: "25".into(),
+            y: "25".into(),
+            unit: Unit::Millimeter,
+        },
+        rotation: Angle::exact(-22.375001).unwrap(),
+        bottom: true,
+    };
+    e.execute(rev, cmd.clone()).unwrap();
+    assert!(e.execute(rev, cmd).is_err());
+    let after = reopen(&e);
+    let c = &after.pcb.components[0];
+    assert_eq!(c.rotation.micro(), 337_624_999);
+    let f = after
+        .footprints
+        .footprints
+        .iter()
+        .find(|f| f.id == c.footprint_id)
+        .unwrap();
+    let pad = f
+        .pads
+        .iter()
+        .find(|p| p.id == after.pcb.pads[0].footprint_pad_id)
+        .unwrap();
+    let q = c.rotation.rotate(pad.position, true);
+    let lands = geometry::lands(&after);
+    assert_eq!(
+        lands[0].anchor(),
+        Point::new(c.position.x + q.x, c.position.y + q.y)
+    );
+    assert!(matches!(lands[0].shape, geometry::Shape::Oriented(..)));
+    let tx = e.undo_tip().unwrap();
+    e.execute(e.revision(), Command::Undo { transaction_id: tx })
+        .unwrap();
+    assert_eq!(e.snapshot().pcb.components[0].rotation, Angle::default());
+    e.execute(e.revision(), Command::Redo { transaction_id: tx })
+        .unwrap();
+    assert_eq!(geometry::lands(e.snapshot()), lands);
+    let flip = Action::Transform {
+        members: vec![id],
+        origin: c.position,
+        delta: Point::default(),
+        rotation: 0.into(),
+        flip: true,
+        room: None,
+    };
+    run(&mut e, flip.clone());
+    run(&mut e, flip);
+    assert_eq!(geometry::lands(e.snapshot()), lands);
+    let mut doc = eda_format::model_codec::encode_pcb(&after.pcb).unwrap();
+    let mut legacy = after.pcb.clone();
+    legacy.components[0].rotation = 90.into();
+    let old = eda_format::model_codec::encode_pcb(&legacy).unwrap();
+    let field = old.streams["Components/Data"][0]
+        .fields
+        .iter()
+        .find(|f| f.id == 5)
+        .unwrap()
+        .clone();
+    doc.streams.get_mut("Components/Data").unwrap()[0]
+        .fields
+        .push(field);
+    assert!(eda_format::model_codec::decode_pcb(&doc).is_err());
+}
+#[test]
+fn precise_placement_group_uses_external_pivot_and_atomic_locks() {
+    let mut s = dual();
+    s.pcb.tracks.clear();
+    s.pcb.board.placement.rooms.clear();
+    let origin = s.pcb.components[0].position;
+    let ids: Vec<_> = s.pcb.components.iter().map(|c| c.id).collect();
+    s.pcb.components[0].rotation = 37.into();
+    s.pcb.components[1].rotation = Angle::exact(-22.5).unwrap();
+    let mut e = Engine::new(s.clone());
+    let rotate = |members, angle| Action::Transform {
+        members,
+        origin,
+        delta: Point::default(),
+        rotation: Angle::exact(angle).unwrap(),
+        flip: false,
+        room: None,
+    };
+    run(&mut e, rotate(ids.clone(), -22.5));
+    let parts = &e.snapshot().pcb.components;
+    assert_eq!(parts[0].rotation.degrees(), 14.5);
+    assert_eq!(parts[1].rotation.degrees(), 315.);
+    let dx = s.pcb.components[1].position.x - origin.x;
+    assert_eq!(
+        parts[1].position.y,
+        origin.y - (dx as f64 * 22.5f64.to_radians().sin()).round() as i64
+    );
+    run(&mut e, rotate(ids.clone(), 22.5));
+    for (c, before) in e.snapshot().pcb.components.iter().zip(&s.pcb.components) {
+        assert_eq!(c.rotation, before.rotation);
+        assert!(
+            c.position.x.abs_diff(before.position.x) <= 1
+                && c.position.y.abs_diff(before.position.y) <= 1
+        )
+    }
+    let mut plan = e.snapshot().pcb.board.placement.clone();
+    plan.locked.push(ids[1]);
+    run(&mut e, Action::Configure { plan });
+    let before = e.revision();
+    for members in [ids.clone(), vec![ids[0], s.pcb.pads[0].id]] {
+        assert!(
+            e.execute(
+                before,
+                Command::BoardTools {
+                    spec: rotate(members, 90.)
+                }
+            )
+            .is_err()
+        );
+        assert_eq!(e.revision(), before);
+    }
 }

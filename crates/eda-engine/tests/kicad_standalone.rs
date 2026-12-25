@@ -213,13 +213,13 @@ fn board_only_repeated_pads_and_routing_survive_edits() {
         Command::MovePcbComponent {
             component_id: s.pcb.components[1].id,
             position: position(),
-            rotation: 180,
+            rotation: 180.into(),
             bottom: true,
         },
         "schematic",
     );
     assert!(edited.pcb.components[1].bottom);
-    assert_eq!(edited.pcb.components[1].rotation, 180);
+    assert_eq!(edited.pcb.components[1].rotation, 180.into());
     assert_eq!(pad_net(&edited, "D1", "K"), [Some("VCC"); 2]);
     assert_eq!(pad_net(&edited, "D2", "K"), [Some("VCC")]);
     assert_eq!(pad_net(&edited, "D1", "A"), [Some("RETURN")]);
@@ -278,7 +278,7 @@ fn unlinked_bottom_footprint_retains_real_pad_positions() {
     );
     let s = loose(&path, &text);
     assert!(s.pcb.components[0].bottom);
-    assert_eq!(s.pcb.components[0].rotation, 90);
+    assert_eq!(s.pcb.components[0].rotation, 90.into());
     let lands = eda_engine::geometry::lands(&s);
     for pad in s
         .pcb
@@ -546,7 +546,7 @@ fn offline_board_keeps_adjacent_sizes_without_loading_neighbor_rules() {
         Command::MovePcbComponent {
             component_id: s.pcb.components[1].id,
             position: position(),
-            rotation: 180,
+            rotation: 180.into(),
             bottom: true,
         },
         "schematic",
@@ -569,4 +569,43 @@ fn offline_board_keeps_adjacent_sizes_without_loading_neighbor_rules() {
         (via.diameter_nm, via.drill_nm),
         (Some(700401), Some(300399))
     );
+}
+
+#[test]
+fn precise_placement_standalone_preserves_absolute_pad_and_assembly_flags() {
+    let tmp = isolated();
+    let pcb = tmp.path().join("Solo.kicad_pcb");
+    let board = |angle: &str| {
+        format!(
+            r#"(kicad_pcb(version 20241229)(generator "copperfold")(layers(0 F.Cu signal)(31 B.Cu signal))(setup(tenting front back))
+(gr_rect(start 40 40)(end 70 60)(stroke(width 0.05)(type default))(fill no)(layer Edge.Cuts))
+(footprint "Test:Standalone"(layer F.Cu)(uuid 304fc99a-e966-424a-aa18-8f4ed2a59e08)(at 50 50 {angle})
+(property Reference R1 (layer F.SilkS))
+(pad 1 smd rect(at 1 0)(size 2 1)(layers F.Cu F.Mask F.Paste))
+(pad 2 smd rect(at -1 0 17)(size 1 1)(layers F.Cu F.Mask F.Paste))))"#
+        )
+    };
+    for bad in ["1e999", "NaN", "inf", "45deg"] {
+        fs::write(&pcb, board(bad)).unwrap();
+        assert!(convert_project(&pcb).is_err());
+    }
+    fs::write(&pcb, board("-720.1234567")).unwrap();
+    let (mut s, _) = convert_project(&pcb).unwrap();
+    fs::remove_file(&pcb).unwrap();
+    let c = &s.pcb.components[0];
+    assert_eq!(c.rotation.micro(), 359_876_543);
+    let fp = &s.footprints.footprints[0];
+    assert_eq!(fp.pads[0].frame.angle(c.rotation, false), 0.);
+    assert_eq!(fp.pads[1].frame.angle(c.rotation, false), 17.);
+    let pick = eda_model::outputs::Generator::PickPlace;
+    assert!(eda_engine::assembly::review(&s, pick).is_ok());
+    assert!(eda_engine::assembly::pick_place(&s).contains("359.876543"));
+    s.pcb.components[0]
+        .standalone
+        .as_mut()
+        .unwrap()
+        .exclude_from_pos_files = true;
+    assert!(!eda_engine::assembly::pick_place(&s).contains("359.876543"));
+    s.pcb.components[0].standalone = None;
+    assert!(eda_engine::assembly::review(&s, pick).is_err());
 }

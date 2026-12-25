@@ -169,6 +169,7 @@ fn rotated_slot_caps_and_both_foils() {
     });
     let id = Id::new_v4();
     s.pcb.components.push(eda_model::BoardComponent {
+        standalone: None,
         hardware: None,
         kicad_id: None,
         fab_references: None,
@@ -178,7 +179,7 @@ fn rotated_slot_caps_and_both_foils() {
         footprint_id: fp.id,
         source_component_id: Id::new_v4(),
         position: mm(20, 7),
-        rotation: 90,
+        rotation: 90.into(),
         bottom: false,
         legend: None,
         swap_enabled: None,

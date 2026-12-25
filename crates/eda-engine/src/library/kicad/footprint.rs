@@ -1,6 +1,6 @@
 use super::{
     Node,
-    geometry::{coord, footprint_arc, mm, quarter},
+    geometry::{coord, footprint_arc, mm},
     id,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -121,12 +121,11 @@ fn stencil_pad(node: &Node) -> Result<eda_model::schematic::ProcessWindow> {
             field.atom(0)?
         );
     }
-    let (mut width, mut height, shape, radius) = pad_geometry(node)?;
-    if shape != PadShape::Circle && quarter(pad_angle(node.one("at")?)?)? % 2 == 1 {
-        std::mem::swap(&mut width, &mut height);
-    }
+    let (width, height, shape, radius) = pad_geometry(node)?;
     let layers = node.one("layers")?;
     Ok(eda_model::schematic::ProcessWindow {
+        rotation: eda_model::Angle::import(pad_angle(node.one("at")?)?.parse()?)
+            .map_err(anyhow::Error::msg)?,
         mask: layers
             .items()
             .iter()
@@ -554,7 +553,8 @@ fn custom_paste(node: &Node, owner: &str, paths: &mut Vec<SymbolStroke>) -> Resu
     }
     let at = node.one("at")?;
     let offset = coord(at)?;
-    let rotation = quarter(at.atom(3).unwrap_or("0"))? as u16 * 90;
+    let rotation =
+        eda_model::Angle::import(at.atom(3).unwrap_or("0").parse()?).map_err(anyhow::Error::msg)?;
     let make = |paths: &mut Vec<SymbolStroke>,
                 mut vertices: Vec<Point>,
                 width: i64,
@@ -1141,6 +1141,7 @@ pub(super) fn footprint(
                     );
                 }
                 process_windows.push(eda_model::schematic::ProcessWindow {
+                    rotation: Default::default(),
                     mask: false,
                     paste: true,
                     position: Point::new((a.x + b.x) / 2, (a.y + b.y) / 2),

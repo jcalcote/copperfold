@@ -49,6 +49,7 @@ pub fn field(family: Family) -> ProjectState {
     ];
     let id = Id::new_v4();
     b.components.push(BoardComponent {
+        standalone: None,
         hardware: None,
         kicad_id: None,
         fab_references: None,
@@ -61,7 +62,7 @@ pub fn field(family: Family) -> ProjectState {
         source_component_id: Id::new_v4(),
         footprint_id: f.id,
         position: Point::new(u(25000), u(25000)),
-        rotation: 0,
+        rotation: 0.into(),
         bottom: false,
         designator: "U1".into(),
     });

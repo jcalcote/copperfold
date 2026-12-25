@@ -134,6 +134,8 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-026 | Inspect overlapping board objects | PCB | Usability | Desirable | Medium | M06 · Placement and reuse | - |
 | DC-183 | Edit individual net overrides | PCB | Usability | Desirable | Medium | M06 · Placement and reuse | - |
 | DC-185 | Preserve layer cues under highlights | PCB | Usability | Desirable | Small | M06 · Placement and reuse | - |
+| DC-458 | Mirror a component on the same side | PCB | Advanced | Desirable | Medium | M06 · Placement and reuse | - |
+| DC-460 | Match component Properties and selection feedback | PCB | Advanced | Desirable | Medium | M06 · Placement and reuse | - |
 | DC-086 | Qualify coupled and bundle routing | PCB | Verification | Required | Large | M07 · Interactive routing depth | - |
 | DC-093 | Follow curved obstacles | PCB | Advanced | Desirable | Large | M07 · Interactive routing depth | - |
 | DC-379 | Extend room traversal through protected junctions | PCB | Advanced | Desirable | Large | M07 · Interactive routing depth | - |
@@ -283,7 +285,6 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-119 | Configure import reporting | Project | Usability | Desirable | Medium | M21 · Migration | - |
 | DC-175 | Translate custom power symbols | Schematic | Specialized | Post-1.0 | Large | M21 · Migration | - |
 | DC-412 | Explain mismatched source connectivity before writing | Project | Fundamental | Required | Medium | M21 · Migration | - |
-| DC-453 | Preserve placed component angles | PCB | Fundamental | Required | Large | M21 · Migration | - |
 | DC-455 | Preserve mixed mounting and stencil records | PCB | Fundamental | Required | Medium | M21 · Migration | - |
 | DC-456 | Resolve valid hierarchical aliases during comparison | Schematic | Fundamental | Required | Medium | M21 · Migration | - |
 | DC-457 | Expose linked hardware placement exclusion in CLI and MCP | Schematic | Fundamental | Required | Medium | M21 · Migration | - |
@@ -336,6 +337,7 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-217 | Format board text | PCB | Usability | Desirable | Medium | M24 · Board artwork and fabrication | - |
 | DC-218 | Extend PCB dimension types | Drawings | Advanced | Desirable | Medium | M24 · Board artwork and fabrication | - |
 | DC-219 | Edit polygonal mask openings | PCB | Advanced | Desirable | Large | M24 · Board artwork and fabrication | - |
+| DC-459 | Check angled IPC placement and pad representations | PCB | Advanced | Desirable | Medium | M24 · Board artwork and fabrication | - |
 | DC-020 | Reuse output job definitions | Manufacturing | Advanced | Desirable | Large | M25 · Release and variants | - |
 | DC-098 | Enforce release validation | Rules | Fundamental | Required | Large | M25 · Release and variants | - |
 | DC-101 | Maintain independent output jobs | Manufacturing | Advanced | Desirable | Large | M25 · Release and variants | - |

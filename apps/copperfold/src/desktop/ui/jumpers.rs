@@ -741,7 +741,7 @@ impl DesktopApp {
                                 && self.placement_paused
                                 && self.selection.single() == Some(d.id);
                             let (rotation, bottom, connected) = (
-                                self.preview_rotation,
+                                self.pcb_ui.pickup.rotation,
                                 self.preview_mirrored,
                                 self.pcb_ui.pickup.connected,
                             );
@@ -766,7 +766,7 @@ impl DesktopApp {
                                         .cloned()
                                 {
                                     self.pickup_part(&c, connected);
-                                    self.preview_rotation = rotation;
+                                    self.pcb_ui.pickup.rotation = rotation;
                                     self.preview_mirrored = bottom;
                                     self.placement_paused = true;
                                     self.status = "Jumper updated · Resume to place".into();

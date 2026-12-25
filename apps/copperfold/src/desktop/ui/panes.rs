@@ -165,8 +165,8 @@ impl DesktopApp {
         };
         if dragging && self.route_drag.is_none() {
             match self.pcb_ui.pickup.lines {
-                0 => preview_ratsnest.clear(),
-                2 => {
+                2 => preview_ratsnest.clear(),
+                1 => {
                     let lands = eda_engine::geometry::lands(state);
                     let centers: HashMap<_, _> =
                         lands.iter().map(|c| (c.object_id, c.anchor())).collect();

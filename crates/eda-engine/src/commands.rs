@@ -1007,7 +1007,7 @@ pub enum Command {
     MovePcbComponent {
         component_id: Id,
         position: Coordinate,
-        rotation: u16,
+        rotation: eda_model::Angle,
         bottom: bool,
     },
     GlossTracks,
@@ -7420,7 +7420,6 @@ fn apply_reporting(
             rotation,
             bottom,
         } => {
-            valid_rotation(rotation)?;
             let component = state
                 .pcb
                 .components

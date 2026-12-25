@@ -247,7 +247,7 @@ fn extent(shape: Shape) -> Rect {
         Pos2::new(b.x as f32, b.y as f32),
     )
 }
-fn screen_shape(view: &View, shape: Shape) -> Shape {
+pub(super) fn screen_shape(view: &View, shape: Shape) -> Shape {
     let map = |q: P| p(view.screen(Point::new(q.x.round() as i64, q.y.round() as i64)));
     let scale = f64::from(view.camera.scale / NATIVE_PER_MM);
     match shape {
@@ -549,7 +549,7 @@ impl DesktopApp {
                         Layer::TopCopper
                     }) && let Some(body) = self.pcb_ui.bodies.get(&c.footprint_id)
                     {
-                        geom.add(c.id, rect_shape(body.screen(c, view)));
+                        geom.add(c.id, body.shape(c, view));
                     }
                 }
             }

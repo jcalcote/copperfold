@@ -47,6 +47,33 @@ fn coordinate_schema(description: &str) -> Value {
     })
 }
 
+fn placement_rotation_schema(description: &str) -> Value {
+    json!({"description":description,"oneOf":[
+        {"type":"number","minimum":-360,"maximum":360,"multipleOf":0.000001},
+        {"type":"string","format":"decimal-degrees","description":"Exact decimal degrees from -360 to 360 in whole microdegrees"}
+    ]})
+}
+
+// rmcp has already decoded JSON numbers. Preserve an exact text alternative
+// for clients that need validation before any decimal-to-binary conversion.
+fn placement_rotation(name: &str, args: &mut Map<String, Value>) -> Result<(), String> {
+    let value = match name {
+        "eda.pcb_move_component" => args.get_mut("rotation"),
+        "eda.pcb_board_tools" => args
+            .get_mut("spec")
+            .and_then(|spec| spec.get_mut("rotation")),
+        _ => None,
+    };
+    if let Some(value) = value
+        && let Some(text) = value.as_str()
+    {
+        *value = json!(eda_model::Angle::from_micro(eda_model::Angle::parse_micro(
+            text
+        )?));
+    }
+    Ok(())
+}
+
 fn revision_schema() -> Value {
     json!({"type":"object","required":["session_id","sequence"],"additionalProperties":false,"properties":{"session_id":{"type":"string","format":"uuid"},"sequence":{"type":"integer","minimum":0}}})
 }
@@ -295,8 +322,12 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
         let variants = [
             make("configure", json!({"plan":plan})),
             make(
+                "place",
+                json!({"id":id,"position":pt,"rotation":placement_rotation_schema("CCW degrees about the footprint origin"),"bottom":{"type":"boolean"},"push":{"type":"boolean"}}),
+            ),
+            make(
                 "transform",
-                json!({"members":ids,"origin":pt,"delta":pt,"rotation":{"enum":[0,90,180,270]},"flip":{"type":"boolean"},"room":{"type":["string","null"]}}),
+                json!({"members":ids,"origin":pt,"delta":pt,"rotation":placement_rotation_schema("CCW degrees. Named rooms require quarter turns."),"flip":{"type":"boolean"},"room":{"type":["string","null"]}}),
             ),
             make(
                 "replicate",
@@ -316,6 +347,12 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
             ),
         ];
         properties.insert("spec".into(), json!({"type":"object","oneOf":variants}));
+    }
+    if tool == "eda.pcb_move_component" {
+        properties.insert(
+            "rotation".into(),
+            placement_rotation_schema("CCW degrees about the footprint origin"),
+        );
     }
     if tool == "eda.constraints_replace" {
         properties.insert(
@@ -1427,6 +1464,7 @@ impl EdaMcp {
         };
         let prior = slot.as_mut().and_then(|review| review.take());
         contract::validate(name, &args)?;
+        placement_rotation(name, &mut args)?;
         if name == "eda.pcb_edit_primitive" && !args.contains_key("item") {
             return Err("Missing item (explicit null required for deletion)".into());
         }
@@ -1968,7 +2006,7 @@ let boards=match args.get("boards"){None=>state.active_bom.as_ref().map_or(1,|d|
                 }
                 let review=if name=="eda.library_use_revision"{Some(args.remove("review").ok_or(REVIEW_RETRY)?)}else{None};
                 let payload = json!({"operation":command_name,"args":args});
-                let mut command: Command = if matches!(name,"eda.connections"|"eda.schematic_put_generic"|"eda.schematic_paste_selection"|"eda.library_update_units"|"eda.library_use_revision"){
+                let mut command: Command = if matches!(name,"eda.pcb_move_component"|"eda.pcb_board_tools"|"eda.connections"|"eda.schematic_put_generic"|"eda.schematic_paste_selection"|"eda.library_update_units"|"eda.library_use_revision"){
                     strict::decode(&payload)?
                 }else{
                     serde_json::from_value(payload).map_err(|error|error.to_string())?

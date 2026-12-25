@@ -28,7 +28,7 @@ eframe = { workspace = true, features = ["links"] }
 rmcp.workspace = true
 rfd = "=0.18.0"
 serde.workspace = true
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
 tokio.workspace = true
 uuid.workspace = true
 resvg = { version = "0.47", default-features = false }

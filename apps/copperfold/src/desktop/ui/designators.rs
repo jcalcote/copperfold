@@ -5,7 +5,7 @@ use eda_model::{BoardComponent, pcb::DesignatorStyle};
 pub(super) struct Editor {
     original: BoardComponent,
     dimensions: [String; 4],
-    rotation: u16,
+    rotation: eda_model::Angle,
     visible: bool,
 }
 impl From<&BoardComponent> for Editor {
@@ -73,7 +73,7 @@ impl DesktopApp {
             {
                 let width =
                     (style.height - style.stroke) * d.original.designator.chars().count() as i64;
-                d.rotation = 0;
+                d.rotation = 0.into();
                 d.dimensions[0] = selection::width_mm((a.x + b.x - width) / 2);
                 d.dimensions[1] = selection::width_mm(b.y + style.stroke);
             }
@@ -97,7 +97,7 @@ impl DesktopApp {
                     .selected_text(format!("{}°", d.rotation))
                     .show_ui(ui, |ui| {
                         for angle in [0, 90, 180, 270] {
-                            ui.selectable_value(&mut d.rotation, angle, format!("{angle}°"));
+                            ui.selectable_value(&mut d.rotation, angle.into(), format!("{angle}°"));
                         }
                     });
                 ui.end_row();
@@ -197,11 +197,7 @@ impl DesktopApp {
                 let mut style = eda_engine::legend::editable_style(c);
                 let resize = pos.distance(handle) < 5.;
                 let grab = if c.legend.is_none() && !self.plotted_legend && !resize {
-                    style.rotation = if c.bottom {
-                        c.rotation
-                    } else {
-                        (360 - c.rotation) % 360
-                    };
+                    style.rotation = if c.bottom { c.rotation } else { -c.rotation };
                     Point::new(q.x - anchor.x, q.y - anchor.y)
                 } else {
                     let start = symbol_world(c.position, style.offset, (c.rotation, c.bottom));
@@ -224,19 +220,17 @@ impl DesktopApp {
         }
         let mut c = d.original.clone();
         if r.ctx.input(|i| i.key_pressed(egui::Key::Space)) {
-            d.style.rotation = (d.style.rotation
-                + if r.ctx.input(|i| i.modifiers.shift) {
-                    270
-                } else {
-                    90
-                })
-                % 360;
+            d.style.rotation = d.style.rotation
+                + self
+                    .preferences
+                    .step()
+                    .reflected(r.ctx.input(|i| i.modifiers.shift));
         }
         if let Some(pos) = r.interact_pointer_pos() {
             let q = v.native(pos, self.grid);
             let local = eda_engine::geometry::rotate(
                 Point::new(q.x - c.position.x - d.grab.x, q.y - c.position.y - d.grab.y),
-                (360 - c.rotation) % 360,
+                -c.rotation,
                 false,
             );
             let local = Point::new(if c.bottom { -local.x } else { local.x }, local.y);

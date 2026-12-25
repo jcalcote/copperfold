@@ -113,13 +113,9 @@ pub fn violations(state: &ProjectState, copper: &[Copper]) -> Vec<(Id, Id, Point
                 let Some(fp) = definitions.get(&c.footprint_id) else {
                     continue;
                 };
-                let [a, b] = geometry::placed_footprint_corners(c, geometry::footprint_bounds(fp));
                 check(
                     c.id,
-                    Shape::Rect(
-                        Point::new(a.x.min(b.x), a.y.min(b.y)).into(),
-                        Point::new(a.x.max(b.x), a.y.max(b.y)).into(),
-                    ),
+                    geometry::placed_body(c, geometry::footprint_bounds(fp)),
                 );
             }
         }

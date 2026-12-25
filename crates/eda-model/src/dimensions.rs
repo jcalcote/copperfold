@@ -41,18 +41,7 @@ pub fn owners(s: &ProjectState) -> HashMap<Id, Owner> {
         if let Some(c) = parts.get(&o.component_id)
             && let Some(pad) = pads.get(&(c.footprint_id, o.footprint_pad_id))
         {
-            let x = if c.bottom {
-                -pad.position.x
-            } else {
-                pad.position.x
-            };
-            let y = pad.position.y;
-            let (dx, dy) = match c.rotation {
-                90 => (-y, x),
-                180 => (-x, -y),
-                270 => (y, -x),
-                _ => (x, y),
-            };
+            let Point { x: dx, y: dy } = c.rotation.rotate(pad.position, c.bottom);
             add(
                 o.id,
                 "Pad",

@@ -309,7 +309,7 @@ fn five_capture_to_board_workflows() {
                         3_000_000 + (i % 3) * 6_500_000,
                         2_200_000 + (i / 3) * 3_800_000,
                     ),
-                    rotation: 0,
+                    rotation: 0.into(),
                     bottom: false,
                 },
             )
@@ -420,7 +420,7 @@ fn routed_rc_board_exports_after_reopening() {
             Command::MovePcbComponent {
                 component_id,
                 position: at(x, y),
-                rotation: 0,
+                rotation: 0.into(),
                 bottom: false,
             },
         )
@@ -1135,7 +1135,7 @@ fn array_slot_and_mounting_hole_reach_separate_drill_outputs() {
         Command::MovePcbComponent {
             component_id: e.snapshot().pcb.components[0].id,
             position: at(6_000_000, 6_000_000),
-            rotation: 0,
+            rotation: 0.into(),
             bottom: false,
         },
     )
@@ -1285,7 +1285,7 @@ fn array_mechanical_artwork_isolated_in_cam() {
             Command::MovePcbComponent {
                 component_id: e.snapshot().pcb.components[0].id,
                 position: at(6_000_000, 6_000_000),
-                rotation: 90,
+                rotation: 90.into(),
                 bottom,
             },
         )
@@ -1775,7 +1775,7 @@ fn radial_variants_compare_against_board_and_preserve_copper() {
             Command::MovePcbComponent {
                 component_id: cid,
                 position: at(u(15000 + 11000 * i as u32), u(15000)),
-                rotation: 0,
+                rotation: 0.into(),
                 bottom: false,
             },
         )
@@ -2248,7 +2248,7 @@ fn physical_qfn_exports_windowed_paste_and_keeps_the_center_pad_electrical() {
         Command::MovePcbComponent {
             component_id: e.snapshot().pcb.components[0].id,
             position: at(u(15000), u(15000)),
-            rotation: 90,
+            rotation: 90.into(),
             bottom: false,
         },
     )
@@ -2536,7 +2536,7 @@ fn density_change_reaches_cam_only_after_reviewed_eco() {
             Command::MovePcbComponent {
                 component_id: e.snapshot().pcb.components[i].id,
                 position: at(u(10000 + i as u32 * 15000), u(14000)),
-                rotation: 0,
+                rotation: 0.into(),
                 bottom: false,
             },
         )
@@ -2691,7 +2691,7 @@ fn package_step_mount_and_override_survive_reopen() {
             Command::MovePcbComponent {
                 component_id: id,
                 position: at(u(20000), u(20000)),
-                rotation: 90,
+                rotation: 90.into(),
                 bottom: true,
             },
         )

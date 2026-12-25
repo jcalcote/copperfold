@@ -443,8 +443,14 @@ pub(crate) fn physical_problems(
             // A self-linked pinless placement or a loose board has its own
             // assembly flags. Stale schematic links still require review.
             .filter(|p| {
-                !(p.hardware.is_some()
-                    && (p.source_component_id == p.id || s.schematic.sheets.is_empty()))
+                let standalone = !include_absent
+                    && v.is_none()
+                    && !s.manifest.has(eda_model::DocumentKind::Schematic)
+                    && s.schematic.sheets.is_empty()
+                    && p.standalone.is_some();
+                !standalone
+                    && !(p.hardware.is_some()
+                        && (p.source_component_id == p.id || s.schematic.sheets.is_empty()))
             })
             .map(|p| format!("{} has no schematic source", p.designator)),
     );

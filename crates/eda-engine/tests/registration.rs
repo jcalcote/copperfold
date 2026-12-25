@@ -231,7 +231,7 @@ fn reject_features_that_vanish_on_the_grid() {
     reject(&s, "perimeter");
     let mut s = fixture();
     let c = &mut s.pcb.components[0];
-    c.rotation = 0;
+    c.rotation = 0.into();
     c.position = Point::new(1000000, 2000000);
     let fp = s
         .footprints
@@ -384,7 +384,7 @@ fn odd_native_slot_length_preserves_both_endpoints_through_rotation_and_reflecti
         (90, false, "X10000Y9999G85X10000Y10001"),
         (90, true, "X10000Y10001G85X10000Y9999"),
     ] {
-        s.pcb.components[0].rotation = rotation;
+        s.pcb.components[0].rotation = rotation.into();
         s.pcb.components[0].bottom = bottom;
         let tmp = tempfile::tempdir().unwrap();
         generate(&s, eda_model::ProjectRevision::new_session(), tmp.path()).unwrap();

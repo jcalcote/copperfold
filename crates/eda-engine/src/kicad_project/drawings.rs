@@ -85,7 +85,7 @@ pub(super) fn free(
     board: &mut Board,
     doc: &Node,
     offset: Point,
-    rotation: u16,
+    rotation: impl Into<eda_model::Angle> + Copy,
     local: bool,
     map: &mut LayerMapping,
 ) -> Result<()> {
@@ -134,11 +134,8 @@ pub(super) fn link(
             }
         }
         if p.text.is_some() {
-            let relative = (i32::from(p.rotation) - i32::from(c.rotation)) * 1000
-                + i32::from(p.ink.millidegrees);
-            let a = if c.bottom { -relative } else { relative }.rem_euclid(360000);
-            p.rotation = (a / 1000) as u16;
-            p.ink.millidegrees = (a % 1000) as u16;
+            let relative = (p.ink.angle(p.rotation) - c.rotation).reflected(c.bottom);
+            p.ink.set_angle(&mut p.rotation, relative);
         }
     }
     if local != lib.details.drawings {

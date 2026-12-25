@@ -455,7 +455,7 @@ fn declared_swaps_require_permission_review_and_fresh_revision() {
     for pairs in [false, true] {
         let mut s = build(4, pairs);
         let component = s.pcb.components[0].id;
-        s.pcb.components[0].rotation = 180;
+        s.pcb.components[0].rotation = 180.into();
         let config = permission(&s, pairs);
         let mut e = Engine::new(s);
         run(&mut e, config);
@@ -531,7 +531,7 @@ fn declared_swaps_require_permission_review_and_fresh_revision() {
 fn instance_can_exclude_pins_without_changing_siblings() {
     let mut s = build(2, false);
     let (a, b) = (s.pcb.components[0].clone(), s.pcb.components[1].clone());
-    s.pcb.components[0].rotation = 180;
+    s.pcb.components[0].rotation = 180.into();
     let symbol = s.schematic.components[0].symbol_id;
     let mut e = Engine::new(s.clone());
     run(&mut e, permission(&s, false));
@@ -572,7 +572,7 @@ fn crossed_bank_replans_after_each_review_then_routes() {
     use eda_engine::planning::batch;
     let mut s = build(4, false);
     let component = s.pcb.components[0].id;
-    s.pcb.components[0].rotation = 180;
+    s.pcb.components[0].rotation = 180.into();
     let cfg = permission(&s, false);
     let mut e = Engine::new(s);
     run(&mut e, cfg);
@@ -710,7 +710,7 @@ fn bus_clearance_and_reversed_lane() {
 fn pair_planning_follows_bindings_after_review_but_contact_vetoes_both_legs() {
     let mut s = build(4, true);
     let component = s.pcb.components[0].id;
-    s.pcb.components[0].rotation = 180;
+    s.pcb.components[0].rotation = 180.into();
     s.pcb.components[0].swap_enabled = Some(true);
     let mut s = preview(&s, &permission(&s, true)).unwrap();
     let net = s.pcb.board.signals.pairs[0].negative;

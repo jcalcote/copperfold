@@ -1,3 +1,5 @@
+mod angle;
+pub use angle::Angle;
 pub mod bom;
 pub mod captions;
 pub mod dimensions;

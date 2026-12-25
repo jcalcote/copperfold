@@ -301,7 +301,7 @@ impl DesktopApp {
                         members: room.members.clone(),
                         origin,
                         delta,
-                        rotation: angle,
+                        rotation: angle.into(),
                         flip: false,
                         room: Some(room.name.clone()),
                     },

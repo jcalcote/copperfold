@@ -416,7 +416,7 @@ fn round_pad_uses_diagonal_thermal_unless_an_explicit_angle_is_present() {
         .find(|c| c.id == pad.component_id)
         .unwrap();
     c.position = at(10, 10);
-    c.rotation = 0;
+    c.rotation = 0.into();
     c.bottom = false;
     let land = |s: &mut ProjectState, angle: Option<String>| {
         let p = s
@@ -828,7 +828,7 @@ fn imported_spokes_follow_component_side_rotation_and_undo() {
                 y: "14".into(),
                 unit: eda_model::Unit::Millimeter,
             },
-            rotation: 90,
+            rotation: 90.into(),
             bottom: true,
         },
     )
@@ -2048,7 +2048,7 @@ fn thermal_routed_tp2_counts_only_generated_arms() {
         .iter_mut()
         .find(|c| c.designator == "TP2")
         .unwrap();
-    c.rotation = 90;
+    c.rotation = 90.into();
     let p = c.position;
     let pad = s
         .footprints

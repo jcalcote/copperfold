@@ -150,14 +150,14 @@ pub fn strokes(state: &ProjectState, bottom: bool) -> Vec<LegendStroke> {
     items
 }
 
-fn turn(x: f64, y: f64, rotation: u16) -> (f64, f64) {
+fn turn(x: f64, y: f64, rotation: f64) -> (f64, f64) {
     match rotation {
-        90 => (-y, x),
-        180 => (-x, -y),
-        270 => (y, -x),
-        0 => (x, y),
+        90. => (-y, x),
+        180. => (-x, -y),
+        270. => (y, -x),
+        0. => (x, y),
         _ => {
-            let (s, c) = f64::from(rotation).to_radians().sin_cos();
+            let (s, c) = rotation.to_radians().sin_cos();
             (x * c - y * s, x * s + y * c)
         }
     }
@@ -167,7 +167,7 @@ fn turn(x: f64, y: f64, rotation: u16) -> (f64, f64) {
 pub fn editable_style(component: &eda_model::BoardComponent) -> eda_model::pcb::DesignatorStyle {
     component.legend.unwrap_or_else(|| {
         let mut style = eda_model::pcb::DesignatorStyle::default();
-        let inverse = (360 - component.rotation % 360) % 360;
+        let inverse = -component.rotation;
         if component.bottom {
             style.offset.x = -style.offset.x;
         }
@@ -176,7 +176,7 @@ pub fn editable_style(component: &eda_model::BoardComponent) -> eda_model::pcb::
             style.offset.x = -style.offset.x;
         }
         style.rotation = if component.bottom {
-            component.rotation % 360
+            component.rotation
         } else {
             inverse
         };
@@ -201,14 +201,14 @@ pub fn designator(component: &eda_model::BoardComponent) -> Vec<LegendStroke> {
             x
         };
         let (mut x, y, rotation) = if let Some(style) = component.legend {
-            let (x, y) = turn(x, y, style.rotation);
+            let (x, y) = turn(x, y, style.rotation.degrees());
             (
                 x + style.offset.x as f64,
                 y + style.offset.y as f64,
-                component.rotation,
+                component.rotation.degrees(),
             )
         } else {
-            (x + 2. * unit, y + 2. * unit, 0)
+            (x + 2. * unit, y + 2. * unit, 0.)
         };
         if component.bottom {
             x = -x;
@@ -335,7 +335,7 @@ pub fn marks(o: &Primitive) -> Vec<LegendStroke> {
         let (x, y) = turn(
             if o.mirror_x { -x } else { x },
             if o.mirror_y { -y } else { y },
-            o.rotation,
+            o.text_angle(),
         );
         P {
             x: origin.x + x,

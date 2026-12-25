@@ -47,6 +47,29 @@ fn number(id: u16, value: i64) -> Field {
 fn unsigned(id: u16, value: u64) -> Field {
     field(id, 2, value.to_le_bytes().to_vec())
 }
+fn write_angle(legacy: u16, precise: u16, angle: eda_model::Angle) -> Field {
+    if angle.micro() % 1_000_000 == 0 {
+        small(legacy, (angle.micro() / 1_000_000) as u16)
+    } else {
+        number(precise, i64::from(angle.micro()))
+    }
+}
+fn read_angle(r: &Record, legacy: u16, precise: u16) -> Result<eda_model::Angle, FormatError> {
+    if let Some(a) = read_optional_number(r, precise)? {
+        if !(0..360_000_000).contains(&a) || r.fields.iter().any(|f| f.id == legacy) {
+            return Err(FormatError::Invalid(
+                "conflicting or invalid rotation".into(),
+            ));
+        }
+        Ok(eda_model::Angle::from_micro(a as i32))
+    } else {
+        let a = read_small(r, legacy)?;
+        if a >= 360 {
+            return Err(FormatError::Invalid("invalid rotation".into()));
+        }
+        Ok(a.into())
+    }
+}
 fn small(id: u16, value: u16) -> Field {
     field(id, 6, value.to_le_bytes().to_vec())
 }
@@ -259,7 +282,7 @@ fn known_fields(kind: u8, stream: &str, tag: u16) -> Option<&'static [u16]> {
         (2, "Board/Data", 49) => Some(&[1, 2, 3, 4, 5]),
         (2, "Board/Data", 48) => Some(&[1, 2, 3, 4, 5]),
         (2, "Components/Data", 41) => Some(&[
-            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20,
+            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23,
         ]),
         (2, "Pads/Data", 42) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]),
         (2, "Nets/Data", 43) => Some(&[1, 2, 3, 4]),
@@ -2134,7 +2157,7 @@ pub fn encode_pcb(model: &Pcb) -> Result<NativeDocument, FormatError> {
             uuid(2, component.footprint_id),
             number(3, component.position.x),
             number(4, component.position.y),
-            small(5, component.rotation),
+            write_angle(5, 21, component.rotation),
             small(6, u16::from(component.bottom)),
             text(7, &component.designator),
         ];
@@ -2147,6 +2170,9 @@ pub fn encode_pcb(model: &Pcb) -> Result<NativeDocument, FormatError> {
                 5,
                 serde_json::to_vec(refs).map_err(|e| FormatError::Invalid(e.to_string()))?,
             ));
+        }
+        if let Some(flags) = &component.standalone {
+            fields.push(process_field(23, flags)?);
         }
         if let Some(hardware) = &component.hardware {
             fields.push(process_field(20, hardware)?);
@@ -2178,7 +2204,7 @@ pub fn encode_pcb(model: &Pcb) -> Result<NativeDocument, FormatError> {
             fields.extend([
                 number(8, style.offset.x),
                 number(9, style.offset.y),
-                small(10, style.rotation),
+                write_angle(10, 22, style.rotation),
                 number(11, style.height),
                 number(12, style.stroke),
                 boolean(13, style.visible),
@@ -2509,10 +2535,14 @@ pub fn decode_pcb(doc: &NativeDocument) -> Result<Pcb, FormatError> {
         if side > 1 {
             return Err(FormatError::Invalid("component side".into()));
         }
-        let legend = if row.fields.iter().any(|f| (8..=13).contains(&f.id)) {
+        let legend = if row
+            .fields
+            .iter()
+            .any(|f| (8..=13).contains(&f.id) || f.id == 22)
+        {
             let style = eda_model::pcb::DesignatorStyle {
                 offset: point(row, 8, 9)?,
-                rotation: read_small(row, 10)?,
+                rotation: read_angle(row, 10, 22)?,
                 height: read_number(row, 11)?,
                 stroke: read_number(row, 12)?,
                 visible: read_bool(row, 13)?,
@@ -2525,6 +2555,7 @@ pub fn decode_pcb(doc: &NativeDocument) -> Result<Pcb, FormatError> {
             None
         };
         components.push(BoardComponent {
+            standalone: process_value(row, 23)?,
             hardware: process_value(row, 20)?,
             connections: process_value(row, 19)?.unwrap_or_default(),
             kicad_id: optional(row, 18, 5)?
@@ -2559,7 +2590,7 @@ pub fn decode_pcb(doc: &NativeDocument) -> Result<Pcb, FormatError> {
             source_component_id: read_uuid(row, 1)?,
             footprint_id: read_uuid(row, 2)?,
             position: point(row, 3, 4)?,
-            rotation: read_small(row, 5)?,
+            rotation: read_angle(row, 5, 21)?,
             bottom: side == 1,
             designator: read_text(row, 7)?,
         });

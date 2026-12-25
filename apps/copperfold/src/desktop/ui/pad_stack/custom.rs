@@ -38,7 +38,7 @@ pub(crate) fn preview(
     ui: &mut egui::Ui,
     fp: &Footprint,
     p: &FootprintPad,
-    rotation: u16,
+    rotation: impl Into<eda_model::Angle> + Copy,
     bottom: bool,
 ) {
     let path = relative(fp, p);

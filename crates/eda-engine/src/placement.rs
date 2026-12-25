@@ -21,7 +21,7 @@ pub enum Action {
     Place {
         id: Id,
         position: Point,
-        rotation: u16,
+        rotation: eda_model::Angle,
         bottom: bool,
         push: bool,
     },
@@ -56,7 +56,7 @@ pub enum Action {
         members: Vec<Id>,
         origin: Point,
         delta: Point,
-        rotation: u16,
+        rotation: eda_model::Angle,
         flip: bool,
         #[serde(default)]
         room: Option<String>,
@@ -191,6 +191,13 @@ fn verify_inner(s: &ProjectState, plan: &Plan) -> Result<()> {
     Ok(())
 }
 pub(crate) fn bounds(s: &ProjectState, c: &BoardComponent) -> Option<[Point; 2]> {
+    let (a, b) = body(s, c)?.bounds();
+    Some([
+        Point::new(a.x.floor() as i64, a.y.floor() as i64),
+        Point::new(b.x.ceil() as i64, b.y.ceil() as i64),
+    ])
+}
+pub(crate) fn body(s: &ProjectState, c: &BoardComponent) -> Option<Shape> {
     let f = s
         .footprints
         .footprints
@@ -204,7 +211,7 @@ pub(crate) fn bounds(s: &ProjectState, c: &BoardComponent) -> Option<[Point; 2]>
             .collect::<Vec<_>>()
     });
     let q = local.as_ref().unwrap_or(&f.details.courtyard);
-    let [a, b] = geometry::placed_footprint_corners(
+    Some(geometry::placed_body(
         c,
         if q.len() >= 3 {
             q.iter().fold((q[0], q[0]), |(a, b), p| {
@@ -216,11 +223,7 @@ pub(crate) fn bounds(s: &ProjectState, c: &BoardComponent) -> Option<[Point; 2]>
         } else {
             geometry::footprint_bounds(f)
         },
-    );
-    Some([
-        Point::new(a.x.min(b.x), a.y.min(b.y)),
-        Point::new(a.x.max(b.x), a.y.max(b.y)),
-    ])
+    ))
 }
 pub fn enclose(s: &ProjectState, members: &[Id], margin: u32) -> Vec<Point> {
     let d = native_um(margin);
@@ -270,10 +273,7 @@ pub fn issues(s: &ProjectState) -> Vec<(Vec<Id>, String)> {
         .pcb
         .components
         .iter()
-        .filter_map(|c| {
-            let [a, b] = bounds(s, c)?;
-            Some((c, Shape::Rect(a.into(), b.into())))
-        })
+        .filter_map(|c| Some((c, body(s, c)?)))
         .collect();
     if plan.clearance_um > 0 {
         for (i, &(a, x)) in shapes.iter().enumerate() {
@@ -628,7 +628,7 @@ pub(crate) fn apply(s: &mut ProjectState, action: &Action) -> Result<Vec<Id>> {
             bottom,
             push,
         } => {
-            if !valid(*position) || !matches!(rotation, 0 | 90 | 180 | 270) {
+            if !valid(*position) {
                 return Err(EngineError::InvalidGeometry);
             }
             let c = s
@@ -648,6 +648,8 @@ pub(crate) fn apply(s: &mut ProjectState, action: &Action) -> Result<Vec<Id>> {
             while i < moved.len() {
                 let c = s.pcb.components.iter().find(|c| c.id == moved[i]).unwrap();
                 let [a, b] = bounds(s, c).ok_or(EngineError::UnknownId)?;
+                let tilted = !c.rotation.cardinal();
+                let moving = body(s, c).ok_or(EngineError::UnknownId)?;
                 for j in 0..s.pcb.components.len() {
                     let other = &s.pcb.components[j];
                     if other.id == moved[i] || other.bottom != *bottom {
@@ -656,7 +658,13 @@ pub(crate) fn apply(s: &mut ProjectState, action: &Action) -> Result<Vec<Id>> {
                     let [lo, hi] = bounds(s, other).ok_or(EngineError::UnknownId)?;
                     let x = [a.x - hi.x - gap, b.x - lo.x + gap];
                     let y = [a.y - hi.y - gap, b.y - lo.y + gap];
-                    if x[0] >= 0 || x[1] <= 0 || y[0] >= 0 || y[1] <= 0 {
+                    if x[0] >= 0
+                        || x[1] <= 0
+                        || y[0] >= 0
+                        || y[1] <= 0
+                        || ((tilted || !other.rotation.cardinal())
+                            && separation(moving, body(s, other).unwrap()) > gap as f64)
+                    {
                         continue;
                     }
                     if !push || moved.contains(&other.id) {
@@ -688,7 +696,7 @@ pub(crate) fn apply(s: &mut ProjectState, action: &Action) -> Result<Vec<Id>> {
                 || !unique(members, &all)
                 || !valid(*origin)
                 || !valid(*delta)
-                || !matches!(rotation, 0 | 90 | 180 | 270)
+                || (name.is_some() && !rotation.cardinal())
             {
                 return Err(EngineError::InvalidGeometry);
             }
@@ -748,7 +756,7 @@ pub(crate) fn apply(s: &mut ProjectState, action: &Action) -> Result<Vec<Id>> {
             {
                 c.position = move_point(c.position);
                 c.bottom ^= *flip;
-                c.rotation = (rotation + if *flip { 360 - c.rotation } else { c.rotation }) % 360;
+                c.rotation = *rotation + c.rotation.reflected(*flip);
             }
             moved
         }

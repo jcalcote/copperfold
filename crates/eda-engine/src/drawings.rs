@@ -214,11 +214,8 @@ pub fn placed(s: &ProjectState) -> Vec<Primitive> {
                 let delta = crate::geometry::rotate(*q, c.rotation, c.bottom);
                 *q = Point::new(c.position.x + delta.x, c.position.y + delta.y);
             }
-            let angle = p.rotation as i32 * 1000 + p.ink.millidegrees as i32;
-            let angle = (c.rotation as i32 * 1000 + if c.bottom { -angle } else { angle })
-                .rem_euclid(360000);
-            p.rotation = (angle / 1000) as u16;
-            p.ink.millidegrees = (angle % 1000) as u16;
+            let angle = c.rotation + p.ink.angle(p.rotation).reflected(c.bottom);
+            p.ink.set_angle(&mut p.rotation, angle);
             p.mirror_x ^= c.bottom;
             if p.annotation() {
                 p.text = lettering(d, local)
@@ -365,9 +362,7 @@ pub fn marks(o: &Primitive) -> Vec<crate::legend::LegendStroke> {
         let Some(&origin) = o.points.first() else {
             return out;
         };
-        let (sin, cos) = (o.rotation as f64 + o.ink.millidegrees as f64 / 1000.)
-            .to_radians()
-            .sin_cos();
+        let (sin, cos) = o.ink.angle(o.rotation).degrees().to_radians().sin_cos();
         let height = o.height as f64;
         let width = if o.ink.font_width > 0 {
             o.ink.font_width as f64

@@ -109,6 +109,9 @@ pub struct Hardware {
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BoardComponent {
+    /// Board-owned assembly choices of an imported standalone electrical placement.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub standalone: Option<Hardware>,
     /// Independent assembly choices of an installed pinless footprint.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hardware: Option<Hardware>,
@@ -135,7 +138,7 @@ pub struct BoardComponent {
     pub source_component_id: Id,
     pub footprint_id: Id,
     pub position: Point,
-    pub rotation: u16,
+    pub rotation: crate::Angle,
     pub bottom: bool,
     pub designator: String,
 }
@@ -144,7 +147,7 @@ pub struct BoardComponent {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FabReference {
     pub offset: Point,
-    pub rotation: u16,
+    pub rotation: crate::Angle,
     pub height: i64,
     pub width: i64,
     pub opposite: bool,
@@ -164,7 +167,7 @@ pub struct GateSwap {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DesignatorStyle {
     pub offset: Point,
-    pub rotation: u16,
+    pub rotation: crate::Angle,
     pub height: i64,
     pub stroke: i64,
     pub visible: bool,
@@ -173,7 +176,7 @@ impl Default for DesignatorStyle {
     fn default() -> Self {
         Self {
             offset: Point::new(787402, 787402),
-            rotation: 0,
+            rotation: 0.into(),
             height: 708661,
             stroke: 47244,
             visible: true,
@@ -182,7 +185,7 @@ impl Default for DesignatorStyle {
 }
 impl DesignatorStyle {
     pub fn valid(self) -> bool {
-        self.height > self.stroke && self.stroke > 0 && matches!(self.rotation, 0 | 90 | 180 | 270)
+        self.height > self.stroke && self.stroke > 0
     }
 }
 
@@ -853,17 +856,7 @@ impl DropPad {
             .pads
             .iter()
             .find(|pad| pad.id == p.footprint_pad_id)?;
-        let (mut x, y) = (pad.position.x, pad.position.y);
-        if c.bottom {
-            x = x.checked_neg()?
-        }
-        let (dx, dy) = match c.rotation {
-            0 => (x, y),
-            90 => (y.checked_neg()?, x),
-            180 => (x.checked_neg()?, y.checked_neg()?),
-            270 => (y, x.checked_neg()?),
-            _ => return None,
-        };
+        let Point { x: dx, y: dy } = c.rotation.rotate(pad.position, c.bottom);
         let center = Point::new(c.position.x.checked_add(dx)?, c.position.y.checked_add(dy)?);
         let mask = pad.layer_mask & 3;
         let layers = state.pcb.board.expand(if c.bottom {
@@ -871,7 +864,7 @@ impl DropPad {
         } else {
             mask
         });
-        let size = if matches!(c.rotation, 90 | 270) {
+        let size = if matches!(c.rotation.micro(), 90_000_000 | 270_000_000) {
             [pad.height, pad.width]
         } else {
             [pad.width, pad.height]

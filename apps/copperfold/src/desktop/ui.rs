@@ -1253,7 +1253,7 @@ impl DesktopApp {
                     self.dragging = false;
                     self.status = "Drag canceled because the project changed".into();
                 }
-                self.pcb_ui.clear_gesture();
+                self.pcb_ui.clear_gesture(&mut self.status);
                 if self.tab == Tab::Pcb {
                     self.placement_paused = false;
                 }
@@ -1737,7 +1737,7 @@ impl DesktopApp {
         self.room_boundary = None;
         self.unroute_pending = None;
         self.jump.open = false;
-        self.pcb_ui.clear_gesture();
+        self.pcb_ui.clear_gesture(&mut self.status);
         self.command_help = false;
         self.panes.probe = None;
         self.selection.replace(None);
@@ -3869,13 +3869,18 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
             if ui
                 .checkbox(&mut self.pcb_ui.pickup.connected, "Drag connected tracks")
                 .changed()
-                && self.pcb_ui.pickup.connected
             {
-                self.preview_mirrored = c.bottom;
-                self.set_move_rotation(c.rotation);
+                self.sync_connected_drag(c.rotation, c.bottom);
             }
-            if !self.pcb_ui.pickup.connected && ui.button("Rotate 90°").clicked() {
-                self.set_move_rotation((self.preview_rotation + 90) % 360);
+            if !self.pcb_ui.pickup.connected {
+                self.component_orientation(ui, c, true);
+            }
+            if !self.pcb_ui.pickup.connected
+                && ui
+                    .button(format!("Rotate {}°", self.preferences.step()))
+                    .clicked()
+            {
+                self.set_move_rotation(self.pcb_ui.pickup.rotation + self.preferences.step());
             }
             if self.placement_paused && ui.button("Resume").clicked() {
                 self.resume_interaction();
@@ -4820,6 +4825,10 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                             component.position.x as f32 / NATIVE_PER_MM,
                             component.position.y as f32 / NATIVE_PER_MM
                         ));
+                        self.pcb_general(ui, &state, component);
+                        if component.standalone.is_some() {
+                            pad_stack::participation(ui, component, None);
+                        }
                         if component.hardware.is_some() {
                             let source = state
                                 .schematic
@@ -4847,30 +4856,10 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                             }
                         }
                         self.board_units(ui, &state, component);
-                        self.position_editor(
-                            ui,
-                            component.id,
-                            component.position,
-                            component.rotation,
-                            component.bottom,
-                        );
                         if ui.button("Overlay Designator…").clicked() {
                             self.designator_editor = Some(component.into());
                         }
                         self.text_children(ui, &state, Some(component.id));
-                        if !self.dragging
-                            && ui
-                                .button("Rotate 90°")
-                                .on_hover_text("Rotate using Move; routed copper stays in place.")
-                                .clicked()
-                        {
-                            self.execute(Command::MovePcbComponent {
-                                component_id: component.id,
-                                position: coordinate(component.position),
-                                rotation: (component.rotation + 90) % 360,
-                                bottom: component.bottom,
-                            });
-                        }
                     }
                 }
                 if board
@@ -6117,13 +6106,11 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
             && ui.input(|input| input.key_pressed(egui::Key::Space))
         {
             self.set_move_rotation(
-                (self.preview_rotation
-                    + if ui.input(|i| i.modifiers.shift) {
-                        270
-                    } else {
-                        90
-                    })
-                    % 360,
+                self.pcb_ui.pickup.rotation
+                    + self
+                        .preferences
+                        .step()
+                        .reflected(ui.input(|i| i.modifiers.shift)),
             );
         }
         if self.tab == Tab::Pcb
@@ -6141,7 +6128,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
         {
             self.dragging = false;
             self.route_drag = None;
-            self.pcb_ui.clear_gesture();
+            self.pcb_ui.clear_gesture(&mut self.status);
             self.wire_vertex_drag = None;
             self.wire_segment_drag = None;
             self.status = "Drag canceled".into();
@@ -6267,7 +6254,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                 assisted = Some(position);
                 if self.pcb_ui.pickup.collision == 0 {
                     component.position = position;
-                    component.rotation = self.preview_rotation;
+                    component.rotation = self.pcb_ui.pickup.rotation;
                     component.bottom = self.preview_mirrored;
                 } else {
                     let action = self.assist_action(component.id, position);
@@ -6277,6 +6264,13 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                     }
                 }
             }
+        }
+        if self.tab == Tab::Pcb
+            && self.dragging
+            && self.route_drag.is_none()
+            && let Some(before) = &self.state
+        {
+            eda_engine::captions::preview(&before.pcb, &mut state.pcb);
         }
         if self.tool == Tool::Route && self.tab == Tab::Pcb {
             if self.gesture.revision.is_some() && self.gesture.revision != self.revision {
@@ -6856,6 +6850,9 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
             let labels =
                 draw_pcb_components(&painter, &state, &view, &self.selection, self.pcb_options());
             self.paint_readings(&painter, &view);
+            if self.pivot_canvas(&response, &painter, &view, &state) {
+                return;
+            }
             if self.rule_probe(ui, &response, &state, &view) {
                 return;
             }
@@ -7380,14 +7377,16 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                 } else {
                     None
                 };
-                let pad_pickup = body.filter(|_| self.smart_component_snap).and_then(|part| {
-                    let fp = state
-                        .footprints
-                        .footprints
-                        .iter()
-                        .find(|f| f.id == part.footprint_id)?;
-                    component_pad_pickup(part, fp, &view, origin)
-                });
+                let pad_pickup = body
+                    .filter(|_| self.smart_component_snap && !self.pcb_ui.pickup.center)
+                    .and_then(|part| {
+                        let fp = state
+                            .footprints
+                            .footprints
+                            .iter()
+                            .find(|f| f.id == part.footprint_id)?;
+                        component_pad_pickup(part, fp, &view, origin)
+                    });
                 if self.tab.is_schematic() {
                     self.wire_vertex_drag = self
                         .selection
@@ -7489,7 +7488,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                         .components
                         .iter()
                         .find(|item| Some(item.id) == self.selection.single())
-                        .map(|item| (item.position, item.rotation)),
+                        .map(|item| (item.position, item.rotation.into())),
                     Tab::Pcb => state
                         .pcb
                         .components
@@ -7504,7 +7503,11 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                     | Tab::Drawing(_) => None,
                 };
                 if let Some((position, rotation)) = component {
-                    self.preview_rotation = rotation;
+                    if self.tab.is_schematic() {
+                        self.preview_rotation = rotation.degrees() as u16;
+                    } else {
+                        self.pcb_ui.pickup.rotation = rotation;
+                    }
                     self.alternate_bend = false;
                     if self.tab.is_schematic() {
                         self.preview_mirrored = state
@@ -7540,7 +7543,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                         self.preview_mirrored = body.is_some_and(|c| c.bottom);
                         let pick = &mut self.pcb_ui.pickup;
                         pick.connected = self.connected_tracks && !state.pcb.tracks.is_empty();
-                        pick.lines = 0;
+
                         self.status = if pick.connected {
                             "Dragging component with connected tracks · Esc cancels"
                         } else {
@@ -7549,16 +7552,14 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                         .into();
                     }
                     self.drag_offset = if self.tab == Tab::Pcb {
-                        pad_pickup.map_or_else(
-                            || {
-                                if self.pcb_ui.pickup.center || self.smart_component_snap {
-                                    Point::default()
-                                } else {
-                                    Point::new(position.x - pointer.x, position.y - pointer.y)
-                                }
-                            },
-                            |(offset, _)| offset,
-                        )
+                        if let Some(c) = body
+                            && board_move::locked(&state, c.id)
+                        {
+                            self.status = "Unlock the component before moving".into();
+                            return;
+                        }
+                        self.pcb_ui.pickup.local = pad_pickup.map(|v| v.0).unwrap_or_default();
+                        rotation.rotate(self.pcb_ui.pickup.local, self.preview_mirrored)
                     } else {
                         if self.preferences.center_pickup {
                             Point::default()
@@ -8007,7 +8008,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                     && self.execute_result(Command::MovePcbComponent {
                         component_id: component.id,
                         position: coordinate(position),
-                        rotation: self.preview_rotation,
+                        rotation: self.pcb_ui.pickup.rotation,
                         bottom: self.preview_mirrored,
                     })
                 {
@@ -8175,13 +8176,17 @@ impl DesktopApp {
         true
     }
 
-    fn set_move_rotation(&mut self, rotation: u16) {
-        self.drag_offset = eda_engine::geometry::rotate(
-            self.drag_offset,
-            (360 + rotation - self.preview_rotation) % 360,
-            false,
-        );
-        self.preview_rotation = rotation;
+    fn sync_connected_drag(&mut self, rotation: eda_model::Angle, bottom: bool) {
+        if self.pcb_ui.pickup.connected {
+            self.preview_mirrored = bottom;
+            self.pcb_ui.pickup.draft = None;
+            self.set_move_rotation(rotation);
+        }
+    }
+
+    fn set_move_rotation(&mut self, rotation: eda_model::Angle) {
+        self.drag_offset = rotation.rotate(self.pcb_ui.pickup.local, self.preview_mirrored);
+        self.pcb_ui.pickup.rotation = rotation;
     }
 
     fn editor_keys(&mut self, ui: &mut egui::Ui) {
@@ -8446,7 +8451,10 @@ impl DesktopApp {
             if !egui::Popup::is_any_open(ui.ctx())
                 && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
             {
-                if self.can_resume() && self.tool != Tool::Component {
+                if self.tab == Tab::Pcb && self.dragging {
+                    self.reset_editor_interaction();
+                    self.status = "Move canceled".into();
+                } else if self.can_resume() && self.tool != Tool::Component {
                     self.resume_interaction();
                 } else {
                     self.bar_tool(Tool::Select);
@@ -8510,7 +8518,7 @@ impl DesktopApp {
             self.label_drag = None;
             self.jump_marker = None;
             self.diagnostics.marker = None;
-            self.pcb_ui.clear_gesture();
+            self.pcb_ui.clear_gesture(&mut self.status);
             self.clear_draft();
             self.dragging = false;
             self.wire_vertex_drag = None;
@@ -8662,13 +8670,14 @@ impl DesktopApp {
             if self.tool == Tool::Select
                 && self.dragging
                 && self.route_drag.is_none()
-                && self.selection.single().is_some_and(|id| {
-                    self.state
-                        .as_ref()
-                        .is_some_and(|s| s.pcb.components.iter().any(|c| c.id == id))
-                })
+                && let Some(id) = self.selection.single()
+                && let Some(c) = self
+                    .state
+                    .as_ref()
+                    .and_then(|s| s.pcb.components.iter().find(|c| c.id == id))
             {
                 self.pcb_ui.pickup.connected ^= true;
+                self.sync_connected_drag(c.rotation, c.bottom);
             } else {
                 self.cycle_conflict_mode();
             }
@@ -8750,7 +8759,7 @@ impl DesktopApp {
                             members: self.selection.ids.clone(),
                             origin: Point::default(),
                             delta: Point::new(dx, -dy),
-                            rotation: 0,
+                            rotation: 0.into(),
                             flip: false,
                             room: None,
                         },
@@ -9853,14 +9862,13 @@ fn component_pad_pickup(
     view: &View,
     pointer: Pos2,
 ) -> Option<(Point, f32)> {
-    let origin_distance = view.screen(part.position).distance(pointer);
     fp.pads
         .iter()
-        .filter_map(|pad| {
+        .map(|pad| {
             let offset = eda_engine::geometry::rotate(pad.position, part.rotation, part.bottom);
             let center = Point::new(part.position.x + offset.x, part.position.y + offset.y);
             let distance = view.screen(center).distance(pointer);
-            (distance < origin_distance).then_some((Point::new(-offset.x, -offset.y), distance))
+            (Point::new(-pad.position.x, -pad.position.y), distance)
         })
         .min_by(|a, b| a.1.total_cmp(&b.1))
 }
@@ -10124,7 +10132,11 @@ fn wire_segment_at(
         .map(|(index, _)| (wire_id, index))
 }
 
-fn symbol_world(position: Point, local: Point, orientation: (u16, bool)) -> Point {
+fn symbol_world(
+    position: Point,
+    local: Point,
+    orientation: (impl Into<eda_model::Angle>, bool),
+) -> Point {
     let rotated = eda_engine::geometry::rotate(local, orientation.0, orientation.1);
     Point::new(position.x + rotated.x, position.y + rotated.y)
 }
@@ -11857,8 +11869,20 @@ fn draw_pcb_overlay(
                     ),
                 ));
             }
-        } else if !options.plotted {
-            painter.rect_stroke(rect, 1.0, Stroke::new(1.0, color), egui::StrokeKind::Middle);
+        } else if !options.plotted
+            && let Some(fp) = state
+                .footprints
+                .footprints
+                .iter()
+                .find(|f| f.id == component.footprint_id)
+        {
+            let outline = FootprintBody::from_model(fp)
+                .shape(component, view)
+                .outline(1)
+                .iter()
+                .map(|q| Pos2::new(q.x as f32, q.y as f32))
+                .collect();
+            painter.add(egui::Shape::closed_line(outline, Stroke::new(1., color)));
         }
         if options.designators && (component.legend.is_some() || options.plotted) {
             let screen = |p: eda_engine::geometry::P| {
@@ -12250,6 +12274,7 @@ mod workspace_tests {
         let (first, last) = (pin("1"), pin("8"));
         let middle = Point::new((first.x + last.x) / 2, (first.y + last.y) / 2);
         let mut placed = eda_model::BoardComponent {
+            standalone: None,
             hardware: None,
             kicad_id: None,
             fab_references: None,
@@ -12262,7 +12287,7 @@ mod workspace_tests {
             legend: None,
             footprint_id: fp.id,
             position: Point::new(24_000_000, 2_000_000),
-            rotation: 0,
+            rotation: 0.into(),
             bottom: false,
             designator: "U1".into(),
         };
@@ -12279,7 +12304,7 @@ mod workspace_tests {
             };
             for rotation in [0, 90, 180, 270] {
                 for bottom in [true, false] {
-                    placed.rotation = rotation;
+                    placed.rotation = rotation.into();
                     placed.bottom = bottom;
                     let screen = |local| {
                         view.screen(symbol_world(placed.position, local, (rotation, bottom)))
@@ -12296,7 +12321,32 @@ mod workspace_tests {
     }
 
     #[test]
-    fn smart_component_pickup_uses_the_transformed_pad_or_the_closer_origin() {
+    fn precise_placement_connected_drag_restores_anchor_after_rotate_and_flip() {
+        use super::{Client, DesktopApp, Host, SessionMode};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("drag.cfproj");
+        eda_format::project_io::save_all(&path, &eda_engine::fixture::empty_project("Drag"))
+            .unwrap();
+        let host = Host::start(&path, SessionMode::Visible).unwrap();
+        let mut app = DesktopApp::new(Client::attach(&path).unwrap(), Some(host));
+        let initial = eda_model::Angle::from(37);
+        let local = Point::new(344_488, 73_000);
+        app.pcb_ui.pickup.local = local;
+        for bottom in [false, true] {
+            for flip in [false, true] {
+                app.preview_mirrored = bottom ^ flip;
+                app.set_move_rotation(127.into());
+                app.pcb_ui.pickup.connected = true;
+                app.sync_connected_drag(initial, bottom);
+                assert_eq!(app.preview_mirrored, bottom);
+                assert_eq!(app.pcb_ui.pickup.rotation, initial);
+                assert_eq!(app.drag_offset, initial.rotate(local, bottom));
+            }
+        }
+    }
+
+    #[test]
+    fn smart_component_pickup_selects_nearest_local_pad_even_at_origin() {
         let project = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../fixtures/catalog_power_io/design.edaproj");
         let mut state = eda_format::project_io::load_project(&project).unwrap();
@@ -12306,7 +12356,7 @@ mod workspace_tests {
             .iter_mut()
             .find(|c| c.designator == "R1")
             .unwrap();
-        part.rotation = 90;
+        part.rotation = 90.into();
         part.bottom = true;
         let origin = part.position;
         let fp = state
@@ -12324,14 +12374,11 @@ mod workspace_tests {
                 vertical: -1.,
             },
         };
-        assert_eq!(
-            super::component_pad_pickup(part, fp, &view, view.screen(origin)),
-            None
-        );
+        assert!(super::component_pad_pickup(part, fp, &view, view.screen(origin)).is_some());
         let pad = Point::new(origin.x, origin.y - 344_488);
         assert_eq!(
             super::component_pad_pickup(part, fp, &view, view.screen(pad)),
-            Some((Point::new(0, 344_488), 0.))
+            Some((Point::new(-344_488, 0), 0.))
         );
     }
 

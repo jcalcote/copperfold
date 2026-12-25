@@ -128,7 +128,7 @@ fn board_edge_alignment_accounts_for_rotation_and_flipped_asymmetric_lands() {
             .unwrap();
         c.footprint_id = tp;
         c.position = position;
-        c.rotation = rotation;
+        c.rotation = rotation.into();
         c.bottom = bottom;
         ids.push(c.id);
     }

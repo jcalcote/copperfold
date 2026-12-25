@@ -117,7 +117,7 @@ fn rotation_bottom_and_variant_follow_board() {
     let p = Placement::parse("(at (xyz 1 0 0))(rotate (xyz 0 0 90))").unwrap();
     let mut c = s.pcb.components[0].clone();
     c.position = Point::default();
-    c.rotation = 90;
+    c.rotation = 90.into();
     c.bottom = true;
     let [x, y, z] = p.mounted(&c, 1.6, [2., 0., 3.]);
     assert!((x - 2.).abs() < 1e-8 && (y + 25.4).abs() < 1e-8 && (z + 4.6).abs() < 1e-8);
@@ -321,7 +321,7 @@ fn repeated_step_bodies_roundtrip_clearance_and_export() {
     s.pcb.components[1].footprint_id = other.id;
     s.footprints.footprints.push(other);
     s.pcb.components[1].bottom = false;
-    s.pcb.components[1].rotation = 0;
+    s.pcb.components[1].rotation = 0.into();
     s.pcb.components[1].position = s.pcb.components[0].position;
     assert!(Scene::build(&s, None).unwrap().issues.is_empty());
     s.pcb.components[1].position.y += mm(4.);

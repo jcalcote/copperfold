@@ -590,7 +590,7 @@ fn reviewed_placement_is_atomic_and_round_trips() {
 #[test]
 fn placement_rotation_reduces_crossings_and_respects_locks() {
     let mut s = maze::signals::build(4, false);
-    s.pcb.components[0].rotation = 180;
+    s.pcb.components[0].rotation = 180.into();
     let mut req = layout(&s);
     req.analysis_only = true;
     req.placement.as_mut().unwrap().rotate = true;

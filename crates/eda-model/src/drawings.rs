@@ -20,8 +20,24 @@ pub struct Ink {
     pub field: String,
     pub locked: bool,
     pub millidegrees: u16,
+    /// Remaining thousandths of a millidegree on a placed drawing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub microdegrees: Option<u16>,
 }
 impl Ink {
+    pub fn angle(&self, whole: u16) -> crate::Angle {
+        crate::Angle::from(whole)
+            + crate::Angle::from_micro(
+                i32::from(self.millidegrees) * 1000
+                    + i32::from(self.microdegrees.unwrap_or_default()),
+            )
+    }
+    pub fn set_angle(&mut self, whole: &mut u16, angle: crate::Angle) {
+        *whole = (angle.micro() / 1_000_000) as u16;
+        self.millidegrees = (angle.micro() / 1000 % 1000) as u16;
+        let tail = (angle.micro() % 1000) as u16;
+        self.microdegrees = (tail != 0).then_some(tail);
+    }
     pub fn empty(&self) -> bool {
         self == &Self::default()
     }

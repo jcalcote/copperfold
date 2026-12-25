@@ -791,7 +791,8 @@ fn unflip(node: &mut Node) -> Result<()> {
 // Subtract in source units before rounding to the native grid. Otherwise two
 // translated copies can differ by one native unit. unflip handles the side.
 fn localize_zone(zone: &mut Node, at: &Node) -> Result<()> {
-    let turns = geometry::quarter(at.atom(3).unwrap_or("0"))?;
+    let angle =
+        eda_model::Angle::import(at.atom(3).unwrap_or("0").parse()?).map_err(anyhow::Error::msg)?;
     let number = |node: &Node, index| -> Result<f64> {
         let raw = node.atom(index)?;
         geometry::mm(raw)?; // Check the same range and syntax as other coordinates.
@@ -816,8 +817,13 @@ fn localize_zone(zone: &mut Node, at: &Node) -> Result<()> {
         let mut x = number(point, 1)? - ox;
         let mut y = number(point, 2)? - oy;
         // KiCad's positive Y points down. Preserve its nanometre precision.
-        for _ in 0..turns {
-            (x, y) = (-y, x);
+        if !angle.cardinal() {
+            let (s, c) = angle.degrees().to_radians().sin_cos();
+            (x, y) = (c * x - s * y, s * x + c * y);
+        } else {
+            for _ in 0..angle.micro() / 90_000_000 {
+                (x, y) = (-y, x);
+            }
         }
         let Node::List(pair) = point else {
             unreachable!()
@@ -844,8 +850,8 @@ fn localized_footprint(
         matches!(placed.value("layer")?, "F.Cu" | "B.Cu"),
         "unsupported footprint layer"
     );
-    let angle = placed.one("at")?.atom(3).unwrap_or("0").parse::<f64>()?;
-    ensure!(angle.is_finite(), "invalid footprint rotation");
+    let angle = eda_model::Angle::import(placed.one("at")?.atom(3).unwrap_or("0").parse()?)
+        .map_err(anyhow::Error::msg)?;
     let mut items = vec![Node::Atom("footprint".into()), Node::Atom(fp_name.into())];
     for field in placed.items().iter().skip(2) {
         let tag = field.atom(0)?;
@@ -867,7 +873,9 @@ fn localized_footprint(
             if let Node::List(fields) = &mut field {
                 for child in fields {
                     if child.atom(0).ok() == Some("at") {
-                        let absolute = child.atom(3).unwrap_or("0").parse::<f64>()?;
+                        let absolute =
+                            eda_model::Angle::import(child.atom(3).unwrap_or("0").parse()?)
+                                .map_err(anyhow::Error::msg)?;
                         let local = if placed.value("layer")? == "B.Cu" {
                             angle - absolute
                         } else {
@@ -948,12 +956,13 @@ fn localized_footprint(
                 .parse::<f64>()?;
                 // Unflipping reflects primitive coordinates. Conjugate the
                 // local rotation too, or asymmetric custom pads turn backwards.
+                let absolute = eda_model::Angle::import(absolute).map_err(anyhow::Error::msg)?;
                 let local = if bottom {
                     angle - absolute
                 } else {
                     absolute - angle
                 };
-                let rotation = Node::Atom(local.rem_euclid(360.).to_string());
+                let rotation = Node::Atom(local.to_string());
                 let Node::List(at) = child else {
                     unreachable!()
                 };
@@ -969,7 +978,7 @@ fn localized_footprint(
     let footprint = Node::List(items);
     let pkg = Package {
         local_models: Some(model),
-        placement: Some((angle, placed.scalar("layer")? == "B.Cu")),
+        placement: Some((angle.degrees(), placed.scalar("layer")? == "B.Cu")),
         external_owner: Some(format!("placed-kicad/{key}")),
         ..Default::default()
     };
@@ -1171,13 +1180,14 @@ mod placement_tests {
         let model =
             Node::parse("(model audit.step (offset (xyz 3 -3 1)) (rotate (xyz 0 0 90)))").unwrap();
         let mut c = eda_model::BoardComponent {
+            standalone: None,
             hardware: None,
             kicad_id: None,
             fab_references: None,
             connections: Default::default(),
             condensed: false,
             position: Default::default(),
-            rotation: 0,
+            rotation: 0.into(),
             bottom: true,
             designator: "D1".into(),
             id: Id::new_v4(),
@@ -1189,7 +1199,7 @@ mod placement_tests {
         };
         let placement = Placement::parse(&model_transform(&model, true).unwrap()).unwrap();
         for (angle, expected) in [(0, [5., 4., -5.6]), (90, [-4., 5., -5.6])] {
-            c.rotation = angle;
+            c.rotation = angle.into();
             let point = placement.mounted(&c, 1.6, [1., 2., 3.]);
             for (actual, want) in point.into_iter().zip(expected) {
                 assert!((actual - want).abs() < 1e-9);

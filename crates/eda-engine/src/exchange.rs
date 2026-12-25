@@ -464,7 +464,7 @@ fn encode(s: &ProjectState, g: Settings) -> Result<(String, usize)> {
                 && refs.insert(c.designator.to_lowercase())
                 && !c.source_component_id.is_nil()
                 && sources.insert(c.source_component_id)
-                && matches!(c.rotation, 0 | 90 | 180 | 270),
+                && c.rotation.cardinal(),
             "Invalid component, rotation or duplicate reference {}",
             c.designator
         );
@@ -507,7 +507,8 @@ fn encode(s: &ProjectState, g: Settings) -> Result<(String, usize)> {
                 g,
                 Point::new(c.position.x + local.x, c.position.y + local.y),
             )?;
-            let (shape, w, h) = g.shape(l, matches!(c.rotation, 90 | 270))?;
+            let (shape, w, h) =
+                g.shape(l, matches!(c.rotation.micro(), 90_000_000 | 270_000_000))?;
             let mask = if c.bottom && l.layer_mask != 3 {
                 3 - l.layer_mask
             } else {

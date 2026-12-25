@@ -235,7 +235,7 @@ fn rotated_bottom_placement_uses_outer_pad_centers_and_flips_only_ref_and_pad_y(
         .find(|c| c.designator == "R1")
         .unwrap();
     c.position = Point::new(100000, 200000);
-    c.rotation = 90;
+    c.rotation = 90.into();
     c.bottom = true;
     let fp = s
         .footprints

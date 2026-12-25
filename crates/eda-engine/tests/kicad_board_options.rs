@@ -260,7 +260,7 @@ fn assembly_captions_use_placement_coordinates() {
     let page = render(&s, false);
     for (name, angle, dy) in [("D1", 90, -2.), ("D2", 180, -4.)] {
         let cap = page.captions.iter().find(|c| c.name == name).unwrap();
-        assert_eq!(cap.rotation, angle);
+        assert_eq!(cap.rotation, angle.into());
         assert!((cap.at[0] - cap.center[0] - 4.).abs() < 0.00001);
         assert!((cap.at[1] - cap.center[1] - dy).abs() < 0.00001);
     }
@@ -271,13 +271,13 @@ fn assembly_captions_use_placement_coordinates() {
         .iter_mut()
         .find(|c| c.designator == "D2")
         .unwrap();
-    c.rotation = 180;
+    c.rotation = 180.into();
     c.bottom = true;
     c.position.x += u(2000);
     c.designator = "D9".into();
     let page = render(&s, true);
     let cap = page.captions.iter().find(|c| c.name == "D9").unwrap();
-    assert_eq!(cap.rotation, 270);
+    assert_eq!(cap.rotation, 270.into());
     assert!((cap.at[0] - cap.center[0] + 4.).abs() < 0.00001);
     assert!((cap.at[1] - cap.center[1] + 4.).abs() < 0.00001);
     assert!(pdf(&[page]).unwrap().starts_with(b"%PDF"));

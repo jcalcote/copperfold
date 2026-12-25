@@ -1,7 +1,7 @@
 //! Overlay strings have a footprint-local template and an editable PCB instance.
 use super::{
     Node,
-    geometry::{coord, mm, quarter},
+    geometry::{coord, mm},
 };
 use anyhow::{Result, bail, ensure};
 use eda_model::{
@@ -75,13 +75,12 @@ pub(crate) fn template(n: &Node, placement: Option<(f64, bool)>) -> Result<Optio
         ("property", key) => key,
         _ => bail!("Unknown footprint text type"),
     };
-    let mut o = read(n, field, false)?;
+    let mut o = read_text(n, field, false, placement.is_some())?;
     if field == "Reference" {
         o.text = "${REFERENCE}".into();
     }
     let (parent, back) = placement.unwrap_or_default();
-    let parent = quarter(&parent.to_string())? as u16 * 90;
-    o.rotation = (360 + o.rotation - parent) % 360;
+    o.set_text_angle(o.text_angle() - parent);
     if back {
         o.points[0].x = -o.points[0].x;
         crate::captions::reflect(&mut o);
@@ -184,6 +183,9 @@ fn describe(n: &Node) -> String {
 }
 
 pub(crate) fn read(n: &Node, field: &str, free: bool) -> Result<Primitive> {
+    read_text(n, field, free, false)
+}
+fn read_text(n: &Node, field: &str, free: bool, placed: bool) -> Result<Primitive> {
     let i = if free { 1 } else { 2 };
     let text = n.atom(i)?;
     let mut hidden = false;
@@ -214,8 +216,8 @@ pub(crate) fn read(n: &Node, field: &str, free: bool) -> Result<Primitive> {
                 let deg = at.atom(3)?.parse::<f64>()?;
                 let micro = (deg % 360.) * 1e6;
                 ensure!(
-                    (micro.round() - micro).abs() < 1e-5,
-                    "Invalid text angle or more than six decimal places"
+                    deg.is_finite() && (placed || (micro.round() - micro).abs() < 1e-5),
+                    "Invalid text angle"
                 );
                 deg
             }

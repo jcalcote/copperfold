@@ -891,7 +891,7 @@ fn kicad_stacked_supply_connects_both_lands_and_preserves_process_windows() {
         eda_model::ElectricalType::OpenCollector
     );
     let exposed = pad("2").id;
-    state.pcb.components[0].rotation = 90;
+    state.pcb.components[0].rotation = 90.into();
     state.pcb.components[0].bottom = true;
     let lands = geometry::copper(&state);
     let mask = solder_mask::openings(&state, &lands, 2, mm("0.1"));
@@ -1000,7 +1000,7 @@ fn footprint_rules_and_process_artwork_follow_the_placed_component() {
     let c = &mut state.pcb.components[0];
     c.position = Point::new(mm("20"), mm("20"));
     c.bottom = true;
-    c.rotation = 90;
+    c.rotation = 90.into();
     let project = dir.path().join("board.edaproj");
     eda_format::project_io::save_all(&project, &state).unwrap();
     let state = eda_format::project_io::load_project(&project).unwrap();
@@ -1550,7 +1550,7 @@ fn placed_custom_copper_slots_and_filled_marks_survive_native_reopen() {
                     y: "10".into(),
                     unit: Unit::Millimeter,
                 },
-                rotation: 0,
+                rotation: 0.into(),
                 bottom: false,
             },
         )

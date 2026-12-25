@@ -538,7 +538,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             Command::MovePcbComponent {
                 component_id: ids[name],
                 position: position(x, y),
-                rotation,
+                rotation: rotation.into(),
                 bottom: false,
             },
         )?;

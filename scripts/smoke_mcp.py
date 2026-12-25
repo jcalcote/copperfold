@@ -264,7 +264,13 @@ def main():
         assert schemas[edit]["properties"]["spec"]["type"] == "object"
         variants = schemas[edit]["properties"]["spec"]["oneOf"]
         assert {v["properties"]["action"]["const"] for v in variants} == {
-            "configure", "transform", "replicate", "fanout", "thermal", "shield"}
+            "configure", "place", "transform", "replicate", "fanout", "thermal", "shield"}
+        place = next(v for v in variants if v["properties"]["action"]["const"] == "place")
+        assert set(place["required"]) == {"action", "id", "position", "rotation", "bottom", "push"}
+        assert place["additionalProperties"] is False
+        angles = {v["type"]: v for v in place["properties"]["rotation"]["oneOf"]}
+        assert angles["number"]["multipleOf"] == 0.000001
+        assert angles["string"]["format"] == "decimal-degrees"
         for gap in [100, 0]:
             result = call(edit, dict(expected_revision=revision,
                                      spec=dict(action="configure", plan=dict(clearance_um=gap))))
@@ -668,10 +674,23 @@ def main():
         route_change("edit_routes", action="teardrops", track_ids=[track])
         assert pcb()["board"]["fixed_copper"][0]["kind"] == "teardrop"
         assert not call("eda.drc_run", {})["result"]
+        # Direct placement requires an unrouted part.
+        route_change("unroute_all")
+        before = pcb()
+        part = next(c for c in before["components"] if c["designator"] == "R1")
+        placement = dict(action="place", id=part["id"], position=dict(x=10000000, y=3000000),
+                         bottom=part["bottom"], push=False)
+        rejected = call("eda.pcb_board_tools", dict(expected_revision=rev,
+                        spec=dict(placement, rotation="37.0000000000000001")))
+        assert rejected["error_code"], rejected
+        assert call("eda.project_get", {})["project_revision"] == rev and pcb() == before
+        route_change("board_tools", spec=dict(placement, rotation="-22.375001"))
+        placed = next(c for c in pcb()["components"] if c["id"] == part["id"])
+        assert placed == dict(part, position=placement["position"], rotation=337.624999), placed
         process.stdin.close()
         process.wait(timeout=10)
         assert process.returncode == 0, process.stderr.read()
-        print("MCP routing: unwind, replace, round, teardrop and DRC passed")
+        print("MCP routing and placement checks passed")
 
         # Empty local project. Checks using snapshots require the same
         # dependencies as calls that run directly inside the owner.

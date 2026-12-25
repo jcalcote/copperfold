@@ -153,12 +153,26 @@ fn pcb_corners(f: &eda_model::Footprint, c: &eda_model::BoardComponent) -> Vec<P
         }
     };
     for p in &f.pads {
-        include(p.position, p.width, p.height);
+        if c.rotation.cardinal() && p.frame.is_default() {
+            include(p.position, p.width, p.height);
+        }
     }
     for l in &f.legend {
         for p in &l.vertices {
             include(*p, l.width, l.width);
         }
+    }
+    for pad in &f.pads {
+        if c.rotation.cardinal() && pad.frame.is_default() {
+            continue;
+        }
+        let center = c.rotation.rotate(pad.position, c.bottom);
+        let (lo, hi) =
+            crate::geometry::placed_land(pad, center.into(), c.rotation, c.bottom).bounds();
+        points.extend([
+            Point::new(lo.x.floor() as i64, lo.y.floor() as i64),
+            Point::new(hi.x.ceil() as i64, hi.y.ceil() as i64),
+        ]);
     }
     points
 }

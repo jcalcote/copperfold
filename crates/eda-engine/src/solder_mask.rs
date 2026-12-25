@@ -423,7 +423,9 @@ fn append_drawn_windows(
                 (component.position.x + offset.x) as f64,
                 (component.position.y + offset.y) as f64,
             );
-            let (w, h) = if matches!(component.rotation, 90 | 270) {
+            let angle =
+                (component.rotation + window.rotation.reflected(component.bottom)).degrees();
+            let (w, h) = if matches!(angle, 90. | 270.) {
                 (window.height, window.width)
             } else {
                 (window.width, window.height)
@@ -442,7 +444,9 @@ fn append_drawn_windows(
                 net_id: None,
                 layers: layer,
                 drill: None,
-                shape: if window.radius == 0 {
+                shape: if angle % 90. != 0. {
+                    Shape::Oriented(lo, hi, window.radius as f64, angle)
+                } else if window.radius == 0 {
                     Shape::Rect(lo, hi)
                 } else {
                     Shape::RoundedRect(lo, hi, window.radius as f64)

@@ -592,7 +592,7 @@ impl Layout {
                         authoring::mm(self.dx as f64 / 1000.),
                         authoring::mm(self.dy as f64 / 1000.),
                     ),
-                    rotation: self.angle,
+                    rotation: self.angle.into(),
                     flip: self.flip,
                     room: r.filter(|_| self.carry).map(|r| r.name.clone()),
                 })

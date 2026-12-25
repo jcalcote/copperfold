@@ -75,9 +75,10 @@ pub(crate) fn read(parent: &Node, n: &Node, layer: &str) -> Result<DrawingPath> 
         }
         .parse::<f64>()?;
         ensure!(deg.is_finite(), "Invalid text angle");
-        let mdeg = ((deg.rem_euclid(360.) * 1000.).round() as u32) % 360000;
-        d.rotation = (mdeg / 1000) as u16;
-        d.ink.millidegrees = (mdeg % 1000) as u16;
+        d.ink.set_angle(
+            &mut d.rotation,
+            eda_model::Angle::import(deg).map_err(anyhow::Error::msg)?,
+        );
         let text = n.atom(skip - 1)?;
         d.text = Some(text.into());
         if (tag.starts_with("fp_") || tag == "property")

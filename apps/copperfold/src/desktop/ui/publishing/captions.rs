@@ -136,7 +136,7 @@ impl Selection {
                 }
                 style.position = CaptionPosition::Manual;
                 style.offset = [at[0] - cap.center[0], at[1] - cap.center[1]];
-                style.rotation = (cap.rotation + self.turns) % 360;
+                style.rotation = cap.rotation + self.turns.into();
                 if r.drag_stopped() {
                     o.captions.overrides.insert(cap.component, style);
                 }
@@ -148,7 +148,8 @@ impl Selection {
                 ];
                 mesh.rotate(
                     egui::emath::Rot2::from_angle(
-                        (cap.rotation as f32 - style.rotation as f32).to_radians(),
+                        (cap.rotation.degrees() as f32 - style.rotation.degrees() as f32)
+                            .to_radians(),
                     ),
                     screen(cap.at),
                 );
@@ -277,7 +278,7 @@ fn controls(ui: &mut Ui, style: &mut CaptionStyle) {
     ) {
         ui.horizontal_wrapped(|ui| {
             if ui.button(format!("Rotate {}°", style.rotation)).clicked() {
-                style.rotation = (style.rotation + 90) % 360;
+                style.rotation = style.rotation + 90.into();
             }
             let mut auto = style.height.is_none();
             if ui.checkbox(&mut auto, "Auto size").changed() {

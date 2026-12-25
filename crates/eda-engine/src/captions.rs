@@ -27,7 +27,7 @@ fn mount(p: &mut Primitive, c: &BoardComponent) {
     if c.bottom {
         reflect(p)
     }
-    p.rotation = (p.rotation + c.rotation) % 360;
+    p.set_text_angle(p.text_angle() + c.rotation.degrees());
 }
 pub(crate) fn instance(mut p: Primitive, c: &BoardComponent) -> Primitive {
     p.id = Id::new_v4();
@@ -36,6 +36,10 @@ pub(crate) fn instance(mut p: Primitive, c: &BoardComponent) -> Primitive {
     p
 }
 
+/// Apply the same owner transform to a disposable movement preview.
+pub fn preview(before: &Pcb, after: &mut Pcb) {
+    reconcile(before, after, &mut Vec::new());
+}
 pub(crate) fn reconcile(before: &Pcb, after: &mut Pcb, objects: &mut Vec<Id>) {
     if !after.board.primitives.iter().any(|p| p.caption.is_some()) {
         return;
@@ -66,11 +70,11 @@ pub(crate) fn reconcile(before: &Pcb, after: &mut Pcb, objects: &mut Vec<Id>) {
             let q = source.points[0];
             let local = rotate(
                 Point::new(q.x - a.position.x, q.y - a.position.y),
-                (360 - a.rotation) % 360,
+                -a.rotation,
                 false,
             );
             p.points[0] = Point::new(if a.bottom { -local.x } else { local.x }, local.y);
-            p.rotation = (360 + source.rotation - a.rotation) % 360;
+            p.set_text_angle(source.text_angle() - a.rotation.degrees());
             p.mirror_x = source.mirror_x;
             p.face = source.face;
             if a.bottom {

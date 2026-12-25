@@ -147,7 +147,9 @@ impl DesktopApp {
     }
     pub(super) fn canvas_prompt(&self, p: &egui::Painter, s: &ProjectState, v: &View) {
         let text = if self.placement_paused {
-            if self.can_resume() {
+            if self.tab == Tab::Pcb && self.dragging && self.route_drag.is_none() {
+                "Paused · edit Properties · Resume to continue · Esc cancels move"
+            } else if self.can_resume() {
                 "Paused · edit Properties · Resume or Esc to continue"
             } else {
                 "Paused · enter a net name or press Esc to cancel"
@@ -272,17 +274,19 @@ impl DesktopApp {
             .resizable(false)
             .show(ctx, |ui| {
                 let shortcuts: &[(&str, &str)] = if paused {
-                    if can_resume {
+                    if can_resume && !moving {
                         &[("Esc", "Resume")]
                     } else {
                         &[("Esc", "Cancel placement")]
                     }
                 } else if moving {
-                    if self.connected_tracks {
+                    if self.pcb_ui.pickup.connected {
                         &[("Tab", "Edit move properties"), ("Esc", "Cancel move")]
                     } else {
                         &[
-                            ("Space", "Rotate component"),
+                            ("Space", "Rotate CCW"),
+                            ("Shift+Space", "Rotate CW"),
+                            ("L", "Change side"),
                             ("Tab", "Edit move properties"),
                             ("Esc", "Cancel move"),
                         ]
@@ -374,6 +378,7 @@ impl DesktopApp {
                             "Esc" => paused,
                             "Space" => routing || moving || self.tool == Tool::Wire,
                             "Backspace" => routing || self.tool == Tool::Wire,
+                            "Shift+Space" | "L" if moving => true,
                             "Shift+Space" | "Shift+E" if self.tool == Tool::Wire => true,
                             "Shift+D"
                             | "9"
@@ -411,9 +416,18 @@ impl DesktopApp {
                 "Shift+V" => self.choose_via(),
                 "Ctrl+W" => self.clearance_visible = !self.clearance_visible,
                 "Shift+R" => self.cycle_conflict_mode(),
-                "Esc" if paused && can_resume => self.resume_interaction(),
+                "Esc" if paused && can_resume && !moving => self.resume_interaction(),
                 "Esc" if paused => self.bar_tool(Tool::Select),
-                "Space" if moving => self.set_move_rotation((self.preview_rotation + 90) % 360),
+                "Shift+Space" if moving => {
+                    self.set_move_rotation(self.pcb_ui.pickup.rotation - self.preferences.step())
+                }
+                "L" if moving => {
+                    self.preview_mirrored ^= true;
+                    self.set_move_rotation(-self.pcb_ui.pickup.rotation);
+                }
+                "Space" if moving => {
+                    self.set_move_rotation(self.pcb_ui.pickup.rotation + self.preferences.step())
+                }
                 "Space" if self.tool == Tool::Wire => self.wire_forward = !self.wire_forward,
                 "Space" => self.corner_forward = !self.corner_forward,
                 "Shift+Space" if self.tool == Tool::Wire => self.wire_mode = self.wire_mode.next(),

@@ -84,6 +84,8 @@
 
 [M8N4 mechanical hardware](../verification/013-m08n4.md) · [Acceptance](../specs/workflow-matrix.md#m8n4-mechanical-hardware) · 2026-12-25. IO-001/002/005. Linked pinless hardware, plated stacks, stencil windows and independent mounting contacts. One footprint dimension remains for M8O.
 
+[M8N5 placed component angles](../verification/013-m08n5.md) · [Acceptance](../specs/workflow-matrix.md#m8n5-placed-component-angles) · 2026-12-25. IO-001/002/005. Signed placement, rotation, flip, group pivot and off-center pickup verified. DC-458–460 retained.
+
 ## Tasks
 
 | ID and user task | Altium source and date | Required for 1.0 | Status | Counterpart | Design evidence | Interaction evidence | Gap, next release or deferral reason |

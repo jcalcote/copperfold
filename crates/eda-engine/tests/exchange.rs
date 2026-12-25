@@ -105,7 +105,7 @@ fn refusal_leaves_no_file() {
         |s| s.pcb.tracks[0].width = 0,
         |s| s.pcb.vias[0].drill = s.pcb.vias[0].diameter,
         |s| s.pcb.vias[0].layer_mask = 1,
-        |s| s.pcb.components[0].rotation = 45,
+        |s| s.pcb.components[0].rotation = 45.into(),
         |s| s.pcb.components[0].footprint_id = Id::nil(),
         |s| s.pcb.board.copper_layers = 4,
         |s| s.pcb.board.outline.swap(0, 1),
@@ -188,7 +188,7 @@ fn independent_reader() {
                 .iter_mut()
                 .find(|c| c.footprint_id == f.id)
                 .unwrap();
-            c.rotation = 90;
+            c.rotation = 90.into();
             c.bottom = true;
             s.footprints.footprints[3].name = f.name.clone();
         }

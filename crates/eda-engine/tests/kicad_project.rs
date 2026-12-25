@@ -670,7 +670,7 @@ fn two_instances_use_their_saved_annotations_and_board_land_patterns() {
             s.pcb
                 .components
                 .iter()
-                .all(|c| c.bottom == bottom && c.rotation == 90)
+                .all(|c| c.bottom == bottom && c.rotation == 90.into())
         );
         assert_eq!(s.pcb.tracks[0].net_id, s.pcb.nets[0].id);
         assert!(s.pcb.vias[0].locked && s.pcb.tracks[0].locked);

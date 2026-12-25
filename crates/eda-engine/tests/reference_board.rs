@@ -985,7 +985,7 @@ fn rename_eco_keeps_board_identity_placement_and_route() {
             Command::MovePcbComponent {
                 component_id: board.id,
                 position: coordinate("10", "10"),
-                rotation: 90,
+                rotation: 90.into(),
                 bottom: false,
             },
         )
@@ -1052,7 +1052,7 @@ fn rename_eco_keeps_board_identity_placement_and_route() {
             eda_model::units::parse_length("10", Unit::Millimeter).expect("10 mm")
         )
     );
-    assert_eq!(same.rotation, 90);
+    assert_eq!(same.rotation, 90.into());
     assert_eq!(engine.snapshot().pcb.tracks[0].id, route_id);
 }
 
@@ -1681,7 +1681,7 @@ fn eco_stages_packages_by_their_extents_beyond_a_translated_board() {
     assert_eq!(boxes.len(), state.schematic.components.len());
     // Only the first addition was executed, then the user rotated and moved it.
     let mut existing = *staged[0].clone();
-    existing.rotation = 90;
+    existing.rotation = 90.into();
     existing.position.x += 20_000_000;
     let occupied_right = existing.position.x + 5_100_000;
     state.pcb.components.push(existing);
@@ -1778,7 +1778,7 @@ fn populated_board_exports_copper_silkscreen_drill_and_revision_report() {
                     y: "10".into(),
                     unit: Unit::Millimeter,
                 },
-                rotation: 0,
+                rotation: 0.into(),
                 bottom: false,
             },
         )

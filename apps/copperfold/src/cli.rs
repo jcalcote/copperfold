@@ -133,6 +133,33 @@ pub fn run(arguments: &[String]) -> Result<()> {
         return Ok(());
     }
     let response = match action.as_str() {
+        "pcb-placements" | "pcb-move-component" => {
+            let snapshot = client.request(Operation::Snapshot)?;
+            let revision = if host.is_some() {
+                saved_revision(&snapshot)?
+            } else {
+                serde_json::to_value(snapshot.project_revision)?
+            };
+            if action == "pcb-placements" {
+                anyhow::ensure!(rest.is_empty(), "pcb-placements takes no arguments");
+                let state = snapshot.result.context("Missing board")?;
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(
+                        &serde_json::json!({"expected_revision":revision,"components":state["pcb"]["components"]})
+                    )?
+                );
+                return Ok(());
+            }
+            let [expected, args] = rest else {
+                bail!("Expected pcb-move-component EXPECTED_REVISION_JSON MOVE_JSON")
+            };
+            anyhow::ensure!(
+                serde_json::from_str::<serde_json::Value>(expected)? == revision,
+                "StaleRevision: review pcb-placements again"
+            );
+            client.execute(snapshot.project_revision, placement_command(args)?)?
+        }
         "part-options" => {
             let revision = client.request(Operation::ProjectGet)?.project_revision;
             let state = client.snapshot()?;
@@ -416,6 +443,7 @@ pub fn run(arguments: &[String]) -> Result<()> {
         "set-constraints"
             | "set-active-bom"
             | "add-document"
+            | "pcb-move-component"
             | "part-options"
             | "apply-eco"
             | "library-import"
@@ -445,4 +473,60 @@ fn saved_revision(snapshot: &eda_session::ipc::Response) -> Result<serde_json::V
     let state = snapshot.result.as_ref().context("Cannot verify snapshot")?;
     let digest = Sha256::digest(serde_json::to_vec(state)?);
     Ok(serde_json::json!({"saved":format!("{digest:x}")}))
+}
+
+fn placement_command(raw: &str) -> Result<Command> {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Move<'a> {
+        component_id: eda_model::Id,
+        position: eda_engine::Coordinate,
+        #[serde(borrow)]
+        rotation: &'a serde_json::value::RawValue,
+        bottom: bool,
+    }
+    let Move {
+        component_id,
+        position,
+        rotation,
+        bottom,
+    } = serde_json::from_str(raw)?;
+    let rotation = eda_model::Angle::from_micro(
+        eda_model::Angle::parse_micro(rotation.get()).map_err(anyhow::Error::msg)?,
+    );
+    Ok(Command::MovePcbComponent {
+        component_id,
+        position,
+        rotation,
+        bottom,
+    })
+}
+#[test]
+fn precise_placement_cli_rejects_ambiguous_angles() {
+    let json = |a: &str| {
+        format!(
+            r#"{{"component_id":"00000000-0000-0000-0000-000000000123","bottom":false,"position":{{"x":"1","y":"2","unit":"native"}},"rotation":{a}}}"#
+        )
+    };
+    let Command::MovePcbComponent { rotation, .. } =
+        placement_command(&json("-22.375001")).unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(rotation.micro(), 337_624_999);
+    for a in [
+        "1e999",
+        "360.001",
+        "1e-500",
+        "37.0000000000000001",
+        "-360.000000000000001",
+        "-360.1",
+        "0.1234567",
+        "NaN",
+        "null",
+        "12,\"rotation\":13",
+        "12,\"rotation_degrees\":14",
+    ] {
+        assert!(placement_command(&json(a)).is_err())
+    }
 }

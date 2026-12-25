@@ -1481,6 +1481,8 @@ pub struct LegendLine {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProcessWindow {
+    #[serde(default, skip_serializing_if = "crate::Angle::zero")]
+    pub rotation: crate::Angle,
     pub mask: bool,
     pub paste: bool,
     pub position: Point,
@@ -2065,9 +2067,8 @@ impl PadFrame {
     pub fn is_default(&self) -> bool {
         *self == Self::default()
     }
-    pub fn angle(self, parent: u16, bottom: bool) -> f64 {
-        let a = self.rotation as f64 / 1e6;
-        (parent as f64 + if bottom { -a } else { a }).rem_euclid(360.)
+    pub fn angle(self, parent: impl Into<crate::Angle>, bottom: bool) -> f64 {
+        (parent.into() + crate::Angle::from_micro(self.rotation as i32).reflected(bottom)).degrees()
     }
 }
 impl FootprintPad {

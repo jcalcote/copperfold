@@ -16,16 +16,17 @@ pub fn default_registration(state: &ProjectState) -> Registration {
         .iter()
         .map(|c| c.footprint_id)
         .collect();
-    let precise = state.footprints.footprints.iter().any(|fp| {
-        placed.contains(&fp.id)
-            && fp.pads.iter().any(|p| {
-                p.frame.offset != Point::default()
-                    || p.frame.hole_rotation != 0
-                    || (!p.frame.rotation.is_multiple_of(90_000_000)
-                        && (p.shape != eda_model::PadShape::Circle
-                            || fp.details.slots.iter().any(|s| s.pad == p.id)))
-            })
-    });
+    let precise = state.pcb.components.iter().any(|c| !c.rotation.cardinal())
+        || state.footprints.footprints.iter().any(|fp| {
+            placed.contains(&fp.id)
+                && fp.pads.iter().any(|p| {
+                    p.frame.offset != Point::default()
+                        || p.frame.hole_rotation != 0
+                        || (!p.frame.rotation.is_multiple_of(90_000_000)
+                            && (p.shape != eda_model::PadShape::Circle
+                                || fp.details.slots.iter().any(|s| s.pad == p.id)))
+                })
+        });
     if precise {
         Registration {
             format: eda_model::outputs::Grid::Mm46,

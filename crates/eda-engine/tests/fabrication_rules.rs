@@ -113,7 +113,7 @@ fn manual_legend_round_trips_and_follows_component_without_changing_connectivity
     let id = state.pcb.components[0].id;
     let style = DesignatorStyle {
         offset: eda_model::Point::new(123456, 456789),
-        rotation: 90,
+        rotation: 90.into(),
         height: 600000,
         stroke: 60000,
         visible: true,
@@ -138,10 +138,10 @@ fn manual_legend_round_trips_and_follows_component_without_changing_connectivity
     );
     state.pcb = edited.clone();
     let part = &mut state.pcb.components[0];
-    part.rotation = 0;
+    part.rotation = 0.into();
     let top = legend::designator(part);
     part.bottom = true;
-    part.rotation = 90;
+    part.rotation = 90.into();
     for (a, b) in top.iter().zip(legend::designator(part)) {
         let x = a.from.x - part.position.x as f64;
         let y = a.from.y - part.position.y as f64;
@@ -266,7 +266,7 @@ fn editable_legacy_designator_preserves_every_stroke_on_both_faces() {
     for bottom in [false, true] {
         for rotation in [0, 90, 180, 270] {
             part.bottom = bottom;
-            part.rotation = rotation;
+            part.rotation = rotation.into();
             part.legend = None;
             let original = legend::designator(&part);
             part.legend = Some(legend::editable_style(&part));
@@ -320,7 +320,7 @@ fn batch_reference_stroke_rejects_partial_edits_and_undo_restores_mixed_styles()
     state.pcb.components[1].legend = Some(DesignatorStyle {
         height: 900_000,
         offset: eda_model::Point::new(-200_000, 300_000),
-        rotation: 270,
+        rotation: 270.into(),
         visible: false,
         ..Default::default()
     });
@@ -881,7 +881,7 @@ fn diagonal_paste_strokes_touch_only_after_rounding() {
         .pcb
         .components
         .iter()
-        .find(|c| !c.bottom && c.rotation == 0)
+        .find(|c| !c.bottom && c.rotation == 0.into())
         .unwrap();
     let index = s
         .footprints

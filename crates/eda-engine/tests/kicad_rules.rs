@@ -632,7 +632,7 @@ fn locating_holes_and_front_stencils_follow_linked_footprint() {
     for bottom in [false, true] {
         let c = &mut s.pcb.components[parent];
         c.bottom = bottom;
-        assert_eq!(c.rotation, 90);
+        assert_eq!(c.rotation, 90.into());
         let origin = c.position;
         let holes = nonplated_holes(&s);
         assert_eq!(holes.len(), 2);
@@ -1106,7 +1106,7 @@ fn bore_void_moves_with_parent_and_returns_on_undo() {
                     y: "10".into(),
                     unit: Unit::Millimeter,
                 },
-                rotation: 0,
+                rotation: 0.into(),
                 bottom: true,
             },
         )
@@ -1299,7 +1299,7 @@ fn mounting_pair_is_linked_after_reopen_but_never_assembled() {
         assert_eq!(part.designator, c.designator);
         assert_eq!(part.rotation, 270);
         assert_eq!(part.value, "Ring");
-        assert_eq!(c.rotation, 90);
+        assert_eq!(c.rotation, 90.into());
         assert!(!c.legend.as_ref().unwrap().visible);
         assert_eq!(
             s.pcb.board.placement.locked.contains(&c.id),
@@ -1472,7 +1472,7 @@ fn mounting_pair_moves_and_undoes_independently() {
                     y: "15".into(),
                     unit: Unit::Millimeter,
                 },
-                rotation: 180,
+                rotation: 180.into(),
                 bottom: true,
             },
         );
@@ -1521,7 +1521,7 @@ fn eco_drawings_follow_repeated_footprints_without_changing_the_board() {
     );
     assert_eq!(saved.pcb.components.len(), 2);
     for c in &saved.pcb.components {
-        assert_eq!(c.rotation, 90);
+        assert_eq!(c.rotation, 90.into());
         let f = saved
             .footprints
             .footprints
@@ -3257,7 +3257,7 @@ fn editable_captions_keep_physical_owners_and_guard_the_affected_film() {
                     y: "12".into(),
                     unit: Unit::Millimeter,
                 },
-                rotation: 0,
+                rotation: 0.into(),
                 bottom: true,
             },
         )

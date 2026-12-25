@@ -297,6 +297,7 @@ pub(crate) fn exposed_windows(
     for i in 0..windows {
         for j in 0..windows {
             f.process_windows.push(ProcessWindow {
+                rotation: Default::default(),
                 mask: false,
                 paste: true,
                 position: Point::new(center(i), center(j)),

@@ -21,7 +21,7 @@ pub struct Placement<'a> {
     pub value: &'a str,
     pub footprint: &'a str,
     pub position: Point,
-    pub rotation: u16,
+    pub rotation: eda_model::Angle,
     pub bottom: bool,
     pub source_id: Id,
 }
@@ -49,8 +49,8 @@ pub fn placements(state: &ProjectState) -> Vec<Placement<'_>> {
                     .get(&c.source_component_id)
                     .map_or("", |p| p.value.as_str())
             }),
-            hardware: c.hardware.as_ref(),
-            dnp: c.hardware.as_ref().map_or_else(
+            hardware: c.hardware.as_ref().or(c.standalone.as_ref()),
+            dnp: c.hardware.as_ref().or(c.standalone.as_ref()).map_or_else(
                 || {
                     parts
                         .get(&c.source_component_id)
@@ -930,7 +930,13 @@ pub fn review(s: &ProjectState, g: G) -> Result<Population, String> {
         validate(g, r)?;
         validate_coordinates(r, |f| j.assembly_enabled(f))?;
         for d in &r.designators {
-            if !crate::channels::occurrences(&s.schematic).any(|(_, _, name)| &name == d) {
+            if !crate::channels::occurrences(&s.schematic).any(|(_, _, name)| &name == d)
+                && !(g == G::PickPlace
+                    && s.pcb
+                        .components
+                        .iter()
+                        .any(|c| &c.designator == d && c.standalone.is_some()))
+            {
                 return Err(format!("Unknown designator {d}"));
             }
         }

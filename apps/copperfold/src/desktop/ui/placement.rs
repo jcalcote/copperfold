@@ -18,7 +18,7 @@ impl DesktopApp {
         ui: &mut egui::Ui,
         id: Id,
         origin: Point,
-        rotation: u16,
+        rotation: impl Into<eda_model::Angle>,
         bottom: bool,
     ) {
         if let Some(position) = self.location_fields(ui, id, origin) {
@@ -27,7 +27,7 @@ impl DesktopApp {
                     snap_grid_native: Some(grid_native_step(self.grid)),
                     component_id: id,
                     position,
-                    rotation,
+                    rotation: rotation.into().degrees() as u16,
                 },
                 Tab::Pcb if self.connected_tracks => Command::DragPcbComponent {
                     component_id: id,
@@ -36,7 +36,7 @@ impl DesktopApp {
                 _ => Command::MovePcbComponent {
                     component_id: id,
                     position,
-                    rotation,
+                    rotation: rotation.into(),
                     bottom,
                 },
             };

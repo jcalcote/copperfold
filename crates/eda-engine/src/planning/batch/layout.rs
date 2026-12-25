@@ -37,8 +37,8 @@ pub struct Move {
     pub name: String,
     pub from: Point,
     pub to: Point,
-    pub before: u16,
-    pub after: u16,
+    pub before: eda_model::Angle,
+    pub after: eda_model::Angle,
 }
 #[derive(Default, Debug, Serialize)]
 pub struct Comparison {
@@ -105,8 +105,7 @@ fn fixed(s: &ProjectState) -> HashSet<Id> {
     ids
 }
 fn shape(s: &ProjectState, c: &eda_model::BoardComponent) -> Option<Shape> {
-    let [a, b] = placement::bounds(s, c)?;
-    Some(Shape::Rect(a.into(), b.into()))
+    placement::body(s, c)
 }
 fn allowed(s: &ProjectState, ids: &HashSet<Id>) -> bool {
     let poly: Vec<_> = s
@@ -207,7 +206,7 @@ pub(crate) fn apply(
         if !ids.insert(m.id)
             || c.position != m.from
             || c.rotation != m.before
-            || !matches!(m.after, 0 | 90 | 180 | 270)
+            || !(m.after - m.before).cardinal()
             || m.to.x.unsigned_abs() >= 1 << 45
             || m.to.y.unsigned_abs() >= 1 << 45
         {
@@ -338,7 +337,7 @@ fn improve(
                             origin.position.x + step * dx,
                             origin.position.y + step * dy,
                         );
-                        c.rotation = (origin.rotation + turn * 90) % 360;
+                        c.rotation = origin.rotation + eda_model::Angle::from(turn * 90u16);
                     }
                     if !nearby(&work, intent) || !allowed(&work, &ids) {
                         out.rejected += 1;

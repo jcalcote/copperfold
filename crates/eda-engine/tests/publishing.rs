@@ -706,7 +706,7 @@ fn component_caption_override_is_view_local_and_survives_reopen() {
         c,
         CaptionStyle {
             position: CaptionPosition::Manual,
-            rotation: 90,
+            rotation: 90.into(),
             offset: [8., -12.],
             ..Default::default()
         },
@@ -717,8 +717,8 @@ fn component_caption_override_is_view_local_and_survives_reopen() {
     assert_eq!(same.len(), 2);
     let moved = same[0];
     assert_eq!(moved.at, [moved.center[0] + 8., moved.center[1] - 12.]);
-    assert_eq!(moved.rotation, 90);
-    assert_eq!(same[1].rotation, 0);
+    assert_eq!(moved.rotation, 90.into());
+    assert_eq!(same[1].rotation, 0.into());
     assert!(images[&moved.image].pixels().iter().any(|p| p.alpha() > 0));
     let mut e = Engine::new(s.clone());
     let book = Book {
@@ -759,7 +759,7 @@ fn component_caption_override_is_view_local_and_survives_reopen() {
     assert!(
         p.captions
             .iter()
-            .any(|v| v.name == "UX" && v.rotation == 90)
+            .any(|v| v.name == "UX" && v.rotation == 90.into())
     );
     assert!(
         serde_json::from_slice::<Drawing>(&d.template().unwrap())
@@ -776,11 +776,11 @@ fn component_caption_override_is_view_local_and_survives_reopen() {
 fn component_caption_positions_and_silkscreen_source() {
     let mut s = routed();
     let c = &mut s.pcb.components[0];
-    c.rotation = 0;
+    c.rotation = 0.into();
     let id = c.id;
     c.legend = Some(eda_model::pcb::DesignatorStyle {
         offset: Point::new(1000000, 2000000),
-        rotation: 90,
+        rotation: 90.into(),
         ..Default::default()
     });
     let mut d = Drawing::new(&s, "Assembly");
@@ -797,7 +797,7 @@ fn component_caption_positions_and_silkscreen_source() {
         }
         assert!(cap.visible && cap.bounds[1][0] > cap.bounds[0][0]);
         if pos == CaptionPosition::Silkscreen {
-            assert_eq!(cap.rotation, 90);
+            assert_eq!(cap.rotation, 90.into());
             assert!((cap.at[0] - cap.center[0] - 5.08).abs() < 1e-5);
             assert!((cap.at[1] - cap.center[1] + 10.16).abs() < 1e-5);
         }

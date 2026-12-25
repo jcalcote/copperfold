@@ -222,6 +222,9 @@ pub(super) fn validate_rectangle(n: &Node) -> Result<()> {
     Ok(())
 }
 
+fn placement_angle(raw: &str) -> Result<eda_model::Angle> {
+    eda_model::Angle::import(raw.parse()?).map_err(anyhow::Error::msg)
+}
 pub(super) fn angle(raw: &str) -> Result<u16> {
     let a = raw.parse::<f64>()?.rem_euclid(360.);
     ensure!(a % 90. == 0., "Unsupported rotation {raw}°");
@@ -534,7 +537,7 @@ pub fn convert_project_with_prior(
                 &mut board.board,
                 fp,
                 position,
-                angle(at.atom(3).unwrap_or("0"))?,
+                placement_angle(at.atom(3).unwrap_or("0"))?,
                 true,
                 &mut report.layers,
             )?;
@@ -580,7 +583,7 @@ pub fn convert_project_with_prior(
                         fp,
                         "fp_poly",
                         position,
-                        angle(at.atom(3).unwrap_or("0"))?,
+                        placement_angle(at.atom(3).unwrap_or("0"))?,
                     )?
                 } else {
                     0
@@ -630,7 +633,7 @@ pub fn convert_project_with_prior(
             ));
         }
         c.position = position;
-        c.rotation = angle(at.atom(3).unwrap_or("0"))?;
+        c.rotation = placement_angle(at.atom(3).unwrap_or("0"))?;
         c.bottom = fp.value("layer")? == "B.Cu";
         let lib = state
             .footprints
@@ -1387,11 +1390,11 @@ fn fab_references(
             if c.bottom {
                 offset.x = -offset.x;
             }
-            let absolute = angle(at.atom(3).unwrap_or("0"))?;
+            let absolute = placement_angle(at.atom(3).unwrap_or("0"))?;
             let rotation = if c.bottom {
-                (360 + c.rotation - absolute) % 360
+                c.rotation - absolute
             } else {
-                (360 + absolute - c.rotation) % 360
+                absolute - c.rotation
             };
             let size = n.one("effects")?.one("font")?.one("size")?;
             let height = mm(size.atom(1)?.parse()?)?;
@@ -1462,17 +1465,21 @@ fn reference_style(
     // KiCad's stored angle can differ from the angle it actually plots.
     // "unlocked" opts out of Keep Upright, including the legacy inline form.
     let raw = at.and_then(|a| a.atom(3).ok()).unwrap_or("0");
-    let stored = angle(if raw == "unlocked" { "0" } else { raw })?;
+    let stored = placement_angle(if raw == "unlocked" { "0" } else { raw })?;
     let unlocked = matches!(n.value("unlocked"), Ok("yes" | "true" | "1"))
         || raw == "unlocked"
         || at.and_then(|a| a.atom(4).ok()) == Some("unlocked");
     // Resolve in board coordinates before calculating the local baseline and
     // anchor so a half-turn leaves the reference centered at the source point.
-    let absolute = if unlocked { stored } else { stored % 180 };
-    let rotation = if c.bottom {
-        (360 + c.rotation - absolute) % 360
+    let absolute = if unlocked {
+        stored
     } else {
-        (360 + absolute - c.rotation) % 360
+        eda_model::Angle::from_micro(stored.micro() % 180_000_000)
+    };
+    let rotation = if c.bottom {
+        c.rotation - absolute
+    } else {
+        absolute - c.rotation
     };
     let delta = rotate(
         Point::new(
@@ -1529,7 +1536,7 @@ fn graphic_polygons(
     parent: &Node,
     tag: &str,
     offset: Point,
-    rotation: u16,
+    rotation: impl Into<eda_model::Angle> + Copy,
 ) -> Result<usize> {
     let mut count = 0;
     for poly in parent.children(tag) {
@@ -1856,6 +1863,7 @@ mod tests {
     #[test]
     fn reference_uses_plotted_angle_and_preserves_center_on_both_sides() {
         let mut component = BoardComponent {
+            standalone: None,
             hardware: None,
             kicad_id: None,
             fab_references: None,
@@ -1868,7 +1876,7 @@ mod tests {
             source_component_id: Id::new_v4(),
             footprint_id: Id::new_v4(),
             position: Point::default(),
-            rotation: 0,
+            rotation: 0.into(),
             bottom: false,
             designator: "R50".into(),
         };
@@ -1887,7 +1895,7 @@ mod tests {
             component.bottom = bottom;
             let layer = if bottom { "B.SilkS" } else { "F.SilkS" };
             for rotation in [0, 90, 180, 270] {
-                component.rotation = rotation;
+                component.rotation = rotation.into();
                 let centered = |at: &str| {
                     let fp = Node::parse(&format!(
                         r#"(footprint test(property Reference R50 {at}(layer {layer})))"#
@@ -1914,7 +1922,7 @@ mod tests {
                     assert_eq!(style(stored, "(unlocked no)"), upright);
                     let literal = style(stored, "(unlocked yes)");
                     assert_eq!(literal, style(&format!("{stored} unlocked"), ""));
-                    assert_eq!((literal.rotation + 180) % 360, upright.rotation);
+                    assert_eq!(literal.rotation + 180.into(), upright.rotation);
                     assert_eq!(
                         literal.offset.x + upright.offset.x,
                         2 * mm(if bottom { 2.5 } else { -2.5 }).unwrap()

@@ -70,7 +70,7 @@ fn main() -> anyhow::Result<()> {
         .find(|c| c.designator == "R1")
         .unwrap();
     part.bottom = true;
-    part.rotation = 90;
+    part.rotation = 90.into();
     s.pcb.revision += 1;
     s.output_job.drc_enabled = false;
     s.output_job

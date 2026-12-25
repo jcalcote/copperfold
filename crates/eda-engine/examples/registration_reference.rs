@@ -26,7 +26,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         pcb.components.truncate(1);
         let c = &mut pcb.components[0];
         c.position = p(-17, 19);
-        c.rotation = 0;
+        c.rotation = 0.into();
         c.bottom = false;
         let fp = s
             .footprints

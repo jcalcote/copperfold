@@ -703,6 +703,7 @@ fn propose_with_id(state: &ProjectState, revision: ProjectRevision, id: Id) -> E
         column_width = column_width.max(hi.x - lo.x);
         next_y += height + GAP;
         let component = BoardComponent {
+            standalone: None,
             hardware: source.part_options.hardware(),
             kicad_id: footprint.and_then(|f| f.details.kicad_id.clone()),
             fab_references: None,
@@ -720,7 +721,7 @@ fn propose_with_id(state: &ProjectState, revision: ProjectRevision, id: Id) -> E
             source_component_id: source.physical_id(),
             footprint_id,
             position,
-            rotation: 0,
+            rotation: 0.into(),
             bottom: false,
             designator: source.designator.clone(),
         };

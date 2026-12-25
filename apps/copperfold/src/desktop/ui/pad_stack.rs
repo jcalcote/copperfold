@@ -74,6 +74,8 @@ impl Edits {
                         self.field(ui,id,"Width",&mut draft.width);
                         self.field(ui,id,"Height",&mut draft.height);
                         self.field(ui,id,"Radius",&mut draft.radius);
+ let mut angle=draft.rotation.micro() as u32;
+ if self.angle(ui,id,"Rotation",&mut angle){draft.rotation=eda_model::Angle::from_micro(angle as i32);}
                         if ui.button("Rotate 90°").clicked(){
                             std::mem::swap(&mut draft.width,&mut draft.height);
                             draft.position=geometry::rotate(draft.position,90,false);
@@ -195,7 +197,7 @@ pub(super) fn preview(
     ui: &mut egui::Ui,
     p: &FootprintPad,
     slot: Option<&PlatedSlot>,
-    rotation: u16,
+    rotation: impl Into<eda_model::Angle> + Copy,
     bottom: bool,
 ) {
     let origin = Point::default().into();
@@ -449,7 +451,9 @@ pub(super) fn participation(
     c: &eda_model::BoardComponent,
     opts: Option<&eda_model::schematic::PartOptions>,
 ) {
-    let Some(h) = &c.hardware else { return };
+    let Some(h) = c.hardware.as_ref().or(c.standalone.as_ref()) else {
+        return;
+    };
     ui.strong(format!("PCB · {}", c.designator));
     ui.small(format!(
         "BOM {} · Positions {} · {}",
@@ -604,17 +608,13 @@ pub(super) fn nonconductive(
         });
     }
     for w in &fp.process_windows {
-        let (x, y) = if matches!(c.rotation, 90 | 270) {
-            (w.height, w.width)
-        } else {
-            (w.width, w.height)
-        };
+        let angle = c.rotation + w.rotation.reflected(c.bottom);
         ui.label(format!(
-            "{}{} window · {:.5} × {:.5} mm · {}",
+            "{}{} window · {:.5} × {:.5} mm · {angle}° · {}",
             if w.paste { "Paste" } else { "" },
             if w.mask { " Mask" } else { "" },
-            length(x),
-            length(y),
+            length(w.width),
+            length(w.height),
             at(w.position)
         ));
     }

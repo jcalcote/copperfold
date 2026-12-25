@@ -281,14 +281,8 @@ impl Gap {
                 .is_some_and(|tool| separation(tool, a.shape) < drill_gap as f64)
     }
 }
-pub fn rotate(point: Point, rotation: u16, bottom: bool) -> Point {
-    let x = if bottom { -point.x } else { point.x };
-    match rotation {
-        90 => Point::new(-point.y, x),
-        180 => Point::new(-x, -point.y),
-        270 => Point::new(point.y, -x),
-        _ => Point::new(x, point.y),
-    }
+pub fn rotate(point: Point, rotation: impl Into<eda_model::Angle>, bottom: bool) -> Point {
+    rotation.into().rotate(point, bottom)
 }
 
 /// Bounds relative to the library origin, including pad edges and legend strokes.
@@ -327,18 +321,47 @@ pub fn footprint_bounds(footprint: &eda_model::Footprint) -> (Point, Point) {
     (min, max)
 }
 
-/// Two opposite world-space corners. Rotation or mirroring may reverse their order.
+/// Transform a local body rectangle without replacing a tilted body with its AABB.
+pub fn placed_body(component: &eda_model::BoardComponent, (a, b): (Point, Point)) -> Shape {
+    let u = P {
+        x: (a.x + b.x) as f64 / 2.,
+        y: (a.y + b.y) as f64 / 2.,
+    };
+    let p = P {
+        x: if component.bottom { -u.x } else { u.x },
+        y: u.y,
+    }
+    .around(Point::default().into(), component.rotation.degrees());
+    let x = p.x + component.position.x as f64;
+    let y = p.y + component.position.y as f64;
+    let w = (b.x - a.x) as f64 / 2.;
+    let h = (b.y - a.y) as f64 / 2.;
+    let angle = component.rotation.degrees();
+    if component.rotation.cardinal() {
+        let (w, h) = if matches!(angle, 90. | 270.) {
+            (h, w)
+        } else {
+            (w, h)
+        };
+        Shape::Rect(P { x: x - w, y: y - h }, P { x: x + w, y: y + h })
+    } else {
+        Shape::Oriented(
+            P { x: x - w, y: y - h },
+            P { x: x + w, y: y + h },
+            0.,
+            angle,
+        )
+    }
+}
 pub fn placed_footprint_corners(
     component: &eda_model::BoardComponent,
     bounds: (Point, Point),
 ) -> [Point; 2] {
-    [bounds.0, bounds.1].map(|point| {
-        let offset = rotate(point, component.rotation, component.bottom);
-        Point::new(
-            component.position.x + offset.x,
-            component.position.y + offset.y,
-        )
-    })
+    let (a, b) = placed_body(component, bounds).bounds();
+    [
+        Point::new(a.x.floor() as i64, a.y.floor() as i64),
+        Point::new(b.x.ceil() as i64, b.y.ceil() as i64),
+    ]
 }
 
 /// Board holes and the round nonplated bores of placed footprints.
@@ -470,7 +493,7 @@ pub fn placed_bore(
     pad: &eda_model::FootprintPad,
     slot: Option<&eda_model::schematic::PlatedSlot>,
     center: P,
-    parent: u16,
+    parent: impl Into<eda_model::Angle>,
     bottom: bool,
 ) -> Shape {
     let r = pad.drill as f64 / 2.;
@@ -488,7 +511,12 @@ pub fn placed_bore(
     };
     Shape::Capsule(end(-0.5), end(0.5), r)
 }
-pub fn placed_land(pad: &eda_model::FootprintPad, anchor: P, parent: u16, bottom: bool) -> Shape {
+pub fn placed_land(
+    pad: &eda_model::FootprintPad,
+    anchor: P,
+    parent: impl Into<eda_model::Angle>,
+    bottom: bool,
+) -> Shape {
     let t = pad.frame.angle(parent, bottom);
     let d = pad.frame.offset;
     let center = P {

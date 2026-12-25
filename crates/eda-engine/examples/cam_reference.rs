@@ -32,7 +32,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .find(|c| c.designator == "R1")
                 .ok_or("missing R1")?;
             part.bottom = true;
-            part.rotation = 90;
+            part.rotation = 90.into();
             let pad = state
                 .pcb
                 .pads
@@ -45,7 +45,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             state.pcb.vias[1].tented = [false, true];
             part.legend = Some(eda_model::pcb::DesignatorStyle {
                 offset: Point::new(mm("1.5")?, mm("-1")?),
-                rotation: 90,
+                rotation: 90.into(),
                 height: mm("1.5")?,
                 stroke: mm("0.2")?,
                 visible: true,
