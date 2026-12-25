@@ -1,4 +1,5 @@
 mod classes;
+pub mod footprints;
 pub(crate) mod links;
 mod net_changes;
 use crate::connectivity::board_nets;
@@ -662,6 +663,7 @@ fn propose_with_id(state: &ProjectState, revision: ProjectRevision, id: Id) -> E
         column_width = column_width.max(hi.x - lo.x);
         next_y += height + GAP;
         let component = BoardComponent {
+            kicad_id: footprint.and_then(|f| f.details.kicad_id.clone()),
             fab_references: None,
             condensed: false,
             swap_enabled: None,
@@ -1299,6 +1301,12 @@ pub(crate) fn execute_verified(
                     .find(|component| component.id == *pcb_component_id)
                 {
                     component.footprint_id = *footprint_id;
+                    component.kicad_id = state
+                        .footprints
+                        .footprints
+                        .iter()
+                        .find(|f| f.id == *footprint_id)
+                        .and_then(|f| f.details.kicad_id.clone());
                 }
                 state.pcb.board.timing.pins.retain(|id, _| {
                     !affected_pad_ids.contains(id) || pads.iter().any(|p| p.id == *id)

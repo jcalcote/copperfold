@@ -185,18 +185,14 @@ pub fn layer(face: Face, kicad: bool) -> String {
 
 pub struct Context<'a> {
     params: &'a Parameters,
-    owners: HashMap<Id, &'a str>,
+    owners: HashMap<Id, &'a crate::BoardComponent>,
     fields: HashMap<Id, HashMap<&'a str, &'a Primitive>>,
 }
 impl<'a> Context<'a> {
     pub fn new(pcb: &'a Pcb) -> Self {
         let mut ctx = Self {
             params: &pcb.board.parameters,
-            owners: pcb
-                .components
-                .iter()
-                .map(|c| (c.id, c.designator.as_str()))
-                .collect(),
+            owners: pcb.components.iter().map(|c| (c.id, c)).collect(),
             fields: Default::default(),
         };
         for p in &pcb.board.primitives {
@@ -212,7 +208,7 @@ impl<'a> Context<'a> {
     pub fn describe(&self, p: &Primitive, reason: &str) -> String {
         let owner = p
             .caption_owner()
-            .and_then(|id| self.owners.get(&id).copied())
+            .and_then(|id| self.owners.get(&id).map(|o| o.designator.as_str()))
             .unwrap_or("PCB");
         let field = p.caption.as_deref().map_or("", |c| c.field.as_str());
         let owner = if field.is_empty() {
@@ -269,7 +265,9 @@ impl<'a> Context<'a> {
                     out,
                     self.owners
                         .get(&c.owner.ok_or("Missing component")?)
-                        .ok_or("Unknown component")?,
+                        .ok_or("Unknown component")?
+                        .designator
+                        .as_str(),
                 );
             }
             if s.eq_ignore_ascii_case(".Comment") {
@@ -308,17 +306,29 @@ impl<'a> Context<'a> {
             let owner = c.owner.and_then(|id| self.owners.get(&id));
             if name == "LAYER" {
                 append(out, &layer(p.face, true))?
+            } else if matches!(name, "FOOTPRINT_NAME" | "FOOTPRINT_LIBRARY") && c.owner.is_some() {
+                let source = owner
+                    .and_then(|o| o.kicad_id.as_deref())
+                    .ok_or_else(|| format!("Missing source identity for {name}"))?;
+                let (library, item) = source.split_once(':').unwrap_or(("", source));
+                append(
+                    out,
+                    if name == "FOOTPRINT_NAME" {
+                        item
+                    } else {
+                        library
+                    },
+                )?
             } else if owner.is_some()
-                && (matches!(name, "FOOTPRINT_NAME" | "FOOTPRINT_LIBRARY")
-                    || ["NET_NAME(", "SHORT_NET_NAME(", "NET_CLASS(", "PIN_NAME("]
-                        .iter()
-                        .any(|prefix| name.starts_with(prefix)))
+                && ["NET_NAME(", "SHORT_NET_NAME(", "NET_CLASS(", "PIN_NAME("]
+                    .iter()
+                    .any(|prefix| name.starts_with(prefix))
             {
                 return Err(format!("Unsupported footprint variable {name}"));
             } else if matches!(name, "REFERENCE" | "Reference")
                 && let Some(reference) = owner
             {
-                append(out, reference)?
+                append(out, &reference.designator)?
             } else if let Some(v) = c
                 .owner
                 .and_then(|id| self.fields.get(&id))

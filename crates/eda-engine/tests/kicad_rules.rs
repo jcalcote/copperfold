@@ -3461,6 +3461,14 @@ fn owner_tokens_cannot_be_shadowed_by_project_variables() {
             let display = &label.caption.as_ref().unwrap().display;
             match token {
                 "Foo" => assert_eq!(display.as_deref(), Ok("")),
+                "FOOTPRINT_NAME" | "FOOTPRINT_LIBRARY" => {
+                    let source = owner.kicad_id.as_deref().unwrap();
+                    let (lib, item) = source.split_once(':').unwrap_or(("", source));
+                    assert_eq!(
+                        display.as_ref().unwrap(),
+                        if token == "FOOTPRINT_NAME" { item } else { lib }
+                    );
+                }
                 "Reference" | "REFERENCE" => {
                     assert_eq!(display.as_ref().unwrap(), &owner.designator)
                 }
@@ -4001,5 +4009,147 @@ fn copper_lettering_rounded_fill_tangent_and_overlap_block_output() {
             false,
         )
         .unwrap();
+    }
+}
+
+#[test]
+fn footprint_identity_and_units_follow_physical_channels_offline() {
+    use eda_engine::{eco, queries};
+    let dir = tempfile::tempdir().unwrap();
+    let pro = copy(dir.path());
+    let board = pro.with_extension("kicad_pcb");
+    let original = fs::read_to_string(&board).unwrap();
+    let spelling = r#""Board:Edited""#;
+    let text=original.replacen(spelling,r#""Other:Renamed" (units(unit(name "A")(pins K A))(unit(name "B")(pins A K)))(duplicate_pad_numbers_are_jumpers no)"#,1).replace(spelling,r#""Board:Edited" (units)"#);
+    fs::write(&board, text).unwrap();
+    for path in [&pro, &board] {
+        let (s, report) = convert_project(path).unwrap();
+        assert_eq!(s.pcb.components.len(), 2);
+        assert_eq!(s.pcb.pads.len(), 4);
+        assert!(
+            report
+                .notices
+                .iter()
+                .any(|n| n.contains("Empty footprint units"))
+        );
+        let saved = tempfile::tempdir().unwrap();
+        let out = saved.path().join("Offline.cfproj");
+        save_all(&out, &s).unwrap();
+        let reopened = load_project(&out).unwrap();
+        assert_eq!(reopened.pcb, s.pcb);
+        assert_eq!(reopened.footprints, s.footprints);
+        let rows = eco::footprints::inspect(&reopened);
+        assert_eq!(rows.len(), 2);
+        let row = rows.iter().find(|o| o.reference == "D1").unwrap();
+        let owner = s
+            .pcb
+            .components
+            .iter()
+            .find(|c| Some(c.id) == row.board)
+            .unwrap();
+        assert_eq!(owner.kicad_id.as_deref(), Some("Other:Renamed"));
+        assert!(row.issues.is_empty(), "{:?}", row.issues);
+        let doc = queries::document_get(&reopened, reopened.footprints.id).unwrap();
+        let data = doc["footprints"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|v| v["id"] == owner.footprint_id.to_string())
+            .unwrap();
+        assert_eq!(
+            data["details"]["units"],
+            serde_json::json!([{"name":"A","pins":["K","A"]},{"name":"B","pins":["A","K"]}])
+        );
+        assert_eq!(data["details"]["duplicate_pad_numbers_are_jumpers"], false);
+        if path == &pro {
+            assert_eq!(row.hint.as_deref(), Some("Library:Unpublished"));
+            assert!(report.notices.iter().any(|n| n.contains("D1")
+                && n.contains("Other:Renamed")
+                && n.contains("Library:Unpublished")));
+            assert!(
+                eco::propose(&reopened, eda_model::ProjectRevision::new_session())
+                    .rows
+                    .is_empty()
+            );
+        } else {
+            assert!(row.gates.is_empty());
+        }
+    }
+}
+
+#[test]
+fn footprint_units_review_logical_metadata_but_refuse_malformed_or_bridged_lists() {
+    let dir = tempfile::tempdir().unwrap();
+    let pro = copy(dir.path());
+    let board = pro.with_extension("kicad_pcb");
+    let original = fs::read_to_string(&board).unwrap();
+    let with = |fields: &str| {
+        fs::write(
+            &board,
+            original.replacen("(pad A", &format!("{fields}(pad A"), 1),
+        )
+        .unwrap()
+    };
+    with("(units(unit(name A)(pins))(unit(name A)(pins K K 99)))");
+    let (s, r) = convert_project(&pro).unwrap();
+    assert_eq!(s.pcb.pads.len(), 4);
+    for issue in ["no pins", "Duplicate footprint unit", "repeats pin", "99"] {
+        assert!(
+            r.notices
+                .iter()
+                .any(|n| n.contains("D1") && n.contains(issue)),
+            "{:?}",
+            r.notices
+        );
+    }
+    for fields in [
+        "(units(unit(name A)))",
+        "(units(unit(name A)(pins (K))))",
+        "(units)(units)",
+        "(duplicate_pad_numbers_are_jumpers yes)",
+        "(jumper_pad_groups (K A))",
+    ] {
+        with(fields);
+        assert!(convert_project(&pro).is_err(), "{fields}");
+        assert!(convert_project(&board).is_err(), "{fields}");
+    }
+}
+
+#[test]
+fn footprint_membership_disagreement_names_both_contact_sets() {
+    let dir = tempfile::tempdir().unwrap();
+    let pro = copy(dir.path());
+    let child = dir.path().join("Channel.kicad_sch");
+    let board = pro.with_extension("kicad_pcb");
+    fs::write(
+        &child,
+        fs::read_to_string(&child).unwrap().replace(
+            "(no_connect (at 47 50))",
+            "(global_label RETURN (at 47 50 0))",
+        ),
+    )
+    .unwrap();
+    let text = fs::read_to_string(&board)
+        .unwrap()
+        .replacen("(net 1 VCC)", "(net 1 VCC)(net 2 RETURN)", 1)
+        .replace("(size 2 1)(layers", "(size 2 1)(net 2 RETURN)(layers");
+    fs::write(&board, &text).unwrap();
+    assert_eq!(convert_project(&pro).unwrap().1.matching_groups, 2);
+    let (start, end) = text.split_once("(footprint").unwrap();
+    fs::write(
+        &board,
+        format!(
+            "{start}(footprint{}",
+            end.replacen("(net 2 RETURN)", "(net 1 VCC)", 1).replacen(
+                "(size 3 1)(net 1 VCC)",
+                "(size 3 1)(net 2 RETURN)",
+                1
+            )
+        ),
+    )
+    .unwrap();
+    let error = convert_project(&pro).err().unwrap().to_string();
+    for pair in ["D1.A + D2.A", "D1.K + D2.K", "D1.A + D2.K", "D1.K + D2.A"] {
+        assert!(error.contains(pair), "{error}");
     }
 }

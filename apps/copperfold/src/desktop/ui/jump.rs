@@ -226,7 +226,7 @@ impl DesktopApp {
             .chain(rows)
             .collect()
     }
-    fn jump_to(
+    pub(super) fn jump_to(
         &mut self,
         id: Option<Id>,
         location: Option<Point>,

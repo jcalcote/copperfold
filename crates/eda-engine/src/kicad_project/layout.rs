@@ -217,10 +217,11 @@ pub fn convert_project_with_prior(
     ensure!(
         report.matching_groups == report.schematic_groups
             && report.matching_groups == report.pcb_groups,
-        "PCB and schematic pad groups differ. {} exact matches, {} schematic and {} PCB groups unmatched. Resolve split, merged or disconnected nets before importing",
+        "PCB and schematic pad groups differ. {} exact matches, {} schematic and {} PCB groups unmatched. {} Resolve split, merged or disconnected nets in the source and retry",
         report.matching_groups,
         report.schematic_groups - report.matching_groups,
-        report.pcb_groups - report.matching_groups
+        report.pcb_groups - report.matching_groups,
+        report.disagreements
     );
     let table = doc
         .children("net")
@@ -1607,6 +1608,7 @@ mod tests {
     #[test]
     fn reference_uses_plotted_angle_and_preserves_center_on_both_sides() {
         let mut component = BoardComponent {
+            kicad_id: None,
             fab_references: None,
             condensed: false,
             swap_enabled: None,

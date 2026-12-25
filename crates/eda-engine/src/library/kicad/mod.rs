@@ -983,6 +983,7 @@ pub(crate) fn board_footprint(
         hole,
         pkg.placement,
     )?;
+    result.details.kicad_id = Some(placed.atom(1)?.into());
     result.details.step = pkg.model(&fp, fp.atom(1)?, notices)?;
     Ok(result)
 }
@@ -1020,6 +1021,7 @@ pub(crate) fn placed_part(
     pkg.symbols.insert(name.into(), (sym_file, definition));
     pkg.footprints.insert(fp_name, vec![(fp_file, footprint)]);
     let mut part = pkg.resolve(name)?;
+    part.footprint.details.kicad_id = Some(placed.atom(1)?.into());
     for unit in std::iter::once(&mut part.symbol).chain(&mut part.other_units) {
         unit.display.fields = fields::read(symbol, &[], None)?;
         unit.import
@@ -1067,6 +1069,7 @@ mod placement_tests {
         let model =
             Node::parse("(model audit.step (offset (xyz 3 -3 1)) (rotate (xyz 0 0 90)))").unwrap();
         let mut c = eda_model::BoardComponent {
+            kicad_id: None,
             fab_references: None,
             condensed: false,
             position: Default::default(),

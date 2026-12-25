@@ -860,7 +860,11 @@ impl LibrarySource for Source {
             .get(&id)
             .context("missing board footprint")?;
         let model = kicad::local_models(placed, Some(&self.embedded), &self.root)?;
-        let mut part = kicad::placed_part(definition, placed, key, model)?;
+        let mut part = kicad::placed_part(definition, placed, key, model)
+            .with_context(|| format!("{} · PCB model {}", fp.reference, fp.library_id))?;
+        if fp.library_id != symbol.footprint {
+            part.notices.push(format!("{} · Schematic hint {:?} differs from PCB {:?}. Retained linked PCB geometry by source path. Original library not validated.",fp.reference,symbol.footprint,fp.library_id));
+        }
         if part.footprint.details.mounting_hole {
             let path = placed.value("path")?;
             let uuid: Id = path
@@ -966,7 +970,8 @@ impl LibrarySource for Source {
             origin.spice_models.clear();
         }
         for note in &mut part.notices {
-            if note.starts_with("Body #")
+            if note.contains("source unit metadata")
+                || note.starts_with("Body #")
                 || note.starts_with("STEP ")
                 || note.starts_with("Embedded STEP ")
                 || note.starts_with("Model reference outside")

@@ -169,12 +169,12 @@ impl LibraryPart {
                         ensure!(!number.is_empty(), "symbol pin has no pad number");
                         ensure!(
                             numbers.contains(number),
-                            "unmatched symbol pin {number}: no electrical pad with that number in {}",
+                            "unmatched symbol pin {number}: no electrical pad with that number in {}. Check the source symbol and pad numbers, correct the mapping and retry.",
                             fp.name
                         );
                         ensure!(
                             local.insert(number),
-                            "duplicate symbol pin mapping to pad {number}"
+                            "duplicate symbol pin mapping to pad {number}. Correct the source mapping and retry."
                         );
                         if unit.unit.is_none_or(|u| u.style == 1) {
                             physical.insert(number);

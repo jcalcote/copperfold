@@ -538,3 +538,9 @@ The PCB reader checks owner links, unique named fields on each component, valid 
 The optional `review` holds a per-item disposition and SHA-256 digest over the Stroke revision, choice, UUID, source and active text, geometry, visibility, owner placement and identity, layer order, outline and internal profiles. Changing the lock alone preserves review. A mismatched digest or incompatible disposition is pending even after reopen. A copied primitive cannot inherit approval. Ordinary PCB history restores both text and the matching decision.
 
 Editable PCB captions optionally store a signed `rotation_residual` of less than one degree in microdegrees. Add it to the primitive’s whole-degree rotation before normalizing and applying Keep Upright. Legacy captions default to zero.
+
+### Imported footprint identity and membership · 2026-12-25
+
+[M8N](013-m08n.md) adds optional fields to the JSON details in footprint record 30 field 7. `kicad_id` stores the original item and nickname when present. `units` is an ordered list of objects with a string `name` and ordered string array `pins`. Absent metadata stays absent and an explicit empty list stays empty. `duplicate_pad_numbers_are_jumpers` preserves an explicit false flag. Neither named sets nor repeated pin numbers authorize a copper bridge.
+
+PCB record 41 field 18 stores optional UTF-8 `kicad_id` for the installed footprint. This PCB-owned snapshot supplies owner text substitutions offline. ECO installation or replacement refreshes it from the local model. Missing identity leaves owner tokens unresolved. The schematic request remains in `part_options.source_footprint`. The existing `eda.document_get` and `eda.object_get` queries expose these records by UUID.

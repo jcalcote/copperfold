@@ -607,6 +607,25 @@ fn keepout(zone: &Node) -> Result<eda_model::schematic::FootprintKeepout> {
     })
 }
 
+fn units(list: &Node) -> Result<Vec<eda_model::schematic::FootprintUnit>> {
+    list.items()[1..]
+        .iter()
+        .map(|unit| {
+            ensure!(
+                unit.atom(0)? == "unit" && unit.items().len() == 3,
+                "Expected a footprint unit with one name and one pins list"
+            );
+            let pins = unit.one("pins")?;
+            Ok(eda_model::schematic::FootprintUnit {
+                name: unit.scalar("name")?.into(),
+                pins: (1..pins.items().len())
+                    .map(|i| pins.atom(i).map(str::to_owned))
+                    .collect::<Result<_>>()?,
+            })
+        })
+        .collect()
+}
+
 pub(super) fn footprint(
     fp: &Node,
     owner: &str,
@@ -615,6 +634,7 @@ pub(super) fn footprint(
     placement: Option<(f64, bool)>,
 ) -> Result<Footprint> {
     let mut details = FootprintDetails {
+        kicad_id: Some(fp.atom(1)?.into()),
         mounting_hole,
         ..Default::default()
     };
@@ -703,7 +723,17 @@ pub(super) fn footprint(
                 }
             }
             "property" if node.children("hide").any(|h| h.atom(1).ok() == Some("yes")) => (),
-            "embedded_fonts" | "duplicate_pad_numbers_are_jumpers" if node.atom(1)? == "no" => (),
+            "embedded_fonts" if node.atom(1)? == "no" => (),
+            "duplicate_pad_numbers_are_jumpers" => {
+                ensure!(
+                    fp.scalar(tag)? == "no",
+                    "Unsupported duplicate pad jumpers. Review internal connections before import."
+                );
+                details.duplicate_pad_numbers_are_jumpers = Some(false);
+            }
+            "units" => {
+                details.units = Some(units(fp.one("units")?).context("Check footprint units")?)
+            }
             "pad"
                 if node.atom(3)? == "custom"
                     && node.one("layers")?.items().len() == 2
@@ -1103,7 +1133,7 @@ pub(super) fn footprint(
         }
         details.captions = preview.board.primitives;
     }
-    Ok(Footprint {
+    let result = Footprint {
         details,
         mask_artwork,
         paste_artwork,
@@ -1114,7 +1144,14 @@ pub(super) fn footprint(
         name: fp.atom(1)?.into(),
         pads,
         legend,
-    })
+    };
+    for issue in result.unit_issues() {
+        notices.push(format!(
+            "{} · {issue}. Check source unit metadata. Pad connections unchanged.",
+            result.name
+        ));
+    }
+    Ok(result)
 }
 
 /// Recognize centered rounded-rectangle openings at CAM resolution. Other polygon
@@ -1275,4 +1312,39 @@ fn thermal_direction_includes_local_land_rotation_and_board_side() {
     ] {
         assert!(read(0, field, false).is_err());
     }
+}
+
+#[test]
+#[ignore = "set COPPERFOLD_PIC_PCB to a disposable copy of the stock KiCad 10.0.6 PIC programmer board"]
+fn stock_pic_footprint_units() -> Result<()> {
+    let board = Node::parse(&std::fs::read_to_string(std::env::var(
+        "COPPERFOLD_PIC_PCB",
+    )?)?)?;
+    let mut found = std::collections::BTreeMap::new();
+    for fp in board.children("footprint") {
+        assert_eq!(fp.scalar("duplicate_pad_numbers_are_jumpers")?, "no");
+        let reference = fp
+            .children("property")
+            .find(|node| node.atom(1).ok() == Some("Reference"))
+            .unwrap()
+            .atom(2)?;
+        let sets = units(fp.one("units")?)?
+            .into_iter()
+            .map(|u| format!("{} {}", u.name, u.pins.join(" ")))
+            .collect::<Vec<_>>();
+        assert!(!sets.is_empty());
+        assert!(found.insert(reference, sets).is_none());
+    }
+    assert_eq!(found.len(), 63);
+    assert_eq!(found["J1"], ["A 5 9 4 8 3 7 2 6 1"]);
+    assert_eq!(
+        found["U2"],
+        [
+            "A 2 14 7 1 3",
+            "B 5 14 7 4 6",
+            "C 9 14 7 10 8",
+            "D 12 14 7 13 11"
+        ]
+    );
+    Ok(())
 }

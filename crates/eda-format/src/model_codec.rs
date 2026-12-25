@@ -258,9 +258,9 @@ fn known_fields(kind: u8, stream: &str, tag: u16) -> Option<&'static [u16]> {
         ]),
         (2, "Board/Data", 49) => Some(&[1, 2, 3, 4, 5]),
         (2, "Board/Data", 48) => Some(&[1, 2, 3, 4, 5]),
-        (2, "Components/Data", 41) => {
-            Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17])
-        }
+        (2, "Components/Data", 41) => Some(&[
+            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18,
+        ]),
         (2, "Pads/Data", 42) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]),
         (2, "Nets/Data", 43) => Some(&[1, 2, 3, 4]),
         (2, "Tracks/Data", 44) => Some(&[1, 2, 3, 4, 5, 6]),
@@ -2103,6 +2103,9 @@ pub fn encode_pcb(model: &Pcb) -> Result<NativeDocument, FormatError> {
             small(6, u16::from(component.bottom)),
             text(7, &component.designator),
         ];
+        if let Some(id) = &component.kicad_id {
+            fields.push(text(18, id));
+        }
         if let Some(refs) = &component.fab_references {
             fields.push(field(
                 16,
@@ -2476,6 +2479,9 @@ pub fn decode_pcb(doc: &NativeDocument) -> Result<Pcb, FormatError> {
             None
         };
         components.push(BoardComponent {
+            kicad_id: optional(row, 18, 5)?
+                .map(|_| read_text(row, 18))
+                .transpose()?,
             fab_references: optional(row, 16, 5)?
                 .map(serde_json::from_slice)
                 .transpose()

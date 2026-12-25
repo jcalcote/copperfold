@@ -115,7 +115,7 @@ fn design_and_library_placement_preserve_repeated_lands_offline() {
     let files = files(src.path());
     let repeated = FP.replace(
         "(fp_line",
-        "(pad K smd rect (at 5 5) (size 1 1) (layers F.Cu)) (fp_line",
+        "(units(unit(name B)(pins K))(unit(name A)(pins K A)))(duplicate_pad_numbers_are_jumpers no)(pad K smd rect (at 5 5) (size 1 1) (layers F.Cu)) (fp_line",
     );
     fs::write(&files[1], repeated).unwrap();
     let (baseline, _) = convert_project(&dual()).unwrap();
@@ -147,6 +147,11 @@ fn design_and_library_placement_preserve_repeated_lands_offline() {
     let symbol = s.symbols.symbols.last().unwrap();
     let fp = s.footprints.footprints.last().unwrap();
     assert_eq!(symbol.import.as_ref().unwrap().footprint_id, fp.id);
+    assert_eq!(fp.details.kicad_id.as_deref(), Some("Copperfold:CF-AXIAL"));
+    let units = fp.details.units.as_ref().unwrap();
+    assert_eq!(units[0].name, "B");
+    assert_eq!(units[1].pins, ["K", "A"]);
+    assert_eq!(fp.details.duplicate_pad_numbers_are_jumpers, Some(false));
     let pos = |mm| eda_model::units::parse_length(mm, Unit::Millimeter).unwrap();
     assert_eq!(
         fp.pads

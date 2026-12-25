@@ -29,20 +29,21 @@ pub(super) struct Browser {
     inspection: Option<String>,
 }
 #[derive(Default)]
-struct List<K> {
+pub(super) struct List<K> {
     mask: String,
     prefix: String,
-    active: Option<K>,
+    pub(super) active: Option<K>,
     anchor: Option<K>,
-    selected: Vec<K>,
-    reveal: bool,
+    pub(super) selected: Vec<K>,
+    pub(super) reveal: bool,
+    pub(super) compact: bool,
     columns: Vec<usize>,
     sort: Option<(usize, bool)>,
 }
-struct Row<K> {
-    key: K,
-    cells: Vec<String>,
-    family: Option<Id>,
+pub(super) struct Row<K> {
+    pub(super) key: K,
+    pub(super) cells: Vec<String>,
+    pub(super) family: Option<Id>,
 }
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Action {
@@ -72,7 +73,7 @@ fn mask(name: &str, mask: &str) -> bool {
     true
 }
 impl<K: Copy + Eq + std::hash::Hash + Default> List<K> {
-    fn click(&mut self, key: K, keys: &[K], mods: Modifiers, context: bool) {
+    pub(super) fn click(&mut self, key: K, keys: &[K], mods: Modifiers, context: bool) {
         if context && self.selected.contains(&key) {
             self.active = Some(key);
             return;
@@ -99,7 +100,7 @@ impl<K: Copy + Eq + std::hash::Hash + Default> List<K> {
         }
         self.active = Some(key);
     }
-    fn retain(&mut self, keys: &[K]) {
+    pub(super) fn retain(&mut self, keys: &[K]) {
         let visible: HashSet<_> = keys.iter().copied().collect();
         self.selected.retain(|x| visible.contains(x));
         if !self.active.is_some_and(|x| self.selected.contains(&x)) {
@@ -109,12 +110,12 @@ impl<K: Copy + Eq + std::hash::Hash + Default> List<K> {
             self.anchor = None;
         }
     }
-    fn all(&mut self, keys: &[K]) {
+    pub(super) fn all(&mut self, keys: &[K]) {
         self.selected = keys.to_vec();
         self.active = self.active.or_else(|| keys.first().copied());
         self.anchor = self.active;
     }
-    fn navigate(&mut self, keys: &[K], key: Key, mods: Modifiers) {
+    pub(super) fn navigate(&mut self, keys: &[K], key: Key, mods: Modifiers) {
         let current = keys.iter().position(|k| Some(*k) == self.active);
         let i = match key {
             Key::Home => 0,
@@ -191,7 +192,7 @@ impl<K: Copy + Eq + std::hash::Hash + Default> List<K> {
             }
         });
     }
-    fn prepare(&mut self, rows: &mut Vec<Row<K>>) -> Vec<K> {
+    pub(super) fn prepare(&mut self, rows: &mut Vec<Row<K>>) -> Vec<K> {
         rows.retain(|r| mask(&r.cells[0], &self.mask));
         if let Some((column, descending)) = self.sort {
             rows.sort_by(|a, b| {
@@ -207,7 +208,7 @@ impl<K: Copy + Eq + std::hash::Hash + Default> List<K> {
         self.retain(&keys);
         keys
     }
-    fn table(
+    pub(super) fn table(
         &mut self,
         ui: &mut egui::Ui,
         rows: &[Row<K>],
@@ -229,7 +230,12 @@ impl<K: Copy + Eq + std::hash::Hash + Default> List<K> {
                     .max()
                     .unwrap_or(0)
                     .max(h.len() + 2);
-                (n as f32 * 8. + 20.).clamp(74., 235.)
+                if self.compact {
+                    let minimum = h.len() as f32 * 6.5 + 17.;
+                    (n as f32 * 6.5 + 9.).clamp(minimum, minimum.max(145.))
+                } else {
+                    (n as f32 * 8. + 20.).clamp(74., 235.)
+                }
             })
             .collect();
         egui::ScrollArea::both()
@@ -238,6 +244,11 @@ impl<K: Copy + Eq + std::hash::Hash + Default> List<K> {
             .max_height(height)
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 1.;
+                if self.compact {
+                    ui.spacing_mut().item_spacing.x = 2.;
+                    ui.spacing_mut().button_padding.x = 2.;
+                    ui.style_mut().override_font_id = Some(egui::FontId::proportional(12.));
+                }
                 ui.horizontal(|ui| {
                     for (pos, i) in self.columns.clone().into_iter().enumerate() {
                         let down = self.sort == Some((i, true));
@@ -407,7 +418,7 @@ fn properties(s: &ProjectState, id: Id, pcb: bool) -> String {
     let mut models = HashSet::new();
     for (key, label) in [
         ("extension.kicad_libraries", "KiCad source"),
-        ("extension.kicad_footprint_hints", "Unbound footprint hint"),
+        ("extension.kicad_footprint_hints", "Source footprint hint"),
     ] {
         if let Some(value) = s
             .manifest
@@ -510,6 +521,21 @@ fn properties(s: &ProjectState, id: Id, pcb: bool) -> String {
         .iter()
         .filter(|f| models.contains(&f.id))
     {
+        if let Some(id) = &f.details.kicad_id {
+            let _ = writeln!(
+                text,
+                "KiCad footprint · {id} · Original library not validated"
+            );
+        }
+        if let Some(units) = &f.details.units {
+            let _ = writeln!(text, "Footprint units · {}", units.len());
+            for u in units {
+                let _ = writeln!(text, "{} · {}", u.name, u.pins.join(", "));
+            }
+            for issue in f.unit_issues() {
+                let _ = writeln!(text, "Review · {issue}");
+            }
+        }
         let _ = writeln!(
             text,
             "Footprint {} · {}\n{} pads · {} primitives · STEP {}\nFootprint description, type, height, area and parameters unavailable",

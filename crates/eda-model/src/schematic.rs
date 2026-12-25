@@ -1669,7 +1669,21 @@ pub struct FixedLegendText {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FootprintUnit {
+    pub name: String,
+    pub pins: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FootprintDetails {
+    /// Imported identity, independent of the editable project library name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kicad_id: Option<String>,
+    /// Ordered source metadata only. Never create electrical contacts from these sets.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub units: Option<Vec<FootprintUnit>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duplicate_pad_numbers_are_jumpers: Option<bool>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub captions: Vec<crate::primitive::Primitive>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1707,7 +1721,10 @@ pub enum OriginalBody {
 
 impl FootprintDetails {
     pub fn is_empty(&self) -> bool {
-        self.view.is_none()
+        self.units.is_none()
+            && self.kicad_id.is_none()
+            && self.duplicate_pad_numbers_are_jumpers.is_none()
+            && self.view.is_none()
             && !self.mounting_hole
             && self.captions.is_empty()
             && self.legend_text.is_empty()
@@ -1747,6 +1764,43 @@ pub struct Footprint {
 }
 
 impl Footprint {
+    pub fn unit_issues(&self) -> Vec<String> {
+        use std::collections::HashSet;
+        let mut issues = vec![];
+        let Some(units) = &self.details.units else {
+            return issues;
+        };
+        let mut names = HashSet::new();
+        let pads: HashSet<_> = self.pads.iter().map(|p| &p.number).collect();
+        if units.is_empty() {
+            issues.push("Empty footprint units list".into());
+        }
+        for (index, u) in units.iter().enumerate() {
+            if u.name.trim().is_empty() {
+                issues.push(format!("Footprint unit {} has no name", index + 1));
+            }
+            if !names.insert(&u.name) {
+                issues.push(format!("Duplicate footprint unit name {:?}", u.name));
+            }
+            if u.pins.is_empty() {
+                issues.push(format!("Footprint unit {:?} has no pins", u.name));
+            }
+            let mut seen = HashSet::new();
+            for n in &u.pins {
+                if !seen.insert(n) {
+                    issues.push(format!("Footprint unit {:?} repeats pin {n:?}", u.name));
+                }
+                if n.trim().is_empty() || !pads.contains(n) {
+                    issues.push(format!(
+                        "Footprint unit {:?} pin {n:?} has no physical pad",
+                        u.name
+                    ));
+                }
+            }
+        }
+        issues
+    }
+
     /// Only this linked non-electrical type may have an empty imported pin map.
     pub fn valid_mounting_hole(&self, symbol: &Symbol) -> bool {
         self.details.mounting_hole

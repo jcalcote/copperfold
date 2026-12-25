@@ -414,6 +414,7 @@ pub(super) fn board<'a>(
             report.notices.insert(format!("{name} · Unresolved schematic path {link}. Review Component Links before synchronization."));
         }
         state.pcb.components.push(BoardComponent {
+            kicad_id: library.details.kicad_id.clone(),
             fab_references: None,
             condensed: false,
             id,

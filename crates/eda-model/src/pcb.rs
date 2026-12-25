@@ -101,6 +101,9 @@ pub struct MountingHole {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BoardComponent {
+    /// Snapshot of the installed model for offline PCB text resolution.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kicad_id: Option<String>,
     /// None inherits library artwork. Some(empty) explicitly has no reference.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fab_references: Option<Vec<FabReference>>,

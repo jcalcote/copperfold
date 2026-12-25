@@ -174,6 +174,7 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-016 | Transform footprint primitives | Library | Fundamental | Required | Large | M11 · Library authoring | - |
 | DC-018 | Extract reusable libraries | Library | Fundamental | Desirable | Large | M11 · Library authoring | - |
 | DC-154 | Manage multipart models | Library | Fundamental | Required | Large | M11 · Library authoring | - |
+| DC-450 | Extend Footprint Manager to batch changes | Library | Advanced | Desirable | Large | M12 · Part discovery and replacement | DC-154 |
 | DC-155 | Map logical pins to multiple pads | Library | Fundamental | Required | Large | M11 · Library authoring | - |
 | DC-192 | Draw alternate symbol views | Library | Advanced | Desirable | Medium | M11 · Library authoring | - |
 | DC-193 | Select multipart presentation | Library | Usability | Desirable | Medium | M11 · Library authoring | - |
@@ -282,7 +283,8 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-119 | Configure import reporting | Project | Usability | Desirable | Medium | M21 · Migration | - |
 | DC-175 | Translate custom power symbols | Schematic | Specialized | Post-1.0 | Large | M21 · Migration | - |
 | DC-412 | Explain mismatched source connectivity before writing | Project | Fundamental | Required | Medium | M21 · Migration | - |
-| DC-428 | Resolve footprint library identity | Library | Fundamental | Required | Large | M21 · Migration | - |
+| DC-451 | Preserve custom pads and local mask | PCB | Fundamental | Required | Large | M21 · Migration | - |
+| DC-452 | Retain mounting hole roles | PCB | Fundamental | Required | Medium | M21 · Migration | - |
 | DC-429 | Retain board annotations and geometry | Drawings | Fundamental | Required | Large | M21 · Migration | - |
 | DC-430 | Retain supplied external 3D models | Library | Fundamental | Required | Large | M21 · Migration | - |
 | DC-431 | Carry fabrication metadata | Manufacturing | Fundamental | Required | Large | M21 · Migration | - |

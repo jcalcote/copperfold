@@ -3335,3 +3335,12 @@ DC-373–376 retain table editing, generated schedules, controlled templates and
 | --- | --- |
 | Design result | Unmodified complex_hierarchy, paired and standalone controls, top, bottom and inner plots, gaps, contact, cutouts, exterior CM5 IO note, reopen after source removal. Substituted strokes require review. Physical measurements and limits in the linked checks. Internal mesh verified, 3D display scaling DC-165. Full edge rule matrix DC-285. |
 | Interaction | [PCB text](https://www.altium.com/documentation/altium-designer/pcb/text-objects), REF-73/74. X11 and native Wayland File → Import Wizard, PCB1, F11, Locate, review, move, L, repeat, Space, Shift+Space, keypad +, Esc, Shift-click across faces, drag, undo and reopen. Per-string migration review is a Copperfold decision. |
+
+## M8N footprint identity
+
+2026-12-25 · IO-001/002/005 · DC-428 · [Contract](013-m08n.md) · [Checks](../verification/013-m08n.md) · [Decision](../adr/0174-embedded-footprint-identity.md)
+
+| Check | Evidence |
+| --- | --- |
+| Design result | Stock mixer, standalone, paired and local library controls. Contact-specific diagnoses, retained names and unit membership, source-offline comparison, zero mixer ECO rows and eight pads on three bottom films. Full PIC still requires DC-435, DC-449, DC-451 and DC-452. |
+| Interaction | [Placed components](https://www.altium.com/documentation/altium-designer/schematic/placed-components), REF-75. Private X11 and native Wayland File → Import Wizard, Back, Finish, Tools → Footprint Manager, select, filter, keyboard navigation, Validate, Properties and Show PCB. Inspection uses the project copy. Broader model management and comparison remain DC-450, DC-154 and DC-155. |

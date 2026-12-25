@@ -25,6 +25,7 @@ mod eco_nets;
 mod fixed;
 mod footprint_layers;
 mod footprint_library;
+mod footprint_manager;
 mod free;
 mod graphical;
 mod graphics;
@@ -733,6 +734,7 @@ pub struct DesktopApp {
     signal_edit: Option<signal_tools::Edit>,
     room_pick: Option<room_pick::Pick>,
     layout_tools: Option<layout_tools::Layout>,
+    footprint_manager: Option<footprint_manager::Dialog>,
     footprint_batch: Option<footprint_batch::Dialog>,
     package_wizard: Option<layout_tools::Wizard>,
     route_edit: Option<route_edit::Edit>,
@@ -1076,6 +1078,7 @@ impl DesktopApp {
             signal_edit: None,
             room_pick: None,
             layout_tools: None,
+            footprint_manager: None,
             footprint_batch: None,
             package_wizard: None,
             route_edit: None,
@@ -2553,6 +2556,10 @@ self.requirement_menu(ui,active);
             }
             if let Some(e)=self.active_drawing(){ ui.menu_button("Place",|ui| e.place_menu(ui)); }
             ui.menu_button("Tools", |ui| {
+                if active && (self.tab.is_schematic() || matches!(self.tab, Tab::Pcb|Tab::Footprints|Tab::Symbols)) && ui.button("Footprint Manager…").clicked(){
+                    self.open_manager();
+                    ui.close();
+                }
                 if active && (self.tab==Tab::Symbols||self.tab.is_schematic())&&ui.button("XSpice Model Wizard…").clicked(){self.open_wizard(None);ui.close();}
                 if active && self.tab.is_schematic() {
                     ui.menu_button("Convert", |ui| self.snippet_create_button(ui));
@@ -3680,6 +3687,17 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
 
     fn properties(&mut self, ui: &mut egui::Ui) {
         self.refresh_selection();
+        if self.tab.is_schematic()
+            && self.selection.single().is_some_and(|id| {
+                self.state
+                    .as_ref()
+                    .is_some_and(|s| s.schematic.components.iter().any(|c| c.id == id))
+            })
+        {
+            // The docking host scrolls. Give component rows their full height
+            // before laying out the first field so controls never stack at the bottom.
+            ui.set_max_height(f32::INFINITY);
+        }
         if self.tab == Tab::Stackup {
             return self.stack_editor(ui, true);
         }
@@ -4250,21 +4268,17 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                     };
                     if virtual_symbol.is_none() {
                         ui.label("Footprint");
+                        let labels =
+                            footprint_manager::binding_labels(&state.footprints.footprints);
+                        let current = draft.footprint_id.map_or("None", |id| {
+                            labels.get(&id).map_or("Missing footprint", String::as_str)
+                        });
                         egui::ComboBox::from_id_salt("component_footprint")
-                            .selected_text(
-                                draft
-                                    .footprint_id
-                                    .and_then(|id| {
-                                        state
-                                            .footprints
-                                            .footprints
-                                            .iter()
-                                            .find(|footprint| footprint.id == id)
-                                            .map(|footprint| footprint.name.as_str())
-                                    })
-                                    .unwrap_or("None"),
-                            )
+                            .selected_text(current)
+                            .width(ui.available_width().min(300.))
+                            .wrap()
                             .show_ui(ui, |ui| {
+                                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
                                 let origin = state
                                     .symbols
                                     .symbols
@@ -4284,7 +4298,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                                         ui.selectable_value(
                                             &mut draft.footprint_id,
                                             Some(f.id),
-                                            &f.name,
+                                            &labels[&f.id],
                                         );
                                     }
                                     ui.separator();
@@ -4296,7 +4310,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                                     ui.selectable_value(
                                         &mut draft.footprint_id,
                                         Some(f.id),
-                                        &f.name,
+                                        &labels[&f.id],
                                     );
                                 }
                             });
@@ -8167,6 +8181,7 @@ impl DesktopApp {
             || self.bom_creation.is_some()
             || self.bom.is_some()
             || self.library_updates.is_some()
+            || self.footprint_manager.is_some()
             || self.footprint_batch.is_some()
             || self.package_wizard.is_some()
             || self.route_edit.is_some()
@@ -9236,6 +9251,7 @@ impl eframe::App for DesktopApp {
             self.library_dialog(ui.ctx());
         }
         self.package_dialog(ui.ctx());
+        self.manager_dialog(ui.ctx());
         self.footprint_batch_dialog(ui.ctx());
         self.route_edit_dialog(ui.ctx());
         self.via_types_dialog(ui.ctx());
@@ -12173,6 +12189,7 @@ mod workspace_tests {
         let (first, last) = (pin("1"), pin("8"));
         let middle = Point::new((first.x + last.x) / 2, (first.y + last.y) / 2);
         let mut placed = eda_model::BoardComponent {
+            kicad_id: None,
             fab_references: None,
             condensed: false,
             id: eda_model::Id::new_v4(),

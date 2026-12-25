@@ -226,6 +226,14 @@ impl Batch<'_> {
             self.notice(source,format!("File stem differs from footprint {name}. Automatic linking disabled. Check the definition before assigning it."));
         }
         self.provenance(fp.id, source, revision)?;
+        if let Some(nickname) = source
+            .parent()
+            .filter(|p| p.extension().is_some_and(|ext| ext == "pretty"))
+            .and_then(|p| p.file_stem())
+            .and_then(|s| s.to_str())
+        {
+            fp.details.kicad_id = Some(format!("{nickname}:{name}"));
+        }
         self.models.insert(
             name.into(),
             Model {
@@ -384,18 +392,20 @@ impl Batch<'_> {
                 source,
                 format!("{name} · {status}. Assign a compatible footprint in Properties."),
             );
-            for unit in &units {
-                for (field, value) in [
-                    ("extension.kicad_footprint_hints", hint),
-                    ("extension.kicad_prefixes", prefix),
-                ] {
-                    self.state
-                        .manifest
-                        .extensions
-                        .entry(field.into())
-                        .or_default()
-                        .insert(unit.id.to_string(), serde_json::to_string(value)?);
-                }
+        }
+        for unit in &units {
+            let mut record = |field: &str, value: &str| -> Result<()> {
+                self.state
+                    .manifest
+                    .extensions
+                    .entry(field.into())
+                    .or_default()
+                    .insert(unit.id.to_string(), serde_json::to_string(value)?);
+                Ok(())
+            };
+            record("extension.kicad_footprint_hints", hint)?;
+            if unit.import.is_none() {
+                record("extension.kicad_prefixes", prefix)?;
             }
         }
         let list = units

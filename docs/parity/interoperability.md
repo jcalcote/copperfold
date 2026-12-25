@@ -76,6 +76,8 @@
 
 [M8M2 copper lettering](../verification/013-m08m2.md) · [Acceptance](../specs/workflow-matrix.md#m8m2-copper-lettering) · 2026-12-25. IO-001/002. Physical lettering and review of substituted source strokes. Exterior note handoff. 3D display scaling DC-165, edge matrix DC-285.
 
+[M8N footprint identity](../verification/013-m08n.md) · [Acceptance](../specs/workflow-matrix.md#m8n-footprint-identity) · 2026-12-25. IO-001/002/005. Compare embedded geometry, pin mapping and schematic hints offline. Full PIC acceptance remains open.
+
 ## Tasks
 
 | ID and user task | Altium source and date | Required for 1.0 | Status | Counterpart | Design evidence | Interaction evidence | Gap, next release or deferral reason |

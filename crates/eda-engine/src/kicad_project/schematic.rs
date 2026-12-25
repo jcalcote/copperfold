@@ -26,6 +26,8 @@ pub struct Conversion {
     pub drc_count: usize,
     pub microvias: usize,
     pub board_summary: Option<String>,
+    #[serde(skip)]
+    pub(crate) disagreements: String,
     pub matching_groups: usize,
     pub schematic_groups: usize,
     pub pcb_groups: usize,
@@ -925,16 +927,6 @@ impl Source {
                 && self.definition(linked)? == def,
             "Conflicting package definitions"
         );
-        if !std::ptr::eq(linked, part) && fp.library_id != part.footprint {
-            ensure!(
-                fp.library_id.rsplit(':').next() == part.footprint.rsplit(':').next(),
-                "Package footprint differs from board"
-            );
-            notices.insert(format!(
-                "{}: using linked {} from PCB instead of schematic library hint {}.",
-                part.reference, fp.library_id, part.footprint
-            ));
-        }
         let library = self.resolve(&fp.uuid.to_string())?;
         let symbol_id = placed_unit(
             node,
@@ -2109,7 +2101,29 @@ pub fn convert_schematic_with_prior(
     if !loose && groups != pcb {
         notices.insert(format!("Review connectivity before PCB update. {} schematic groups and {} PCB groups have no exact match.",groups.len()-matching_groups,pcb.len()-matching_groups));
     }
+    let describe = |groups: Vec<&Vec<(String, String)>>| {
+        groups
+            .iter()
+            .map(|g| {
+                g.iter()
+                    .map(|(r, n)| format!("{r}.{n}"))
+                    .collect::<Vec<_>>()
+                    .join(" + ")
+            })
+            .collect::<Vec<_>>()
+            .join(" / ")
+    };
+    let disagreements = if groups == pcb || loose {
+        String::new()
+    } else {
+        format!(
+            "Schematic [{}] versus PCB [{}].",
+            describe(groups.difference(&pcb).collect()),
+            describe(pcb.difference(&groups).collect())
+        )
+    };
     let result = Conversion {
+        disagreements,
         pcb_effects: vec![],
         schematic: Some(SchematicReview::analyze(&state)),
         library_summary: None,
