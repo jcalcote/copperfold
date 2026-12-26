@@ -7,7 +7,8 @@ use crate::{
 };
 use eda_model::ProjectState;
 
-#[derive(Clone, Default)]
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct PcbOptions {
     pub names: String,
     pub stage: Stage,

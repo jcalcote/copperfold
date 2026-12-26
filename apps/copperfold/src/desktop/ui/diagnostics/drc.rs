@@ -329,12 +329,53 @@ impl DesktopApp {
     }
     pub(super) fn drc_batch(&mut self, scope: Option<Vec<String>>) {
         self.diagnostics.board.failure.clear();
-        if let Err(err) = self.try_batch(scope) {
-            self.status = format!("DRC failed · {err} · previous results unchanged");
-            self.diagnostics.board.failure = self.status.clone();
-        }
+        self.production("Design Rule Check", Operation::DrcRun, move |app, reply| {
+            if let Err(err) = reply
+                .map_err(anyhow::Error::from)
+                .and_then(|reply| app.complete_batch(scope, reply))
+            {
+                app.status = format!("DRC failed · {err} · previous results unchanged");
+                app.diagnostics.board.failure = app.status.clone();
+            }
+        });
     }
+    #[cfg(test)]
     fn try_batch(&mut self, scope: Option<Vec<String>>) -> anyhow::Result<()> {
+        assert!(self.production.is_none());
+        self.drc_batch(scope);
+        self.await_batch()
+    }
+    #[cfg(test)]
+    fn await_batch(&mut self) -> anyhow::Result<()> {
+        // Keyboard, waiver and scoped runs all complete in the UI frame
+        // callback, including the report snapshot and navigation updates.
+        assert!(self.production.is_some(), "No DRC started: {}", self.status);
+        let ctx = egui::Context::default();
+        let start = std::time::Instant::now();
+        while self.production.is_some() {
+            anyhow::ensure!(
+                start.elapsed() < std::time::Duration::from_secs(30),
+                "DRC did not complete"
+            );
+            ctx.run_pass(Default::default(), |ctx| {
+                self.production_dialog(ctx);
+            })
+            .textures_delta
+            .clear();
+            std::thread::yield_now();
+        }
+        anyhow::ensure!(
+            self.diagnostics.board.failure.is_empty(),
+            "{}",
+            self.diagnostics.board.failure
+        );
+        Ok(())
+    }
+    fn complete_batch(
+        &mut self,
+        scope: Option<Vec<String>>,
+        response: eda_session::ipc::Response,
+    ) -> anyhow::Result<()> {
         use anyhow::{Context, ensure};
         let s = self.state.as_ref().context("Open a project")?;
         let b = &self.diagnostics.board;
@@ -346,7 +387,7 @@ impl DesktopApp {
             )
         };
         ensure!(rules().any(enabled), "Select rules to check");
-        let response = self.client.request(Operation::DrcRun)?;
+
         ensure!(
             response.error_code.is_none(),
             "{}",
@@ -1703,12 +1744,14 @@ mod tests {
         for k in [Key::T, Key::D, Key::R] {
             press(&mut app, k);
         }
+        app.await_batch()?;
         let before = app.panel_report().unwrap().clone();
         let hits = before.drc_order("unro", false);
         assert!(hits.len() >= 3);
         let k = finding_key(&before.findings[hits[0]]);
         app.diagnostics.board.settings.file = true;
         app.apply_waiver(k.clone(), "test".into(), true, "Ada".into());
+        app.await_batch()?;
         let file = &app.diagnostics.board.files[0];
         let bytes: serde_json::Value = serde_json::from_slice(&file.bytes)?;
         assert_eq!(bytes["waived_count"], 1);
@@ -1745,6 +1788,7 @@ mod tests {
         app.state.as_mut().unwrap().pcb.id = s.pcb.id;
         app.diagnostics.board.settings.file = false;
         app.apply_waiver(k.clone(), String::new(), false, String::new());
+        app.await_batch()?;
         assert_eq!(app.panel_report().unwrap().drc_order("unro", false), hits);
         let file = &app.diagnostics.board.files[0];
         assert_eq!(file.metadata[&k].author, "Ada");
@@ -1809,6 +1853,7 @@ mod tests {
             assert_eq!(app.layer, Layer::TopCopper);
         }
         app.apply_waiver(finding_key(&top), "review".into(), true, String::new());
+        app.await_batch()?;
         app.diagnostics.filter = "bottom solder mask".into();
         app.step_message(MessageStep::Next);
         assert_eq!(app.layer, Layer::BottomCopper);

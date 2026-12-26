@@ -482,6 +482,7 @@ impl Batch<'_> {
         } else {
             pkg.read(file, fs::File::open(path)?)?;
             let data = &pkg.files[file];
+            crate::kicad_project::batch::observe(path, data.as_bytes());
             (Node::parse(data)?, format!("{:x}", Sha256::digest(data)))
         };
         check_fields(&root, &mut HashSet::new())?;
@@ -644,11 +645,20 @@ pub fn convert_selection_with_prior(
     files: &[PathBuf],
     prior: Prior<'_>,
 ) -> Result<(ProjectState, Conversion)> {
+    convert_group(design, None, schematics_only, files, prior)
+}
+pub(crate) fn convert_group(
+    design: Option<&Path>,
+    pair: Option<&Path>,
+    schematics_only: bool,
+    files: &[PathBuf],
+    prior: Prior<'_>,
+) -> Result<(ProjectState, Conversion)> {
     let (mut state, mut report) = match design {
         Some(path) if schematics_only && Input::detect(path)? == Input::Project => {
-            convert_sheet_selection(path, prior, files)?
+            convert_sheet_selection(path, prior, files, None)?
         }
-        Some(path) => convert_design_selection(path, prior, files)?,
+        Some(path) => convert_design_selection(path, prior, files, pair)?,
         None => libraries_only(files.first().context("Choose a design or library")?)?,
     };
     if files.is_empty() {

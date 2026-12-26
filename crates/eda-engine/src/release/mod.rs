@@ -17,7 +17,7 @@ use std::{
 };
 mod paths;
 pub(crate) use paths::check_copies;
-pub use paths::{available, check_names, child, destination};
+pub use paths::{available, check_names, child, destination, overlaps};
 type Tree = BTreeMap<String, Vec<u8>>;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

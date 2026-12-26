@@ -5,6 +5,14 @@ fn folded(s: &str) -> String {
     s.to_uppercase().nfc().collect()
 }
 
+/// Compare canonical output and dependency paths using the same portable
+/// component spelling as the publication-time availability check.
+pub fn overlaps(a: &Path, b: &Path) -> bool {
+    let normalize = |path: &Path| PathBuf::from(folded(&path.to_string_lossy()));
+    let (a, b) = (normalize(a), normalize(b));
+    a.starts_with(&b) || b.starts_with(a)
+}
+
 fn segment(s: &str) -> Result<()> {
     let base = s.split('.').next().unwrap().trim_end().to_uppercase();
     let port = (base.starts_with("COM") || base.starts_with("LPT"))

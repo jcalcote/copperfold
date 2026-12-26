@@ -14,8 +14,11 @@ use std::{
     thread::JoinHandle,
 };
 
+mod batch;
 mod mapping;
+pub(crate) mod migration;
 mod pcb;
+mod publication;
 pub(super) mod record;
 mod schematic;
 
@@ -74,7 +77,8 @@ fn stage_import(
     options: &record::Options,
 ) -> Result<Destination> {
     report.verify_sources()?;
-    destination(folder)?;
+    let reviewed_target = publication::Target::new(folder)?;
+    reviewed_target.available()?;
     let filename = crate::imported_manifest_filename(&state.manifest.name)?;
     let folder = std::path::absolute(folder)?;
     let path = folder
@@ -136,6 +140,7 @@ fn stage_import(
                 );
             }
             report.verify_sources()?;
+            reviewed_target.available()?;
             let handle = same_file::Handle::from_path(manifest)?;
             // An open child prevents Windows from publishing the directory.
             #[cfg(windows)]
@@ -341,6 +346,13 @@ impl Preview {
 enum Page {
     #[default]
     Source,
+    Grouping,
+    Grouped,
+    Configuring,
+    BatchReview,
+    BatchPreflight,
+    BatchSaving,
+    BatchResult,
     Libraries,
     General,
     Analysis,
@@ -356,6 +368,13 @@ enum Page {
 impl Page {
     fn title(self) -> &'static str {
         match self {
+            Self::Grouping => "Checking design files",
+            Self::Grouped => "Selected designs",
+            Self::Configuring => "Configure design",
+            Self::BatchReview => "Review projects",
+            Self::BatchPreflight => "Check projects",
+            Self::BatchSaving => "Saving projects",
+            Self::BatchResult => "Import results",
             Self::Source => "Importing KiCad Designs",
             Self::Libraries => "KiCad Library Files",
             Self::General => "General Options",
@@ -377,6 +396,29 @@ struct SourcePreview {
 }
 
 impl SourcePreview {
+    fn show(&self, ui: &mut egui::Ui) {
+        for (file, found) in &self.files {
+            let role = match file
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(str::to_ascii_lowercase)
+                .as_deref()
+            {
+                Some("kicad_sch" | "sch") => "Root schematic",
+                Some("kicad_pcb") => "PCB",
+                _ => "Project",
+            };
+            if *found {
+                ui.label(format!("{role} · Found · {}", file.display()));
+            } else {
+                ui.colored_label(
+                    ui.visuals().warn_fg_color,
+                    format!("{role} · Unavailable · {}", file.display()),
+                );
+            }
+        }
+    }
+
     fn probe(path: &Path) -> Result<Self> {
         let kind = Input::detect(path)?;
         let files = eda_engine::kicad_project::companions(path)?
@@ -393,6 +435,11 @@ impl SourcePreview {
 #[derive(Default)]
 pub(super) struct ImportWizard {
     pub open: bool,
+    batch: batch::Batch,
+    multi: bool,
+    pair: Option<PathBuf>,
+    target: Option<publication::Target>,
+    files: std::collections::BTreeSet<PathBuf>,
     options: record::Options,
     page: Page,
     session: uuid::Uuid,
@@ -477,6 +524,7 @@ impl ImportWizard {
     }
 
     fn poll(&mut self, ctx: &egui::Context) {
+        self.poll_batch(ctx);
         self.poll_mapping(ctx);
         if self.pending.as_ref().is_some_and(JoinHandle::is_finished) {
             ctx.request_repaint();
@@ -548,6 +596,7 @@ impl ImportWizard {
         self.scroll_to_top = true;
         self.error.clear();
         match self.page {
+            Page::Source if self.has_rows() => self.begin_batch(),
             Page::Source => {
                 if !self.source.trim().is_empty() && project_path(&self.source).is_none() {
                     self.source_preview = None;
@@ -583,11 +632,17 @@ impl ImportWizard {
                 }
                 self.selection = Some(selection);
                 let prior = self.prior.clone().zip(self.choice.clone());
+                let pair = self.pair.clone();
+                let multi = self.multi;
                 self.pending = Some(std::thread::spawn(move || {
                     let prior = prior
                         .as_ref()
                         .map_or(Prior::Automatic, |(r, n)| Prior::Reviewed(r, n));
-                    Preview::selection(design.as_deref(), only, &files, prior)
+                    if multi {
+                        Preview::group(design.as_deref(), pair.as_deref(), only, &files, prior)
+                    } else {
+                        Preview::selection(design.as_deref(), only, &files, prior)
+                    }
                 }));
                 self.page = Page::Analysis;
             }
@@ -638,7 +693,7 @@ impl ImportWizard {
                 }));
                 self.page = Page::Publishing;
             }
-            _ => (),
+            _ => self.advance_batch(),
         }
     }
 
@@ -678,6 +733,7 @@ impl ImportWizard {
                 self.pcb = Default::default();
                 self.before_probes = None;
                 self.analysis = None;
+                self.target = None;
                 self.destination.clear();
                 self.repair = false;
                 self.accept_micro = false;
@@ -696,12 +752,12 @@ impl ImportWizard {
                 self.focused = false;
                 Page::Source
             }
-            page => page,
+            _ => self.back_batch(),
         };
     }
 
     pub fn show(&mut self, ctx: &egui::Context) -> Option<Destination> {
-        let publishing = self.saving.is_some();
+        let publishing = self.saving.is_some() || self.batch.saving();
         let close = ctx.input(|i| i.viewport().close_requested());
         if close {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
@@ -719,19 +775,29 @@ impl ImportWizard {
                 )
             })
         });
-        if self.mapping.choosing
-            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
-        {
-            self.mapping.choosing = false;
-            self.mapping.refocus = true;
-        }
+        self.dismiss_chooser(ctx);
         let escape =
             !egui::Popup::is_any_open(ctx) && ctx.input(|i| i.key_pressed(egui::Key::Escape));
-        self.poll(ctx);
+        if close || escape {
+            if self.batch.saving() {
+                self.batch.stop()
+            }
+            if self.page == Page::BatchPreflight {
+                self.back();
+                return None;
+            }
+        }
+        // Process Cancel and Stop before crossing a publication boundary.
+        let boundary = matches!(self.page, Page::BatchPreflight | Page::BatchSaving);
+        if !boundary {
+            self.poll(ctx);
+        }
+        let title = self.batch_title();
         let mut finish = false;
         let page = self.page;
         if page == Page::Review {
-            let issue = destination(Path::new(self.destination.trim()))
+            let issue = publication::Target::new(Path::new(self.destination.trim()))
+                .and_then(|t| t.available())
                 .err()
                 .map(|e| format!("{e} Use Back to change Output Directory."));
             if self.review_issue != issue {
@@ -748,7 +814,10 @@ impl ImportWizard {
                 ui.heading("KiCad Import Wizard");
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui
-                        .add_enabled(!publishing, egui::Button::new("×"))
+                        .add_enabled(
+                            !publishing || page == Page::BatchSaving,
+                            egui::Button::new("×"),
+                        )
                         .on_hover_text("Close (Esc)")
                         .clicked()
                     {
@@ -757,7 +826,7 @@ impl ImportWizard {
                 });
             });
             ui.separator();
-            ui.strong(page.title());
+            ui.strong(self.batch_title());
             ui.add_space(4.);
             let enabled = egui::Frame::group(ui.style())
                 .fill(
@@ -780,7 +849,7 @@ impl ImportWizard {
                     if std::mem::take(&mut self.scroll_to_top) {
                         area = area.vertical_scroll_offset(0.);
                     }
-                    area.id_salt((self.session, page.title(), self.preview.is_some()))
+                    area.id_salt((self.session, self.batch_title(), self.preview.is_some()))
                         .auto_shrink([false, false])
                         .max_height((size.y - 176.).clamp(50., 536.))
                         .show(ui, |ui| {
@@ -792,7 +861,9 @@ impl ImportWizard {
                 .inner;
             ui.separator();
             let complete = page == Page::Complete;
+            let batch_result = page == Page::BatchResult;
             let active = !publishing && !complete;
+            let finishable = complete || batch_result && self.batch.has_results();
             let width = ((ui.available_width() - 3. * ui.spacing().item_spacing.x) / 4.).min(82.);
             let space =
                 (ui.available_width() - 4. * width - 3. * ui.spacing().item_spacing.x).max(0.);
@@ -805,28 +876,66 @@ impl ImportWizard {
                     )
                     .clicked()
                 };
-                if button(ui, active, "Cancel") {
+                if button(
+                    ui,
+                    active,
+                    if self.batch.has_results() {
+                        "Close"
+                    } else {
+                        "Cancel"
+                    },
+                ) {
                     ui.close_kind(egui::UiKind::Modal);
                 }
-                if button(ui, active && page != Page::Source, "< Back") {
+                if button(
+                    ui,
+                    active && page != Page::Source && (!batch_result || enabled),
+                    "< Back",
+                ) {
                     self.back();
                 }
-                if button(ui, active && enabled, "Next >") && !close && !escape && self.page == page
+                if button(
+                    ui,
+                    active && enabled,
+                    if batch_result {
+                        self.batch.result_action()
+                    } else {
+                        "Next >"
+                    },
+                ) && !close
+                    && !escape
+                    && self.page == page
                 {
                     self.next();
                 }
-                finish = button(ui, complete && !publishing, "Finish");
+                finish = button(ui, finishable && !publishing, "Finish");
             });
         });
+        if publishing && dialog.should_close() {
+            self.batch.stop();
+        }
         if finish
-            || (!publishing && self.saving.is_none() && (close || escape || dialog.should_close()))
+            || (!publishing
+                && !self.batch.saving()
+                && self.saving.is_none()
+                && (close || escape || dialog.should_close()))
         {
-            let path = self.saved.take().filter(|_| finish);
+            let path = if finish && self.page == Page::BatchResult {
+                Some(self.finish_batch()?)
+            } else {
+                self.saved.take().filter(|_| finish)
+            };
             *self = Self::default();
             ctx.request_repaint();
             return path;
         }
-        if page != self.page || publishing != self.saving.is_some() {
+        if boundary && self.page == page && !ctx.input(|i| i.pointer.any_down()) {
+            self.poll(ctx);
+        }
+        if page != self.page
+            || title != self.batch_title()
+            || publishing != (self.saving.is_some() || self.batch.saving())
+        {
             // Some backends send separate press/release pairs on auto-repeat.
             // The next page must require fresh keyboard focus or a click.
             ctx.memory_mut(|m| m.stop_text_input());
@@ -840,6 +949,13 @@ impl ImportWizard {
             ui.colored_label(ui.visuals().error_fg_color, &self.error);
         }
         match self.page {
+            Page::Grouping
+            | Page::Grouped
+            | Page::Configuring
+            | Page::BatchReview
+            | Page::BatchPreflight
+            | Page::BatchSaving
+            | Page::BatchResult => self.batch_details(ui),
             Page::Source => self.source_page(ui),
             Page::Libraries => self.library_page(ui),
             Page::General => {
@@ -929,7 +1045,7 @@ impl ImportWizard {
 
     fn source_page(&mut self, ui: &mut egui::Ui) -> bool {
         ui.label(
-            "Leave empty to import libraries alone. Add one .kicad_pro or .pro project, .kicad_sch or .sch schematic or .kicad_pcb board, or paste its path. Add again to replace it.",
+            "Add KiCad projects (.kicad_pro, .pro), schematics (.kicad_sch, .sch) or boards (.kicad_pcb). Paste a path and press Enter to add it. Next includes any typed path. Leave empty for libraries only.",
         );
         let field = ui.add(
             egui::TextEdit::singleline(&mut self.source)
@@ -943,7 +1059,8 @@ impl ImportWizard {
         if field.changed() {
             self.edited = Some(ui.input(|i| i.time));
             self.source_preview = None;
-            self.selected = true;
+            self.error.clear();
+            self.highlight(None, false);
         }
         egui::Frame::group(ui.style())
             .fill(ui.visuals().extreme_bg_color)
@@ -953,24 +1070,25 @@ impl ImportWizard {
                 ui.set_min_height((ui.ctx().content_rect().height() - 560.).clamp(65., 205.));
                 ui.strong("KiCad Design Files");
                 ui.separator();
+                self.design_rows(ui);
                 if !self.source.trim().is_empty() {
                     if ui
                         .add(
                             egui::Button::selectable(self.selected, &self.source)
                                 .wrap()
-                                .min_size(egui::vec2(ui.available_width(), 22.)),
+                                .min_size(egui::vec2(0., 22.)),
                         )
                         .clicked()
                     {
-                        self.selected = !self.selected || !ui.input(|i| i.modifiers.command);
+                        self.highlight(None, ui.input(|i| i.modifiers.command));
                     }
-                } else {
+                } else if !self.has_rows() {
                     ui.weak("No design selected");
                 }
             });
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             if ui.button("Add…").clicked()
-                && let Some(file) = rfd::FileDialog::new()
+                && let Some(files) = rfd::FileDialog::new()
                     .add_filter(
                         "KiCad design files",
                         &[
@@ -987,27 +1105,32 @@ impl ImportWizard {
                         ],
                     )
                     .add_filter("Legacy KiCad files", &["sch", "pro", "SCH", "PRO"])
-                    .pick_file()
+                    .pick_files()
             {
-                self.source = file.display().to_string();
-                self.selected = true;
-                self.source_preview = None;
-                self.edited = None;
+                self.browse_designs(files);
+            }
+            let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if !self.source.trim().is_empty()
+                && (ui.button("Add Path").clicked() || enter)
+                && self.append_designs(vec![self.source.trim().into()])
+            {
+                field.request_focus();
             }
             if ui
                 .add_enabled(
-                    self.selected && !self.source.is_empty(),
+                    self.has_selected() || self.selected && !self.source.is_empty(),
                     egui::Button::new("Remove"),
                 )
                 .clicked()
             {
-                self.source.clear();
-                self.source_preview = None;
-                self.selected = false;
+                self.remove_selected();
                 field.request_focus();
             }
         });
         ui.separator();
+        if self.has_rows() && self.source.trim().is_empty() {
+            return self.source_counts(ui);
+        }
         let project = Path::new(self.source.trim());
         if !self.source.trim().is_empty()
             && self
@@ -1053,31 +1176,16 @@ impl ImportWizard {
         } else if let Some(limit) = input.limitation() {
             self.schematic_only = false;
             ui.strong(limit);
-            ui.label("Only the selected design and its dependencies are read. Same-name projects and companion designs are ignored.");
+            if self.has_rows() {
+                ui.label("Next checks this loose file against listed projects, sheets and boards.");
+            } else {
+                ui.label("Only the selected design and its dependencies are read. Same-name projects and companion designs are ignored.");
+            }
         }
         let Some(Ok(preview)) = &self.source_preview else {
             return false;
         };
-        for (file, found) in &preview.files {
-            let role = match file
-                .extension()
-                .and_then(|e| e.to_str())
-                .map(str::to_ascii_lowercase)
-                .as_deref()
-            {
-                Some("kicad_sch" | "sch") => "Root schematic",
-                Some("kicad_pcb") => "PCB",
-                _ => "Project",
-            };
-            if *found {
-                ui.label(format!("{role} · Found · {}", file.display()));
-            } else {
-                ui.colored_label(
-                    ui.visuals().warn_fg_color,
-                    format!("{role} · Unavailable · {}", file.display()),
-                );
-            }
-        }
+        preview.show(ui);
         true
     }
 
@@ -1280,7 +1388,7 @@ impl ImportWizard {
                 .request_repaint_after(std::time::Duration::from_millis(260));
             false
         } else {
-            match destination(folder) {
+            match publication::Target::new(folder).and_then(|t| t.available()) {
                 Ok(()) => true,
                 Err(e) => {
                     ui.colored_label(ui.visuals().error_fg_color, e.to_string());
@@ -1345,10 +1453,11 @@ impl ImportWizard {
                 enabled = false;
             }
             ui.strong(format!(
-                "Next saves the reviewed snapshot in {}",
+                "Next {} the reviewed snapshot in {}",
+                if self.multi { "confirms" } else { "saves" },
                 self.destination.trim()
             ));
-            ui.label("Legacy input changes block saving. Return to General Options to rescan changed files. Local package evidence is rechecked at save.");
+            ui.label(if self.multi{"All batch sources are checked again before saving. Go Back to General Options to rescan."}else{"Modern inputs use the frozen analysis. Legacy input changes block saving. Return to General Options to rescan changed files. Local package evidence is rechecked at save."});
             if let Some((label, _)) = &p.link {
                 ui.checkbox(&mut self.repair, label);
             }
@@ -1414,7 +1523,7 @@ mod tests {
     use eda_format::project_io::load_project;
     use std::fs;
 
-    fn fixture(dir: &Path) -> PathBuf {
+    pub(super) fn fixture(dir: &Path) -> PathBuf {
         let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/kicad_rules");
         for file in fs::read_dir(source).unwrap() {
             let f = file.unwrap();

@@ -5,6 +5,16 @@ use sha2::{Digest, Sha256};
 use std::io::Read;
 mod pcb;
 mod sheet;
+pub(super) fn children(data: &str) -> Result<Vec<String>> {
+    let mut lines = data.lines().map(str::trim).filter(|l| !l.is_empty());
+    let mut paths = vec![];
+    while let Some(line) = lines.next() {
+        if line == "$Sheet" {
+            paths.push(property(&sheet::sheet(&mut lines)?, "Sheetfile")?.to_owned())
+        }
+    }
+    Ok(paths)
+}
 mod symbols;
 pub(super) use pcb::{normalize, pcb_rules, policy, review};
 pub(crate) use symbols::library;
@@ -28,6 +38,7 @@ pub(crate) fn read(path: &Path) -> Result<String> {
         "{} exceeds 8 MiB",
         path.display()
     );
+    super::batch::observe(path, data.as_bytes());
     Ok(data)
 }
 
@@ -102,6 +113,7 @@ impl Snapshot {
     fn watch(&mut self, path: &Path) -> Result<()> {
         self.watched.insert(path.into());
         if !path.try_exists()? {
+            super::batch::missing(path);
             self.files.insert(path.into(), None);
         }
         Ok(())

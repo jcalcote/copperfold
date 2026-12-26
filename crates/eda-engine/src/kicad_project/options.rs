@@ -2,7 +2,8 @@
 use super::*;
 use eda_model::{ElectricalType, ProjectState};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct SchematicOptions {
     pub force_passive: bool,
     pub recognize_power: bool,

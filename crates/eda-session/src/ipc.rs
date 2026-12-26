@@ -1,3 +1,4 @@
+pub(crate) mod assets;
 use eda_engine::eco::EcoProposal;
 use eda_engine::{Command, CommandResult};
 use eda_model::{Id, ProjectRevision, ProjectState};
@@ -145,6 +146,13 @@ pub enum Operation {
     },
     ErcRun,
     DrcRun,
+    OperationStatus,
+    StepEdit {
+        expected_revision: ProjectRevision,
+        footprint: Id,
+        model: Box<eda_model::schematic::StepModel>,
+        reused: Vec<(usize, String)>,
+    },
     DocumentStatus,
     DesktopFiles,
     ResolveDocuments {
@@ -207,8 +215,24 @@ pub enum Operation {
     },
 }
 
+impl Operation {
+    pub(crate) fn long_task(&self) -> Option<(&'static str, Option<&Path>)> {
+        Some(match self {
+            Self::DrcRun => ("DRC", None),
+            Self::OutputsGenerate { destination, .. } => ("Output Job", Some(destination)),
+            Self::DirectFabrication { destination, .. } => ("Fabrication", Some(destination)),
+            Self::DirectReport { destination, .. } => ("Report", Some(destination)),
+            Self::Ipc2581 { destination, .. } => ("IPC-2581", Some(destination)),
+            _ => return None,
+        })
+    }
+}
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Request {
+    #[serde(default)]
+    pub progress: bool,
+    #[serde(default)]
+    pub known_steps: Option<Vec<String>>,
     #[serde(default)]
     pub origin: eda_engine::undo::Origin,
     pub request_id: Id,
@@ -276,31 +300,25 @@ pub enum ClientError {
 }
 
 pub fn read_line_bounded(stream: &mut impl Read) -> io::Result<Vec<u8>> {
-    let mut bytes = Vec::new();
-    let mut chunk = [0_u8; 16 * 1024];
-    loop {
-        let count = stream.read(&mut chunk)?;
-        if count == 0 {
-            return Err(io::Error::new(
+    read_frame(&mut io::BufReader::new(stream))
+}
+fn read_frame(stream: &mut impl io::BufRead) -> io::Result<Vec<u8>> {
+    use std::io::BufRead;
+    let mut bytes = vec![];
+    stream
+        .take((MAX_MESSAGE + 1) as u64)
+        .read_until(b'\n', &mut bytes)?;
+    if bytes.pop() != Some(b'\n') {
+        return Err(if bytes.len() >= MAX_MESSAGE {
+            io::Error::new(io::ErrorKind::InvalidData, "IPC message too large")
+        } else {
+            io::Error::new(
                 io::ErrorKind::UnexpectedEof,
-                "IPC closed before message end",
-            ));
-        }
-        let end = chunk[..count]
-            .iter()
-            .position(|byte| *byte == b'\n')
-            .unwrap_or(count);
-        if bytes.len().saturating_add(end) > MAX_MESSAGE {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "IPC message too large",
-            ));
-        }
-        bytes.extend_from_slice(&chunk[..end]);
-        if end < count {
-            return Ok(bytes);
-        }
+                "IPC closed before message end. Inspect operation status and output before retrying.",
+            )
+        });
     }
+    Ok(bytes)
 }
 
 pub(crate) fn socket_name(endpoint: &str) -> io::Result<Name<'_>> {
@@ -320,6 +338,7 @@ fn connect(endpoint: &str) -> io::Result<Stream> {
 
 #[derive(Clone)]
 pub struct Client {
+    cache: assets::Cache,
     origin: eda_engine::undo::Origin,
     pub record: OwnerRecord,
 }
@@ -344,7 +363,11 @@ impl Client {
         if record.manifest_path != manifest_path.canonicalize()? || record.protocol_version != 1 {
             return Err(ClientError::WrongResponse);
         }
-        Ok(Self { record, origin })
+        Ok(Self {
+            record,
+            origin,
+            cache: Default::default(),
+        })
     }
 
     pub fn wait_for_owner(
@@ -384,6 +407,7 @@ impl Client {
     pub(crate) fn private(record: OwnerRecord) -> Self {
         Self {
             record,
+            cache: Default::default(),
             origin: eda_engine::undo::Origin::Cli,
         }
     }
@@ -411,31 +435,65 @@ impl Client {
         // exchange, including connect and partial frames. Never replay a write.
         let deadline = match operation {
             Operation::Identity | Operation::Ready => 2,
-            Operation::ProjectGet | Operation::DocumentStatus => 5,
+            Operation::OperationStatus | Operation::ProjectGet | Operation::DocumentStatus => 5,
             _ => 120,
         };
         let client = self.clone();
         let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        let request_id = Id::new_v4();
+        let task = operation.long_task().map(|(name, _)| name);
+        let start = std::time::Instant::now();
         thread::spawn(move || {
-            let _ = tx.send(client.exchange(operation));
+            let _ = tx.send(Some(client.exchange(operation, request_id, &tx)));
         });
-        let response = rx
-            .recv_timeout(Duration::from_secs(deadline))
-            .map_err(|_| {
-                ClientError::Io(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    "OwnerUnavailable. Reconnect and inspect current state before retrying.",
-                ))
-            })??;
+        let response = loop {
+            let reply=rx.recv_timeout(Duration::from_secs(deadline)).map_err(|_| {
+                let message=format!("OwnerUnavailable. Outcome unknown for {request_id}. Reconnect and inspect operation status and output before retrying.");
+                ClientError::Io(io::Error::new(io::ErrorKind::TimedOut,message))
+            })?;
+            if let Some(response) = reply {
+                break response?;
+            }
+            eprintln!(
+                "{} · project {} · session {} · request {} · working {} s",
+                task.unwrap_or_default(),
+                self.record.project_id,
+                self.record.session_id,
+                request_id,
+                start.elapsed().as_secs()
+            );
+        };
         for w in &response.warnings {
             eda_format::recovery::warn(w.clone());
         }
         Ok(response)
     }
 
-    fn exchange(&self, operation: Operation) -> Result<Response, ClientError> {
-        let request_id = Id::new_v4();
+    fn exchange(
+        &self,
+        operation: Operation,
+        request_id: Id,
+        tx: &std::sync::mpsc::SyncSender<Option<Result<Response, ClientError>>>,
+    ) -> Result<Response, ClientError> {
+        let start = std::time::Instant::now();
+        let known = self.cache.lock().unwrap().clone();
+        let mut operation = operation;
+        assets::compress(&mut operation, &known);
+        let progress = operation.long_task().is_some();
+        let snapshot = matches!(
+            operation,
+            Operation::EditorDocuments
+                | Operation::EditorSnapshot
+                | Operation::Snapshot
+                | Operation::BomSnapshot
+        );
+        let tuple = matches!(
+            operation,
+            Operation::EditorDocuments | Operation::EditorSnapshot
+        );
         let request = Request {
+            progress,
+            known_steps: snapshot.then(|| known.keys().cloned().collect()),
             origin: self.origin,
             request_id,
             project_id: self.record.project_id,
@@ -462,15 +520,45 @@ impl Client {
                     let mut bytes = serde_json::to_vec(&request)?;
                     bytes.push(b'\n');
                     stream.write_all(&bytes)?;
-                    let response: Response =
-                        serde_json::from_slice(&read_line_bounded(&mut stream)?)?;
-                    if response.request_id != request_id
-                        || response.project_revision.session_id != self.record.session_id
-                    {
-                        return Err(ClientError::WrongResponse);
-                    }
+                    let mut reader = io::BufReader::new(stream);
+                    loop {
+                        let frame = read_frame(&mut reader)?;
+                        let mut response: Response = serde_json::from_slice(&frame)?;
+                        if response.request_id != request_id
+                            || response.project_revision.session_id != self.record.session_id
+                        {
+                            return Err(ClientError::WrongResponse);
+                        }
 
-                    return Ok(response);
+                        if progress
+                            && response.error_code.as_deref() == Some("Working")
+                            && response.result.as_ref()
+                                == Some(&serde_json::json!(self.record.project_id))
+                        {
+                            if tx.send(None).is_err() {
+                                return Err(ClientError::SessionUnavailable);
+                            }
+                            continue;
+                        }
+                        if snapshot && let Some(value) = response.result.as_mut() {
+                            let state = if tuple {
+                                value.get_mut(0).ok_or(ClientError::WrongResponse)?
+                            } else {
+                                value
+                            };
+                            assets::decode(state, &known, &self.cache)?;
+                        }
+                        if std::env::var_os("COPPERFOLD_IPC_METRICS").is_some() {
+                            eprintln!(
+                                "IPC snapshot={snapshot} revision={} sent={} received={} elapsed={:?}",
+                                response.project_revision.sequence,
+                                bytes.len(),
+                                frame.len() + 1,
+                                start.elapsed()
+                            );
+                        }
+                        return Ok(response);
+                    }
                 }
                 Err(error) => {
                     last_error = Some(error);

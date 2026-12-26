@@ -49,14 +49,27 @@ pub fn run(arguments: &[String]) -> Result<()> {
     {
         bail!("{action} takes no arguments")
     }
-    let (host, client) = match Host::standalone_cli(path) {
-        Ok((host, client)) => (Some(host), client),
-        Err(eda_session::host::HostError::Owner(OwnerError::AlreadyOwned)) => (
+    let start = if matches!(action.as_str(), "drc" | "export" | "ipc2581") {
+        Host::production_cli
+    } else {
+        Host::standalone_cli
+    };
+    let (host, client) = if action == "operation-status" {
+        (
             None,
             Client::wait_for_owner(path, eda_engine::undo::Origin::Cli)
-                .context("attach to project owner")?,
-        ),
-        Err(error) => return Err(error.into()),
+                .context("No live owner status. Inspect output before retrying.")?,
+        )
+    } else {
+        match start(path) {
+            Ok((host, client)) => (Some(host), client),
+            Err(eda_session::host::HostError::Owner(OwnerError::AlreadyOwned)) => (
+                None,
+                Client::wait_for_owner(path, eda_engine::undo::Origin::Cli)
+                    .context("attach to project owner")?,
+            ),
+            Err(error) => return Err(error.into()),
+        }
     };
     if matches!(action.as_str(), "sim-parts" | "simulate" | "sim-verify") {
         use eda_engine::simulation;
@@ -349,6 +362,7 @@ pub fn run(arguments: &[String]) -> Result<()> {
             })?
         }
         "erc" => client.request(Operation::ErcRun)?,
+        "operation-status" if rest.is_empty() => client.request(Operation::OperationStatus)?,
         "drc" => client.request(Operation::DrcRun)?,
         "eco" => client.request(Operation::EcoPropose)?,
         "library-import" => {

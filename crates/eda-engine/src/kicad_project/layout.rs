@@ -253,16 +253,17 @@ pub fn convert_project_with_prior(
     path: &Path,
     prior: Prior<'_>,
 ) -> Result<(ProjectState, Conversion)> {
-    convert_design_selection(path, prior, &[])
+    convert_design_selection(path, prior, &[], None)
 }
 pub(crate) fn convert_design_selection(
     path: &Path,
     prior: Prior<'_>,
     libraries: &[PathBuf],
+    pair: Option<&Path>,
 ) -> Result<(ProjectState, Conversion)> {
     let input = Input::detect(path)?;
-    if input == Input::Schematic {
-        return schematic::convert_sheet_selection(path, prior, libraries);
+    if input == Input::Schematic && pair.is_none() {
+        return schematic::convert_sheet_selection(path, prior, libraries, pair);
     }
     let loose = input == Input::Board;
     ensure!(
@@ -303,15 +304,22 @@ pub(crate) fn convert_design_selection(
             },
         )
     } else {
-        schematic::convert_sheet_selection(path, prior, libraries)?
+        schematic::convert_sheet_selection(path, prior, libraries, pair)?
     };
     if loose {
         names::enable(&mut state, &mut report.notices);
     }
+    if pair.is_some() {
+        report.notices.insert("Paired root schematic and board. No project or custom rules selected. Project settings, variables and external rule limits unavailable. Review PCB constraints before manufacture.".into());
+    }
     let schematic_notes = report.notices.clone();
     let filename = Path::new(path.file_name().context("Missing project name")?);
     let rules = filename.with_extension("kicad_dru");
-    if !loose && !legacy::old(path) && path.with_extension("kicad_dru").try_exists()? {
+    if pair.is_none()
+        && !loose
+        && !legacy::old(path)
+        && path.with_extension("kicad_dru").try_exists()?
+    {
         report.inputs.insert(rules.clone(), "Custom rules".into());
     }
     let board_path = report

@@ -109,6 +109,7 @@ const CLOSED: &[&str] = &[
     "eda.pcb_set_testpoint",
     "eda.pcb_manage_testpoints",
     "eda.testpoint_report",
+    "eda.operation_status",
     "eda.drc_run",
     // R13
     "eda.variant_create",
@@ -455,7 +456,15 @@ fn first_release_inputs_are_closed_and_guarded() {
             .iter()
             .collect::<std::collections::HashSet<_>>()
             .len(),
-        111
+        112
+    );
+    assert!(validate("eda.operation_status", &Map::new()).is_ok());
+    assert!(
+        validate(
+            "eda.operation_status",
+            json!({"path":"other"}).as_object().unwrap()
+        )
+        .is_err()
     );
     for name in CLOSED {
         let tool = tools.iter().find(|t| t.name == *name).unwrap();

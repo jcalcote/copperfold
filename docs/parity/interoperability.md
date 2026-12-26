@@ -102,6 +102,8 @@
 
 [M9 migration evidence](../verification/013-m09.md) · [Acceptance](../specs/workflow-matrix.md#m9-migration-evidence) · 2026-12-26. IO-001/002. Compare source groups and physical sites before publication. Import history and live diagnostics remain distinct. Exact contact membership does not imply identical CAM or rule results.
 
+[M10 batch migration](../verification/013-m10.md) · [Acceptance](../specs/workflow-matrix.md#m10-batch-migration) · 2026-12-26. IO-001/002. Batch wizard, CLI and scoped MCP rechecked, including stale dependency, offline recovery and output. Open results individually. See evidence for desktop and platform limits.
+
 ## Tasks
 
 | ID and user task | Altium source and date | Required for 1.0 | Status | Counterpart | Design evidence | Interaction evidence | Gap, next release or deferral reason |

@@ -256,6 +256,7 @@ mod tests {
             assert_eq!(app.panel_report().unwrap().selected, Some(before));
             if !waived {
                 app.apply_waiver(k, "Review".into(), true, "Alex".into());
+                app.await_batch()?;
             }
         }
         app.diagnostics

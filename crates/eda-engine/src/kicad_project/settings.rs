@@ -58,8 +58,13 @@ impl<'de> Visitor<'de> for SettingsVisitor {
     }
 }
 pub(super) fn read(path: &std::path::Path) -> anyhow::Result<Value> {
-    if super::legacy::ext(path, "pro") {
+    if super::legacy::ext(path, "pro")
+        || super::legacy::ext(path, "kicad_sch")
+        || super::legacy::ext(path, "sch")
+    {
         return Ok(serde_json::json!({}));
     }
-    Ok(serde_json::from_slice::<Setting>(&std::fs::read(path)?)?.0)
+    let data = std::fs::read(path)?;
+    super::batch::observe(path, &data);
+    Ok(serde_json::from_slice::<Setting>(&data)?.0)
 }

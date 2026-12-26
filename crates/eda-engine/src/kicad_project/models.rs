@@ -63,6 +63,9 @@ pub(crate) fn lookup(project: &Path, reference: &str) -> anyhow::Result<ModelDat
             continue;
         }
         permitted = true;
+        if !base.join(path).exists() {
+            super::batch::missing(&base.join(path));
+        }
         let Ok(root) = base.canonicalize() else {
             continue;
         };

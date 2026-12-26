@@ -282,12 +282,8 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-406 | SimData WDF interchange | Simulation | Advanced | Post-1.0 | Medium | M20 · Simulation studies | - |
 | DC-407 | Simulation chart printing | Simulation | Advanced | Post-1.0 | Medium | M20 · Simulation studies | - |
 | DC-408 | Monte Carlo histograms | Simulation | Advanced | Post-1.0 | Medium | M20 · Simulation studies | - |
-| DC-117 | Migrate projects in batches | Project | Advanced | Desirable | Medium | M21 · Migration | - |
 | DC-175 | Translate custom power symbols | Schematic | Specialized | Post-1.0 | Large | M21 · Migration | - |
-| DC-457 | Expose linked hardware placement exclusion in CLI and MCP | Schematic | Fundamental | Required | Medium | M21 · Migration | - |
-| DC-463 | Avoid repeated transfers of unchanged model data | Project | Usability | Required | Medium | M21 · Migration | - |
 | DC-466 | Preserve solid circular board ink | PCB | Usability | Required | Small | M21 · Migration | - |
-| DC-434 | Complete large migrated board output requests | Project | Fundamental | Required | Medium | M21 · Migration | - |
 | DC-441 | Qualify transient recovery lock contention | Project | Fundamental | Required | Medium | M01 · Output and recovery checks | - |
 | DC-410 | Verify secondary project first Save As ownership | Desktop | Verification | Required | Medium | M22 · Workspace and input | - |
 | DC-378 | Diagnose virtual Wayland replacement startup | Desktop | Verification | Undecided | Medium | M22 · Workspace and input | - |

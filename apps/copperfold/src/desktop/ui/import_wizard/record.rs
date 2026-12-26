@@ -10,7 +10,8 @@ pub(in crate::desktop::ui) const SECTION: &str = "extension.kicad_import";
 const LIMIT: usize = 16 << 20;
 const MAX_ROWS: usize = 100_000;
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub(super) struct Options {
     pub errors: bool,
     pub warnings: bool,

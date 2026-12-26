@@ -10,7 +10,7 @@ fn shape(s: &str) -> Result<&'static str> {
         _ => bail!("Unknown port direction {s}"),
     })
 }
-fn sheet<'a>(lines: &mut impl Iterator<Item = &'a str>) -> Result<Node> {
+pub(super) fn sheet<'a>(lines: &mut impl Iterator<Item = &'a str>) -> Result<Node> {
     let mut fields = vec![];
     loop {
         let line = lines.next().context("Missing $EndSheet")?;

@@ -373,24 +373,43 @@ impl Draft {
         self.choices.registration = registration;
         temp.write_all(&serde_json::to_vec_pretty(&self.choices)?)?;
         temp.as_file().sync_all()?;
-        let response = app.client.request(Operation::DirectFabrication {
-            destination: self.choices.destination.clone().into(),
-            checked_revision: self.revision,
-            registration,
-            layers,
-            drill: self.drill,
-        })?;
-        anyhow::ensure!(
-            response.error_code.is_none(),
-            "{}",
-            response.error_message.unwrap_or("Generation failed".into())
+        let path = path.clone();
+        app.production(
+            "Fabrication Outputs",
+            Operation::DirectFabrication {
+                destination: self.choices.destination.clone().into(),
+                checked_revision: self.revision,
+                registration,
+                layers,
+                drill: self.drill,
+            },
+            move |app, reply| {
+                let Some(draft) = app.plot_setup.as_mut() else {
+                    return;
+                };
+                let result = (|| -> anyhow::Result<()> {
+                    let response = reply?;
+
+                    anyhow::ensure!(
+                        response.error_code.is_none(),
+                        "{}",
+                        response.error_message.unwrap_or("Generation failed".into())
+                    );
+                    draft.result =
+                        Some(serde_json::from_value(response.result.unwrap_or_default())?);
+                    draft.error.clear();
+                    app.status = format!("Generated · not_checked · {}", draft.choices.destination);
+                    if let Err(e) = temp.persist(path) {
+                        draft.error = format!("Generated but could not remember settings: {e}")
+                    }
+                    Ok(())
+                })();
+                if let Err(error) = result {
+                    draft.error = error.to_string();
+                    app.status = draft.error.clone();
+                }
+            },
         );
-        self.result = Some(serde_json::from_value(response.result.unwrap_or_default())?);
-        self.error.clear();
-        app.status = format!("Generated · not_checked · {}", self.choices.destination);
-        if let Err(e) = temp.persist(path) {
-            self.error = format!("Generated but could not remember settings: {e}")
-        }
         Ok(false)
     }
 }
@@ -572,7 +591,7 @@ impl DesktopApp {
                 ui.colored_label(ui.visuals().error_fg_color, &d.error);
             }
         });
-        if !done && !modal.should_close() {
+        if self.production.is_some() || (!done && !modal.should_close()) {
             self.plot_setup = Some(d)
         }
     }

@@ -3440,3 +3440,10 @@ DC-373–376 retain table editing, generated schedules, controlled templates and
 
 - Result. Verify equal-count pin changes and duplicate zone refusal before publication. Reopen offline and compare exact groups, bindings, geometry and physical films. PIC, CM5 IO and Minima imported. Preserve the J701 mismatch as a live finding even after losing the report. Regenerated pours differ locally, and native DRC findings remain. No CAM or manufacturing equivalence claim.
 - Interaction. X11 and native Wayland startup wizard, General Options, pointer and keyboard toggles, Back, Escape, warning-only Finish, Messages restore, filter, sort, source detail, linked object navigation, live repeated channel, clear, restore and export. Public documentation and derived scenarios. Native Windows and macOS gestures and live Altium comparison unverified.
+
+## M10 batch migration
+
+2026-12-26 · IO-001/002 · [Contract and public sources](013-m10.md) · [Independent checks](../verification/013-m10.md) · [ADR 0185](../adr/0185-migration-ownership.md)
+
+- Result. Two same-name projects, explicit shared child, stale dependency and destination collisions. Publish reviewed subsets via CLI and job-scoped stdio. Retire inputs and compare reopened documents, placements, net assignments and reports. Check linked P101 placement exclusion against BOM. Long CM5 IO DRC and generation complete with progress and inspection, ten clearance findings retained. Exercise changed and reused model bytes.
+- Interaction. Linux X11 and native Wayland File → Import Wizard, entered and browsed designs, selection, standalone, Back and rescan, destination repair, Finish and recovery through Open Project → Recent, Messages → Import. Both exercised Tools → Design Rule Check and File → Generate Outputs. Multiple results open individually. See verification for keyboard, narrow window, cancellation and platform limits. No claim of simultaneous Altium project-group loading.

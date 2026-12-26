@@ -50,13 +50,30 @@ fn cursor_index(
 
 impl Host {
     pub fn start(manifest_path: &Path, mode: SessionMode) -> Result<Self, HostError> {
-        Self::launch(manifest_path, mode, true, false, true)
+        Self::launch(manifest_path, mode, true, false, true, None)
     }
 
     pub fn standalone_cli(path: &Path) -> Result<(Self, crate::ipc::Client), HostError> {
-        let host = Self::launch(path, SessionMode::Background, true, false, false)?;
+        let host = Self::launch(path, SessionMode::Background, true, false, false, None)?;
         let client = crate::ipc::Client::private(host.record.clone());
         Ok((host, client))
+    }
+
+    /// The public identity may inspect progress only. A one-shot owner
+    /// never admits another editor or an operation from an attached client.
+    pub fn production_cli(path: &Path) -> Result<(Self, crate::ipc::Client), HostError> {
+        let token = eda_model::Id::new_v4();
+        let host = Self::launch(
+            path,
+            SessionMode::Background,
+            true,
+            false,
+            true,
+            Some(token),
+        )?;
+        let mut private = host.record.clone();
+        private.token = token;
+        Ok((host, crate::ipc::Client::private(private)))
     }
 
     /// Freeze admission at the same boundary as dispatch. A failed recovery
@@ -99,10 +116,10 @@ impl Host {
     /// Load a candidate for the desktop. Until activation only the editor's
     /// initial reads may proceed. A cancelled candidate never accepts edits.
     pub fn prepare_visible(path: &Path) -> Result<Self, HostError> {
-        Self::launch(path, SessionMode::Visible, false, false, true)
+        Self::launch(path, SessionMode::Visible, false, false, true, None)
     }
     pub fn prepare_repairable(path: &Path) -> Result<Self, HostError> {
-        Self::launch(path, SessionMode::Visible, false, true, true)
+        Self::launch(path, SessionMode::Visible, false, true, true, None)
     }
 
     pub fn activate(&self) {
@@ -142,6 +159,7 @@ impl Host {
         active: bool,
         manage: bool,
         advertise: bool,
+        production_token: Option<eda_model::Id>,
     ) -> Result<Self, HostError> {
         let accepting = Arc::new(AtomicBool::new(active));
         let gate = accepting.clone();
@@ -151,6 +169,10 @@ impl Host {
             owner.engine.lock().unwrap().saved_snapshot(),
         );
         let disk = Arc::new(Disk {
+            assets: Default::default(),
+            production_token,
+            running: Default::default(),
+            receipts: Default::default(),
             missing: Mutex::new(baseline),
             interrupted: Mutex::new(None),
             manifest: Mutex::new(Some(same_file::Handle::from_path(owner.manifest_path())?)),
@@ -205,7 +227,17 @@ impl Drop for Host {
     }
 }
 
+struct InFlight<'a>(&'a Disk);
+impl Drop for InFlight<'_> {
+    fn drop(&mut self) {
+        self.0.running.lock().unwrap().take();
+    }
+}
 struct Disk {
+    assets: crate::ipc::assets::Cache,
+    production_token: Option<eda_model::Id>,
+    running: Mutex<Option<(ProjectRevision, serde_json::Value)>>,
+    receipts: Mutex<std::collections::VecDeque<serde_json::Value>>,
     missing: Mutex<missing::Baseline>,
     interrupted: Mutex<Option<Vec<u8>>>,
     manifest: Mutex<Option<same_file::Handle>>,
@@ -384,17 +416,68 @@ fn serve(
                 return;
             };
             let owner_engine = owner_record.lock().unwrap().engine.clone();
-            let mut response = dispatch(
-                &owner_record,
-                &owner_engine,
-                &gate,
-                &disk,
-                &release,
-                request,
-            );
-            drop(disk);
-            drop(owner_record);
-            response.warnings = eda_format::recovery::warnings();
+            let task = request
+                .operation
+                .long_task()
+                .map(|(name, path)| (name, path.map(Path::to_owned)));
+            let id = request.request_id;
+            let session_id = request.session_id;
+            let project = request.project_id;
+            let progress = request.progress && task.is_some();
+            let run = move || {
+                let mut response = dispatch(
+                    &owner_record,
+                    &owner_engine,
+                    &gate,
+                    &disk,
+                    &release,
+                    request,
+                );
+                response.warnings = eda_format::recovery::warnings();
+                if let Some((name, path)) = task
+                    && response.error_code.as_deref() != Some("WrongOwner")
+                {
+                    let mut receipts = disk.receipts.lock().unwrap();
+                    receipts.push_front(serde_json::json!({
+                        "request_id":id,"project_id":project,"project_revision":response.project_revision,
+                        "task":name,"destination":path,"running":false,"completed":response.error_code.is_none(),
+                        "error_code":response.error_code,"error_message":response.error_message,
+                        "findings":response.result.as_ref().and_then(|v|v.as_array()).map(Vec::len)
+                    }));
+                    receipts.truncate(32);
+                }
+                response
+            };
+            let response = if progress {
+                let (tx, rx) = std::sync::mpsc::sync_channel(1);
+                thread::spawn(move || {
+                    let _ = tx.send(run());
+                });
+                let mut heartbeat = Response::ok(
+                    id,
+                    ProjectRevision {
+                        session_id,
+                        sequence: 0,
+                    },
+                    project,
+                );
+                heartbeat.error_code = Some("Working".into());
+                let mut bytes = serde_json::to_vec(&heartbeat).unwrap();
+                bytes.push(b'\n');
+                loop {
+                    match rx.recv_timeout(std::time::Duration::from_secs(5)) {
+                        Ok(result) => break result,
+                        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
+                        Err(_) => {
+                            if connection.write_all(&bytes).is_err() {
+                                return;
+                            }
+                        }
+                    }
+                }
+            } else {
+                run()
+            };
             if let Ok(mut bytes) = serde_json::to_vec(&response) {
                 bytes.push(b'\n');
                 let _ = connection.write_all(&bytes);
@@ -413,19 +496,76 @@ fn dispatch(
     mut request: Request,
 ) -> Response {
     let owner = engine;
-    let mut engine = engine.lock().expect("engine mutex poisoned");
-    let revision = engine.revision();
-    let record = live.lock().unwrap().record.clone();
-    let manifest_path = record.manifest_path.as_path();
-    if request.project_id != record.project_id
-        || request.session_id != record.session_id
-        || request.token != record.token
+    let current = live.lock().unwrap().record.clone();
+    let running = disk.running.lock().unwrap().clone();
+    let revision = running
+        .as_ref()
+        .map(|(rev, _)| *rev)
+        .unwrap_or(ProjectRevision {
+            session_id: current.session_id,
+            sequence: 0,
+        });
+    let private = disk.production_token == Some(request.token);
+    if request.project_id != current.project_id
+        || request.session_id != current.session_id
+        || (!private && request.token != current.token)
     {
         return Response::error(
             request.request_id,
             revision,
             "WrongOwner",
             "Owner changed. Reopen the renamed project and reconnect.",
+        );
+    }
+    let inspect = matches!(
+        request.operation,
+        Operation::Identity | Operation::Ready | Operation::OperationStatus
+    );
+    if disk.production_token.is_some() && !private && !inspect {
+        return Response::error(
+            request.request_id,
+            revision,
+            "SessionUnavailable",
+            "Standalone production command. Only operation status is available. Wait until it exits.",
+        );
+    }
+    if let Some((revision, active)) = running {
+        if matches!(request.operation, Operation::OperationStatus) {
+            let mut rows = disk.receipts.lock().unwrap().clone();
+            rows.push_front(active);
+            return Response::ok(request.request_id, revision, rows);
+        }
+        if inspect {
+            return Response::ok(request.request_id, revision, current);
+        }
+        return Response::error(
+            request.request_id,
+            revision,
+            "SessionBusy",
+            format!(
+                "Owner working on {}. Check operation status before retrying.",
+                active["task"]
+            ),
+        );
+    }
+    let mut engine = engine.lock().expect("engine mutex poisoned");
+    let revision = engine.revision();
+    let record = live.lock().unwrap().record.clone();
+    let manifest_path = record.manifest_path.as_path();
+    if record != current {
+        return Response::error(
+            request.request_id,
+            revision,
+            "WrongOwner",
+            "Owner changed. Reopen the renamed project and reconnect.",
+        );
+    }
+    if !crate::ipc::assets::expand(&disk.assets, &mut request.operation, revision) {
+        return Response::error(
+            request.request_id,
+            revision,
+            "StaleRevision",
+            "STEP asset or revision changed. Refresh and review replacement.",
         );
     }
     if matches!(request.operation, Operation::Identity) {
@@ -444,9 +584,20 @@ fn dispatch(
             "Project is opening or closing. Reopen the intended project and reconnect.",
         );
     }
+    if matches!(request.operation, Operation::OperationStatus) {
+        return Response::ok(
+            request.request_id,
+            revision,
+            &*disk.receipts.lock().unwrap(),
+        );
+    }
     if matches!(request.operation, Operation::Ready) {
         return Response::ok(request.request_id, revision, record);
     }
+    let _running=request.operation.long_task().map(|(name,path)|{
+        *disk.running.lock().unwrap()=Some((revision,serde_json::json!({"task":name,"destination":path,"request_id":request.request_id,"project_id":record.project_id,"project_revision":revision,"running":true})));
+        InFlight(disk)
+    });
     if let Err(e) = eda_engine::commands::rename::check_intent(manifest_path)
         && !matches!(
             request.operation,
@@ -1124,7 +1275,7 @@ fn dispatch(
             ),
         };
     }
-    let mut response = dispatch_editor(&mut engine, manifest_path, request, resume);
+    let mut response = dispatch_editor(&mut engine, manifest_path, request, resume, &disk.assets);
     if reviewed
         && response.error_code.as_deref() == Some("SaveFailed")
         && let Ok(Some(items)) = eda_format::project_io::inspect_save_intent(manifest_path)
@@ -1161,6 +1312,7 @@ fn dispatch_editor(
     manifest_path: &Path,
     request: Request,
     resume: bool,
+    assets: &crate::ipc::assets::Cache,
 ) -> Response {
     let revision = engine.revision();
     if let Operation::AddJobDefault {
@@ -1430,7 +1582,10 @@ fn dispatch_editor(
                 }),
             )
         }
-        Operation::Identity | Operation::Ready => unreachable!(),
+        Operation::StepEdit { .. }
+        | Operation::Identity
+        | Operation::Ready
+        | Operation::OperationStatus => unreachable!(),
         Operation::ProjectGet => {
             let mut result = serde_json::to_value(&engine.snapshot().manifest).unwrap();
             result["workflow"] = engine.snapshot().manifest.workflow().into();
@@ -1440,7 +1595,11 @@ fn dispatch_editor(
             request.request_id,
             revision,
             (
-                engine.snapshot(),
+                crate::ipc::assets::encode(
+                    engine.snapshot(),
+                    request.known_steps.as_deref(),
+                    assets,
+                ),
                 engine.history_actions(),
                 engine.pending(),
                 engine.dirty_documents(),
@@ -1452,14 +1611,23 @@ fn dispatch_editor(
         Operation::EditorSnapshot => Response::ok(
             request.request_id,
             revision,
-            (engine.snapshot(), engine.history_actions()),
+            (
+                crate::ipc::assets::encode(
+                    engine.snapshot(),
+                    request.known_steps.as_deref(),
+                    assets,
+                ),
+                engine.history_actions(),
+            ),
         ),
         Operation::HistoryActions => {
             Response::ok(request.request_id, revision, engine.history_actions())
         }
-        Operation::BomSnapshot | Operation::Snapshot => {
-            Response::ok(request.request_id, revision, engine.snapshot())
-        }
+        Operation::BomSnapshot | Operation::Snapshot => Response::ok(
+            request.request_id,
+            revision,
+            crate::ipc::assets::encode(engine.snapshot(), request.known_steps.as_deref(), assets),
+        ),
         Operation::RedoTip => Response::ok(request.request_id, revision, engine.redo_tip()),
         Operation::LocalVersions { document_id } => match crate::local_history::versions(
             manifest_path,
@@ -2026,6 +2194,10 @@ fn failed_snapshot_adoption_does_not_rebase_onto_a_changed_destination() -> anyh
             let mut e = eda_engine::Engine::new(eda_engine::fixture::power_io());
             eda_format::project_io::save_all(&path, e.snapshot())?;
             let disk = Disk {
+                assets: Default::default(),
+                production_token: None,
+                running: Default::default(),
+                receipts: Default::default(),
                 missing: Default::default(),
                 interrupted: Mutex::new(None),
                 manifest: Mutex::new(None),

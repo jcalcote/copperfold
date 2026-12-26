@@ -655,3 +655,28 @@ fn visible_identity_precedes_external_readiness() -> anyhow::Result<()> {
     std::fs::remove_dir_all(folder)?;
     Ok(())
 }
+
+#[test]
+fn production_owner_grants_only_identity_and_receipts() -> anyhow::Result<()> {
+    let folder = std::env::temp_dir().join(format!("production-{}", Id::new_v4()));
+    let path = folder.join("power_io.cfproj");
+    save_all(&path, &fixture::power_io())?;
+    let (host, client) = Host::production_cli(&path)?;
+    let observer = Client::wait_for_owner(&path, eda_engine::undo::Origin::Mcp)?;
+    for operation in [Operation::SaveAll, Operation::Snapshot, Operation::DrcRun] {
+        assert_eq!(
+            observer.request(operation)?.error_code.as_deref(),
+            Some("SessionUnavailable")
+        );
+    }
+    let result = client.request(Operation::DrcRun)?;
+    let receipts = observer
+        .request(Operation::OperationStatus)?
+        .result
+        .unwrap();
+    assert_eq!(receipts[0]["request_id"], result.request_id.to_string());
+    assert_eq!(receipts[0]["completed"], true);
+    drop(host);
+    std::fs::remove_dir_all(folder)?;
+    Ok(())
+}

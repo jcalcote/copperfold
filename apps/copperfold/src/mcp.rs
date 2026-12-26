@@ -1135,6 +1135,7 @@ fn definitions() -> Vec<Tool> {
         ("eda.erc_run", "Run schematic electrical checks on one revision.", vec![]),
         ("eda.drc_review","Review raw findings with keys, applied status, saved waivers, optional metadata, unconfigured checks and ERC settings. Use drc_run for unfiltered electrical evidence.",vec![]),
         ("eda.drc_set_waiver","Waive one unique DRC key with a required single-line reason up to 512 bytes and optional local author. Revoke with enabled false, empty reason and no author. Raw findings remain visible.",vec!["expected_revision","key","reason","enabled"]),
+        ("eda.operation_status","Last 32 completed or failed DRC and production requests in this session. Inspect output before retrying.",vec![]),
         ("eda.drc_run", "Run PCB design-rule checks on one revision.", vec![]),
         ("eda.history_undo", "Undo the latest transaction by ID with expected_revision.", vec!["expected_revision", "transaction_id"]),
         ("eda.history_redo", "Redo the most recently undone transaction by ID with expected_revision.", vec!["expected_revision", "transaction_id"]),
@@ -1807,6 +1808,7 @@ let boards=match args.get("boards"){None=>state.active_bom.as_ref().map_or(1,|d|
                 pairs.extend(r::PIN_TYPES.iter().map(|&a|(r::unconnected_key(a),r::unconnected(&s.manifest,a).0)));
                 return Ok(CallToolResult::structured(json!({"project_revision":snapshot.project_revision,"findings":findings,"waivers":r::waivers(&s.manifest),"waiver_metadata":r::waiver_metadata(&s.manifest),"active_count":findings.len()-review.applied.len(),"raw_count":findings.len(),"unavailable":skipped,"erc":erc,"matrix":pairs})));
             }
+            "eda.operation_status" => self.client.request(Operation::OperationStatus),
             "eda.drc_run" => self.client.request(Operation::DrcRun),
             "eda.project_save_all"|"eda.document_save" => {
                 let document_id=if name=="eda.document_save"{Some(arg_id(&args,"document_id")?)}else{None};

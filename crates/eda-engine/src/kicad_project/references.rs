@@ -181,13 +181,17 @@ impl Scope<'_> {
             ensure!(!name.contains(':'), "Unsafe path");
             legacy::inside(self.root, &target)
                 .map_err(|_| anyhow::anyhow!("Unsafe source path or link"))?;
+            if !target.exists() {
+                super::batch::missing(&target);
+            }
             ensure!(target.is_file(), "Missing local file");
             let target = target.canonicalize()?;
             ensure!(target.starts_with(self.root), "Outside the selected folder");
             let mut bytes = vec![];
-            fs::File::open(target)?
+            fs::File::open(&target)?
                 .take(limit as u64 + 1)
                 .read_to_end(&mut bytes)?;
+            super::batch::observe(&target, &bytes);
             (name, bytes)
         };
         ensure!(

@@ -57,6 +57,7 @@ mod pin_functions;
 mod placement;
 mod polygons;
 mod primitive;
+mod production;
 mod project_library;
 mod references;
 mod releaser;
@@ -873,6 +874,7 @@ pub struct DesktopApp {
     output_result: Option<eda_engine::export::OutputManifest>,
     output_ui: outputs::Editor,
     exchange: Option<exchange::Draft>,
+    production: Option<production::Pending>,
     plot_setup: Option<plot_setup::Draft>,
     report_setup: Option<reports::Draft>,
     output_generated_dir: Option<std::path::PathBuf>,
@@ -1224,6 +1226,7 @@ impl DesktopApp {
             output_ui: Default::default(),
             exchange: None,
             plot_setup: None,
+            production: None,
             report_setup: None,
             output_generated_dir: None,
             import_wizard: Default::default(),
@@ -1254,6 +1257,11 @@ impl DesktopApp {
             return;
         }
         match self.client.request(Operation::EditorDocuments) {
+            Ok(response) if response.error_code.is_some() => {
+                self.status = response
+                    .error_message
+                    .unwrap_or_else(|| "Refresh failed".into())
+            }
             Ok(response) => {
                 if self.tab == Tab::Pcb && self.dragging {
                     self.route_drag = None;
@@ -1286,10 +1294,10 @@ impl DesktopApp {
                         self.status = "Wire drag canceled because the project changed".into();
                     }
                 }
-                self.revision = Some(response.project_revision);
                 if let Some(value) = response.result {
                     match serde_json::from_value(value) {
                         Ok((state, history, pending, dirty, coupled_job)) => {
+                            self.revision = Some(response.project_revision);
                             self.documents.coupled_job = coupled_job;
                             self.documents.pending = pending;
                             self.documents.dirty = dirty;
@@ -1941,46 +1949,50 @@ impl DesktopApp {
                 }
             }
         }
-        match self.client.request(Operation::OutputsGenerate {
-            destination: destination.clone(),
-            checked_revision,
-        }) {
-            Ok(response) if response.error_code.is_none() => {
-                match response
-                    .result
-                    .and_then(|value| serde_json::from_value(value).ok())
-                {
-                    Some(result) => {
-                        let result: eda_engine::export::OutputManifest = result;
-                        self.status = format!(
-                            "Generated {} files at revision {}",
-                            result.files.len(),
-                            result.project_revision.sequence
-                        );
-                        let mut dir = destination;
-                        if let Some(c) = &result.container
-                            && !c.directory.as_os_str().is_empty()
-                        {
-                            dir.push(&c.directory);
+        self.production(
+            "Generate Outputs",
+            Operation::OutputsGenerate {
+                destination: destination.clone(),
+                checked_revision,
+            },
+            move |app, reply| match reply {
+                Ok(response) if response.error_code.is_none() => {
+                    match response
+                        .result
+                        .and_then(|value| serde_json::from_value(value).ok())
+                    {
+                        Some(result) => {
+                            let result: eda_engine::export::OutputManifest = result;
+                            app.status = format!(
+                                "Generated {} files at revision {}",
+                                result.files.len(),
+                                result.project_revision.sequence
+                            );
+                            let mut dir = destination;
+                            if let Some(c) = &result.container
+                                && !c.directory.as_os_str().is_empty()
+                            {
+                                dir.push(&c.directory);
+                            }
+                            app.status.push_str(&format!(
+                                " · {} · {}",
+                                result.validation_status,
+                                dir.display()
+                            ));
+                            app.output_result = Some(result);
+                            app.output_generated_dir = Some(dir);
                         }
-                        self.status.push_str(&format!(
-                            " · {} · {}",
-                            result.validation_status,
-                            dir.display()
-                        ));
-                        self.output_result = Some(result);
-                        self.output_generated_dir = Some(dir);
+                        None => app.status = "Output manifest could not be read".into(),
                     }
-                    None => self.status = "Output manifest could not be read".into(),
                 }
-            }
-            Ok(response) => {
-                self.status = response
-                    .error_message
-                    .unwrap_or_else(|| "Output generation failed".into())
-            }
-            Err(error) => self.status = error.to_string(),
-        }
+                Ok(response) => {
+                    app.status = response
+                        .error_message
+                        .unwrap_or_else(|| "Output generation failed".into())
+                }
+                Err(error) => app.status = error.to_string(),
+            },
+        );
     }
 
     fn propose(&mut self) {
@@ -8990,6 +9002,9 @@ impl DesktopApp {
 
 impl eframe::App for DesktopApp {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        if self.production_dialog(ui.ctx()) {
+            return;
+        }
         if self.tool != Tool::Component
             || self.manufacturer.placing.is_some()
             || self.offline.pending.is_some()

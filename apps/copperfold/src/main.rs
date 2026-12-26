@@ -12,6 +12,8 @@ Usage: copperfold [project.cfproj|group.cfgroup]
        copperfold desktop [project.cfproj|group.cfgroup]
        copperfold background <project.cfproj>
        copperfold mcp <project.cfproj> [attach|background|visible]
+       copperfold migrate JOB.json analyze | publish FINGERPRINT [INDEX ...] | mcp
+       copperfold cli <project.cfproj> operation-status
        copperfold cli <project.cfproj> add-document <schematic|pcb|output_job|active_bom> <relative-name>
        copperfold cli <project.cfproj> constraints
        copperfold cli <project.cfproj> set-constraints <expected-revision-json> <rows-json>
@@ -129,6 +131,9 @@ async fn run() -> anyhow::Result<()> {
     let _ = winsafe::AttachConsole(winsafe::PidParent::Parent);
 
     match arguments.as_slice() {
+        [command, job, rest @ ..] if command == "migrate" => {
+            return desktop::ui::import_wizard::migration::run(job.as_ref(), rest).await;
+        }
         [command, action, folder] if command == "cam" && action == "check" => {
             use eda_engine::cam::*;
             let s = Snapshot::load(

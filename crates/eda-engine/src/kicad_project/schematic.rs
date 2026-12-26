@@ -10,6 +10,8 @@ use eda_model::{
 #[derive(Clone, Default, Serialize)]
 pub struct Conversion {
     #[serde(skip)]
+    pub(crate) dependencies: batch::Dependencies,
+    #[serde(skip)]
     pub(crate) snapshot: legacy::Snapshot,
     #[serde(skip)]
     pub(crate) packages: legacy::Snapshot,
@@ -60,6 +62,7 @@ pub struct Conversion {
 
 impl Conversion {
     pub fn verify_sources(&self) -> Result<()> {
+        self.dependencies.check()?;
         self.packages.check()?;
         self.snapshot.check()
     }
@@ -1623,18 +1626,19 @@ pub fn convert_schematic_with_prior(
     project: &Path,
     prior: Prior<'_>,
 ) -> Result<(ProjectState, Conversion)> {
-    convert_sheet_selection(project, prior, &[])
+    convert_sheet_selection(project, prior, &[], None)
 }
 pub(crate) fn convert_sheet_selection(
     project: &Path,
     prior: Prior<'_>,
     libraries: &[PathBuf],
+    pair: Option<&Path>,
 ) -> Result<(ProjectState, Conversion)> {
     ensure!(
         Input::detect(project)? != Input::Board,
         "Select a schematic or project. Use import-kicad for a standalone PCB."
     );
-    let source = Source::open_selection(project, prior, libraries)
+    let source = Source::open_selection(project, prior, libraries, pair)
         .with_context(|| format!("Check {}", project.display()))?;
     let project = project.canonicalize()?;
     let filename = Path::new(project.file_name().context("Missing project name")?);
@@ -2340,6 +2344,7 @@ pub(crate) fn convert_sheet_selection(
         );
     }
     let result = Conversion {
+        dependencies: Default::default(),
         membership,
         geometry: vec![],
         physical: None,

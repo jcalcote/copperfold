@@ -92,6 +92,7 @@ fn document(path: &Path, kind: &str) -> Result<Node> {
 }
 fn document_with_notices(path: &Path, kind: &str, notes: &mut BTreeSet<String>) -> Result<Node> {
     let data = fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+    batch::observe(path, data.as_bytes());
     let mut node = Node::parse(&data).with_context(|| format!("parsing {}", path.display()))?;
     ensure!(
         node.atom(0)? == kind,
@@ -606,6 +607,7 @@ fn board(pcb: &Node) -> Result<Board> {
     })
 }
 
+pub mod batch;
 mod settings;
 mod standalone;
 pub use kicad::selection::{convert_selection, convert_selection_with_prior, library_kind};
@@ -658,9 +660,14 @@ impl Source {
         Self::open_with_prior(project, Prior::Automatic)
     }
     fn open_with_prior(project: &Path, prior: Prior<'_>) -> Result<Self> {
-        Self::open_selection(project, prior, &[])
+        Self::open_selection(project, prior, &[], None)
     }
-    fn open_selection(project: &Path, prior: Prior<'_>, libraries: &[PathBuf]) -> Result<Self> {
+    fn open_selection(
+        project: &Path,
+        prior: Prior<'_>,
+        libraries: &[PathBuf],
+        pair: Option<&Path>,
+    ) -> Result<Self> {
         let kind = Input::detect(project)?;
         ensure!(
             !legacy::old(project) || !project.symlink_metadata()?.is_symlink(),
@@ -673,6 +680,20 @@ impl Source {
         );
         let legacy = legacy::old(&project);
         let mut files = legacy::Files::new(&project)?;
+        let kind = if let Some(board) = pair {
+            let board = board.canonicalize()?;
+            ensure!(
+                kind == Input::Schematic
+                    && Input::detect(&board)? == Input::Board
+                    && board.parent() == project.parent()
+                    && board.file_stem() == project.file_stem(),
+                "Pair a root schematic and PCB of the same name in one folder"
+            );
+            files.board = board;
+            Input::Project
+        } else {
+            kind
+        };
         if legacy {
             ensure!(
                 files.sheet.is_file(),
@@ -1196,10 +1217,10 @@ fn read_pours(
 ) -> Result<(BTreeSet<String>, zones::Saved)> {
     use eda_model::pcb::BoardRules;
     let overlay = source.is_none();
-    let loose = source
-        .as_ref()
-        .is_some_and(|(_, report)| report.input == Input::Board);
-    let inline = !overlay && (legacy::old(path) || legacy::pcb_rules(pcb));
+    let loose = source.as_ref().is_some_and(|(_, report)| {
+        report.input == Input::Board || Input::detect(path).ok() == Some(Input::Schematic)
+    });
+    let inline = !overlay && (legacy::ext(path, "pro") || legacy::pcb_rules(pcb));
     let mut inline_notes = BTreeSet::new();
     let project: serde_json::Value = if inline {
         ensure!(
@@ -1252,7 +1273,8 @@ fn read_pours(
     let mut internal = BTreeMap::new();
     let dru = path.with_extension("kicad_dru");
     let doc = if !loose && !legacy::old(path) && dru.exists() {
-        let text = fs::read_to_string(dru)?;
+        let text = fs::read_to_string(&dru)?;
+        batch::observe(&dru, text.as_bytes());
         let text = text
             .lines()
             .filter(|l| !l.trim_start().starts_with('#'))

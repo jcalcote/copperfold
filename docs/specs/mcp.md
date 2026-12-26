@@ -404,3 +404,50 @@ Use `copperfold cli FILE pcb-placements` to read the components and `expected_re
 [M8Q](013-m08q.md) · 2026-12-25. Use `eda.schematic_inspect` and `eda.schematic_set_part_options` with `expected_revision`, `component_id` and the boolean patch `options.exclude_from_pos_files`. Toggle `options.reconcile_assembly` to request synchronization of fitting and both exclusions through ECO. Omitted options stay unchanged. The original `source_in_pos_files` is read-only. The CLI counterpart is `copperfold cli PROJECT part-options [UUID [exclude_from_pos_files=true]]`.
 
 `configure_report` accepts optional `report.placement_origin_nm` for Pick and Place, an X/Y pair of signed whole nm in the native frame bounded by ±10¹². Omitting it selects native coordinates. For a pending imported plot review, use `configure_reviewed_plots` with `registration`, `layers` including every foil and `board_outline`, and optional `all_copper`. Inspect original settings and the proposed native replacement first. [Fabrication review](plot-drill-setup.md#imported-reference-and-film-review) applies equally to non-desktop clients.
+
+## Local migration jobs
+
+[M10 B1–4](013-m10.md) · 2026-12-26. The host selects a local JSON job. Start a separate stdio process with `copperfold migrate JOB.json mcp`. This process has no project session. Its only tools are `eda.migration_analyze` with `{}` and `eda.migration_publish` with a required `fingerprint` string and optional `indices`. The tools cannot replace paths, patch options or change the job. Restart the process to use an edited job. Ordinary project MCP servers retain their existing scope.
+
+A complete one-project job, saved beside the source directory, with the output parent already present, is
+
+```json
+{"version":1,"items":[{"source":"input/Dual.kicad_pro","destination":"New Dual"}]}
+```
+
+A two-project job can explicitly group a loose pair while keeping independent library and report settings.
+
+```json
+{
+  "version": 1,
+  "items": [
+    {"source":"first/Dual.kicad_pro","destination":"First","log":{"events":true}},
+    {"source":"other/Dual.kicad_sch","destination":"Second","log":{"name":"Review.txt"}},
+    {"source":"other/Dual.kicad_pcb"}
+  ]
+}
+```
+
+Paths resolve from the job file. The CLI uses the same request and result. Review the complete analysis and copy its fingerprint before writing.
+
+```sh
+copperfold migrate JOB.json analyze
+copperfold migrate JOB.json publish "$fingerprint"
+```
+
+To stop between designs use `publish "$fingerprint" 0` and later `publish "$fingerprint" 1` for the two-project example. In stdio send `{"fingerprint":"<reviewed 64 hex digits>","indices":[1]}` with the actual returned digest. Indices are zero-based source rows naming group roots. Supply a nonempty subset without duplicates or omit indices for the entire job. Publication follows source order. Member rows specify only their source. A child can belong to several groups. A library-only job has one item with `libraries` and `destination` and omits `source`.
+
+Each root accepts the following optional fields. Unknown fields and invalid types are errors.
+
+- `mode` defaults to `auto`. Use `standalone` on a loose document to keep it independent, or `schematics_only` on a project to compare against its board and retain an empty PCB.
+- `libraries` lists local library paths scoped to that root. `prior_project` selects one named interpretation when source annotations compete.
+- `log` accepts booleans `errors`, `warnings` and `events` with defaults true, true and false. Its project-relative `name` defaults to `KiCad import.txt`.
+- `schematic` accepts booleans `force_passive`, `recognize_power` and `use_colors` with defaults false, true and true.
+- `pcb` accepts `names` as semicolon-separated testpoint names, `stage` as `fabrication` or `assembly`, and boolean `condensed`. Defaults are empty, fabrication and false.
+- `layers` lists every destination copper layer in source order. Copy target names from the analysis. Only supported inner artwork exchanges are allowed. Set `accept_layers` after reviewing changed artwork. Set `accept_microvias` after reviewing the microvia stack and drill program. Set `repair` only for the exact proposed repair. These three flags default to false. Analyze again after any job change.
+
+Check `ok`, `error` and each item's status, options, source membership, dependency paths, evidence, output files and source fingerprint. Missing inputs, unavailable destinations and stale reviews require correction and fresh analysis. A selected set passes preflight together. Publication is atomic per project. A late failure retains completed siblings and leaves later ones pending. An occupied folder is never overwritten. Inspect projects and reports on disk after interruption, then analyze again and publish only remaining indices. An unavailable row outside an explicit subset can remain occupied by a prior success. A changed source or changed job invalidates the old review across invocations.
+
+## Owner inspection
+
+[M10 B5–7](013-m10.md) · 2026-12-26. Use `eda.operation_status` with `{}` for live DRC and production progress and recent receipts. Reconnect to the same session and compare request IDs, revision and output path. See [progress and recovery](session.md#production-progress-and-model-refresh). For imported placement exclusions use the [part options](#imported-assembly-and-process-choices) patch and review the proposed ECO. A schematic edit alone does not change the saved PCB or its physical placement list.

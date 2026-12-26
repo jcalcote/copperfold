@@ -160,6 +160,9 @@ pub(crate) fn read_source(path: &Path, kicad: bool) -> Result<StepModel> {
         .take(STEP_BYTES as u64 + 1)
         .read_to_end(&mut contents)?;
     ensure!(contents.len() <= STEP_BYTES, "STEP exceeds 32 MiB");
+    if kicad {
+        crate::kicad_project::batch::observe(path, &contents)
+    }
     Ok(StepModel {
         bindings: vec![],
         assets: vec![],
