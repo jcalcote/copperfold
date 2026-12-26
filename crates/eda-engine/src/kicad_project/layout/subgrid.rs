@@ -8,7 +8,7 @@ use crate::{
 };
 use std::collections::HashMap;
 
-fn nm(raw: &str) -> Result<i64> {
+pub(super) fn nm(raw: &str) -> Result<i64> {
     let digits = raw.strip_prefix('-').unwrap_or(raw);
     let (whole, frac) = digits.split_once('.').unwrap_or((digits, ""));
     let frac = frac.trim_end_matches('0');
@@ -24,7 +24,7 @@ fn nm(raw: &str) -> Result<i64> {
     let value = format!("{whole}{frac:0<6}").parse::<i64>()?;
     Ok(if raw.starts_with('-') { -value } else { value })
 }
-fn source(n: &Node, tag: &str) -> Result<[i64; 2]> {
+pub(super) fn source(n: &Node, tag: &str) -> Result<[i64; 2]> {
     let p = n.one(tag)?;
     Ok([nm(p.atom(1)?)?, nm(p.atom(2)?)?])
 }
@@ -38,6 +38,7 @@ pub(super) struct Join<'a> {
     width: i64,
     ends: [[i64; 2]; 2],
     covered: [bool; 2],
+    witnesses: [Id; 2],
 }
 #[derive(Default)]
 pub(super) struct Joins<'a>(HashMap<(Point, u64), Join<'a>>);
@@ -68,6 +69,7 @@ impl<'a> Joins<'a> {
             width,
             ends,
             covered: [false; 2],
+            witnesses: [Id::nil(); 2],
         };
         ensure!(
             self.0.insert((at, layer.bit()), join).is_none(),
@@ -83,6 +85,7 @@ impl<'a> Joins<'a> {
         layer: Layer,
         requested: [Point; 2],
         actual: [Point; 2],
+        native: Id,
     ) -> Result<()> {
         for ((tag, at), cap) in ["start", "end"].into_iter().zip(requested).zip(actual) {
             let Some(join) = self.0.get_mut(&(at, layer.bit())) else {
@@ -115,10 +118,25 @@ impl<'a> Joins<'a> {
                 "Native route does not cover sub-grid track"
             );
             join.covered[i] = true;
+            join.witnesses[i] = native;
         }
         Ok(())
     }
-    pub(super) fn review(&self, doc: &Node, report: &mut Conversion) -> Result<()> {
+    pub(super) fn witnesses(&self, id: Id) -> Result<Vec<Id>> {
+        Ok(self
+            .0
+            .values()
+            .find(|j| j.id == id)
+            .context("Missing normalized tuning member")?
+            .witnesses
+            .to_vec())
+    }
+    pub(super) fn review(
+        &self,
+        doc: &Node,
+        report: &mut Conversion,
+        normalized: &BTreeSet<Id>,
+    ) -> Result<()> {
         if self.0.is_empty() {
             return Ok(());
         }
@@ -138,7 +156,7 @@ impl<'a> Joins<'a> {
         }
         for join in self.0.values() {
             ensure!(
-                uses.get(&join.id) == Some(&1),
+                uses.get(&join.id) == Some(&(1 + usize::from(normalized.contains(&join.id)))),
                 "Duplicate or referenced sub-grid track {}",
                 join.id
             );

@@ -49,6 +49,8 @@ impl BoardGraphic {
 
 #[derive(Default, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Board {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub patterns: Vec<crate::tuning::Pattern>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub allow_soldermask_bridges_in_footprints: bool,
     #[serde(default, skip_serializing_if = "crate::captions::Parameters::empty")]

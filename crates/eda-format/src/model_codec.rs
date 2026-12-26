@@ -278,7 +278,7 @@ fn known_fields(kind: u8, stream: &str, tag: u16) -> Option<&'static [u16]> {
         (1, "Main", 6) => Some(&[1, 2, 3]),
         (2, "Board/Data", 40) => Some(&[
             1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24,
-            25, 26,
+            25, 26, 27,
         ]),
         (2, "Board/Data", 49) => Some(&[1, 2, 3, 4, 5]),
         (2, "Board/Data", 48) => Some(&[1, 2, 3, 4, 5]),
@@ -1982,6 +1982,11 @@ fn decode_faces(row: &Record) -> Result<[bool; 2], FormatError> {
     ])
 }
 fn validate_synced(p: &Pcb) -> Result<(), FormatError> {
+    if !p.valid_patterns() {
+        return Err(FormatError::Invalid(
+            "Stale tuning pattern ownership".into(),
+        ));
+    }
     if p.vias.iter().any(|v| {
         (0..2).any(|i| v.protection.inherit_tenting[i] && v.tented[i] != p.board.via_tenting[i])
     }) {
@@ -2058,6 +2063,9 @@ pub fn encode_pcb(model: &Pcb) -> Result<NativeDocument, FormatError> {
                 serde_json::to_vec(&model.board.drops)
                     .map_err(|e| FormatError::Invalid(e.to_string()))?,
             ));
+        }
+        if !model.board.patterns.is_empty() {
+            fields.push(process_field(27, &model.board.patterns)?);
         }
         if !model.board.timing.empty() {
             appearance(&mut fields, 14, &model.board.timing)?;
@@ -2552,6 +2560,7 @@ pub fn decode_pcb(doc: &NativeDocument) -> Result<Pcb, FormatError> {
         } else {
             read_appearance(board_rows[0], 19)?
         },
+        patterns: process_value(board_rows[0], 27)?.unwrap_or_default(),
         timing: read_appearance(board_rows[0], 14)?,
         signals: read_appearance(board_rows[0], 13)?,
         placement: optional(board_rows[0], 12, 5)?

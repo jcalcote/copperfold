@@ -419,6 +419,7 @@ impl DesktopApp {
                     if sheet {
                         self.bus_menu(ui);
                     } else if self.tab == Tab::Pcb {
+                        self.tune_buttons(ui, None);
                         self.signal_button(
                             ui,
                             signal_tools::Page::PairRoute,

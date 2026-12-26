@@ -4850,3 +4850,99 @@ fn isolated_plated_hardware_keeps_physical_number_and_rejects_a_net() -> anyhow:
     );
     Ok(())
 }
+
+#[test]
+fn generated_chain_ownership_and_unknown_controls() {
+    use eda_engine::signals::{Action, preview};
+    let dir = tempfile::tempdir().unwrap();
+    let project = copy(dir.path());
+    let pcb = project.with_extension("kicad_pcb");
+    let original = fs::read_to_string(&pcb).unwrap();
+    let member = "11111111-2222-3333-4444-555555555555";
+    let generator = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+    let row = format!(
+        "(generated(uuid {generator})(type tuning_pattern)(layer F.Cu)(tuning_mode single)(min_amplitude 0.4)(max_amplitude 0.6)(base_line(pts(xy 50 51)(xy 53 51)))(members {member}))"
+    );
+    let source = original.replacen("(segment ", &format!("{row} (segment (uuid {member})"), 1);
+    fs::write(&pcb, &source).unwrap();
+    let (s, _) = convert_project(&project).unwrap();
+    let g = s.pcb.pattern(generator.parse().unwrap()).unwrap();
+    assert!(g.editable());
+    assert_eq!(g.lanes[0].members, [s.pcb.tracks[0].id]);
+    assert!((g.lanes[0].length_mm() - 3.).abs() < 0.000001);
+    let remove = Action::RemovePattern { id: g.id };
+    let mut stale = s.clone();
+    stale.pcb.board.patterns[0].lanes[0].baseline[0].x += 500;
+    assert!(!stale.pcb.valid_patterns());
+    assert!(preview(&stale, &remove).is_err());
+    let mut profile = g.profile.clone();
+    profile.goal = eda_model::tuning::Goal::Increment;
+    profile.target_um = 20;
+    let rejected = preview(
+        &s,
+        &Action::RevisePattern {
+            id: g.id,
+            profile,
+            layer: None,
+        },
+    )
+    .unwrap_err();
+    assert!(
+        rejected.to_string().contains("amplitude bounds"),
+        "{rejected}"
+    );
+    let mut locked = s.clone();
+    locked.pcb.board.patterns[0]
+        .source
+        .as_mut()
+        .unwrap()
+        .fields
+        .insert("locked".into(), "yes".into());
+    let explode = Action::ExplodePattern { id: g.id };
+    assert!(preview(&locked, &explode).is_err());
+    let mut engine = eda_engine::Engine::new(locked);
+    engine
+        .execute(
+            engine.revision(),
+            eda_engine::Command::SetCopperLocked {
+                object_ids: g.members().collect(),
+                enabled: false,
+            },
+        )
+        .unwrap();
+    assert!(preview(engine.snapshot(), &explode).is_ok());
+    assert_eq!(
+        engine.snapshot().pcb.board.patterns[0]
+            .source
+            .as_ref()
+            .unwrap()
+            .fields["locked"],
+        "yes"
+    );
+    let shape = source.replace(
+        "(type tuning_pattern)",
+        "(type tuning_pattern)(future_shape (a 1))",
+    );
+    fs::write(&pcb, &shape).unwrap();
+    let (unknown, report) = convert_project(&project).unwrap();
+    assert!(report.notices.iter().any(|s| s.contains("future_shape")));
+    assert!(preview(&unknown, &remove).is_err());
+    assert!(preview(&unknown, &Action::ExplodePattern { id: g.id }).is_ok());
+    for bad in [
+        source.replace(&row, &format!("{row}{row}")),
+        source.replace(
+            &format!("(members {member})"),
+            &format!("(members {member} {member})"),
+        ),
+        source.replace("(tuning_mode single)", "(tuning_mode diff_pair)"),
+        source.replace("(layer F.Cu)(tuning_mode", "(layer B.Cu)(tuning_mode"),
+        source.replacen(
+            "(segment (start 57 51)",
+            &format!("(segment (uuid {member})(start 57 51)"),
+            1,
+        ),
+    ] {
+        fs::write(&pcb, &bad).unwrap();
+        assert!(convert_project(&project).is_err());
+    }
+}

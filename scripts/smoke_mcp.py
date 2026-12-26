@@ -204,6 +204,7 @@ def main():
         assert "layer" in schemas["eda.pcb_resolve_rules"]["required"]
         pcb_id = next(doc["id"] for doc in project_result["result"]["documents"] if doc["kind"] == "pcb")
         board = call("eda.document_get", {"document_id": pcb_id})["result"]
+        uuid = {"type": "string", "format": "uuid"}
         for tool in ("eda.copper_preview", "eda.copper_tools"):
             variants = schemas[tool]["properties"]["spec"]["oneOf"]
             copper = {v["properties"]["action"]["const"]: v for v in variants}
@@ -216,7 +217,6 @@ def main():
             grid, edges = copper["stitch_grid"], copper["shield_edges"]
             assert set(grid["required"]) == common | {"polygon", "x_um", "y_um"}, tool
             assert set(edges["required"]) == common | {"signal", "net", "offset_um", "paired"}, tool
-            uuid = {"type": "string", "format": "uuid"}
             for variant in (grid, edges):
                 fields = variant["properties"]
                 assert fields["locked"]["type"] == "boolean", tool
@@ -233,12 +233,54 @@ def main():
             assert edges["selected"] == {"type": "array", "items": uuid}, tool
         assert "islands" in call("eda.copper_report", {})
         actions = schemas["eda.signal_tools"]["properties"]["spec"]["oneOf"]
-        assert {a["properties"]["action"]["const"] for a in actions} == {
+        by_action = {}
+        for variant in actions:
+            action = variant["properties"]["action"]
+            if "enum" in action:
+                assert action == {"enum": ["remove_pattern", "explode_pattern"]}
+                action_names = action["enum"]
+            else:
+                assert action.keys() == {"const"}
+                action_names = [action["const"]]
+            for name in action_names:
+                assert name not in by_action, name
+                by_action[name] = variant
+        assert len(by_action) == len(actions) + 1
+        assert by_action.keys() == {
             "timing", "tune", "directives", "configure", "route", "swap",
             "swap_groups", "enable_swapping", "swap_parts",
             "approve_swap", "reverse_gate_swap",
+            "place_pattern", "revise_pattern", "pattern_style",
+            "remove_pattern", "explode_pattern",
         }
-        by_action = {a["properties"]["action"]["const"]: a for a in actions}
+        for name, required in {
+            "place_pattern": {"action", "tune", "profile"},
+            "revise_pattern": {"action", "id", "profile"},
+            "pattern_style": {"action", "ids", "style"},
+            "remove_pattern": {"action", "id"},
+            "explode_pattern": {"action", "id"},
+        }.items():
+            variant = by_action[name]
+            assert set(variant["required"]) == required, name
+            optional = {"layer"} if name in {"revise_pattern", "pattern_style"} else set()
+            assert variant["properties"].keys() == required | optional, name
+        for name in ("revise_pattern", "remove_pattern", "explode_pattern"):
+            assert by_action[name]["properties"]["id"] == uuid, name
+        placement = by_action["place_pattern"]["properties"]
+        revision_fields = by_action["revise_pattern"]["properties"]
+        style = by_action["pattern_style"]["properties"]
+        assert placement["tune"] == by_action["tune"]["properties"]["tune"]
+        assert placement["tune"]["properties"]["track"] == uuid
+        assert placement["profile"] == {"type": "object"}
+        assert revision_fields["profile"]["type"] == "object"
+        assert "board.patterns" in revision_fields["profile"]["description"]
+        assert style["ids"] == {
+            "type": "array", "items": uuid, "minItems": 2, "uniqueItems": True,
+        }
+        assert style["style"] == {"enum": ["mitered_lines", "mitered_arcs", "rounded"]}
+        assert style["layer"] == revision_fields["layer"] == {
+            "anyOf": [schemas["eda.pcb_resolve_rules"]["properties"]["layer"], {"type": "null"}],
+        }
         approval = by_action["approve_swap"]
         assert set(approval["required"]) == {
             "action", "component", "first", "second", "parts", "proposal", "reviewed",

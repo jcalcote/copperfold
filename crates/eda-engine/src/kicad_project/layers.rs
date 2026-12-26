@@ -823,6 +823,17 @@ pub fn remap_layers(
             p.face = zones::face(translate(Layer::Inner(i))?);
         }
     }
+    for group in &mut pcb.board.patterns {
+        group.layer = translate(group.layer)?;
+        for lane in &mut group.lanes {
+            for t in &mut lane.tracks {
+                t.layer = group.layer;
+            }
+            for a in &mut lane.arcs {
+                a.face = zones::face(group.layer);
+            }
+        }
+    }
     for p in &mut pcb.board.pours.polygons {
         p.layer = translate(p.layer)?;
     }

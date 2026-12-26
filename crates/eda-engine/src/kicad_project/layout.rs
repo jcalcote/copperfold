@@ -1,5 +1,6 @@
 //! Materialize the schematic ECO before associating source artwork with native nets.
 mod subgrid;
+mod tuning;
 use super::*;
 use crate::{eco, geometry::rotate};
 use eda_model::{Layer, Point, ProjectState, Track, Via, pcb::MountingHole};
@@ -907,8 +908,8 @@ pub(crate) fn convert_design_selection(
             joins.add(n, ends[0], net_id, layer, width)?;
             continue;
         }
-        retained.push((n, layer, ends));
         let id = Id::new_v4();
+        retained.push((n, layer, ends, id));
         if let Ok(uuid) = n.value("uuid") {
             objects.insert(uuid.to_owned(), vec![id]);
         }
@@ -923,8 +924,8 @@ pub(crate) fn convert_design_selection(
             vertices: ends.to_vec(),
         });
     }
-    for (n, layer, ends) in retained {
-        joins.witness(n, layer, ends, ends)?;
+    for (n, layer, ends, id) in retained {
+        joins.witness(n, layer, ends, ends, id)?;
     }
     for n in doc.children("arc") {
         let layer = copper_layer(n.scalar("layer")?).context("Unsupported arc layer")?;
@@ -968,10 +969,20 @@ pub(crate) fn convert_design_selection(
                 .is_some_and(|p| p.x.abs_diff(end.x) <= 2 && p.y.abs_diff(end.y) <= 2),
             "Cannot preserve copper arc endpoints"
         );
-        joins.witness(n, layer, [start, end], [path[0], *path.last().unwrap()])?;
+        joins.witness(
+            n,
+            layer,
+            [start, end],
+            [path[0], *path.last().unwrap()],
+            arc.id,
+        )?;
+        if let Ok(uuid) = n.scalar("uuid") {
+            objects.insert(uuid.to_owned(), vec![arc.id]);
+        }
         board.board.primitives.push(arc);
     }
-    joins.review(&doc, &mut report)?;
+    let normalized = tuning::capture(&doc, board, &objects, &joins, net, world, &mut report)?;
+    joins.review(&doc, &mut report, &normalized)?;
     for n in doc.children("gr_text") {
         let layer = n.value("layer")?;
         if !layer.ends_with(".Cu") && !matches!(layer, "F.SilkS" | "B.SilkS") {

@@ -809,7 +809,7 @@ fn paint(p: &egui::Painter, v: &View, o: &Primitive, color: Color32) {
 fn drawing_visible(s: &ProjectState, o: &Primitive) -> bool {
     matches!(o.face,Face::Drawing(id) if !o.ink.hidden&&s.pcb.board.drawings.get(id).is_some_and(|l|l.style.visible))
 }
-fn hit(o: &Primitive, v: &View, pos: Pos2) -> bool {
+pub(super) fn hit(o: &Primitive, v: &View, pos: Pos2) -> bool {
     if o.annotation() {
         return eda_engine::legend::marks(o).into_iter().any(|l| {
             segment_distance([screen_pt(v, l.from), screen_pt(v, l.to)], pos)
@@ -957,6 +957,13 @@ pub(super) fn draw(p: &egui::Painter, s: &ProjectState, v: &View, options: PcbVi
 }
 impl DesktopApp {
     pub(super) fn picked_primitive(&mut self, id: Id) -> bool {
+        if self
+            .state
+            .as_ref()
+            .is_some_and(|s| s.pcb.pattern(id).is_some())
+        {
+            return false;
+        }
         let Some(p) = self
             .state
             .as_ref()
@@ -1871,6 +1878,7 @@ impl DesktopApp {
                         self.allows(o.id)
                             && self.pcb_ui.filter.primitive(o.kind)
                             && visible(o)
+                            && s.pcb.pattern(o.id).is_none()
                             && hit(o, v, q)
                     })
                     .map(|(i, o)| {
@@ -1933,6 +1941,7 @@ impl DesktopApp {
                     drag && self.allows(o.id)
                         && self.pcb_ui.filter.primitive(o.kind)
                         && visible(o)
+                        && s.pcb.pattern(o.id).is_none()
                         && hit(o, v, q)
                 });
                 s.pcb
@@ -1946,6 +1955,7 @@ impl DesktopApp {
                             self.allows(o.id)
                                 && self.pcb_ui.filter.primitive(o.kind)
                                 && visible(o)
+                                && s.pcb.pattern(o.id).is_none()
                                 && hit(o, v, q)
                         })
                     })

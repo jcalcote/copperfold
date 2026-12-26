@@ -729,7 +729,7 @@ pub fn route_boundaries(
     bounds
 }
 
-pub(super) fn blocked_by_art(p: &Pcb, c: Copper, art: &crate::artwork::Artwork, base: i64) -> bool {
+pub(crate) fn blocked_by_art(p: &Pcb, c: Copper, art: &crate::artwork::Artwork, base: i64) -> bool {
     art.regions
         .iter()
         .filter(|r| {

@@ -688,7 +688,20 @@ impl DesktopApp {
                 HashSet::new()
             };
         let allowed = |id: &Id| !protected.contains(id) && active.is_none_or(|f| f.allows(*id));
-        geom.handles(painter, &self.selection.ids, color);
+        // A selected tuning union has its own oriented sleeve. Per-member
+        // bounding boxes obscure both the grip zones and adjacent objects.
+        if self.tab == Tab::Pcb && !state.pcb.board.patterns.is_empty() {
+            let ordinary: Vec<_> = self
+                .selection
+                .ids
+                .iter()
+                .copied()
+                .filter(|&id| state.pcb.pattern(id).is_none())
+                .collect();
+            geom.handles(painter, &ordinary, color);
+        } else {
+            geom.handles(painter, &self.selection.ids, color);
+        }
         if started && let Some(origin) = ui.input(|i| i.pointer.press_origin()) {
             let target = Rect::from_center_size(origin, Vec2::splat(7.));
             let mut hits = geom.matching(target, true);

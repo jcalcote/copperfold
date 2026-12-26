@@ -73,7 +73,7 @@ pub(super) fn inspect(doc: &Node, notes: &mut BTreeSet<String>) -> Result<()> {
                     .all(|n| matches!(n,Node::Atom(s) if routes.contains(s.as_str()))),
             "Unsupported generator or unresolved tuning copper"
         );
-        notes.insert(format!("Tuning pattern {} on {} retained as {} routed members. Handles and tuning parameters lost. Recheck length and skew.",g.scalar("uuid")?,g.scalar("layer")?,members.items().len()-1));
+        notes.insert(format!("Tuning pattern {} on {} retained as {} routed members. Check source settings, lengths and skew before editing.",g.scalar("uuid")?,g.scalar("layer")?,members.items().len()-1));
     }
     let arcs = doc
         .children("gr_arc")

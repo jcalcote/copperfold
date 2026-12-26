@@ -4,6 +4,7 @@ mod route;
 mod swap;
 pub use swap::{Suggestion, groups, suggestions};
 pub(crate) use swap::{check_assignment, check_gates};
+pub mod pattern;
 pub mod timing;
 mod tune;
 use crate::{
@@ -55,6 +56,26 @@ pub enum Action {
     },
     Timing {
         plan: eda_model::timing::Plan,
+    },
+    PlacePattern {
+        tune: Tune,
+        profile: eda_model::tuning::Profile,
+    },
+    RevisePattern {
+        id: Id,
+        profile: eda_model::tuning::Profile,
+        layer: Option<Layer>,
+    },
+    PatternStyle {
+        ids: Vec<Id>,
+        style: eda_model::tuning::Style,
+        layer: Option<Layer>,
+    },
+    RemovePattern {
+        id: Id,
+    },
+    ExplodePattern {
+        id: Id,
     },
     Tune {
         tune: Tune,
@@ -480,7 +501,37 @@ pub(crate) fn apply(s: &mut ProjectState, spec: &Action) -> Result<ApplyEffects>
             s.pcb.board.timing = plan.clone();
             vec![s.pcb.board.id]
         }
-        Action::Tune { tune } => tune::install(s, tune)?,
+        Action::Tune { tune } => pattern::legacy(s, tune)?,
+        Action::PlacePattern { tune, profile } => pattern::place(s, tune, profile)?,
+        Action::RevisePattern { id, profile, layer } => {
+            pattern::edit(s, *id, Some(profile), *layer, false)?
+        }
+        Action::PatternStyle { ids, style, layer } => {
+            if ids.len() < 2 || ids.iter().collect::<HashSet<_>>().len() != ids.len() {
+                return Err(invalid("Select distinct tuning patterns"));
+            }
+            let mut edits = vec![];
+            for id in ids {
+                let g = s
+                    .pcb
+                    .board
+                    .patterns
+                    .iter()
+                    .find(|p| p.id == *id)
+                    .ok_or(invalid("Select existing tuning patterns"))?;
+                if g.profile.shape == eda_model::tuning::Shape::Sawtooth {
+                    return Err(invalid(
+                        "Sawtooth has independent rounding. Select accordions and trombones for a common corner style.",
+                    ));
+                }
+                let mut p = g.profile.clone();
+                p.style = *style;
+                edits.extend(pattern::edit(s, *id, Some(&p), *layer, false)?);
+            }
+            edits
+        }
+        Action::RemovePattern { id } => pattern::edit(s, *id, None, None, false)?,
+        Action::ExplodePattern { id } => pattern::edit(s, *id, None, None, true)?,
         Action::Directives { sheet, pairs } => {
             let nets = crate::connectivity::compile(s);
             let mut used = HashSet::new();

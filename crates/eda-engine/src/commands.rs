@@ -2319,6 +2319,11 @@ impl Engine {
         if !next.pcb.id.is_nil() {
             crate::placement::guard(&self.state, &mut next)?;
             crate::dimensions::reconcile(&self.state, &mut next, dimension_choice, &mut objects)?;
+            if !next.pcb.valid_patterns() {
+                return Err(EngineError::SlideBlocked(
+                    "This edit would break a tuning pattern. Edit the pattern or explode it to free primitives first.",
+                ));
+            }
             crate::signals::validate(&next.pcb, &next.pcb.board.signals)?;
             next.pcb
                 .board

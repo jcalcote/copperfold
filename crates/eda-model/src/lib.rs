@@ -22,6 +22,7 @@ pub mod signals;
 pub mod sourcing;
 pub mod stack;
 pub mod timing;
+pub mod tuning;
 pub mod units;
 
 pub use ids::{Id, ProjectRevision};

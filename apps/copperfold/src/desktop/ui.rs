@@ -107,6 +107,7 @@ mod route_display;
 mod route_edit;
 mod signal_tools;
 mod timing;
+mod tuning;
 mod windows;
 use documents::Documents;
 mod alignment;
@@ -734,6 +735,7 @@ pub struct DesktopApp {
     batch_strategy_name: Option<String>,
     preflight: Option<planning::Editor>,
     speed: Option<timing::Editor>,
+    tuning: tuning::State,
     signal_edit: Option<signal_tools::Edit>,
     room_pick: Option<room_pick::Pick>,
     layout_tools: Option<layout_tools::Layout>,
@@ -1082,6 +1084,7 @@ impl DesktopApp {
             batch_strategy_name: None,
             preflight: None,
             speed: None,
+            tuning: Default::default(),
             signal_edit: None,
             room_pick: None,
             layout_tools: None,
@@ -1708,6 +1711,7 @@ impl DesktopApp {
         self.batch = None;
         self.preflight = None;
         self.speed = None;
+        self.tuning.cancel();
         self.manual_swap = None;
         self.signal_edit = None;
         self.primitive = Default::default();
@@ -2564,6 +2568,7 @@ self.requirement_menu(ui,active);
             }
             if let Some(e)=self.active_drawing(){ ui.menu_button("Place",|ui| e.place_menu(ui)); }
             ui.menu_button("Tools", |ui| {
+                if active && self.tab==Tab::Pcb {ui.menu_button("Convert",|ui|self.explode_menu(ui));}
                 if active && (self.tab.is_schematic() || matches!(self.tab, Tab::Pcb|Tab::Footprints|Tab::Symbols)) && ui.button("Footprint Manager…").clicked(){
                     self.open_manager();
                     ui.close();
@@ -3710,6 +3715,9 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
 
     fn properties(&mut self, ui: &mut egui::Ui) {
         self.refresh_selection();
+        if self.tab == Tab::Pcb && self.pattern_properties(ui) {
+            return;
+        }
         if self.tab.is_schematic()
             && self.selection.single().is_some_and(|id| {
                 self.state
@@ -6598,7 +6606,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                 self.manual_swap_canvas(ui, &response, &painter, &view);
                 return;
             }
-            if self.timing_canvas(ui, &response, &painter, &state, &view) {
+            if self.pattern_canvas(ui, &response, &painter, &state, &view) {
                 return;
             }
             if self.signal_canvas(ui, &response, &painter, &state, &view) {
@@ -7115,7 +7123,10 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
         {
             if !self.dragging
                 && let Some(track) = state.pcb.tracks.iter().find(|t| {
-                    Some(t.id) == self.selection.single() && !t.locked && self.pick_layer(t.layer)
+                    Some(t.id) == self.selection.single()
+                        && !t.locked
+                        && self.pick_layer(t.layer)
+                        && state.pcb.pattern(t.id).is_none()
                 })
             {
                 for edge in track.vertices.windows(2) {
@@ -7149,7 +7160,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                     },
                 )
             });
-            if let Some(handle) = handle {
+            if let Some(handle) = handle.filter(|h| state.pcb.pattern(h.id()).is_none()) {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::Move);
                 if self.route_drag.is_none() && !matches!(handle, RouteHandle::Segment(..)) {
                     painter.text(
@@ -7900,7 +7911,9 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                             ui.input(|i| i.modifiers.shift),
                         );
                         if response.double_clicked() {
-                            if self.pcb_ui.picker.is_none() {
+                            if self.pcb_ui.picker.is_none()
+                                && self.selected_patterns(&state).is_none()
+                            {
                                 self.selection.replace(
                                     self.pick_candidates(&state, &view, pointer)
                                         .first()
@@ -8285,6 +8298,7 @@ impl DesktopApp {
             || self.copper_edit.is_some()
             || self.preflight.is_some()
             || self.speed.is_some()
+            || self.tuning.active()
             || self.signal_edit.is_some()
             || self.layout_tools.is_some()
             || self.room_pick.is_some()
@@ -8345,6 +8359,9 @@ impl DesktopApp {
             return;
         }
         if self.tool == Tool::Wire && !ui.ctx().egui_wants_keyboard_input() && self.entry_keys(ui) {
+            return;
+        }
+        if self.tab == Tab::Pcb && self.pattern_keys(ui) {
             return;
         }
         if self.unwind_keys(ui) {

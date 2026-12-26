@@ -3426,3 +3426,10 @@ DC-373–376 retain table editing, generated schedules, controlled templates and
 
 - Result. Paired and loose references, embedded files, source retirement, saved identity, wrong checksums and missing dependencies. Public KiCad amplifier and IBIS examples retained every referenced model file and matched 13 and nine groups respectively. Retained files with unsupported settings remain unbound. DC-467/468 track link authoring and IBIS simulation.
 - Interaction. X11 and native Wayland File → Import Wizard, missing PDF retry via Back, Parameters → Links and part context References. Verified exact clipboard and offline file exports, cancellation, collision refusal and permission errors. Additional scrolling at narrow width. Other platforms and full manual model replacement gestures unverified.
+
+## M8U tuning patterns
+
+2026-12-25 · IO-001/002/004/005 and LAY-006 · [Contract and public sources](013-m08u.md) · [Independent checks](../verification/013-m08u.md) · [ADR 0183](../adr/0183-tuning-patterns.md)
+
+- Result. Offline native reopen and actual edits of four CM5 IO and fifteen Minima PCB patterns, including sub-grid identity, lane ownership, removal, explosion and history. Direct USB measurements and saved paired Trombone output. Original Minima whole-project conversion still needs the separate J701 comparison and corrected ground refill in M9.
+- Interaction. Linux X11 and native Wayland Wizard and Route menus, Tab, Escape, pattern choices, pickup, gauge, resizing, Shift slide, Ctrl movement, refusal, save, reopen, Delete and Undo. Partial coverage of Active Bar, alternative context paths, filtering, pivoting, arbitrary bends and shared edits. No claim of complete shortcut or visual equivalence.

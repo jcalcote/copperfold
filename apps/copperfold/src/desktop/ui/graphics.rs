@@ -880,6 +880,10 @@ fn resized(original: &BoardGraphic, handle: usize, delta: Point) -> Option<Board
 
 impl DesktopApp {
     pub(super) fn union_menu(&mut self, ui: &mut egui::Ui, s: &ProjectState, v: &View) {
+        if self.selected_patterns(s).is_some() {
+            ui.menu_button("Unions", |ui| self.explode_menu(ui));
+            return;
+        }
         if self
             .selection
             .wire_context

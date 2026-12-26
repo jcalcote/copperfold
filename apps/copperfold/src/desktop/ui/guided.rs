@@ -218,6 +218,7 @@ impl DesktopApp {
             && ((response.drag_started_by(egui::PointerButton::Primary)
                 && ui.input(|i| i.modifiers.alt || i.modifiers.ctrl))
                 || (response.clicked() && ui.input(|i| i.modifiers.alt)))
+            && !self.tuning_has_pickup(ui, s, v)
         {
             self.open_guided(false)
         }

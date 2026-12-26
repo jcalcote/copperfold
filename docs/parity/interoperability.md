@@ -98,6 +98,8 @@
 
 [M8T offline references](../verification/013-m08t.md) · [Acceptance](../specs/workflow-matrix.md#m8t-offline-references) · 2026-12-25. IO-001/002/004/005. Component Links and References, byte comparisons after source retirement and explicit model review. Authoring and IBIS execution remain DC-467/468.
 
+[M8U tuning patterns](../verification/013-m08u.md) · [Acceptance](../specs/workflow-matrix.md#m8u-tuning-patterns) · 2026-12-25. IO-001/002/004/005. Reopen, revise and remove imported patterns with actual routed members. See LAY-006 for native editing. M9 retains the paired Minima and thermal checks.
+
 ## Tasks
 
 | ID and user task | Altium source and date | Required for 1.0 | Status | Counterpart | Design evidence | Interaction evidence | Gap, next release or deferral reason |

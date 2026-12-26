@@ -145,7 +145,7 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-225 | Extend teardrop geometry | PCB | Advanced | Desirable | Large | M07 · Interactive routing depth | - |
 | DC-233 | Resume partial coupled routes | PCB | Advanced | Desirable | Large | M07 · Interactive routing depth | - |
 | DC-234 | Generate multi-chip signal paths | PCB | Advanced | Desirable | Large | M07 · Interactive routing depth | - |
-| DC-235 | Edit persistent tuning patterns | PCB | Advanced | Desirable | Large | M07 · Interactive routing depth | - |
+| DC-470 | Fit sleeve hints around open panels | PCB | Usability | Desirable | Small | M07 · Interactive routing depth | - |
 | DC-236 | Regenerate linked via arrays | PCB | Advanced | Desirable | Large | M07 · Interactive routing depth | - |
 | DC-238 | Shield curved routes | PCB | Advanced | Post-1.0 | Large | M07 · Interactive routing depth | - |
 | DC-240 | Verify custom routed paths | Rules | Advanced | Undecided | Large | M07 · Interactive routing depth | - |
@@ -290,8 +290,8 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-457 | Expose linked hardware placement exclusion in CLI and MCP | Schematic | Fundamental | Required | Medium | M21 · Migration | - |
 | DC-430 | Retain supplied external 3D models | Library | Fundamental | Required | Large | M21 · Migration | - |
 | DC-463 | Avoid repeated transfers of unchanged model data | Project | Usability | Required | Medium | M21 · Migration | - |
-| DC-465 | Preserve tuning group references to sub-grid traces | PCB | Fundamental | Required | Medium | M21 · Migration | - |
 | DC-466 | Preserve solid circular board ink | PCB | Usability | Required | Small | M21 · Migration | - |
+| DC-469 | Keep facing thermal bridges on import | PCB | Fundamental | Required | Medium | M21 · Migration | - |
 | DC-449 | Resolve footprint zone connections | PCB | Fundamental | Required | Medium | M21 · Migration | DC-432 |
 | DC-434 | Complete large migrated board output requests | Project | Fundamental | Required | Medium | M21 · Migration | - |
 | DC-435 | Preserve KiCad package unit membership | Library | Fundamental | Required | Medium | M21 · Migration | - |

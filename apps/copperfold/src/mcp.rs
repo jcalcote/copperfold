@@ -294,6 +294,10 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
  {"required":["action","component","first","second","reviewed","parts","proposal"],"properties":{"action":{"const":"approve_swap"},"component":id,"first":group,"second":group,"reviewed":{"const":true},"parts":{"type":"boolean"},"proposal":text}},
  {"required":["action","first","second","reviewed"],"properties":{"action":{"const":"swap_parts"},"first":id,"second":id,"reviewed":{"const":true}}},
  {"required":["action","plan"],"properties":{"action":{"const":"timing"},"plan":timing}},
+ {"required":["action","id"],"properties":{"action":{"enum":["remove_pattern","explode_pattern"]},"id":id}},
+ {"required":["action","ids","style"],"properties":{"action":{"const":"pattern_style"},"ids":{"type":"array","items":id,"minItems":2,"uniqueItems":true},"style":{"enum":["mitered_lines","mitered_arcs","rounded"]},"layer":optional}},
+ {"required":["action","id","profile"],"properties":{"action":{"const":"revise_pattern"},"id":id,"profile":{"type":"object","description":"Edit the board.patterns profile from document_get. Lengths in µm."},"layer":optional}},
+ {"required":["action","tune","profile"],"properties":{"action":{"const":"place_pattern"},"tune":tune,"profile":{"type":"object"}}},
  {"required":["action","tune"],"properties":{"action":{"const":"tune"},"tune":tune}},
  {"required":["action","sheet","pairs"],"properties":{"action":{"const":"directives"},"sheet":id,"pairs":pairs}},
  {"required":["action","plan"],"properties":{"action":{"const":"configure"},"plan":{"type":"object","properties":{"pairs":pairs,"rules":{"type":"array","items":rule}}}}},
@@ -1438,7 +1442,7 @@ impl EdaMcp {
             _ => Err("Unknown routing operation".into()),
         }
     }
-    fn call(&self, name: &str, mut args: Map<String, Value>) -> Result<CallToolResult, String> {
+    fn call(&self, name: &str, args: Map<String, Value>) -> Result<CallToolResult, String> {
         if let Some(tool) = assist::find(name) {
             contract::object(&tool.input_schema, &args)?;
             return self
@@ -1464,6 +1468,18 @@ impl EdaMcp {
         };
         let prior = slot.as_mut().and_then(|review| review.take());
         contract::validate(name, &args)?;
+        self.dispatch(name, args, slot.as_deref_mut(), prior)
+    }
+
+    // The first validated call builds the complete tool schemas. Keep that one-time
+    // work off the dispatch stack, which includes every command variant in debug.
+    fn dispatch(
+        &self,
+        name: &str,
+        mut args: Map<String, Value>,
+        slot: Option<&mut Option<UpdateReview>>,
+        prior: Option<UpdateReview>,
+    ) -> Result<CallToolResult, String> {
         placement_rotation(name, &mut args)?;
         if name == "eda.pcb_edit_primitive" && !args.contains_key("item") {
             return Err("Missing item (explicit null required for deletion)".into());
@@ -1556,7 +1572,7 @@ impl EdaMcp {
  let mut result=json!(updates::preview(&s,resp.project_revision,&plan).map_err(|e|format!("{e:#}"))?.0);
  let token=Id::new_v4();
  result["review"]=json!(token);
- *slot.as_deref_mut().unwrap()=Some(UpdateReview{token,revision:resp.project_revision,plan:raw});
+ *slot.unwrap()=Some(UpdateReview{token,revision:resp.project_revision,plan:raw});
  result
  };
  return Ok(CallToolResult::structured(out))

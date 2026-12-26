@@ -35,7 +35,12 @@ pub fn tuning_targets(s: &ProjectState, track: Id) -> Vec<Target> {
 /// Intersect added-length intervals on every affected xSignal. A paired
 /// accordion changes both paths equally and cannot remove intra-pair skew.
 pub fn automatic_target(s: &ProjectState, track: Id, paired: bool) -> Result<Target> {
-    target(s, track, if paired { Scope::Pair } else { Scope::Solo })
+    target(
+        s,
+        track,
+        if paired { Scope::Pair } else { Scope::Solo },
+        None,
+    )
 }
 
 #[derive(PartialEq)]
@@ -48,10 +53,24 @@ enum Scope {
 /// Internal candidate only. Batch routing tunes group members sequentially
 /// and checks the complete group before returning any proposals.
 pub(crate) fn staged_target(s: &ProjectState, track: Id) -> Option<Target> {
-    target(s, track, Scope::BatchStage).ok()
+    target(s, track, Scope::BatchStage, None).ok()
 }
 
-fn target(s: &ProjectState, track: Id, scope: Scope) -> Result<Target> {
+pub(super) fn check_absolute(
+    s: &ProjectState,
+    track: Id,
+    paired: bool,
+    amount_mm: f64,
+) -> Result<()> {
+    target(
+        s,
+        track,
+        if paired { Scope::Pair } else { Scope::Solo },
+        Some(amount_mm),
+    )
+    .map(|_| ())
+}
+fn target(s: &ProjectState, track: Id, scope: Scope, explicit: Option<f64>) -> Result<Target> {
     let paired = scope == Scope::Pair;
     let pcb = &s.pcb;
     let src = pcb
@@ -221,6 +240,17 @@ fn target(s: &ProjectState, track: Id, scope: Scope) -> Result<Target> {
             }
         }
     }
+    if let Some(add) = explicit {
+        if add + length_precision < required {
+            return Err(invalid(
+                "Target is below the required length or delay, or outside the skew budget",
+            ));
+        }
+        required = add;
+        if primary.is_none() {
+            primary = Some((String::new(), 0.));
+        }
+    }
     let (path, length_mm) = primary.ok_or(invalid("No measured xSignal on this track"))?;
     if ceiling < -length_precision {
         return Err(invalid("Already over maximum length, delay or skew"));
@@ -230,7 +260,11 @@ fn target(s: &ProjectState, track: Id, scope: Scope) -> Result<Target> {
             "Target already met or exceeded, or no minimum specified",
         ));
     }
-    let addition = (required * 1000. - 1e-8).ceil();
+    let addition = if explicit.is_some() {
+        required * 1000.
+    } else {
+        (required * 1000. - 1e-8).ceil()
+    };
     if addition > u32::MAX as f64 || addition / 1000. > ceiling + length_precision {
         return Err(invalid(
             "No feasible addition within length, delay and skew limits",

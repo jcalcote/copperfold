@@ -681,3 +681,358 @@ fn usb_exposure_recomputes_after_pair_eco_and_undo() {
     .unwrap();
     assert_eq!(count(e.snapshot()), 0);
 }
+
+#[test]
+fn persistent_tuning_unions_revise_explode_and_restore() {
+    use eda_model::tuning::{Profile as Geometry, Shape, Style};
+    let s = routed(false);
+    for shape in [Shape::Accordion, Shape::Trombone, Shape::Sawtooth] {
+        for style in [Style::MiteredLines, Style::MiteredArcs, Style::Rounded] {
+            let target_um = if shape == Shape::Trombone {
+                16000
+            } else {
+                2000
+            };
+            let profile = Geometry {
+                shape,
+                style,
+                target_um,
+                lobes: if shape == Shape::Trombone { 1 } else { 2 },
+                ..Default::default()
+            };
+            let spec = Action::PlacePattern {
+                tune: tune(&s),
+                profile,
+            };
+            let next = preview(&s, &spec).unwrap_or_else(|e| panic!("{shape:?}, {style:?} {e}"));
+            let g = &next.pcb.board.patterns[0];
+            assert_eq!(g.lanes.len(), 2);
+            assert!(next.pcb.valid_patterns());
+            for (a, b) in reports(&s).iter().zip(reports(&next)) {
+                assert!(
+                    (b.path_mm - a.path_mm - target_um as f64 / 1000.).abs() < 0.0001,
+                    "{shape:?} {style:?} {b:?}"
+                );
+            }
+            let tmp = tempfile::tempdir().unwrap();
+            let file = tmp.path().join("pattern.cfproj");
+            eda_format::project_io::save_all(&file, &next).unwrap();
+            let restored = eda_format::project_io::load_project(&file).unwrap();
+            assert_eq!(restored.pcb, next.pcb);
+            let mut updated = g.profile.clone();
+            updated.offset_um += 200;
+            let revised = preview(
+                &restored,
+                &Action::RevisePattern {
+                    id: g.id,
+                    profile: updated,
+                    layer: None,
+                },
+            )
+            .unwrap();
+            assert_ne!(revised.pcb.tracks, next.pcb.tracks);
+            let free = preview(&revised, &Action::ExplodePattern { id: g.id }).unwrap();
+            assert!(free.pcb.board.patterns.is_empty());
+            assert_eq!(free.pcb.tracks, revised.pcb.tracks);
+            let removed = preview(&revised, &Action::RemovePattern { id: g.id }).unwrap();
+            assert_eq!(removed.pcb.tracks, s.pcb.tracks);
+            let mut stale = next.clone();
+            stale.pcb.tracks[0].vertices[0].x += 1;
+            assert!(preview(&stale, &Action::RemovePattern { id: g.id }).is_err());
+            assert!(eda_format::project_io::save_all(&file, &stale).is_err());
+        }
+    }
+}
+
+#[test]
+fn follow_up_single_on_pair_tail_survives_removal() {
+    use eda_model::tuning::Profile as Geometry;
+    let s = routed(false);
+    let p = preview(
+        &s,
+        &Action::PlacePattern {
+            tune: tune(&s),
+            profile: Geometry::default(),
+        },
+    )
+    .unwrap();
+    let mut t = tune(&s);
+    t.paired = false;
+    let mut answer = None;
+    for reverse in [false, true] {
+        let profile = Geometry {
+            reverse,
+            ..Default::default()
+        };
+        match preview(
+            &p,
+            &Action::PlacePattern {
+                tune: t.clone(),
+                profile,
+            },
+        ) {
+            Ok(next) => {
+                answer = Some(next);
+                break;
+            }
+            Err(e) => eprintln!("{e}"),
+        }
+    }
+    let next = answer.expect("free lead");
+    assert_eq!(next.pcb.board.patterns.len(), 2);
+    assert!(next.pcb.valid_patterns());
+    let old = reports(&s);
+    let after = reports(&next);
+    let delta = after[0].path_mm + after[1].path_mm - old[0].path_mm - old[1].path_mm;
+    assert!((delta - 6.).abs() < 0.0001, "{after:?}");
+    let removed = preview(
+        &next,
+        &Action::RemovePattern {
+            id: p.pcb.board.patterns[0].id,
+        },
+    )
+    .unwrap();
+    assert_eq!(removed.pcb.board.patterns.len(), 1);
+    assert!(removed.pcb.valid_patterns());
+}
+
+#[test]
+fn pattern_absolute_target_clip_and_reference_recheck() {
+    use eda_model::tuning::{Goal, Profile as Geometry};
+    let mut s = routed(false);
+    let initial = reports(&s)[0].signal_mm.unwrap();
+    let manual = Geometry {
+        goal: Goal::Manual,
+        target_um: ((initial + 1.) * 1000.).round() as u32,
+        ..Default::default()
+    };
+    let place = |s: &ProjectState, p: Geometry| {
+        preview(
+            s,
+            &Action::PlacePattern {
+                tune: tune(s),
+                profile: p,
+            },
+        )
+    };
+    let next = place(&s, manual.clone()).unwrap();
+    for row in reports(&next) {
+        assert!((row.signal_mm.unwrap() - manual.target_um as f64 / 1000.).abs() < 0.00001);
+    }
+    assert!(
+        place(
+            &s,
+            Geometry {
+                clip: false,
+                ..manual.clone()
+            }
+        )
+        .is_err()
+    );
+    s.pcb.board.timing.paths[0].max_um = Some(Microns::whole(manual.target_um - 1));
+    assert!(place(&s, manual.clone()).is_err());
+    s.pcb.board.timing.paths[0].max_um = None;
+    s.pcb.board.timing.paths[1].min_ps = Some(1);
+    assert!(place(&s, manual).is_err());
+    s.pcb.board.timing.paths[1].min_ps = None;
+    let reference = s.pcb.tracks[0].net_id;
+    let mut t = tune(&s);
+    t.paired = false;
+    t.reverse = true;
+    let next = preview(&s, &Action::Tune { tune: t.clone() }).unwrap();
+    t.track = s.pcb.tracks[1].id;
+    let matched = preview(
+        &next,
+        &Action::PlacePattern {
+            tune: t,
+            profile: Geometry {
+                goal: Goal::FromNet,
+                reference: Some(reference),
+                ..Default::default()
+            },
+        },
+    )
+    .unwrap();
+    assert!(reports(&matched)[0].mismatch_mm.unwrap() < 0.00001);
+}
+
+#[test]
+fn switchbacks_centered_teeth_and_rule_choice() {
+    use eda_engine::signals::pattern::rule_rows;
+    use eda_model::tuning::{Goal, Profile as Geometry, Shape, Style};
+    let mut s = routed(false);
+    let pick = tune(&s);
+    let place = |s: &ProjectState, profile| {
+        preview(
+            s,
+            &Action::PlacePattern {
+                tune: pick.clone(),
+                profile,
+            },
+        )
+    };
+    let t = Geometry {
+        shape: Shape::Trombone,
+        lobes: 1,
+        single_side: false,
+        ..Default::default()
+    };
+    let err = place(&s, t.clone()).unwrap_err();
+    assert!(err.to_string().contains("at least"), "{err}");
+    for style in [Style::MiteredLines, Style::MiteredArcs, Style::Rounded] {
+        let next = place(
+            &s,
+            Geometry {
+                style,
+                target_um: 16_000,
+                ..t.clone()
+            },
+        )
+        .unwrap_or_else(|e| panic!("{style:?}: {e}"));
+        let l = &next.pcb.board.patterns[0].lanes[0];
+        let [a, b] = l.leg();
+        let dir = b.x - a.x;
+        assert!(
+            l.tracks[0]
+                .vertices
+                .windows(2)
+                .any(|w| (w[1].x - w[0].x).signum() != dir.signum()
+                    && w[0].x.abs_diff(w[1].x) > u(500) as u64)
+        );
+    }
+    let tooth = Geometry {
+        shape: Shape::Sawtooth,
+        lobes: 1,
+        ..Default::default()
+    };
+    let single = place(&s, tooth.clone()).unwrap();
+    let both = place(
+        &s,
+        Geometry {
+            single_side: false,
+            ..tooth
+        },
+    )
+    .unwrap();
+    assert_ne!(single.pcb.tracks, both.pcb.tracks);
+    let l = &both.pcb.board.patterns[0].lanes[0];
+    let axis = l.leg()[0].y;
+    assert!(l.tracks[0].vertices.iter().any(|v| v.y > axis + u(300)));
+    assert!(l.tracks[0].vertices.iter().any(|v| v.y < axis - u(300)));
+    let rows = rule_rows(&s, pick.track, true);
+    let m = rows
+        .iter()
+        .find(|r| r.name.starts_with("Matched Lengths"))
+        .unwrap();
+    assert!((m.max.unwrap() - m.min.unwrap() - 0.020).abs() < 0.000001);
+    let target = ((reports(&s)[0].signal_mm.unwrap() + 2.) * 1000.).round() as u32;
+    s.pcb.board.timing.paths[0].min_um = Some(Microns::whole(target));
+    let choice = rule_rows(&s, pick.track, true)
+        .into_iter()
+        .find(|r| r.name.starts_with("Length"))
+        .unwrap();
+    let p = Geometry {
+        goal: Goal::FromRules,
+        rule: Some(choice.name),
+        ..Default::default()
+    };
+    let next = place(&s, p.clone()).unwrap();
+    assert_eq!(next.pcb.board.patterns[0].profile.target_um, target);
+    s.pcb.board.timing.paths[0].min_um = None;
+    assert!(place(&s, p).is_err());
+}
+
+#[test]
+fn short_trombone_returns_can_be_reproduced_by_length() {
+    use eda_model::tuning::{Goal, Profile as Geometry, Shape, Style};
+    let s = routed(false);
+    for (single_side, expected) in [(false, 5638), (true, 6282)] {
+        let mut p = Geometry {
+            shape: Shape::Trombone,
+            style: Style::MiteredArcs,
+            goal: Goal::Height,
+            lobes: 1,
+            single_side,
+            height_um: 1000,
+            ..Default::default()
+        };
+        let place = |profile| {
+            preview(
+                &s,
+                &Action::PlacePattern {
+                    tune: tune(&s),
+                    profile,
+                },
+            )
+            .unwrap()
+        };
+        let delta =
+            |next: &ProjectState| (reports(next)[0].path_mm - reports(&s)[0].path_mm) * 1000.;
+        let by_height = place(p.clone());
+        assert_eq!(delta(&by_height).round() as u32, expected);
+        p.goal = Goal::Increment;
+        p.target_um = expected;
+        let solved = place(p);
+        assert!((delta(&solved) - expected as f64).abs() < 0.01);
+        assert_eq!(solved.pcb.board.patterns[0].profile.height_um, 1000);
+    }
+}
+
+#[test]
+fn shift_paired_trombone_preserves_both_tangents_and_solved_length() {
+    use eda_model::tuning::{Goal, Profile as Geometry, Shape, Style};
+    let s = routed(false);
+    let base = reports(&s);
+    let next = preview(
+        &s,
+        &Action::PlacePattern {
+            tune: tune(&s),
+            profile: Geometry {
+                shape: Shape::Trombone,
+                style: Style::Rounded,
+                lobes: 1,
+                target_um: 16000,
+                offset_um: -469,
+                ..Default::default()
+            },
+        },
+    )
+    .unwrap();
+    let g = &next.pcb.board.patterns[0];
+    let revise = |profile| {
+        preview(
+            &next,
+            &Action::RevisePattern {
+                id: g.id,
+                profile,
+                layer: None,
+            },
+        )
+    };
+    for goal in [Goal::Increment, Goal::Height] {
+        for shift_um in [-2000, -1000, 1000, 2000] {
+            let mut p = g.profile.clone();
+            p.goal = goal;
+            p.shift_um = shift_um;
+            let moved = revise(p).unwrap_or_else(|e| panic!("{goal:?} {shift_um}: {e}"));
+            assert!(checks::drc(&moved).is_empty());
+            let deltas: Vec<_> = reports(&moved)
+                .iter()
+                .zip(&base)
+                .map(|(a, b)| a.path_mm - b.path_mm)
+                .collect();
+            assert_eq!(deltas.len(), 2);
+            assert!((deltas[0] - deltas[1]).abs() < 0.00001, "{deltas:?}");
+            if goal == Goal::Increment {
+                assert!(
+                    deltas.iter().all(|d| (d - 16.).abs() < 0.00001),
+                    "{deltas:?}"
+                );
+            }
+        }
+    }
+    let mut impossible = g.profile.clone();
+    impossible.shift_um = 2000;
+    impossible.target_um = 200;
+    assert!(revise(impossible).is_err());
+}

@@ -185,3 +185,4 @@ Each dated ADR records a decision, its reason, consequences, and the specificati
 | [0180](0180-import-models.md) | Separate model custody, display and solid exchange. |
 | [0181](0181-migration-process.md) | Keep source manufacturing choices separate from effective output. |
 | [0182](0182-offline-component-references.md) | Retain component source documents separately from approved model assignments. |
+| [0183](0183-tuning-patterns.md) | Keep editable tuning relationships and actual routed members together. |

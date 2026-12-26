@@ -628,8 +628,7 @@ impl DesktopApp {
             } else {
                 0
             };
-            self.selection
-                .canvas_pick(candidates.get(next).map(|c| c.0), toggle);
+            self.pick_pattern_member(candidates.get(next).map(|c| c.0), toggle);
             self.pcb_ui.picker = None;
         }
     }
@@ -799,7 +798,38 @@ impl DesktopApp {
                 ),
             )
         }));
+        if filter.tracks {
+            for g in state
+                .pcb
+                .board
+                .patterns
+                .iter()
+                .filter(|g| self.pick_layer(g.layer))
+            {
+                if let Some(a) = g
+                    .lanes
+                    .iter()
+                    .flat_map(|l| &l.arcs)
+                    .find(|a| primitive::hit(a, view, pos))
+                {
+                    hits.push((a.id, String::new()));
+                }
+            }
+        }
         hits.retain(|r| self.allows(r.0) && !self.protected_route(state, r.0));
+        let mut grouped = std::collections::HashSet::new();
+        hits.retain_mut(|(id, label)| {
+            if let Some(g) = state.pcb.pattern(*id) {
+                *label = format!(
+                    "{:?} · {} · {} routed members",
+                    g.profile.shape,
+                    net_name(Some(g.lanes[0].net_id)),
+                    g.members().count()
+                );
+                return grouped.insert(g.id);
+            }
+            true
+        });
         hits
     }
     pub(super) fn workspace_dialogs(&mut self, ctx: &egui::Context) {
@@ -907,8 +937,7 @@ impl DesktopApp {
                 } else if self.similar.picking {
                     self.similar_reference(id);
                 } else if self.allows(id) && !self.picked_fixed(id) && !self.picked_primitive(id) {
-                    self.selection
-                        .canvas_pick(Some(id), self.pcb_ui.picker_toggle);
+                    self.pick_pattern_member(Some(id), self.pcb_ui.picker_toggle);
                 }
             }
             if !open

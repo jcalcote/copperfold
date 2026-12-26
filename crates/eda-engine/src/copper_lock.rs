@@ -8,17 +8,31 @@ pub(crate) const LOCKED: EngineError =
 
 pub(crate) fn set(board: &mut Pcb, ids: Vec<Id>, locked: bool) -> Result<Vec<Id>, EngineError> {
     let wanted: HashSet<Id> = ids.iter().copied().collect();
+    let arcs: HashSet<_> = board
+        .board
+        .patterns
+        .iter()
+        .flat_map(|g| g.lanes.iter().flat_map(|l| l.arcs.iter().map(|a| a.id)))
+        .collect();
     let members = board
         .tracks
         .iter_mut()
         .map(|t| (t.id, &mut t.locked))
         .chain(board.vias.iter_mut().map(|v| (v.id, &mut v.locked)))
+        .chain(
+            board
+                .board
+                .primitives
+                .iter_mut()
+                .filter(|a| arcs.contains(&a.id))
+                .map(|a| (a.id, &mut a.locked)),
+        )
         .filter(|(id, _)| wanted.contains(id))
         .collect::<Vec<_>>();
     if wanted.is_empty() || wanted.len() != ids.len() || members.len() != wanted.len() {
         return Err(EngineError::UnknownId);
     }
-    Ok(members
+    let mut changed: Vec<Id> = members
         .into_iter()
         .filter_map(|(id, value)| {
             if *value == locked {
@@ -27,7 +41,24 @@ pub(crate) fn set(board: &mut Pcb, ids: Vec<Id>, locked: bool) -> Result<Vec<Id>
             *value = locked;
             Some(id)
         })
-        .collect())
+        .collect();
+    if !locked {
+        for g in &mut board.board.patterns {
+            if !g.generator_locked() || !g.members().any(|i| wanted.contains(&i)) {
+                continue;
+            }
+            if !g.members().all(|i| wanted.contains(&i)) {
+                return Err(EngineError::SlideBlocked(
+                    "Select the entire pattern to release its generator lock",
+                ));
+            }
+            g.source.as_mut().unwrap().released = true;
+            changed.extend(g.members());
+        }
+        changed.sort_unstable();
+        changed.dedup();
+    }
+    Ok(changed)
 }
 
 /// An ECO can rename or reassign the net. Geometry and identity must survive.

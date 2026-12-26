@@ -193,6 +193,15 @@ fn report(s: &ProjectState, pair: &Pair) -> Report {
                 }
             }
         }
+        // Generator witness lengths include true original arcs and any
+        // covered sub-grid links. Keep their uncertain coupling explicit.
+        if pcb.board.patterns.iter().any(|g| {
+            g.lanes
+                .iter()
+                .any(|l| l.net_id == nets[i] && !l.original.is_empty())
+        }) {
+            out.length_mm[i] = pattern::net_mm(s, nets[i]).unwrap_or(out.length_mm[i]);
+        }
         out.uncoupled_mm[i] = (out.length_mm[i] - out.coupled_mm[i]).max(0.);
     }
     if pcb
