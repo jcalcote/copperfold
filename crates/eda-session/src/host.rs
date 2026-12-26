@@ -218,12 +218,15 @@ impl Host {
 impl Drop for Host {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
-        if let Ok(name) = socket_name(&self.record.endpoint) {
-            let _ = interprocess::local_socket::Stream::connect(name);
-        }
+        // Windows retries accept internally if the pipe client disconnects
+        // before ConnectNamedPipe. Hold the wake connection until the listener
+        // observes stop, including when the owner closes immediately on startup.
+        let wake = socket_name(&self.record.endpoint)
+            .and_then(interprocess::local_socket::Stream::connect);
         if let Some(worker) = self.thread.take() {
             let _ = worker.join();
         }
+        drop(wake);
     }
 }
 

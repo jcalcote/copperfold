@@ -394,7 +394,7 @@ mod tests {
         let sheet = project.with_extension("kicad_sch");
         let pcb = project.with_extension("kicad_pcb");
         let mut rows = vec![(pcb.clone(), false), (sheet.clone(), false)];
-        assert_eq!(groups(&rows)?[0].board.as_ref(), Some(&pcb));
+        assert_eq!(groups(&rows)?[0].board, Some(pcb.canonicalize()?));
         rows.push((project.clone(), false));
         assert_eq!(groups(&rows)?[0].members, [0, 1, 2]);
         rows.pop();
@@ -408,7 +408,9 @@ mod tests {
                 && report.matching_groups > 0
                 && report.board_summary.is_some()
         );
-        assert!(!report.dependencies().any(|p| p == &project));
+        for dependency in report.dependencies() {
+            assert!(!same_file::is_same_file(dependency, &project)?);
+        }
         fs::write(dir.path().join("Channel.kicad_sch"), "invalid")?;
         assert!(report.verify_sources().is_err());
         Ok(())

@@ -507,8 +507,11 @@ mod tests {
             assert!(text.contains("0 conversion errors"));
             assert!(!text.contains(tmp.path().to_str().unwrap()));
             let moved = tmp.path().join(format!("Moved {mask}"));
-            fs::rename(&dir, &moved)?;
             let manifest = moved.join(staged.path.file_name().unwrap());
+            // Finish releases the identity handle. Windows prevents relocating
+            // the directory while its manifest is still open.
+            drop(staged);
+            fs::rename(&dir, &moved)?;
             let project = eda_format::project_io::load_project(&manifest)?;
             let rows = read(&manifest, &project.manifest)?;
             assert!(

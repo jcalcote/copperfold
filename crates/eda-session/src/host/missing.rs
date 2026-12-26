@@ -1008,6 +1008,18 @@ mod review_tests {
     }
 
     #[test]
+    fn immediate_listener_shutdown_releases_owner_for_reopen() -> Result<()> {
+        let p = project()?;
+        for _ in 0..12 {
+            let host = Host::prepare_repairable(&p)?;
+            host.activate();
+            drop(host);
+        }
+        fs::remove_dir_all(p.parent().unwrap())?;
+        Ok(())
+    }
+
+    #[test]
     fn missing_member_never_adopts_same_stem_alias() -> Result<()> {
         let p = project()?;
         let missing = p.with_file_name("power_io.cfpcb");

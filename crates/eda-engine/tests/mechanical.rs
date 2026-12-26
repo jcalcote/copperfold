@@ -1255,7 +1255,7 @@ fn library_embedded_scope_and_disallowed_paths() {
     fs::write(&outside, sample().contents).unwrap();
     fs::write(root.join("case.step"), sample().contents).unwrap();
     let convert = |files: &str| {
-        fs::write(&path,template.replacen("(pad",&format!("(model kicad-embed://case.step)(model case.step)(model \"{}\")(embedded_files {files})(pad",outside.display()),1)).unwrap();
+        fs::write(&path,template.replacen("(pad",&format!("(model kicad-embed://case.step)(model case.step)(model \"{}\")(embedded_files {files})(pad",outside.display().to_string().replace('\\', r"\\")),1)).unwrap();
         convert_selection(None, false, std::slice::from_ref(&path))
     };
     let embedded = embedded_step("case.step", &sheet().contents);

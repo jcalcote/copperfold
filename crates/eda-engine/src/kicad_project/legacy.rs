@@ -59,7 +59,9 @@ fn model_digest(root: &Path, reference: &str) -> Result<ModelDigest> {
 #[derive(Default, Clone)]
 pub(crate) struct Snapshot {
     models: BTreeMap<(PathBuf, String), ModelDigest>,
-    files: BTreeMap<PathBuf, Option<[u8; 32]>>,
+    // Keep the selected path for rechecks, including any parent redirects.
+    // Windows canonical paths use verbatim prefixes even for ordinary inputs.
+    files: BTreeMap<PathBuf, Option<(PathBuf, [u8; 32])>>,
     total: usize,
     watched: BTreeSet<PathBuf>,
 }
@@ -97,9 +99,12 @@ impl Snapshot {
             "Use a regular file instead of a link at {}",
             path.display()
         );
+        let resolved = path.canonicalize()?;
+        #[cfg(unix)]
+        ensure!(resolved == path, "Use a direct path to {}", path.display());
         let data = read(&path).with_context(|| format!("Check {} and retry", path.display()))?;
-        let digest = Some(Sha256::digest(&data).into());
-        if let Some(old) = self.files.insert(path.clone(), digest) {
+        let digest = Some((resolved, Sha256::digest(&data).into()));
+        if let Some(old) = self.files.insert(path.clone(), digest.clone()) {
             ensure!(old == digest, "{} changed. Rescan.", path.display());
         } else {
             self.total += data.len();
@@ -145,21 +150,19 @@ impl Snapshot {
             );
         }
         for (path, digest) in &self.files {
-            let current = match path.symlink_metadata() {
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-                Ok(m) if m.is_file() && path.canonicalize()? == *path => {
-                    Some(Sha256::digest(read(path)?).into())
+            let current = match (path.symlink_metadata(), digest) {
+                (Err(e), None) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                (Ok(m), Some((resolved, expected)))
+                    if m.is_file() && path.canonicalize()? == *resolved =>
+                {
+                    Sha256::digest(read(path)?).as_slice() == expected
                 }
                 _ => bail!(
                     "{} moved or unavailable. Go Back and rescan.",
                     path.display()
                 ),
             };
-            ensure!(
-                &current == digest,
-                "{} changed. Go Back and rescan.",
-                path.display()
-            );
+            ensure!(current, "{} changed. Go Back and rescan.", path.display());
         }
         Ok(())
     }
