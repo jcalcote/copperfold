@@ -28,6 +28,8 @@ a:hover{color:#79300b}
 .hero p{font-size:clamp(17px,1.38vw,20px);color:#d3dfed;max-width:420px;margin-bottom:30px}
 .actions{flex-wrap:wrap;gap:18px}
 .actions a{color:white}
+.hero p a{color:#ffd1ab}
+.hero p a:hover{color:white}
 .actions a:hover,.band a:hover,.features a:hover h3{text-decoration:underline}
 .actions .primary{color:var(--ink);background:linear-gradient(120deg,#ffd095,#e99650);padding:13px 18px;border-radius:6px;font-weight:720}
 .primary span{margin-left:6px}

@@ -2233,9 +2233,11 @@ fn audit_results(state: &ProjectState, domain: &str, findings: &[Finding], valid
     let doc = if validation {
         // Normal ERC predicates are observed separately on the projected
         // circuit, and may not run at all on an invalid scope.
+        active.push(reporting::DIRECTIVE_CHECK);
         active.extend_from_slice(reporting::VALIDATION_RULES);
         state.schematic.id
     } else if domain == "ERC" {
+        active.push(reporting::PIN_CHECK);
         for &(key, _) in reporting::ERC_RULES {
             if reporting::mode(&state.manifest, key).severity().is_some() {
                 active.push(key);
@@ -2256,6 +2258,7 @@ fn audit_results(state: &ProjectState, domain: &str, findings: &[Finding], valid
         state.schematic.id
     } else {
         let rules = constraints(state);
+        active.extend_from_slice(reporting::BOARD_CHECKS);
         for &key in reporting::DRC_RULES {
             if reporting::unavailable(state, &rules, key).is_none() {
                 active.push(key);

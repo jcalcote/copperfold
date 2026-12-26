@@ -2,6 +2,8 @@
 
 Reviewed 2026-12-18, revisited for [T11](retro-t11-coverage.md) on 2026-12-22 using only Altium’s public [PCB rule index](https://www.altium.com/documentation/altium-designer/pcb/design-rule-types), [electrical rules](https://www.altium.com/documentation/altium-designer/pcb/design-rule-types/electrical), [manufacturing rules](https://www.altium.com/documentation/altium-designer/pcb/design-rule-types/manufacturing) and [schematic validation reference](https://www.altium.com/documentation/altium-designer/schematic/design-validation). The following IDs follow the index order and the named validation entries in the violation appendix. Titles describe the engineering intent. The snapshot includes constraints that drive layout rather than emit a separate violation. It excludes the separate harness-design editor. Recheck the indexes before each release. No live comparison has been performed.
 
+2026-12-26 · Rechecked the four public indexes above for migration. SCH54/55 cover net parameter names and values. SCH69 covers floating directives, with narrower local coverage. PCB21 includes checks beyond minimum mask sliver. The [release review](../verification/0.13.0-readiness.md) records the instrumented controls.
+
 **Covered** means a tested local predicate for the supported scope. **Partial** identifies narrower behavior, alternate enforcement or missing interactions. **Gap** applies to an existing workflow and has no equivalent check. **Deferred** requires unsupported design constructs, advanced analysis or an external service. None of these states implies identical defaults, priorities, scoping or UI. A zero count covers enabled checks with applicable constraints only.
 
 ## PCB reference
@@ -28,7 +30,7 @@ Reviewed 2026-12-18, revisited for [T11](retro-t11-coverage.md) on 2026-12-22 us
 | PCB18 | Bore limits | Covered | DRC_MIN_HOLE_SIZE and DRC_MAX_HOLE_SIZE use drill diameter with [process-specific imported floors](../verification/retro-v09-rules.md) |
 | PCB19 | Spacing between bores | Covered | DRC_HOLE_CLEARANCE covers plated, nonplated and slotted bores |
 | PCB20 | Allowed drill spans | Partial | Via definitions, DRC_VIA_LAMINATION and DRC_FABRICATION_SPAN. No arbitrary layer-pair predicates |
-| PCB21 | Mask web | Partial | DRC_MASK_SLIVER across openings. No internal neck analysis |
+| PCB21 | Mask web | Partial | DRC_MASK_SLIVER across openings. DRC_MASK_BRIDGE checks exposed foreign copper and same-footprint permissions. No internal neck analysis |
 | PCB22 | Plated rim | Partial | DRC_ANNULAR_RING includes slot endpoints. Composite pad outline not measured |
 | PCB23 | Dangling copper | Partial | DRC_NET_ANTENNAE for free and via-ended track and routed arc stubs. Arbitrary near contacts remain open |
 | PCB24 | Legend spacing | Partial | DRC_SILK_CLEARANCE across distinct owners on one side, including non-text overlay graphics |
@@ -131,8 +133,8 @@ Reviewed 2026-12-18, revisited for [T11](retro-t11-coverage.md) on 2026-12-22 us
 | SCH51 | Bundle attached to scalar | Deferred | Harness |
 | SCH52 | Pair lacking minus | Partial | ERC_PAIR_MEMBER on missing or reused explicit compiled members. No naming inference |
 | SCH53 | Pair lacking plus | Partial | ERC_PAIR_MEMBER on missing or reused explicit compiled members. No naming inference |
-| SCH54 | Unnamed net property | Deferred | No net parameter objects |
-| SCH55 | Empty net property | Deferred | No net parameter objects |
+| SCH54 | Unnamed net property | Gap | Parameter sets exist. No dedicated net property name check |
+| SCH55 | Empty net property | Gap | Parameter sets exist. No dedicated net property value check |
 | SCH56 | Isolated input | Partial | ERC_FLOATING_INPUT or ERC_REQUIRED_PIN_UNCONNECTED |
 | SCH57 | Repeated terminal classes | Partial | ERC_OUTPUT_CONFLICT for strong drivers |
 | SCH58 | Conflicting net aliases | Partial | ERC_MULTIPLE_NET_NAMES for compiled labels |
@@ -146,7 +148,7 @@ Reviewed 2026-12-18, revisited for [T11](retro-t11-coverage.md) on 2026-12-22 us
 | SCH66 | Free wires | Partial | ERC_FLOATING_WIRE checks pinless wire networks without terminals |
 | SCH67 | Repeated file membership | Partial | Native project checks outside ERC |
 | SCH68 | Alternate part addition | Partial | Variant editor checks separately |
-| SCH69 | Orphan directive | Deferred | No general directive object |
+| SCH69 | Orphan directive | Partial | ERC_DIRECTIVE reports unattached parameter sets during project validation. No general probe and No ERC marker parity claim. |
 | SCH70 | Broken variant reference | Partial | Variant validation outside ERC |
 | SCH71 | Object outside drawing page | Partial | ERC_OUTSIDE_SHEET · Electrical drawing anchors and wire or bus vertices |
 | SCH72 | Grid mismatch | Partial | ERC_OFF_GRID · Opt-in snap-grid anchor diagnostic |
@@ -234,6 +236,11 @@ Tests live in crates/eda-engine/tests except for the pours unit test. It injects
 | `ERC_OFF_GRID` | `rule_coverage::source_checks_distinguish_instances_and_geometry` |
 | `ERC_FLOATING_NET_LABEL` | `rule_coverage::power_flags_drive_only_the_attached_net_without_joining_crossings` |
 | `ERC_FLOATING_NET_LABEL` | `reference_board::editing_net_labels_preserves_identity_and_checks_the_local_anchor` |
+| `DRC_MASK_BRIDGE` | `pad_frames::custom_mask_permission_never_clears_foreign_track` |
+| `DRC_TEARDROP_HOST` | `kicad_zone_revision::missing_route_is_reported_per_region_and_blocks_films` |
+| `DRC_PAD_CONNECTIONS` | `connections::unresolved_terminal_numbers_clear_after_repair` |
+| `ERC_PIN_CONNECTIONS` | `connections::unresolved_terminal_numbers_clear_after_repair` |
+| `ERC_DIRECTIVE` | `directives::validate_detects_detached_directive_until_reattached` |
 | `ERC_COMPILE_MASK` | `simulation_scope::mask_validation_preserves_automatic_hierarchy` |
 | `ERC_MASK_SCOPE` | `simulation_scope::mask_validation_preserves_automatic_hierarchy` |
 | `ERC_VIRTUAL_COMPONENT` | `simulation_replay::release_erc_identifies_virtual_placements` |
@@ -296,41 +303,41 @@ Linux CI compares the reference row sets, registry, quoted ERC and DRC identifie
 
 | Declaration | Reviewed members |
 | --- | --- |
-| `Board` | `drops stack_details timing signals placement primitives fixed_copper graphics legend id outline routing stack copper_layers pours via_tenting mounting_holes` |
+| `Board` | `drops stack_details timing signals placement primitives fixed_copper graphics legend id outline routing stack copper_layers pours via_tenting mounting_holes allow_soldermask_bridges_in_footprints drawings land_policies parameters patterns via_process` |
 | `NetClass` | `name nets` |
-| `Policy` | `via_ring_um import_notes planning generated classes rules profiles active` |
-| `Rule` | `laser name disabled class net exclude_nets component layer width diameter drill clearance pair_um opposing_net` |
+| `Policy` | `via_ring_um import_notes planning generated classes rules profiles active component_classes generated_classes kicad_default user_classes` |
+| `Rule` | `laser name disabled class net exclude_nets component layer width diameter drill clearance pair_um opposing_net class_default manufacturing ordered_clearance` |
 | `Profile` | `mechanical_drill_only name width clearance drill ring build` |
 | `Build` | `Review Standard Reversed ThroughOnly` |
-| `StackDetails` | `symmetry masks foils implicit_gap` |
+| `StackDetails` | `symmetry masks foils implicit_gap finish source` |
 | `StackLayer` | `via_types layer name copper_um dielectric_um material dk_milli plane` |
 | `ViaType` | `end micro lands_um` |
 | `Pcb` | `id revision board components pads nets tracks vias applied_constraints` |
-| `BoardGraphic` | `material id bottom triangles` |
+| `BoardGraphic` | `material id bottom triangles locked` |
 | `GraphicMaterial` | `Overlay Copper SolderMask` |
 | `PadFaces` | `solder tented no_paste` |
-| `PcbPad` | `faces assembly_accessible testpoints mask_expansion paste_expansion id component_id footprint_pad_id number net_id` |
-| `Track` | `locked id net_id layer width vertices` |
-| `Via` | `micro locked testpoints tented id net_id position diameter drill layer_mask` |
+| `PcbPad` | `faces assembly_accessible testpoints mask_expansion paste_expansion id component_id footprint_pad_id number net_id source_nc source_tenting` |
+| `Track` | `locked id net_id layer width vertices width_nm` |
+| `Via` | `micro locked testpoints tented id net_id position diameter drill layer_mask diameter_nm drill_nm protection` |
 | `Zone` | `Pour Cutout Keepout` |
 | `Layer` | `Inner TopCopper BottomCopper TopSilkscreen BottomSilkscreen Outline` |
 | `MountingHole` | `mask_open id position diameter` |
-| `Polygon` | `same_net kicad_thermals voids thermal_angle relief surface pattern id name zone layer outline priority shelved clearance gap width spokes pads vias neck remove_dead min_area` |
+| `Polygon` | `same_net kicad_thermals voids thermal_angle relief surface pattern id name zone layer outline priority shelved clearance gap width spokes pads vias neck remove_dead min_area kicad locked` |
 | `Schematic` | `id revision sheets components wires junctions labels bindings` |
 | `Footprint` | `details paste_artwork mask_artwork keepouts holes process_windows legend id name pads` |
-| `FootprintDetails` | `view step_before_override captions mounting_hole drawings assembly courtyard pad_arrays physical step slots copper top_legend` |
-| `FootprintPad` | `package_um clearance paste_expansion zone_connect thermal_angle footprint_only corner_radius process mask_expansion id number position width height drill layer_mask shape` |
+| `FootprintDetails` | `view step_before_override captions mounting_hole drawings assembly courtyard pad_arrays physical step slots copper top_legend allow_soldermask_bridges dimensions duplicate_pad_numbers_are_jumpers exclude_from_bom jumper_pad_groups jumpers kicad_id legend_text units unplaced_terminals zone_connect` |
+| `FootprintPad` | `package_um clearance paste_expansion zone_connect thermal_angle footprint_only corner_radius process mask_expansion id number position width height drill layer_mask shape custom frame mask_side source_tenting zone_rules` |
 | `PadShape` | `Rectangle RoundedRectangle Obround Circle` |
 | `Aperture` | `Land Closed Window` |
 | `FootprintKeepout` | `polygon layers tracks vias pads pours footprints` |
 | `ElectricalType` | `Bidirectional Input Output Passive PowerInput PowerOutput NoConnect OpenCollector OpenEmitter TriState Free Unspecified` |
 | `PortDirection` | `Unspecified Input Output Bidirectional` |
 | `RuleSettings` | `antenna_tolerance default_track_width via_diameter via_drill preferred_track_width maximum_track_width power_track_width copper_clearance drill_copper_clearance annular_ring minimum_hole maximum_hole top_mask_expansion bottom_mask_expansion top_paste_expansion bottom_paste_expansion silk_mask_clearance silk_clearance silk_text_width mask_sliver hole_clearance board_edge_clearance` |
-| `Shape` | `Circle Rect RoundedRect Capsule` |
+| `Shape` | `Circle Rect RoundedRect Capsule Oriented` |
 | `Copper` | `clearance object_id net_id layers shape drill` |
 | `Item` | `Region Clear Flash RoundedFlash Draw` |
 | `Artwork` | `slots regions` |
-| `Region` | `id net bit legend points width filled` |
+| `Region` | `id net bit legend points width filled pad_clearance` |
 
 2026-12-16 · Generic pad arrays are construction metadata. ERC, DRC, ECO and CAM use the materialized pins, electrical lands, slots and non-plated holes. Array generation rejects touching or overlapping bounding boxes and inadequate drill margins before placement. Board rules still apply independently. See `generic::composed_pad_arrays_and_invalid_inputs` and `generic::array_slot_and_mounting_hole_reach_separate_drill_outputs`.
 
@@ -359,3 +366,10 @@ Linux CI compares the reference row sets, registry, quoted ERC and DRC identifie
 ### Explicit project validation · 2026-12-24
 
 Validate Project always warns about each active or disabled compile mask. Masking the last sheet entries under automatic scope blocks validation if it changes the connectivity mode. These two diagnostics have no reporting override. The audit observes them separately from ordinary ERC, which still checks the full design for manufacturing.
+
+### Migration field review · 2026-12-26
+
+- Board and footprint bridge permissions affect mask checks within an owner. Custom pads, local frames, oriented shapes, side windows, zone overrides, clearance and tenting affect the manufactured geometry. Exercise both mask permissions and a foreign track in the same aperture.
+- Land policies, pad and pin group declarations, duplicate jumpers and unplaced terminals change connectivity or the physical land set. Check missing terminal numbers before and after repair. The detached teardrop case checks the original board and a copy with the orphan removed. Neither local suppression nor a source waiver repairs a host.
+- Track widths, via drill and diameter precision, process, protection, stack finish and source metadata require checks against the actual output. Artwork locks, hatch settings and drawing parameters affect editability or generated geometry. Rule classes, defaults, ordered spacing and manufacturing settings require resolved constraints. See [M9](../verification/013-m09.md) and [M12](../verification/013-m12.md) for independent comparisons and remaining bounds.
+- Library identity, units, dimensions, legends, BOM exclusion and source no-connect annotations retain source intent. They do not by themselves clear ERC or DRC. The rule audit counts validation-only checks separately from the nested circuit ERC pass. Structural diagnostics are recorded without adding user-selectable rule settings.

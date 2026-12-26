@@ -63,6 +63,13 @@ header img{float:left;margin-right:18px}
 </div></header>
 <main>
 <section id="metrics"></section>
+<section id="migration">
+<h2>0.13.0 · KiCad migration</h2>
+<p><b>Tested on Linux.</b> Seven public designs saved and reopened without the source files across 28 import paths. All 160 multi-pad connection groups on the Raspberry Pi CM5 IO Board matched. You can also convert standalone documents, libraries and batches.</p>
+<p><b>Still partial.</b> The import report flags differences for review. Missing models, source rule exclusions and discrepancies between a schematic and its board still need engineering decisions. Full artwork and rule equivalence remain unverified. Native Altium exchange and KiCad write-back are unavailable.</p>
+<p><b>What changed since 0.12.0?</b> We verified fixes for 17 earlier findings and 48 discovered during this review. Eleven new findings remain open, including model editing and angled output checks. The broad workflow totals stayed the same because these tasks still have gaps.</p>
+<a href="../docs/verification/013-m12.md">Read the test results</a> · <a href="../docs/verification/013-format-feasibility.md">Explore other formats</a> · <a href="#findings">Browse open findings</a>
+</section>
 <section><h2>Evidence by area</h2>
 <p class="muted">Each bar shows the status mix for all recorded tasks in that area. Choose an area or status to inspect the evidence.</p>
 <div id="legend"></div><div id="topics"></div>

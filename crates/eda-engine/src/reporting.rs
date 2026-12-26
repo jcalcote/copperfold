@@ -3,6 +3,13 @@ use serde::{Deserialize, Serialize};
 
 pub const MATRIX_FINDING: &str = "ERC_PIN_CONFLICT";
 /// Fixed Validate Project diagnostics, independent of reporting preferences.
+// Instrument structural diagnostics separately from user-configurable rules.
+#[cfg(feature = "rule-audit")]
+pub(crate) const PIN_CHECK: &str = "ERC_PIN_CONNECTIONS";
+#[cfg(feature = "rule-audit")]
+pub(crate) const BOARD_CHECKS: &[&str] = &["DRC_PAD_CONNECTIONS", "DRC_TEARDROP_HOST"];
+#[cfg(feature = "rule-audit")]
+pub(crate) const DIRECTIVE_CHECK: &str = "ERC_DIRECTIVE";
 pub const VALIDATION_RULES: &[&str] = &["ERC_COMPILE_MASK", "ERC_MASK_SCOPE"];
 pub const ERC_RULES: &[(&str, &str)] = &[
     ("ERC_SHEET_REFERENCE", "Missing or recursive child sheet"),

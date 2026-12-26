@@ -96,11 +96,23 @@ def verify_kicad_rules(folder):
 
     # Outside the pad and track, only the saved teardrop reaches this point.
     assert copper(top, 11.7, 9.18) and not copper(top, 11.7, 9.33)
-    # A 45 degree stripe crosses the top-only exclusion and an inner plane.
-    assert copper(inner, 14, 4.1) and not copper(top, 14, 4.1)
-    for layer in (top, inner):
-        assert copper(layer, 8, 8 - 3 * math.sqrt(2))
-        assert not copper(layer, 8, 4.2)
+    # Dual uses the KiCad page origin, with a 1 mm pitch and 0.75 mm
+    # openings starting half the minimum thickness (0.05 mm) into each cell.
+    # The plot origin is (40,60) on that page and the plot Y axis is up.
+    # Sample interior cells on either side of the top-only keepout.
+    for x in (8, 14):
+        observed = set()
+        for i in range(32):
+            y = 3.5 + i * 0.0625
+            a, b = 40 + x, 60 - y
+            phase = [(a + sign * b) / math.sqrt(2) % 1 for sign in (-1, 1)]
+            if any(abs(t - edge) < 0.025 for t in phase for edge in (0.05, 0.80)):
+                continue
+            metal = not all(0.05 < t < 0.80 for t in phase)
+            observed.add(metal)
+            assert copper(inner, x, y) == metal, (x, y, phase, "inner")
+            assert copper(top, x, y) == (metal and x == 8), (x, y, phase, "top")
+        assert observed == {False, True}
     drill = ExcellonFile.open(output / "plated-L1-L2.drl")
     assert len(drill.objects) == 1
     via = drill.objects[0]

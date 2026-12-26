@@ -3,6 +3,7 @@
 import csv
 import json
 import math
+import re
 from html.parser import HTMLParser
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -89,6 +90,23 @@ def check_placements(folder, native, absent):
         assert row["Side"] == ("Bottom" if p["bottom"] else "Top") and int(row["Rotation (deg)"]) == p["rotation"]
 
 
+def comparable_drawing(data):
+    """The archive predates pad frames. Only unwrap centered square quarter turns."""
+    def unrotate(match):
+        x, y, element = match.groups()
+        pad = ElementTree.fromstring(element)
+        assert "data-pad" in pad.attrib and "transform" not in pad.attrib
+        width = float(pad.attrib["width"])
+        assert width == float(pad.attrib["height"])
+        for axis, pivot in (("x", x), ("y", y)):
+            # Coordinates and sizes in the rectangle are rounded to six places.
+            assert abs(float(pad.attrib[axis]) + width / 2 - float(pivot)) < 1e-6
+        return element + b"\n"
+
+    return re.sub(rb'<g transform="rotate\(-90 ([^ ]+) ([^)]+)\)">\n(<rect [^>]+/>)\n</g>',
+                  unrotate, data)
+
+
 def check_population(folder, variant):
     project, outputs = folder / "power_io.edaproj", folder / "outputs"
     native = native_reference(project)
@@ -120,6 +138,10 @@ def check_population(folder, variant):
                 if row["Fitted"] == "Not Fitted":
                     row["Quantity"] = "0"
             assert table(fresh, entry["path"]) == expected
+            continue
+        if entry["path"] in ("assembly-top.svg", "assembly-bottom.svg"):
+            drawing = (fresh / entry["path"]).read_bytes()
+            assert comparable_drawing(drawing) == (outputs / entry["path"]).read_bytes(), entry["path"]
             continue
         # The DRC envelope and release manifest carry the new session revision.
         # The archived top legend predates edge clipping. Both plots are checked above.

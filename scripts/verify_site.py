@@ -112,6 +112,9 @@ def check_versions(live=None):
         assert not re.search(r"New in \d+\.\d+|\d+\.\d+\.\d+ (?:preview guide|visual catalog|development builds)", content), page
     parts = read("start/parts")
     assert 'href="../../atlas/"' in parts and 'href="../../atlas/#wizard"' in parts
+    assert 'href="start/projects/"' in read("")
+    assert 'id="migration"' in read("progress")
+    assert "013-m12.md" in read("progress")
     projects = read("start/projects")
     assert "<h1>Import a KiCad design or libraries</h1>" in projects
     assert "KiCad Library Files" in projects and "KiCad Library Files" not in parts

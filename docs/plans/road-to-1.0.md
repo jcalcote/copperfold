@@ -2,7 +2,7 @@
 
 Copperfold is a developer preview. See the [release history](https://jcalcote.github.io/copperfold/releases/) for shipped features. The [progress dashboard](https://jcalcote.github.io/copperfold/progress/) tracks work on the development branch, including workflows that still need verification.
 
-The [finding roadmap](finding-roadmap.md) groups open retrospective findings into testable milestones. The [0.12.0 simulation plan](0.12.0.md) links each milestone to its specification, review and acceptance evidence.
+The [finding roadmap](finding-roadmap.md) groups open retrospective findings into testable milestones. The [0.13.0 migration plan](0.13.0.md) links each milestone to its specification, review and acceptance evidence.
 
 ## Permanent release criterion for 1.0
 
@@ -16,9 +16,9 @@ Version numbers describe successive releases. After 0.9.0 comes 0.10.0. Insert o
 
 ## Engineering priorities
 
-The [0.10.0 audit](../verification/0.10.0-audit.md) keeps the single-board criterion in force. Revise a routed board before trusting its release. In 0.11.0 prioritize connectivity across hatch gaps, constrained routing, signal paths and clearance checks. Repeat independent film and drill comparisons after each change. A successful release on Power IO cannot qualify a different stack or a board with unresolved checks.
+The [0.11.0 review](0.11.0.md) covered connected editing and project windows. [0.12.0](0.12.0.md) added simulation exercises with measured results. The [0.13.0 verification](../verification/013-m12.md) follows KiCad designs through conversion, independent reopen and comparison with source data. The CM5 IO Board matched all 160 multi-pad groups. Imported exclusions still need review. Native Altium exchange and KiCad write-back remain open. See the [format assessment](../verification/013-format-feasibility.md).
 
-Carry earlier gaps forward. Test vendor models and real waveform interaction in 0.12.0, migration including the full CM5 mechanical dependency in 0.13.0 and schematic, library, drawing and shortcut follow-ups in 0.14.0. Include platform printing, portable installation, project recovery and enclosure checks in 0.15.0. Revisit release validation, report templates, CAM, local collaboration and undecided single-board requirements by 0.16.0. Repeat the comprehensive audit at 0.13.0 or 0.14.0, with changed workflows checked every release.
+Next, revisit schematic, library, drawing and shortcut workflows and repeat the comprehensive audit in 0.14.0. Include platform printing, portable installation, project recovery and enclosure checks in 0.15.0. Revisit release validation, report templates, CAM, local collaboration and undecided single-board requirements by 0.16.0.
 
 ## Development releases
 
@@ -31,7 +31,7 @@ Carry earlier gaps forward. Test vendor models and real waveform interaction in 
 | 0.10.0 | Manufacturing outputs and fabrication interchange | Reproduce variant-specific jobs and verify exported geometry, drill data, netlists and assembly data independently. |
 | 0.11.0 | PCB editing and interactive routing | Revise placed and routed dense multilayer designs under constraints. Exercise [routing follow-ups](routing-after-0.5.md), recovery and undo. |
 | 0.12.0 | Simulation and circuit analysis | Bind representative device models, diagnose unsupported inputs and compare results against known circuits. |
-| 0.13.0 | Altium and third-party migration | Evaluate permitted formats under the [reference boundary](../specs/reference-provenance.md). Compare connectivity and geometry, report losses and reopen independently of the source. |
+| 0.13.0 | KiCad migration and format assessment | Compare connectivity and geometry, report losses and reopen independently of the source. Assess other formats under the [reference boundary](../specs/reference-provenance.md). |
 | 0.14.0 | Desktop familiarity, customization and productivity | Exercise routine work using documented menus, shortcuts, panels, mouse gestures and cancellation on each supported OS. |
 | 0.15.0 | Scale, reliability and recovery | Measure large projects, long sessions, undo and save performance. Test interrupted saves and recovery on all supported platforms. |
 | 0.16.0 onward | Real-world qualification and remaining gaps | Repeat professional design journeys, resolve blockers and rerun affected acceptance checks. Add releases as needed. |

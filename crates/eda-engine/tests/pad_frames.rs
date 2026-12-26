@@ -662,6 +662,11 @@ fn custom_mask_permission_never_clears_foreign_track() {
             drc(s).into_iter().any(|f| f.rule_id == "DRC_MASK_BRIDGE")
         };
         assert_eq!(issue(&s), !(owner || global));
+        if !owner && !global {
+            let mut allowed = s.clone();
+            allowed.pcb.board.allow_soldermask_bridges_in_footprints = true;
+            assert!(!issue(&allowed));
+        }
         fs::write(
             &file,
             pcb.replacen(

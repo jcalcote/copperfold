@@ -652,3 +652,20 @@ fn default_fallback_tracks_reviewed_membership_for_every_source_net() {
         assert_eq!(gaps(&reopen(e.snapshot())), [2.; 3]);
     }
 }
+
+#[test]
+fn validate_detects_detached_directive_until_reattached() {
+    let mut s = fixture(DIRECT, true).unwrap();
+    for (offset, detached) in [(100_000_000, true), (-100_000_000, false)] {
+        let d = &mut s.schematic.sheets[0].directives[0];
+        let Kind::Set(p) = &mut d.kind else { panic!() };
+        p.position.y += offset;
+        let id = d.id;
+        assert_eq!(
+            checks::validate_circuit(&s)
+                .iter()
+                .any(|f| f.rule_id == "ERC_DIRECTIVE" && f.object_ids.contains(&id)),
+            detached
+        );
+    }
+}

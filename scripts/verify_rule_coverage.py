@@ -63,6 +63,9 @@ def check_faults(tests):
 
 def verify_observations(tests, output):
     known = {key for key, _, _ in tests}
+    # Validate Project emits a nested ERC reading before its own scope checks.
+    # Pair adjacent calls of the same phase, never scope checks with ordinary ERC.
+    scope_rules = {"ERC_COMPILE_MASK", "ERC_MASK_SCOPE", "ERC_DIRECTIVE"}
     readings = {}
     passed = set()
     target = case = None
@@ -85,12 +88,12 @@ def verify_observations(tests, output):
             active, findings = set(rules[:boundary]), set(rules[boundary + 1:])
             unexpected = {k for k in active | findings if k not in known or k[:3] != domain}
             require(not unexpected, f"unknown observations in {case}: {sorted(unexpected)}")
-            readings.setdefault((case, domain), []).append(
+            readings.setdefault((case, domain, bool(active & scope_rules)), []).append(
                 ((project, document), matrix, active, findings))
     missing = []
     for key, module, name in tests:
         case = (None, f"pours::{name}") if module == "pours" else (module, name)
-        samples = readings.get((case, key[:3]), [])
+        samples = readings.get((case, key[:3], key in scope_rules), [])
         # Require consecutive checks of one design, with this predicate available
         # in both. A second test or an omitted predicate cannot provide a control.
         matrix_sensitive = key in {"ERC_PIN_CONFLICT", "ERC_OUTPUT_CONFLICT"}

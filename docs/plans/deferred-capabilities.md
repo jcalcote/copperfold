@@ -1,6 +1,6 @@
 # Deferred capabilities
 
-[Release audits](retrospective.md#scope-of-retrospective-fixes) · [Parity inventory](../parity/README.md) · Updated 2026-12-24
+[Release audits](retrospective.md#scope-of-retrospective-fixes) · [Parity inventory](../parity/README.md) · Updated 2026-12-26
 
 Use the [finding roadmap](finding-roadmap.md) for milestone assignments, dependencies and 1.0 triage. Update both tables together when findings open or close.
 

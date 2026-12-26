@@ -22,7 +22,7 @@ Open **Power IO/power_io.cfproj** from a writable copy of the extracted download
 - **Symbol defaults.** In **File → New → Library → Schematic Library** use **Tools → Document Options**. Save a local .cfschlib, then select it under **Preferences → Data Management → Templates → Defaults → Add → From File → Symbol**. New libraries take the grid and display settings. Project components keep separate settings. Inspect hidden pins with both **View → Show Hidden Pins** and **Show All Pins**.
 - **Output Job defaults.** Choose a saved .cfoutjob under **Defaults → Add → From File**. When adding the file to a project, review each job’s layer mapping. **All destination copper** follows stack changes. **Explicit list only** keeps deliberate subsets. A file with project-specific references may need a portable copy first. Copperfold stores several named jobs in one file. Use **Add Job** for another configuration.
 - **Moving a project.** Copy the project directory, including its libraries and setups. The `.cfproj` manifest refers to separate files. A spreadsheet, PDF or model linked by web address still needs network access.
-- **Existing designs.** Copperfold cannot open an Altium project or write Altium files. For modern KiCad projects use **File → Import Wizard**. Inspect the connectivity comparison, unresolved dependencies and manufacturing notices before using the new project. Keep the original.
+- **Existing designs.** Copperfold cannot open an Altium project or write Altium files. Use **File → Import Wizard** for [KiCad projects, standalone documents and libraries](https://jcalcote.github.io/copperfold/start/projects/). You can group several designs in one run. Copperfold writes new native projects and cannot save changes back to KiCad. Inspect the connectivity comparison, unresolved dependencies and manufacturing notices before using the new project. Keep the original.
 - **Saving.** Use **Save All** before handing off a revision. Documents save individually. If interrupted, review the recovery choices on reopening and compare the schematic and board before continuing.
 
 ### Repair missing documents
@@ -112,7 +112,7 @@ Press **3** from PCB layout to inspect the assembly and **2** to return. Missing
 
 ## Simulate a circuit
 
-Copperfold runs ngspice. Verify terminal order, numerical units and any unsupported vendor syntax before trusting a result. In 0.12.0 a setup lives in a project-side `.cfsim` file. Save the waveform document separately as `.cfsdf` and lock a baseline before comparing revisions. Keep the project and the result files together. A compile mask scopes explicit validation and simulation. Manufacturing checks still see the entire design.
+Copperfold runs ngspice. Verify terminal order, numerical units and any unsupported vendor syntax before trusting a result. A setup lives in a project-side `.cfsim` file. Save the waveform document separately as `.cfsdf` and lock a baseline before comparing revisions. Keep the project and the result files together. A compile mask scopes explicit validation and simulation. Manufacturing checks still see the entire design.
 
 Press **F9** in **Filter/Filter.cfproj** for transient and frequency response plots. In **Relay/Relay.cfproj**, open **Channel.cfsch** to try a repeated circuit and a supply sweep. Virtual parts let you run these examples without footprints. Replace them with real devices before laying out a board.
 

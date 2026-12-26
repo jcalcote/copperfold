@@ -2,6 +2,10 @@
 
 The [retrospective register](deferred-capabilities.md) supplies the user impact, evidence, owner and closure check for each DC number. This is the working queue for the [release roadmap](road-to-1.0.md). A milestone groups related tasks around one demonstrable result. It can span several releases. Numbering suggests work order within a topic. Pull a later topic forward when its release comes up, subject to prerequisites. Owners retain their original review assignments.
 
+## 0.13.0 migration scope
+
+[Sequence](0.13.0.md) · [Qualification](../verification/013-m12.md). All eight original M21 assignments reviewed. Across the register, 17 prior findings and 48 new ones reached Verified. Eleven new follow-ups concern editing, physical output, simulation and narrow layouts (DC-436, 447, 448, 450, 458–461, 467, 468, 470). The open count fell from 358 to 352. See the individual rows for the remaining acceptance checks.
+
 ## 0.12.0 simulation scope
 
 [Sequence](0.12.0.md) · [Audit](../verification/012-s01-audit.md). Review all 18 original M19–20 assignments, plus library revision, global variables and solver settings. M31 and M14 contribute repeatable agent experiments and readable local circuits. The five additions DC-386–390 are separate from the historical counts below. Specialist work retains its classification until independently retested.

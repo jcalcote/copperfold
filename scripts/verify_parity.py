@@ -20,6 +20,10 @@ expect($('topics').children.length === areas.length);
 expect(Boolean(commit) === EXPECTED_PUBLIC);
 for(const anchor of document.links){
  const path=anchor.getAttribute('href');
+ if(path==='#findings'){
+  expect(anchor.closest('#migration') && $('findings'));
+  continue;
+ }
  if (commit && (anchor.closest('.cf-top,.cf-foot') || ['../guide/','../roadmap/'].includes(path))) continue;
  if(path.startsWith('https://github.com/jcalcote/copperfold/issues/new') ||
     path==='https://github.com/jcalcote/copperfold/releases/latest')continue;

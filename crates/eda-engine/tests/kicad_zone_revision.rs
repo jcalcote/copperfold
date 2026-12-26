@@ -146,6 +146,19 @@ fn two_segment_tip_width_change_and_selected_removal() {
 fn missing_route_is_reported_per_region_and_blocks_films() {
     let raw = DUAL.replace("(start 50 51)", "(start 52.9 51)");
     let s = reopen(&convert(&raw).unwrap());
+    let mut restored = s.clone();
+    // Remove the orphan and its ownership record on the same board.
+    let orphan = *restored.pcb.board.drops.unresolved.keys().next().unwrap();
+    let board = &mut restored.pcb.board;
+    let before = board.fixed_copper.len();
+    board.fixed_copper.retain(|region| region.id != orphan);
+    assert_eq!(board.fixed_copper.len() + 1, before);
+    board.drops.unresolved.remove(&orphan);
+    assert!(
+        !checks::drc(&restored)
+            .iter()
+            .any(|f| f.rule_id == "DRC_TEARDROP_HOST")
+    );
     let drops = &s.pcb.board.drops;
     assert!(drops.owners.is_empty());
     assert_eq!(drops.unresolved.len(), 1);

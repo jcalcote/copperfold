@@ -623,3 +623,38 @@ fn omitted_board_setting_requires_reset_or_transfer() {
     change(&mut e, edit(true));
     assert!(ratsnest(&reopen(e.snapshot())).is_empty());
 }
+
+#[test]
+fn unresolved_terminal_numbers_clear_after_repair() {
+    let mut s = pair();
+    for (row, invalid) in [("1 99", true), ("1 2", false)] {
+        let c = s
+            .schematic
+            .components
+            .iter_mut()
+            .find(|c| c.designator == "R1")
+            .unwrap();
+        c.part_options.pin_connections = spec(&[row]);
+        let symbol = c.id;
+        assert_eq!(
+            checks::erc(&s)
+                .iter()
+                .any(|f| f.rule_id == "ERC_PIN_CONNECTIONS" && f.object_ids.contains(&symbol)),
+            invalid
+        );
+        let b = s
+            .pcb
+            .components
+            .iter_mut()
+            .find(|b| b.designator == "R1")
+            .unwrap();
+        b.connections.local = spec(&[row]);
+        let footprint = b.id;
+        assert_eq!(
+            checks::drc(&s)
+                .iter()
+                .any(|f| f.rule_id == "DRC_PAD_CONNECTIONS" && f.object_ids.contains(&footprint)),
+            invalid
+        );
+    }
+}

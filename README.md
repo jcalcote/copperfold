@@ -13,7 +13,7 @@ Copperfold is an independent project. It is not affiliated with, sponsored by or
 <!-- parity:start -->
 ## Progress toward 1.0
 
-The development branch tracks **143 workflows in 13 areas**. The [latest download](https://github.com/jcalcote/copperfold/releases/latest) may have fewer features. The latest audit snapshot is dated 2026-12-24.
+The development branch tracks **143 workflows in 13 areas**. The [latest download](https://github.com/jcalcote/copperfold/releases/latest) may have fewer features. The latest audit snapshot is dated 2026-12-26.
 
 | Workflow status | All tracked | Required for 1.0 |
 | --- | ---: | ---: |
@@ -34,13 +34,15 @@ Know a workflow that behaves differently? Choose **Report a discrepancy** on the
 
 ## What’s in the download?
 
-[0.12.0 developer preview](https://github.com/jcalcote/copperfold/releases/tag/v0.12.0) adds circuit simulation examples, schematic sources and probes, model checks and saved waveform comparisons.
+[0.13.0 developer preview](https://github.com/jcalcote/copperfold/releases/tag/v0.13.0) focuses on KiCad migration. Open **File → Import Wizard** to convert a project, standalone document, library or batch. Review connections, layer assignments and missing dependencies before working on the new copy.
 
-Open a writable copy of **Filter/Filter.cfproj** and press **F9**. Follow the [filter exercise](docs/releases/0.12.0.md#find-the-filter-cutoff) to measure its cutoff frequency. Try **Relay/Relay.cfproj** for two repeated channels.
+Follow the [import walkthrough](docs/releases/0.13.0.md#try-an-import) or explore one of the included projects below. The [verification report](docs/verification/013-m12.md) describes the seven public designs we tested and the differences we found.
 
 ## Get started
 
 **Filename change in 0.11.0.** New Copperfold projects use `.cfproj`, schematics use `.cfsch` and PCBs use `.cfpcb`. Older projects still open and keep their existing filenames when saved. Use the file as named in your download. If a guide shows `.cfproj` and you have the 0.10.0 archive, look for `.edaproj`.
+
+Already have a KiCad design? Start with [the Import Wizard](https://jcalcote.github.io/copperfold/start/projects/) and compare the schematic connections with the board before continuing in Copperfold.
 
 ### Run a download
 
@@ -145,7 +147,7 @@ Open **Generic RC/rc.cfproj** from the download or `rc.edaproj` in a copy of [ge
 
 ![Generic RC schematic with an output probe and the Simulation Dashboard showing 0.846733 V at 1 kHz](docs/images/desktop/rc-sweep.png)
 
-In the 0.12.0 preview, open **Filter/Filter.cfproj** and press **F9**. In **AC Sweep**, use the two waveform cursors to find the −3 dB point near 20.1 kHz. For a hierarchical example, open **Relay/Relay.cfproj**, open **Channel.cfsch** and press **F9**. Check the second supply step for a **LOAD** plateau near 11.995 V. Both are simulation exercises with virtual parts.
+In the extracted archive, open **Filter/Filter.cfproj** and press **F9**. In **AC Sweep**, use the two waveform cursors to find the −3 dB point near 20.1 kHz. For a hierarchical example, open **Relay/Relay.cfproj**, open **Channel.cfsch** and press **F9**. Check the second supply step for a **LOAD** plateau near 11.995 V. Both are simulation exercises with virtual parts.
 
 For a design of your own, open **Simulate → Simulation Dashboard** to select models and sources. Use **Simulate → Place Probe** on a wire or pin. Press **F9** to run an operating point, DC sweep, transient response or AC sweep. Save the experiment in a `.cfsim` file. Save a Simulation Data document separately as `.cfsdf` to reopen its results. Lock a baseline before changing the circuit.
 

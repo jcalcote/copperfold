@@ -26,7 +26,7 @@ Each file owns its task IDs. Use the topic prefix and the next unused number, su
 | [Manufacturing and assembly](manufacturing.md) | MFG | 0.10.0 | [Scope review 2026-12-20](../verification/0.10.0-m1.md) |
 | [Technical documentation](documentation.md) | DOC | 0.9.0 | [Retrospective 2026-12-23](../verification/retro-z09-exit.md) |
 | [Mechanical integration](mechanical.md) | MEC | 0.15.0 | Initial pass 2026-12-18 |
-| [Design interoperability](interoperability.md) | IO | 0.13.0 | Initial pass 2026-12-18 |
+| [Design interoperability](interoperability.md) | IO | 0.13.0 | [Migration review 2026-12-26](../verification/013-m12.md) |
 | [Collaboration and revision control](collaboration.md) | COL | 0.16.0 onward | Initial pass 2026-12-18 |
 | [Advanced systems](advanced-systems.md) | ADV | Specialist scope review | Initial pass 2026-12-18 |
 
@@ -42,7 +42,7 @@ Follow the [website build instructions](../website.md) to preview the dashboard 
 | --- | --- | --- |
 | Baseline | Before P11 | Record current scope, evidence, gaps and unreviewed areas. |
 | Release | Before every release | Review changed tasks, ordinary follow-on edits, reported regressions and affected adjacent workflows. Reopen stale evidence. Compare the candidate with the previous snapshot. |
-| Comprehensive | Every three to four development releases, next around 0.13.0 or 0.14.0 | Revisit all public chapters, including new features, deferred areas and prior scope decisions. Update the roadmap and refresh evidence for critical workflows. |
+| Comprehensive | Every three to four development releases, next in 0.14.0 | Revisit all public chapters, including new features, deferred areas and prior scope decisions. Update the roadmap and refresh evidence for critical workflows. |
 
 After reviewing the report, run `python3 scripts/parity.py --snapshot YYYY-MM-DD-label --update-readme` with a dated release or audit label. Commit the new file in [history](history/) with the inventory and verification notes. Keep previous snapshots unchanged. Each preserves task IDs, scope and status. Git retains the corresponding source and evidence links. Compare the same IDs before interpreting changes in totals. A newly discovered requirement can increase the open count without any regression.
 

@@ -21,6 +21,16 @@ class Observations(unittest.TestCase):
     def verify(self, text):
         verify_observations([(self.rule, "wiring", "contacts")], text)
 
+    def test_nested_erc_cannot_supply_a_directive_control(self):
+        nested = self.sample()
+        checks = [(key, "wiring", "contacts") for key in (self.rule, "ERC_DIRECTIVE")]
+        text = self.heading + self.sample(fault=True) + nested
+        self.rule = "ERC_DIRECTIVE"
+        text += self.sample(fault=True) + nested
+        with self.assertRaises(SystemExit):
+            verify_observations(checks, text)
+        verify_observations(checks, text + self.sample())
+
     def test_matrix_control(self):
         for rule, before, after in [
             ("ERC_PIN_CONFLICT", self.matrix, self.matrix.replace("Fatal", "NoReport")),
