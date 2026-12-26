@@ -3419,3 +3419,10 @@ DC-373–376 retain table editing, generated schedules, controlled templates and
 
 - Result. Legacy projects, loose sheets and supplied caches, offline library placement, net classes and edited plot checks. ECC83 matched all 13 connectivity groups and 33 holes after retirement. Legacy pours have measurable differences. Review refill and silk before fabrication.
 - Interaction. X11 and native Wayland File → Import Wizard from startup and editor, typed paths, Next, Back, explicit library repair, source-change refusal, Finish, schematic title, board inspection, DRC and Save All. Narrow checks included wrong file, Remove, cancellation and dirty editor. Native picker and other systems unverified.
+
+## M8T offline references
+
+2026-12-25 · IO-001/002/004/005 · [Contract and sources](013-m08t.md) · [Independent checks](../verification/013-m08t.md) · [ADR 0182](../adr/0182-offline-component-references.md)
+
+- Result. Paired and loose references, embedded files, source retirement, saved identity, wrong checksums and missing dependencies. Public KiCad amplifier and IBIS examples retained every referenced model file and matched 13 and nine groups respectively. Retained files with unsupported settings remain unbound. DC-467/468 track link authoring and IBIS simulation.
+- Interaction. X11 and native Wayland File → Import Wizard, missing PDF retry via Back, Parameters → Links and part context References. Verified exact clipboard and offline file exports, cancellation, collision refusal and permission errors. Additional scrolling at narrow width. Other platforms and full manual model replacement gestures unverified.

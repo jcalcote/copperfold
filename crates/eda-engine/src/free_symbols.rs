@@ -25,8 +25,10 @@ impl Definition {
         if let Some(o) = &mut symbol.import {
             o.bodies.clear();
             o.step_model = None;
-            o.spice_models.clear();
-            o.datasheet_pdf.clear();
+            if o.references.links.is_empty() {
+                o.spice_models.clear();
+                o.datasheet_pdf.clear();
+            }
             o.alternate_footprint_ids.clear();
             o.footprint_id = Id::nil();
         }

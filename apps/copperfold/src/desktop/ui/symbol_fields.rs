@@ -351,10 +351,14 @@ impl DesktopApp {
         c: &eda_model::Component,
         sym: &eda_model::Symbol,
     ) {
-        if sym.display.fields.is_empty() && c.part_options.fields.is_empty() {
-            return;
-        }
         ui.collapsing("Parameters", |ui| {
+            let (show, feedback) = references::parameters(ui, sym, c.id);
+            if let Some(message) = feedback {
+                self.status = format!("{} · {message}", c.designator);
+            }
+            if show {
+                return;
+            }
             for f in layout::fields(sym, &c.part_options) {
                 ui.push_id(f.id, |ui| {
                     let title = match f.key.as_str() {
@@ -376,6 +380,9 @@ pub(super) fn library(ui: &mut egui::Ui, s: &mut eda_model::Symbol, selected: Op
     pin_functions::library(ui, s, selected);
     if !s.display.fields.is_empty() {
         ui.collapsing("Parameters", |ui| {
+            if references::parameters(ui, s, s.id).0 {
+                return;
+            }
             for f in &mut s.display.fields {
                 ui.push_id(f.id, |ui| {
                     ui.collapsing(f.name.clone(), |ui| {

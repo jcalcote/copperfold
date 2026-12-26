@@ -646,3 +646,56 @@ fn page_style_accepts_literal_titles_and_keeps_fallbacks() -> anyhow::Result<()>
     }
     Ok(())
 }
+
+#[test]
+fn cache_references_survive_retirement_and_explicit_clears() -> anyhow::Result<()> {
+    let src = tempfile::tempdir()?;
+    let root = src.path();
+    let pro = design(root);
+    let source = b".model X R(R=10)\r\n";
+    fs::write(root.join("guide.pdf"), b"%PDF-legacy")?;
+    fs::write(root.join("r.lib"), source)?;
+    let cache = root.join("Pair-cache.LIB");
+    fs::write(&cache,LIB.replace("ALIAS", "F3 \"guide.pdf\" 0 0 50 H I C CNN\nF4 \"r.lib\" 0 0 50 H I C CNN \"Spice_Lib_File\"\nALIAS"))?;
+    let sch = root.join("Pair.SCH");
+    fs::write(
+        &sch,
+        sheet().replace(
+            "1 3000 2000\n1 0",
+            "F 3 \"~\" H 3000 2000 50 0001 C CNN\n1 3000 2000\n1 0",
+        ),
+    )?;
+    for path in [pro, sch, cache] {
+        let (s, _) = if path.extension().unwrap() == "LIB" {
+            convert_selection(None, false, &[path])?
+        } else {
+            convert_project(&path)?
+        };
+        let dst = tempfile::tempdir()?;
+        let project = dst.path().join(format!("{}.cfproj", s.manifest.name));
+        save_all(&project, &s)?;
+        let s = load_project(&project)?;
+        let symbols = s
+            .symbols
+            .symbols
+            .iter()
+            .filter(|sym| {
+                s.schematic.components.is_empty()
+                    || s.schematic.components.iter().any(|c| c.symbol_id == sym.id)
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(symbols.len(), 2);
+        for sym in symbols {
+            let o = sym.import.as_ref().unwrap();
+            let clear = s
+                .schematic
+                .components
+                .iter()
+                .any(|c| c.symbol_id == sym.id && c.designator == "R2");
+            assert_eq!(o.datasheet_pdf.is_empty(), clear);
+            assert_eq!(o.references.links.last().unwrap().source, source);
+            assert!(o.spice_models.is_empty());
+        }
+    }
+    Ok(())
+}

@@ -159,6 +159,7 @@ impl DesktopApp {
                     }
                 } else {
                     self.placement_options.pin_assignments.clear();
+                    self.placement_options.exclude_from_sim = next.simulation_excluded_by_default();
                 }
             }
         }
@@ -175,6 +176,7 @@ impl DesktopApp {
             && let Some(root) = state.symbols.symbols.iter().find(|s| s.id == unit.family)
         {
             self.symbol = Some(graphical::preferred(&state.symbols.symbols, root).id);
+            self.placement_options.exclude_from_sim = root.simulation_excluded_by_default();
             self.placement_package = None;
         }
     }
@@ -233,6 +235,14 @@ impl DesktopApp {
             self.placement_package = None;
             self.designator = repeat_reference(sch, &self.designator)
                 .unwrap_or_else(|| next_designator(state, sch, symbol.id));
+        }
+        if let Some(next) = state
+            .symbols
+            .symbols
+            .iter()
+            .find(|s| Some(s.id) == self.symbol && s.id != symbol.id)
+        {
+            self.placement_options.exclude_from_sim = next.simulation_excluded_by_default();
         }
     }
 }
@@ -296,28 +306,12 @@ impl DesktopApp {
                     .then_some(&c.part_options.source_parameters)
             })
             .or_else(|| origin.map(|o| &o.parameters));
-        let pdf = origin
-            .map(|o| o.datasheet_pdf.as_slice())
-            .unwrap_or_default();
         if let Some(parameters) = parameters
-            && (!parameters.is_empty() || !pdf.is_empty())
+            && !parameters.is_empty()
         {
             ui.collapsing("Imported parameters", |ui| {
                 for (name, value) in parameters {
-                    ui.label(format!("{name} · {value}"));
-                }
-                if !pdf.is_empty()
-                    && ui.button("Save datasheet copy…").clicked()
-                    && let Some(path) = rfd::FileDialog::new()
-                        .set_file_name("datasheet.pdf")
-                        .save_file()
-                {
-                    self.status = match std::fs::write(path, pdf) {
-                        Ok(()) => "Saved datasheet copy".into(),
-                        Err(e) => format!(
-                            "Datasheet copy failed · {e}. Choose a writable file and try again."
-                        ),
-                    };
+                    ui.add(egui::Label::new(format!("{name} · {value}")).wrap());
                 }
             });
         }

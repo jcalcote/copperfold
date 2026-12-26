@@ -179,18 +179,19 @@ fn property<'a>(node: &'a Node, name: &str) -> Result<&'a str> {
     Ok(value)
 }
 
-fn parameters(node: &Node) -> BTreeMap<String, String> {
+pub(crate) fn parameters(node: &Node) -> BTreeMap<String, String> {
     node.children("property")
         .filter_map(|p| {
             let (key, value) = (p.atom(1).ok()?, p.atom(2).ok()?);
             (!matches!(key, "Reference" | "Value" | "Footprint")
-                && !matches!(value.trim(), "" | "~"))
+                && (!matches!(value.trim(), "" | "~") || references::relevant(key)))
             .then(|| (key.into(), value.into()))
         })
         .collect()
 }
 
 pub(crate) mod legacy;
+pub(crate) mod references;
 pub use legacy::companions;
 mod annotations;
 pub use annotations::{Prior, PriorProjects};
@@ -398,19 +399,30 @@ impl Reader<'_> {
                     default
                 })
             };
+            let embedded_symbol = symbol
+                .children("lib_name")
+                .next()
+                .map(|p| p.atom(1))
+                .transpose()?
+                .unwrap_or(source);
+            let exclude_default = if symbol.children("exclude_from_sim").next().is_none() {
+                sheet
+                    .children("lib_symbols")
+                    .flat_map(|n| n.children("symbol"))
+                    .find(|s| s.atom(1).ok() == Some(embedded_symbol))
+                    .map(|s| schematic::flag(s, "exclude_from_sim", false))
+                    .transpose()?
+                    .unwrap_or_default()
+            } else {
+                false
+            };
             let part = PlacedSymbol {
                 style: style.unwrap_or(1),
                 reference: reference.clone(),
                 unit,
                 value: property(symbol, "Value")?.into(),
                 lib_id: source.into(),
-                embedded_symbol: symbol
-                    .children("lib_name")
-                    .next()
-                    .map(|p| p.atom(1))
-                    .transpose()?
-                    .unwrap_or(source)
-                    .into(),
+                embedded_symbol: embedded_symbol.into(),
                 sheet_file: relative.into(),
                 parameters: parameters(symbol),
                 datasheet: property(symbol, "Datasheet").ok().map(str::to_owned),
@@ -423,7 +435,7 @@ impl Reader<'_> {
                 in_bom: role("in_bom", true),
                 in_pos_files: role("in_pos_files", true),
                 dnp: role("dnp", false),
-                exclude_from_sim: role("exclude_from_sim", false),
+                exclude_from_sim: role("exclude_from_sim", exclude_default),
             };
             ensure!(
                 self.report.symbols.insert(key.clone(), part).is_none(),
@@ -980,7 +992,6 @@ impl LibrarySource for Source {
         key: &str,
         review: &mut crate::simulation::spice::SourceReview,
     ) -> Result<LibraryPart> {
-        use crate::simulation::spice;
         let id: Id = key.parse()?;
         let board = self.report.board.as_ref().context("Project has no PCB")?;
         let fp = board
@@ -1057,91 +1068,32 @@ impl LibrarySource for Source {
             );
         }
         let mut fields = parameters(placed);
-        fields.extend(symbol.parameters.clone());
-        let origin = part.symbol.import.as_mut().context("Missing part source")?;
-        if let Some(value) = symbol
-            .datasheet
-            .as_deref()
-            .filter(|v| !matches!(v.trim(), "" | "~"))
-            .or_else(|| fields.get("Datasheet").map(String::as_str))
-            .or_else(|| property(definition, "Datasheet").ok())
-            .map(str::trim)
-            .filter(|v| !matches!(*v, "" | "~"))
-            .map(str::to_owned)
-        {
-            if value.split_once("://").is_some_and(|(scheme, _)| {
-                scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("http")
-            }) {
-                origin.source_notice = Some(format!("Datasheet: {value}"));
-                fields.insert("Datasheet".into(), value);
-            } else if let Some(data) = models::pdf(&self.root, &value) {
-                origin.datasheet_pdf = data;
-                fields.insert("Datasheet".into(), "Embedded PDF".into());
-            } else {
-                part.notices.push(format!(
-                    "{}: local datasheet unavailable or unsupported: {value}",
-                    fp.reference
-                ));
-                // Retain the reference as plain source metadata, never a live link.
-                fields.insert("Datasheet".into(), value);
-            }
-        }
-        let files = ["Sim.Library", "Spice_Lib_File"]
-            .into_iter()
-            .filter_map(|key| {
-                fields
-                    .remove(key)
-                    .filter(|s| !s.is_empty())
-                    .map(|v| (key, v))
+        references::overlay(
+            &mut fields,
+            parameters(definition)
+                .into_iter()
+                .filter(|(k, _)| references::relevant(k))
+                .collect(),
+        );
+        references::overlay(&mut fields, symbol.parameters.clone());
+        let mut units = vec![part.symbol];
+        units.append(&mut part.other_units);
+        part.notices
+            .retain(|n| !n.starts_with("Simulation model skipped"));
+        part.notices.extend(
+            self.scope(symbol, definition)
+                .attach(&mut units, fields, review)?,
+        );
+        part.symbol = units.remove(0);
+        part.other_units = units;
+        if part.footprint.details.mounting_hole
+            && part.symbol.import.as_ref().is_some_and(|o| {
+                o.parameters
+                    .keys()
+                    .any(|k| references::relevant(k) && k != "Datasheet")
             })
-            .collect::<Vec<_>>();
-        if let Some((_, reference)) = files.first() {
-            let mut acquire = || -> Result<_> {
-                ensure!(
-                    files.iter().all(|(_, v)| v == reference),
-                    "Conflicting simulation library properties"
-                );
-                let name = fields.get("Sim.Name").filter(|s| !s.is_empty());
-                let alias = fields.get("Spice_Model").filter(|s| !s.is_empty());
-                ensure!(
-                    name.is_none() || alias.is_none() || name == alias,
-                    "Conflicting model definitions"
-                );
-                let path = models::local(&self.root, reference, spice::EXTENSIONS)
-                    .context("Missing or unsupported simulation library")?;
-                let source = path
-                    .strip_prefix(&self.root)?
-                    .to_str()
-                    .context("Invalid model path")?;
-                let preview = spice::Preview::read(source, std::fs::File::open(&path)?)?;
-                kicad::associated_models(
-                    review.collect(preview)?,
-                    name.or(alias).map(String::as_str),
-                    fields.get("Sim.Pins").map(String::as_str),
-                )
-            };
-            match acquire() {
-                Ok(assets) => {
-                    for (key, _) in files {
-                        fields.insert(key.into(), format!("Embedded: {}", assets[0].source));
-                    }
-                    origin.spice_models = assets;
-                }
-                Err(e) => part.notices.push(format!(
-                    "{}: simulation model skipped · {reference} · {e:#}",
-                    fp.reference
-                )),
-            }
-        }
-        if part.footprint.details.mounting_hole {
-            if !origin.spice_models.is_empty()
-                || fields.keys().any(|k| {
-                    k.to_lowercase().starts_with("sim.") || k.to_lowercase().starts_with("spice")
-                })
-            {
-                part.notices.push(format!("{} · Electrical model cannot run without terminals. Restore the pins or remove the model.",fp.reference));
-            }
-            origin.spice_models.clear();
+        {
+            part.notices.push(format!("{} · Electrical model cannot run without terminals. Restore the pins or remove the model.",fp.reference));
         }
         for note in &mut part.notices {
             if note.contains("source unit metadata")
@@ -1153,18 +1105,12 @@ impl LibrarySource for Source {
                 *note = format!("{} · {note}", fp.reference);
             }
         }
-        origin.parameters = fields;
         // Each paired definition belongs to a particular physical device. Its
         // value can differ from both the library name and the source default.
         part.symbol.display.placement_value = Some(symbol.value.clone());
         // Placed overrides belong to the device, independent of its display.
         for unit in &mut part.other_units {
             unit.display.placement_value = Some(symbol.value.clone());
-            if let Some(other) = &mut unit.import {
-                other.parameters.clone_from(&origin.parameters);
-                other.source_notice.clone_from(&origin.source_notice);
-                other.datasheet_pdf.clone_from(&origin.datasheet_pdf);
-            }
         }
         Ok(part)
     }

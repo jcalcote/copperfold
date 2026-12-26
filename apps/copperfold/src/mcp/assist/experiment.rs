@@ -29,6 +29,9 @@ pub(super) fn inspect(s: &ProjectState, setup: &Setup) -> Result<Value> {
             b.model = model.clone();
             suggested = Some(b);
         }
+        if targets.has_source_model(name) {
+            suggested = None;
+        }
         rows.insert(name,json!({"physical_id":pkg.map(|p|p.physical),"sections":sections,"models":candidates,"passive_suggestion":suggested,
             "source":targets.devices.get(name).map(|d|json!({"maker":d.maker,"mpn":d.mpn,"package":d.package}))}));
     }

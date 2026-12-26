@@ -96,6 +96,8 @@
 
 [M8S legacy migration](../verification/013-m08s.md) · [Acceptance](../specs/workflow-matrix.md#m8s-legacy-migration) · 2026-12-25. IO-001/002/004/005. Legacy .pro, .sch and .lib including offline re-use and matched ECC83 connectivity. Review actual pours and DC-466 before relying on artwork.
 
+[M8T offline references](../verification/013-m08t.md) · [Acceptance](../specs/workflow-matrix.md#m8t-offline-references) · 2026-12-25. IO-001/002/004/005. Component Links and References, byte comparisons after source retirement and explicit model review. Authoring and IBIS execution remain DC-467/468.
+
 ## Tasks
 
 | ID and user task | Altium source and date | Required for 1.0 | Status | Counterpart | Design evidence | Interaction evidence | Gap, next release or deferral reason |

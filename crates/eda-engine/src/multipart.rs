@@ -480,6 +480,15 @@ pub(crate) fn update_definitions(
         }
         symbol.name.clone_from(&root.name);
         let mut source = origin.clone();
+        if let Some(existing) = state
+            .symbols
+            .symbols
+            .iter()
+            .find(|s| s.id == symbol.id)
+            .and_then(|s| s.import.as_ref())
+        {
+            source.references.exclude_from_sim = existing.references.exclude_from_sim;
+        }
         if symbol.id != family {
             source.step_model = None;
             source.spice_models.clear();

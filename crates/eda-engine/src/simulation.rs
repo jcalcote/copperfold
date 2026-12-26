@@ -86,6 +86,22 @@ impl Targets {
             })
     }
 
+    /// A source declaration supersedes guesses from a designator. Manual
+    /// repair through the model review editor remains available.
+    pub fn has_source_model(&self, reference: &str) -> bool {
+        self.packages.get(reference).is_some_and(|pkg| {
+            pkg.sections.values().any(|s| {
+                s.symbol.import.as_ref().is_some_and(|o| {
+                    o.references.exclude_from_sim
+                        || o.references
+                            .links
+                            .iter()
+                            .any(|link| link.name != "Datasheet")
+                })
+            })
+        })
+    }
+
     /// The schematic family takes precedence over a retained designator.
     /// Leave independently chosen fitted and SPICE models to their own checks.
     pub fn passive_model(&self, reference: &str) -> Option<&Model> {

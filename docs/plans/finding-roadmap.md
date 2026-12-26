@@ -173,6 +173,7 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-248 | Swap interactively while routing | PCB | Advanced | Desirable | Large | M10 · Pin and gate exchange | - |
 | DC-249 | Choose label back-annotation | PCB | Advanced | Desirable | Medium | M10 · Pin and gate exchange | - |
 | DC-015 | Edit library pins and artwork | Library | Fundamental | Required | Large | M11 · Library authoring | - |
+| DC-467 | Author component links and contextual help | Library | Usability | Desirable | Medium | M11 · Library authoring | - |
 | DC-016 | Transform footprint primitives | Library | Fundamental | Required | Large | M11 · Library authoring | - |
 | DC-018 | Extract reusable libraries | Library | Fundamental | Desirable | Large | M11 · Library authoring | - |
 | DC-154 | Manage multipart models | Library | Fundamental | Required | Large | M11 · Library authoring | - |
@@ -263,6 +264,7 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-392 | Place semiconductor passives | Simulation | Advanced | Desirable | Large | M19 · Simulation models | - |
 | DC-393 | Extend parameter wizard families | Simulation | Advanced | Desirable | Large | M19 · Simulation models | - |
 | DC-394 | Extract additional characteristic curves | Simulation | Advanced | Desirable | Large | M19 · Simulation models | - |
+| DC-468 | Simulate imported IBIS models | Simulation | Advanced | Desirable | Large | M19 · Simulation models | - |
 | DC-395 | Style and filter simulation drives | Simulation | Advanced | Desirable | Medium | M19 · Simulation models | - |
 | DC-411 | Disambiguate shared-return source and differential overlays | Simulation | Usability | Desirable | Medium | M19 · Simulation models | - |
 | DC-396 | Control sources through four terminals and nonlinear functions | Simulation | Advanced | Desirable | Large | M19 · Simulation models | - |
@@ -291,7 +293,6 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-465 | Preserve tuning group references to sub-grid traces | PCB | Fundamental | Required | Medium | M21 · Migration | - |
 | DC-466 | Preserve solid circular board ink | PCB | Usability | Required | Small | M21 · Migration | - |
 | DC-449 | Resolve footprint zone connections | PCB | Fundamental | Required | Medium | M21 · Migration | DC-432 |
-| DC-433 | Keep referenced local documents offline | Library | Fundamental | Required | Large | M21 · Migration | - |
 | DC-434 | Complete large migrated board output requests | Project | Fundamental | Required | Medium | M21 · Migration | - |
 | DC-435 | Preserve KiCad package unit membership | Library | Fundamental | Required | Medium | M21 · Migration | - |
 | DC-441 | Qualify transient recovery lock contention | Project | Fundamental | Required | Medium | M01 · Output and recovery checks | - |

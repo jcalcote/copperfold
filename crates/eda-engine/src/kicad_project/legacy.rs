@@ -495,7 +495,7 @@ pub(super) fn merge_units(report: &mut Inspection) -> Result<()> {
             .map(|(k, v)| (k.as_str(), v))
             .chain([("Footprint", &s.footprint), ("Value", &s.value)])
         {
-            if !matches!(value.trim(), "" | "~") {
+            if references::relevant(key) || !matches!(value.trim(), "" | "~") {
                 ensure!(
                     attrs
                         .insert(key.into(), value.clone())

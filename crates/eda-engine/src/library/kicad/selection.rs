@@ -3,6 +3,7 @@
 use super::*;
 use crate::kicad_project::{
     Conversion, Input, Prior, convert_design_selection, convert_sheet_selection, legacy,
+    parameters, references,
 };
 use eda_model::{DocumentKind, DocumentRef, Footprint, ProjectState};
 use std::{
@@ -284,6 +285,7 @@ impl Batch<'_> {
         &mut self,
         source: &Path,
         revision: &str,
+        folder: &Path,
         pkg: &Package,
         key: &str,
     ) -> Result<String> {
@@ -317,14 +319,6 @@ impl Batch<'_> {
         super::fields::derived(&mut units, &chain)?;
         for note in notes {
             self.notice(source, note);
-        }
-        if chain.iter().any(|(_, n)| {
-            n.children("property").any(|p| {
-                p.atom(1)
-                    .is_ok_and(|s| s.starts_with("Sim.") || s.starts_with("Spice_"))
-            })
-        }) {
-            self.notice(source, format!("{name} · Simulation models omitted"));
         }
         let mut terminals = BTreeMap::new();
         for unit in &mut units {
@@ -385,6 +379,7 @@ impl Batch<'_> {
                         model.source.display()
                     )),
                     parameters: Default::default(),
+                    references: Default::default(),
                     datasheet_pdf: vec![],
                     bodies: vec![],
                     spice_models: vec![],
@@ -438,6 +433,28 @@ impl Batch<'_> {
                 record("extension.kicad_prefixes", prefix)?;
             }
         }
+        let mut fields = BTreeMap::new();
+        let mut exclude = false;
+        for (_, node) in chain.iter().rev() {
+            references::overlay(&mut fields, parameters(node));
+            if node.children("exclude_from_sim").next().is_some() {
+                exclude = match node.scalar("exclude_from_sim")? {
+                    "yes" => true,
+                    "no" => false,
+                    _ => bail!("Invalid exclude_from_sim"),
+                };
+            }
+        }
+        let scope = references::Scope {
+            root: folder,
+            embedded: chain.iter().map(|(_, n)| *n).collect(),
+            reference: &name,
+            exclude,
+            placements: None,
+        };
+        for note in scope.attach(&mut units, fields, &mut Default::default())? {
+            self.notice(source, note);
+        }
         let list = units
             .iter()
             .map(|s| {
@@ -448,6 +465,7 @@ impl Batch<'_> {
             .join(", ");
         let label = if units.len() == 1 { "unit" } else { "units" };
         self.state.symbols.symbols.extend(units);
+        references::check_collection(&self.state.symbols.symbols)?;
         Ok(format!("{name} · {label} {list} · {status}"))
     }
 
@@ -544,10 +562,12 @@ impl Batch<'_> {
             }
         }
         ensure!(!pkg.symbols.is_empty(), "Expected a nonempty KiCad library");
+        let path = path.canonicalize()?;
+        let folder = path.parent().context("Missing library folder")?;
         let mut entries = vec![];
         for key in pkg.symbols.keys() {
             entries.push(
-                self.symbol(source, &revision, &pkg, key)
+                self.symbol(source, &revision, folder, &pkg, key)
                     .with_context(|| format!("Symbol {key}"))?,
             );
         }

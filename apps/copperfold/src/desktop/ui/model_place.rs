@@ -357,6 +357,7 @@ impl DesktopApp {
             self.placement_package = None;
             self.placement_catalog = None;
             self.placement_options = Default::default();
+            self.placement_options.exclude_from_sim = s.simulation_excluded_by_default();
             self.model_filter.placing = None;
             self.selection.replace(None);
             self.value = eda_engine::library::datasheets::placement_value(&s).into();

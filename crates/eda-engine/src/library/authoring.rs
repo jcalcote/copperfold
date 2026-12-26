@@ -53,6 +53,7 @@ pub fn blank() -> LibraryPart {
         }],
         import: Some(ImportOrigin {
             parameters: Default::default(),
+            references: Default::default(),
             datasheet_pdf: vec![],
             provider: PROVIDER.into(),
             device_key: Id::new_v4().to_string(),

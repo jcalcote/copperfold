@@ -121,6 +121,7 @@ fn s11_curve_and_physical_handoff() -> Result<()> {
         .unwrap();
     s.symbols.symbols[index].import = Some(eda_model::schematic::ImportOrigin {
         parameters: Default::default(),
+        references: Default::default(),
         datasheet_pdf: b"%PDF-test".to_vec(),
         bodies: vec![],
         spice_models: vec![],

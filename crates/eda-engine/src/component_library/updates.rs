@@ -409,6 +409,39 @@ fn replace(
     next.value = value.trim().into();
     next.footprint_id = Some(fp.id);
     let options = &mut next.part_options;
+    // Reference fields and link payloads must change together. Old instance
+    // text must not label a replacement's unrelated PDF or simulation file.
+    if old.id != new.id
+        && [old, new]
+            .iter()
+            .any(|s| s.import.as_ref().is_some_and(|o| !o.references.is_empty()))
+    {
+        use crate::kicad_project::references::relevant;
+        for field in options
+            .fields
+            .iter()
+            .chain(&old.display.fields)
+            .filter(|f| relevant(&f.key))
+        {
+            options.field_values.remove(&field.id);
+        }
+        options.fields.retain(|f| !relevant(&f.key));
+        options.source_parameters.retain(|k, _| !relevant(k));
+        if let Some(origin) = &new.import {
+            if !options.source_parameters.is_empty() {
+                options.source_parameters.extend(
+                    origin
+                        .parameters
+                        .iter()
+                        .filter(|(k, _)| relevant(k))
+                        .map(|(k, v)| (k.clone(), v.clone())),
+                );
+            }
+            // Keep an explicit exclusion on the existing placement and
+            // always honor a source exclusion on the new definition.
+            options.exclude_from_sim |= origin.references.exclude_from_sim;
+        }
+    }
     for (number, a) in std::mem::take(&mut options.pin_assignments) {
         let target = map.get(&number).context("Unmapped pin function")?;
         new.validate_assignment(target, &a)

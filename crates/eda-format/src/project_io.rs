@@ -773,7 +773,9 @@ pub fn validate_project(state: &ProjectState) -> Result<(), FormatError> {
             && (item.part_options.schematic_only
                 || item.footprint_id.is_some()
                 || !symbols.get(&item.symbol_id).is_some_and(|s| {
-                    s.import.is_none()
+                    s.import
+                        .as_ref()
+                        .is_none_or(|o| o.provider == "kicad-symbol" && o.footprint_id.is_nil())
                         && s.unit.is_none()
                         && s.pins.is_empty()
                         && !s.artwork.is_empty()
@@ -991,6 +993,11 @@ pub fn validate_project(state: &ProjectState) -> Result<(), FormatError> {
         }
         if let Some(origin) = &symbol.import
             && !symbol.simulation_only()
+            && !(origin.provider == "kicad-symbol"
+                && origin.footprint_id.is_nil()
+                && origin.bodies.is_empty()
+                && origin.step_model.is_none()
+                && origin.alternate_footprint_ids.is_empty())
             && !(origin.footprint_id.is_nil()
                 && state
                     .manifest
@@ -1239,8 +1246,10 @@ fn refresh_free_symbols(
             if let Some(o) = &mut d.symbol.import {
                 o.bodies.clear();
                 o.step_model = None;
-                o.spice_models.clear();
-                o.datasheet_pdf.clear();
+                if o.references.links.is_empty() {
+                    o.spice_models.clear();
+                    o.datasheet_pdf.clear();
+                }
                 o.alternate_footprint_ids.clear();
                 o.footprint_id = Id::nil();
             }

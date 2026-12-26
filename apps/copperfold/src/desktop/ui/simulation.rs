@@ -705,6 +705,7 @@ impl Dashboard {
             ui.label(format!("{} selected", self.setup.parts.len()));
         });
         let q = self.search.trim().to_lowercase();
+        let mut review_source = None;
         egui::ScrollArea::vertical()
             .id_salt("model_list")
             .max_height(160.)
@@ -738,7 +739,12 @@ impl Dashboard {
                         )
                         .changed()
                     {
-                        if use_part {
+                        if use_part
+                            && self.targets.has_source_model(name)
+                            && !self.targets.models.contains_key(name)
+                        {
+                            review_source = Some(name.clone());
+                        } else if use_part {
                             let b = models::suggested(name, part, &self.targets);
                             self.setup.parts.push(b);
                         } else {
@@ -752,6 +758,13 @@ impl Dashboard {
                     }
                 }
             });
+        if let Some(name) = review_source {
+            self.edit_row(&name, None, None);
+            self.message = format!(
+                "{name} · Imported simulation is unbound. Choose and review a model or cancel."
+            );
+            return;
+        }
         ui.separator();
         ui.strong("Pin assignments");
         let mut remove = None;

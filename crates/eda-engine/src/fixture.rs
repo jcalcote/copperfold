@@ -473,6 +473,7 @@ fn build_power_io(starter_library: bool) -> ProjectState {
             artwork: vec![],
             import: starter_library.then(|| eda_model::schematic::ImportOrigin {
                 parameters: Default::default(),
+                references: Default::default(),
                 datasheet_pdf: vec![],
                 bodies: vec![],
                 spice_models: vec![],

@@ -292,7 +292,7 @@ fn known_fields(kind: u8, stream: &str, tag: u16) -> Option<&'static [u16]> {
         (2, "Rules/Data", 47) => Some(&[1, 2, 3, 4, 5]),
         (3, "Symbols/Data", 23..=25) => Some(&[1]),
         (3, "Symbols/Data", 20) => Some(&[
-            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23,
+            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24,
         ]),
         (3, "Graphics/Data", 22) => Some(&[1, 2, 3, 4, 5]),
         (3, "Pins/Data", 21) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]),
@@ -1127,6 +1127,22 @@ pub fn editable_symbols(doc: &NativeDocument) -> Result<SymbolLibrary, FormatErr
     }
     Ok(lib)
 }
+fn validate_references(origin: &eda_model::schematic::ImportOrigin) -> Result<(), FormatError> {
+    let mut total = 0;
+    for link in &origin.references.links {
+        total += link.source.len();
+        if total > 2 << 20 || link.name.is_empty() {
+            return Err(FormatError::Invalid(
+                "Invalid or excessive source attachments".into(),
+            ));
+        }
+        if !link.source.is_empty() {
+            crate::spice::decode(&link.source)?;
+        }
+    }
+    Ok(())
+}
+
 fn validate_spice(models: &[eda_model::schematic::SpiceAsset]) -> Result<(), FormatError> {
     if models.len() > 64 || models.iter().map(|m| m.contents.len()).sum::<usize>() > 2 * 1024 * 1024
     {
@@ -1232,6 +1248,7 @@ pub fn encode_symbols(model: &SymbolLibrary) -> Result<NativeDocument, FormatErr
                 field.required = false;
                 fields.push(field);
             }
+            validate_references(origin)?;
             validate_spice(&origin.spice_models)?;
             if !origin.spice_models.is_empty() {
                 let mut field = text(
@@ -1241,6 +1258,9 @@ pub fn encode_symbols(model: &SymbolLibrary) -> Result<NativeDocument, FormatErr
                 );
                 field.required = false;
                 fields.push(field);
+            }
+            if !origin.references.is_empty() {
+                appearance(&mut fields, 24, &origin.references)?;
             }
             if !origin.parameters.is_empty() {
                 appearance(&mut fields, 20, &origin.parameters)?;
@@ -1369,6 +1389,10 @@ pub fn decode_symbols(doc: &NativeDocument) -> Result<SymbolLibrary, FormatError
                     .unwrap_or_default(),
                 import: if row.fields.iter().any(|f| (2..=6).contains(&f.id)) {
                     Some(eda_model::schematic::ImportOrigin {
+                        references: optional(row, 24, 5)?
+                            .map(library_json)
+                            .transpose()?
+                            .unwrap_or_default(),
                         parameters: optional(row, 20, 5)?
                             .map(library_json)
                             .transpose()?
@@ -1411,6 +1435,7 @@ pub fn decode_symbols(doc: &NativeDocument) -> Result<SymbolLibrary, FormatError
         .collect::<Result<_, FormatError>>()?;
     for symbol in &symbols {
         if let Some(origin) = &symbol.import {
+            validate_references(origin)?;
             validate_spice(&origin.spice_models)?;
         }
     }

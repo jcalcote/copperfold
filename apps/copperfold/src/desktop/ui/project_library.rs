@@ -686,6 +686,7 @@ impl DesktopApp {
             return;
         };
         let id = graphical::preferred(&s.symbols.symbols, sym).id;
+        let exclude = sym.simulation_excluded_by_default();
         if eda_engine::generic::family_of(sym).is_some() {
             self.status = "Configure generic parts in Components before placement".into();
             return;
@@ -726,6 +727,8 @@ impl DesktopApp {
         self.placement_footprint = None;
         self.offline.pending = None;
         self.symbol = Some(id);
+        self.placement_options = Default::default();
+        self.placement_options.exclude_from_sim = exclude;
         self.preview_pin = None;
         self.value = name;
         self.preview_rotation = 0;
@@ -1228,6 +1231,8 @@ impl DesktopApp {
             .id;
         b.designator = next_designator(&trial, &trial.schematic, id);
         b.value = eda_engine::library::datasheets::placement_value(&parts[0].symbol).to_owned();
+        b.placement_options = Default::default();
+        b.placement_options.exclude_from_sim = parts[0].symbol.simulation_excluded_by_default();
         b.foreign = Some(Foreign {
             source,
             target,
@@ -1299,6 +1304,8 @@ impl DesktopApp {
             .insert(f.current().symbol.id, f.current().symbol.clone());
         f.index = (f.index + 1) % f.parts.len();
         self.symbol = Some(f.current().symbol.id);
+        self.placement_options.exclude_from_sim =
+            f.current().symbol.simulation_excluded_by_default();
         if f.index == 0 {
             self.placement_package = None;
             self.designator = next_designator(state, sch, f.current().symbol.id);

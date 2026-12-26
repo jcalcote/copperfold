@@ -533,6 +533,7 @@ impl LibrarySource for Package {
         }
         let origin = ImportOrigin {
             parameters: Default::default(),
+            references: Default::default(),
             datasheet_pdf: vec![],
             bodies: vec![],
             spice_models,

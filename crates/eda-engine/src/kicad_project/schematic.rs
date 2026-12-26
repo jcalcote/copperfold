@@ -893,7 +893,14 @@ impl Source {
                     "{} · Simulation suppressed for pinless component.",
                     part.reference
                 ));
-                let symbol = kicad::mechanical_symbol(def)?;
+                let mut symbol = kicad::mechanical_symbol(def)?;
+                let mut fields = parameters(def);
+                references::overlay(&mut fields, part.parameters.clone());
+                notices.extend(self.scope(part, def).attach(
+                    std::slice::from_mut(&mut symbol),
+                    fields,
+                    &mut Default::default(),
+                )?);
                 let id = symbol.id;
                 state.symbols.symbols.push(symbol);
                 return Ok((id, None, None));
@@ -901,9 +908,16 @@ impl Source {
         }
         if self.kind == Input::Schematic || !part.on_board {
             let owner = format!("standalone-kicad/{}", part.reference);
-            let (symbols, notes) =
+            let (mut symbols, notes) =
                 kicad::embedded_symbols(def, &part.embedded_symbol, &owner, true)?;
             notices.extend(notes);
+            let mut fields = parameters(def);
+            references::overlay(&mut fields, part.parameters.clone());
+            notices.extend(self.scope(part, def).attach(
+                &mut symbols,
+                fields,
+                &mut Default::default(),
+            )?);
             let symbol_id = placed_unit(node, part, symbols.iter())?;
             let existing = state
                 .schematic
@@ -1132,6 +1146,9 @@ impl Source {
             let (symbol_id, footprint_id, package_id) = self
                 .placement(state, node, part, notices)
                 .with_context(|| format!("Reading {} in {}. Check package units, parameters and role assignments and retry.", part.reference,part.sheet_file.display()))?;
+            if package_id.is_none() {
+                references::check_collection(&state.symbols.symbols)?;
+            }
             let add = Command::AddComponent {
                 symbol_id,
                 footprint_id,
@@ -1267,7 +1284,8 @@ impl Source {
             }
             if footprint_id.is_none() {
                 let mut fields = parameters(self.definition(part)?);
-                fields.extend(part.parameters.clone());
+                references::overlay(&mut fields, part.parameters.clone());
+                fields.retain(|_, v| !matches!(v.trim(), "" | "~"));
                 if !part.on_board && symbol.pins.is_empty() && symbol.unit.is_none() {
                     opts.mechanical = Some(fields);
                 } else {
@@ -1494,6 +1512,9 @@ fn check_repeated_footprint(
     if original.datasheet_pdf != current.datasheet_pdf {
         differences.insert("Datasheet PDF contents");
     }
+    if original.references != current.references {
+        differences.insert("source references or simulation settings");
+    }
     if original.spice_models != current.spice_models {
         differences.insert("simulation definitions (Sim.Library / Spice_Lib_File)");
     }
@@ -1677,7 +1698,10 @@ pub(crate) fn convert_sheet_selection(
     ]);
     if loose {
         standalone::prepare(&mut state, source.kind);
-        notices=BTreeSet::from([source.kind.limitation().unwrap().to_owned(),"Embedded symbols only. footprints.cfpcblib is required empty project support. Source simulation assets and datasheets are not imported.".into()]);
+        notices = BTreeSet::from([
+            source.kind.limitation().unwrap().to_owned(),
+            "Embedded symbols only. footprints.cfpcblib is required empty project support.".into(),
+        ]);
     }
     state
         .manifest

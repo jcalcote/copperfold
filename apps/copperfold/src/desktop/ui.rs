@@ -58,6 +58,7 @@ mod placement;
 mod polygons;
 mod primitive;
 mod project_library;
+mod references;
 mod releaser;
 mod render3d;
 mod route_pick;
@@ -894,6 +895,7 @@ impl DesktopApp {
         symbol_id: Id,
     ) -> bool {
         let name = part.symbol.name.clone();
+        let exclude = part.symbol.simulation_excluded_by_default();
         let value = eda_engine::library::datasheets::placement_value(&part.symbol).to_owned();
         if self.execute_result(Command::ImportLibraryPart {
             part: Box::new(part),
@@ -903,6 +905,8 @@ impl DesktopApp {
             self.component_source = 0;
             self.component_search = name.clone();
             self.symbol = Some(symbol_id);
+            self.placement_options = Default::default();
+            self.placement_options.exclude_from_sim = exclude;
             self.placement_catalog = None;
             self.placement_package = None;
             self.placement_footprint = Some(chosen);
@@ -3438,7 +3442,11 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                         self.placement_package = None;
                         self.offline.pending = None;
                         self.symbol = Some(graphical::preferred(&state.symbols.symbols, symbol).id);
-                        self.placement_footprint = if symbol.import.is_none() {
+                        self.placement_footprint = if symbol
+                            .import
+                            .as_ref()
+                            .is_none_or(|o| o.footprint_id.is_nil())
+                        {
                             let mut bindings = state
                                 .schematic
                                 .components
@@ -3453,6 +3461,8 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                         };
                         self.preview_pin = None;
                         self.placement_options = Default::default();
+                        self.placement_options.exclude_from_sim =
+                            symbol.simulation_excluded_by_default();
                         if let Some(h) = &symbol.display.hardware {
                             h.apply(&mut self.placement_options);
                         }
@@ -3579,7 +3589,9 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                     .revision
                     .map(|rev| library_units::UnitEditor::new(&state, symbol, rev));
             }
-            if let Some(origin) = &symbol.import {
+            if let Some(origin) = &symbol.import
+                && !origin.footprint_id.is_nil()
+            {
                 let id = self.placement_footprint.unwrap_or(origin.footprint_id);
                 let choices = state.footprints.footprints.iter().filter(|f| {
                     f.id == origin.footprint_id || origin.alternate_footprint_ids.contains(&f.id)
@@ -3610,7 +3622,11 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                 .iter()
                 .find(|f| Some(f.id) == chosen)
             {
-                if symbol.import.is_none() {
+                if symbol
+                    .import
+                    .as_ref()
+                    .is_none_or(|o| o.footprint_id.is_nil())
+                {
                     ui.label(&fp.name);
                 }
                 if let Some(family) = eda_engine::generic::family_of(symbol)
@@ -5417,6 +5433,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                 || opts.linked_hardware
                 || opts.schematic_only
                 || opts.exclude_from_sim
+                || symbol.simulation_excluded_by_default()
                 || opts.exclude_from_bom
                 || opts.dnp
                 || opts.exclude_from_pos_files
@@ -5956,6 +5973,14 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                             }
                             self.increment_part_menu(ui);
                         });
+                    }
+                    if let Some(pos) = self.selection.wire_context
+                        && let Some(id) = schematic_component_at(&state, &view, pos, 8.)
+                        && self.sch_filter.components
+                        && self.allows(id)
+                        && let Some(c) = state.schematic.components.iter().find(|c| c.id == id)
+                    {
+                        self.references_menu(ui, &state, c);
                     }
                 });
             }

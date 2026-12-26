@@ -35,7 +35,7 @@ fn two_instances_use_their_saved_annotations_and_board_land_patterns() {
        (label "LOCAL_ALIAS" (at 3 0 0))
        (no_connect (at -3 0))
        (symbol (at 0 0 0)(uuid {symbol})(lib_id Diode:External)(lib_name CF-D2)(on_board yes)
-       (property Reference D1)(property Manufacturer "Test Maker")(property Sim.Pins "1=K 2=A")(property Datasheet "https://example.org/diode.pdf")(property Value LED)(property Footprint Library:Unpublished)
+       (property Reference D1)(property Manufacturer "Test Maker")(property Sim.Pins "A=K K=A")(property Datasheet "https://example.org/diode.pdf")(property Value LED)(property Footprint Library:Unpublished)
        (instances (project Dual (path "/{root}/{a}"(reference D1)(unit 1)))
                   (project "" (path "/{root}/{b}"(reference D2)(unit 1))))))"#
         ),
@@ -249,7 +249,7 @@ fn two_instances_use_their_saved_annotations_and_board_land_patterns() {
         .resolve_with_review(&p1.to_string(), &mut review)
         .unwrap();
     let asset = &accepted.simulation_models()[0];
-    assert_eq!(asset.pin_hints["K"], "1");
+    assert_eq!(asset.pin_hints["K"], "A");
     assert_eq!(
         eda_engine::simulation::spice::original_bytes(asset).unwrap(),
         legacy
@@ -297,7 +297,7 @@ fn two_instances_use_their_saved_annotations_and_board_land_patterns() {
         .find(|o| o.step_model.is_some())
         .unwrap();
     assert_eq!(origin.parameters["Manufacturer"], "Test Maker");
-    assert_eq!(origin.parameters["Sim.Pins"], "1=K 2=A");
+    assert_eq!(origin.parameters["Sim.Pins"], "A=K K=A");
     assert_eq!(
         origin.source_notice.as_deref(),
         Some("Datasheet: https://example.org/diode.pdf")

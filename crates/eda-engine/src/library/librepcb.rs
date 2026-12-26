@@ -741,6 +741,7 @@ impl LibrarySource for LibrePcb {
                 pins,
                 import: Some(ImportOrigin {
                     parameters: Default::default(),
+                    references: Default::default(),
                     datasheet_pdf: vec![],
                     bodies: vec![],
                     spice_models: vec![],

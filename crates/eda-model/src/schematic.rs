@@ -874,7 +874,32 @@ impl Body3d {
     }
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SourceLink {
+    pub name: String,
+    pub locator: String,
+    pub status: String,
+    /// Inert original source. Never fed to model discovery or the simulator.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub source: Vec<u8>,
+}
+
+#[derive(Clone, Default, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SourceReferences {
+    pub links: Vec<SourceLink>,
+    pub exclude_from_sim: bool,
+}
+impl SourceReferences {
+    pub fn is_empty(&self) -> bool {
+        !self.exclude_from_sim && self.links.is_empty()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ImportOrigin {
+    #[serde(default, skip_serializing_if = "SourceReferences::is_empty")]
+    pub references: SourceReferences,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub parameters: std::collections::BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1359,6 +1384,12 @@ impl SymbolLibrary {
     }
 }
 impl Symbol {
+    pub fn simulation_excluded_by_default(&self) -> bool {
+        self.import
+            .as_ref()
+            .is_some_and(|o| o.references.exclude_from_sim)
+    }
+
     /// Duplicate a definition without retaining references to the original objects.
     pub fn renew_geometry_ids(&mut self) {
         let mut functions = std::mem::take(&mut self.display.pin_functions);

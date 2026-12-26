@@ -5571,6 +5571,7 @@ fn apply_reporting(
             if let Some(fp) = footprint_id
                 && symbol.import.as_ref().is_some_and(|o| {
                     o.provider != crate::fixture::STARTER_PROVIDER
+                        && !(o.provider == "kicad-symbol" && o.footprint_id.is_nil())
                         && o.footprint_id != fp
                         && !o.alternate_footprint_ids.contains(&fp)
                 })
@@ -5639,6 +5640,7 @@ fn apply_reporting(
                 (None, None) => None,
                 (None, Some(_)) => return Err(EngineError::InvalidGeometry),
             };
+            let exclude_from_sim = symbol.simulation_excluded_by_default();
             let locked_by_default = symbol.unit.is_some_and(|u| u.locked_by_default);
             let position = position.to_native()?;
             if let Some(wire) = cut_wire {
@@ -5680,7 +5682,7 @@ fn apply_reporting(
             part_options.source_classes.clear();
             part_options.fields.clear();
             part_options.field_values.clear();
-            part_options.exclude_from_sim = false;
+            part_options.exclude_from_sim = exclude_from_sim;
             part_options.locked = false;
             part_options.swap_groups = None;
             part_options.comment = None;
@@ -6353,7 +6355,9 @@ fn apply_reporting(
                         || generic_symbol
                         || component.part_options.generic.is_some())
                     && symbol.and_then(|s| s.import.as_ref()).is_some_and(|o| {
-                        o.footprint_id != fp && !o.alternate_footprint_ids.contains(&fp)
+                        !(o.provider == "kicad-symbol" && o.footprint_id.is_nil())
+                            && o.footprint_id != fp
+                            && !o.alternate_footprint_ids.contains(&fp)
                     })
                 {
                     return Err(EngineError::LibraryImport(

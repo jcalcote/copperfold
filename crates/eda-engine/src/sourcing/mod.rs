@@ -334,6 +334,7 @@ pub fn resistor_symbol(footprint_id: Id) -> Symbol {
         pin_name_offset: None,
         import: Some(ImportOrigin {
             parameters: Default::default(),
+            references: Default::default(),
             datasheet_pdf: vec![],
             bodies: vec![],
             spice_models: vec![],

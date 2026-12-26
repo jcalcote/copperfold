@@ -181,6 +181,10 @@ impl Review {
             let Some(part) = parts.get(name) else {
                 continue;
             };
+            if targets.has_source_model(name) && !targets.models.contains_key(name) {
+                draft.status = "Imported simulation is unbound · choose manually".into();
+                continue;
+            }
             let device = targets.devices.get(name).cloned().unwrap_or_default();
             let matches = index.search(&device, part);
             draft.status = match matches.winners {
