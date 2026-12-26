@@ -2,7 +2,7 @@
 //! Footprint property against the design, the catalog or a different library.
 use super::*;
 use crate::kicad_project::{
-    Conversion, Input, Prior, convert_project_with_prior, convert_schematic_with_prior,
+    Conversion, Input, Prior, convert_design_selection, convert_sheet_selection, legacy,
 };
 use eda_model::{DocumentKind, DocumentRef, Footprint, ProjectState};
 use std::{
@@ -11,14 +11,30 @@ use std::{
 };
 
 pub fn library_kind(path: &Path) -> Result<DocumentKind> {
-    match path.extension().and_then(|s| s.to_str()) {
+    match path
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        Some("lib") if path.is_file() => {
+            let mut header = [0; 32];
+            let n = fs::File::open(path)?.read(&mut header)?;
+            ensure!(
+                String::from_utf8_lossy(&header[..n])
+                    .trim_start_matches('\u{feff}')
+                    .starts_with("EESchema-LIBRARY Version "),
+                "Expected an EESchema-LIBRARY header. Select a KiCad symbol library."
+            );
+            Ok(DocumentKind::SymbolLibrary)
+        }
         Some("kicad_sym") => Ok(DocumentKind::SymbolLibrary),
         Some("kicad_mod") => Ok(DocumentKind::FootprintLibrary),
         Some("lib" | "mod") => bail!(
-            "Legacy library. Save in modern KiCad first, then add .kicad_sym or .kicad_mod files."
+            "Select an existing KiCad .lib symbol library. For legacy .mod, save in modern KiCad first."
         ),
         _ => bail!(
-            "Choose a .kicad_sym or .kicad_mod file. Open .pretty folders to select individual footprints."
+            "Choose a .kicad_sym, .lib or .kicad_mod file. Open .pretty folders to select individual footprints."
         ),
     }
 }
@@ -439,10 +455,17 @@ impl Batch<'_> {
         let mut pkg = Package::default();
         ensure!(path.is_file(), "Expected a regular file");
         let file = source.to_str().context("Non-UTF-8 library filename")?;
-        pkg.read(file, fs::File::open(path)?)?;
-        let data = &pkg.files[file];
-        let revision = format!("{:x}", Sha256::digest(data));
-        let root = Node::parse(data)?;
+        let (root, revision) = if legacy::ext(path, "lib") {
+            let data = self.report.snapshot.capture(path)?;
+            (
+                legacy::library(&data)?,
+                format!("{:x}", Sha256::digest(&data)),
+            )
+        } else {
+            pkg.read(file, fs::File::open(path)?)?;
+            let data = &pkg.files[file];
+            (Node::parse(data)?, format!("{:x}", Sha256::digest(data)))
+        };
         check_fields(&root, &mut HashSet::new())?;
         if kind == DocumentKind::FootprintLibrary {
             return self.footprint(path, source, &revision, &root);
@@ -506,8 +529,21 @@ impl Batch<'_> {
                 other => bail!("Unexpected library member {other}"),
             }
         }
-        drop(root);
-        let pkg = pkg.index()?;
+        if let Node::List(fields) = root {
+            for sym in fields
+                .into_iter()
+                .filter(|s| s.atom(0).ok() == Some("symbol"))
+            {
+                let name = sym.atom(1)?.to_owned();
+                ensure!(
+                    pkg.symbols
+                        .insert(name.clone(), (file.into(), sym))
+                        .is_none(),
+                    "ambiguous symbol {name}"
+                );
+            }
+        }
+        ensure!(!pkg.symbols.is_empty(), "Expected a nonempty KiCad library");
         let mut entries = vec![];
         for key in pkg.symbols.keys() {
             entries.push(
@@ -590,13 +626,21 @@ pub fn convert_selection_with_prior(
 ) -> Result<(ProjectState, Conversion)> {
     let (mut state, mut report) = match design {
         Some(path) if schematics_only && Input::detect(path)? == Input::Project => {
-            convert_schematic_with_prior(path, prior)?
+            convert_sheet_selection(path, prior, files)?
         }
-        Some(path) => convert_project_with_prior(path, prior)?,
+        Some(path) => convert_design_selection(path, prior, files)?,
         None => libraries_only(files.first().context("Choose a design or library")?)?,
     };
     if files.is_empty() {
         return Ok((state, report));
+    }
+    if design.is_some_and(legacy::old) || files.iter().any(|f| legacy::ext(f, "lib")) {
+        for file in files.iter().filter(|f| !legacy::ext(f, "lib")) {
+            report
+                .snapshot
+                .capture(file)
+                .with_context(|| format!("Check {} and retry", file.display()))?;
+        }
     }
     let mut batch = Batch {
         state: &mut state,

@@ -76,7 +76,7 @@ fn embedded(fp: &Node, board: Option<&Node>, name: &str) -> Result<Option<String
     Ok(Some(mechanical::step_text(output)?))
 }
 
-pub(super) fn supported(path: &str) -> bool {
+pub(crate) fn supported(path: &str) -> bool {
     is_step(path) || path.to_ascii_lowercase().ends_with(".wrl")
 }
 

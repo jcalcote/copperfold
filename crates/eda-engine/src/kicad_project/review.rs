@@ -52,7 +52,8 @@ pub(super) fn inspect(doc: &Node, notes: &mut BTreeSet<String>) -> Result<()> {
             }
             _ if layer == "Edge.Cuts"
                 || tag.starts_with("gr_") && crate::drawings::supported(layer) => {}
-            "gr_rect" | "gr_text" | "gr_line" | "gr_poly" | "gr_text_box"
+            "gr_rect" | "gr_text" | "gr_line" | "gr_poly" | "gr_text_box" | "gr_arc"
+            | "gr_circle"
                 if matches!(layer, "F.SilkS" | "B.SilkS") => {}
             _ => *omitted.entry((tag, layer)).or_insert(0) += 1,
         }

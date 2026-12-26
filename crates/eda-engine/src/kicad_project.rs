@@ -1,4 +1,4 @@
-//! Read the placed occurrences from a modern KiCad project before translating geometry.
+//! Read the placed occurrences from a KiCad project before translating geometry.
 use crate::library::{LibraryEntry, LibraryPart, LibrarySource, kicad, sexpr::Node};
 use anyhow::{Context, Result, bail, ensure};
 use eda_model::Id;
@@ -68,6 +68,8 @@ pub struct Board {
 
 #[derive(Serialize)]
 pub struct PlacedFootprint {
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub values: BTreeSet<String>,
     pub uuid: Id,
     pub library_id: String,
     pub reference: String,
@@ -84,6 +86,9 @@ pub struct Pad {
 
 pub(crate) mod names;
 fn document(path: &Path, kind: &str) -> Result<Node> {
+    document_with_notices(path, kind, &mut BTreeSet::new())
+}
+fn document_with_notices(path: &Path, kind: &str, notes: &mut BTreeSet<String>) -> Result<Node> {
     let data = fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
     let mut node = Node::parse(&data).with_context(|| format!("parsing {}", path.display()))?;
     ensure!(
@@ -97,6 +102,8 @@ fn document(path: &Path, kind: &str) -> Result<Node> {
         {
             fields.push(Node::List(vec![Node::Atom("setup".into())]));
         }
+        legacy::normalize(&mut node, notes)
+            .with_context(|| format!("Check board {} and retry", path.display()))?;
         validate_net_syntax(&node)?;
         assign_groups(&mut node)?;
         names::board(&mut node).with_context(|| format!("Reading {}", path.display()))?;
@@ -183,9 +190,13 @@ fn parameters(node: &Node) -> BTreeMap<String, String> {
         .collect()
 }
 
+pub(crate) mod legacy;
+pub use legacy::companions;
 mod annotations;
 pub use annotations::{Prior, PriorProjects};
 struct Reader<'a> {
+    files: legacy::Files,
+    legacy: bool,
     annotations: annotations::Annotations,
     root: &'a Path,
     project: &'a str,
@@ -233,6 +244,9 @@ fn rename_duplicate_component_classes(doc: &mut Node) {
 
 impl Reader<'_> {
     fn sheet(&mut self, file: &Path, name: &str, parent_path: Option<&str>) -> Result<()> {
+        if self.legacy {
+            legacy::inside(self.root, file)?;
+        }
         let file = file
             .canonicalize()
             .with_context(|| format!("opening {}", file.display()))?;
@@ -251,7 +265,16 @@ impl Reader<'_> {
         let sheet = match self.documents.get(&file) {
             Some(node) => Rc::clone(node),
             None => {
-                let mut node = document(&file, "kicad_sch")?;
+                let mut node = if self.legacy {
+                    ensure!(
+                        legacy::ext(&file, "sch"),
+                        "Expected legacy .sch child {}",
+                        file.display()
+                    );
+                    self.files.sheet(self.root, &file)?
+                } else {
+                    document(&file, "kicad_sch")?
+                };
                 rename_duplicate_component_classes(&mut node);
                 let node = Rc::new(node);
                 let id = node
@@ -313,7 +336,37 @@ impl Reader<'_> {
             } else {
                 format!("/{board_prefix}/{id}")
             };
-            let (reference, unit) = if self.loose
+            let (reference, unit) = if self.legacy {
+                if symbol.children("legacy_ar").next().is_some() {
+                    let mut found = symbol
+                        .children("legacy_ar")
+                        .filter(|a| a.atom(1).ok() == Some(&key));
+                    let value = found.next().with_context(|| {
+                        format!(
+                            "Missing AR path {key} in {}. Reannotate and retry.",
+                            file.display()
+                        )
+                    })?;
+                    ensure!(found.next().is_none(), "Conflicting AR records for {key}");
+                    (value.atom(2)?.to_owned(), value.atom(3)?.parse()?)
+                } else {
+                    ensure!(
+                        !self
+                            .report
+                            .sheets
+                            .iter()
+                            .rev()
+                            .skip(1)
+                            .any(|s| s.file == relative),
+                        "Repeated sheet {} requires AR paths for {key}",
+                        file.display()
+                    );
+                    (
+                        symbol.scalar("legacy_ref")?.to_owned(),
+                        symbol.scalar("unit")?.parse()?,
+                    )
+                }
+            } else if self.loose
                 && symbol.children("instances").next().is_none()
                 && parent_path.is_none()
             {
@@ -488,7 +541,18 @@ fn board(pcb: &Node) -> Result<Board> {
                 net,
             });
         }
+        let values = fp
+            .children("fp_text")
+            .chain(fp.children("property"))
+            .filter(|field| {
+                field
+                    .atom(1)
+                    .is_ok_and(|name| name.eq_ignore_ascii_case("value"))
+            })
+            .map(|p| p.atom(2).map(str::to_owned))
+            .collect::<Result<_>>()?;
         footprints.push(PlacedFootprint {
+            values,
             // Inspect links before resolving parts. Attribute syntax belongs
             // to the per-part diagnostics so an invalid part can be identified.
             board_only: fp.children("attr").any(|attr| {
@@ -552,6 +616,7 @@ pub fn inspect_with_prior(project: &Path, prior: Prior<'_>) -> Result<Inspection
 }
 
 pub(crate) struct Source {
+    files: legacy::Files,
     max_error_nm: Option<u32>,
     kind: Input,
     root: PathBuf,
@@ -566,12 +631,29 @@ impl Source {
         Self::open_with_prior(project, Prior::Automatic)
     }
     fn open_with_prior(project: &Path, prior: Prior<'_>) -> Result<Self> {
+        Self::open_selection(project, prior, &[])
+    }
+    fn open_selection(project: &Path, prior: Prior<'_>, libraries: &[PathBuf]) -> Result<Self> {
         let kind = Input::detect(project)?;
+        ensure!(
+            !legacy::old(project) || !project.symlink_metadata()?.is_symlink(),
+            "Select the original legacy source instead of a link"
+        );
         let project = project.canonicalize()?;
         ensure!(
             Input::detect(&project)? == kind,
             "Source link changes KiCad format"
         );
+        let legacy = legacy::old(&project);
+        let mut files = legacy::Files::new(&project)?;
+        if legacy {
+            ensure!(
+                files.sheet.is_file(),
+                "Missing {}. Restore the root schematic and retry.",
+                files.sheet.display()
+            );
+            files.libraries(&project, libraries)?
+        }
         let mut max_error_nm = None;
         if kind == Input::Project {
             let settings: serde_json::Value = settings::read(&project)?;
@@ -583,6 +665,8 @@ impl Source {
             ensure!(settings.is_object(), "invalid KiCad project settings");
         }
         let mut reader = Reader {
+            files,
+            legacy,
             annotations: Default::default(),
             loose: kind == Input::Schematic,
             root: project.parent().context("missing project directory")?,
@@ -599,12 +683,27 @@ impl Source {
             },
         };
         if kind != Input::Board {
-            reader.sheet(&project.with_extension("kicad_sch"), "/", None)?;
+            reader.sheet(&reader.files.sheet.clone(), "/", None)?;
         }
         let report = &mut reader.report;
-        let board_path = project.with_extension("kicad_pcb");
+        let board_path = reader.files.board.clone();
         let pcb_node = if kind != Input::Schematic && board_path.try_exists()? {
-            Some(document(&board_path, "kicad_pcb")?)
+            if legacy {
+                reader.files.snapshot.capture(&board_path)?;
+            }
+            let mut notes = BTreeSet::new();
+            let node = document_with_notices(&board_path, "kicad_pcb", &mut notes)?;
+            if legacy {
+                reader.files.snapshot.capture_models(&node, reader.root)?;
+                for note in notes {
+                    report
+                        .annotation_notices
+                        .entry(note)
+                        .or_default()
+                        .insert(board_path.strip_prefix(reader.root)?.to_owned());
+                }
+            }
+            Some(node)
         } else {
             None
         };
@@ -638,7 +737,17 @@ impl Source {
         for symbol in report.symbols.values_mut() {
             symbol.on_board &= !symbol.reference.starts_with('#');
         }
-        if !report.annotation_notices.is_empty() {
+        if legacy {
+            for note in &reader.files.notes {
+                report
+                    .annotation_notices
+                    .entry(note.clone())
+                    .or_default()
+                    .insert(PathBuf::from(project.file_name().unwrap()));
+            }
+            legacy::merge_units(report)?;
+        }
+        if legacy || !report.annotation_notices.is_empty() {
             let mut packages = BTreeMap::new();
             let mut units = BTreeSet::new();
             for (key, s) in &report.symbols {
@@ -692,6 +801,24 @@ impl Source {
                                 "Footprint {} links to schematic {} at {path}",
                                 fp.reference, s.reference
                             ));
+                        }
+                        for value in &fp.values {
+                            if value != &s.value && !matches!(value.as_str(), "%V" | "${VALUE}") {
+                                let board_file = board_path.strip_prefix(reader.root)?;
+                                let note = format!(
+                                    "{} · Value disagreement. {} has {:?} and {} has {:?}. The schematic controls the component value. Review the PCB legend and assembly before release.",
+                                    fp.reference,
+                                    s.sheet_file.display(),
+                                    s.value,
+                                    board_file.display(),
+                                    value
+                                );
+                                report
+                                    .annotation_notices
+                                    .entry(note)
+                                    .or_default()
+                                    .extend([s.sheet_file.clone(), board_file.to_owned()]);
+                            }
                         }
                         linked_refs.insert(s.reference.as_str());
                     }
@@ -749,6 +876,7 @@ impl Source {
             .map(|(p, n)| Ok((p.strip_prefix(reader.root)?.to_owned(), n)))
             .collect::<Result<_>>()?;
         Ok(Self {
+            files: reader.files,
             max_error_nm,
             kind,
             root: reader.root.to_owned(),
@@ -1093,7 +1221,20 @@ fn read_pours(
     let loose = source
         .as_ref()
         .is_some_and(|(_, report)| report.input == Input::Board);
-    let project: serde_json::Value = if loose {
+    let inline = !overlay && (legacy::old(path) || legacy::pcb_rules(pcb));
+    let mut inline_notes = BTreeSet::new();
+    let project: serde_json::Value = if inline {
+        ensure!(
+            loose || legacy::old(path),
+            "Both modern project settings and legacy PCB rules are present. Reconcile the file generations before import."
+        );
+        legacy::policy(pcb, &mut inline_notes).with_context(|| {
+            format!(
+                "Check inline PCB setup and net classes in {} and retry",
+                path.display()
+            )
+        })?
+    } else if loose {
         serde_json::Value::Null
     } else {
         settings::read(path)?
@@ -1118,7 +1259,7 @@ fn read_pours(
         hole: read_limit("min_hole_clearance")?,
         ..Default::default()
     };
-    let default = if loose {
+    let default = if loose && !inline {
         None
     } else {
         Some(
@@ -1132,7 +1273,7 @@ fn read_pours(
     };
     let mut internal = BTreeMap::new();
     let dru = path.with_extension("kicad_dru");
-    let doc = if !loose && dru.exists() {
+    let doc = if !loose && !legacy::old(path) && dru.exists() {
         let text = fs::read_to_string(dru)?;
         let text = text
             .lines()
@@ -1175,7 +1316,7 @@ fn read_pours(
         }
     }
     let mut plan = eda_model::pcb::PourPlan {
-        imported_rules: if loose {
+        imported_rules: if loose && !inline {
             None
         } else {
             if overlay {
@@ -1308,9 +1449,9 @@ fn read_pours(
             }
         }
         layers::inspect_rules(&doc, &mut report.layers);
-        let mut project_notes = BTreeSet::new();
+        let mut project_notes = inline_notes;
         let mut rule_notes = BTreeSet::new();
-        if !loose {
+        if !loose || inline {
             policy::read(
                 &mut state.pcb,
                 &project,
@@ -1331,7 +1472,14 @@ fn read_pours(
                     .notice_sources
                     .entry(note.clone())
                     .or_default()
-                    .insert(filename.with_extension(extension));
+                    .insert(if extension == "kicad_pcb" || inline {
+                        report
+                            .board_path
+                            .clone()
+                            .unwrap_or_else(|| filename.to_owned())
+                    } else {
+                        filename.with_extension(extension)
+                    });
                 report.notices.insert(note);
             }
         }
@@ -1597,7 +1745,9 @@ pub use probes::PcbOptions;
 mod review;
 mod zones;
 use eda_model::Layer;
+pub(crate) use layout::convert_design_selection;
 pub use layout::{convert_project, convert_project_with_prior, suggested_link};
+pub(crate) use schematic::convert_sheet_selection;
 pub(crate) fn copper_layer(s: &str) -> Option<Layer> {
     match s {
         "F.Cu" => Some(Layer::TopCopper),

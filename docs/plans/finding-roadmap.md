@@ -280,7 +280,6 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-406 | SimData WDF interchange | Simulation | Advanced | Post-1.0 | Medium | M20 · Simulation studies | - |
 | DC-407 | Simulation chart printing | Simulation | Advanced | Post-1.0 | Medium | M20 · Simulation studies | - |
 | DC-408 | Monte Carlo histograms | Simulation | Advanced | Post-1.0 | Medium | M20 · Simulation studies | - |
-| DC-116 | Read legacy KiCad designs | Project | Specialized | Post-1.0 | Large | M21 · Migration | - |
 | DC-117 | Migrate projects in batches | Project | Advanced | Desirable | Medium | M21 · Migration | - |
 | DC-119 | Configure import reporting | Project | Usability | Desirable | Medium | M21 · Migration | - |
 | DC-175 | Translate custom power symbols | Schematic | Specialized | Post-1.0 | Large | M21 · Migration | - |
@@ -290,6 +289,7 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-430 | Retain supplied external 3D models | Library | Fundamental | Required | Large | M21 · Migration | - |
 | DC-463 | Avoid repeated transfers of unchanged model data | Project | Usability | Required | Medium | M21 · Migration | - |
 | DC-465 | Preserve tuning group references to sub-grid traces | PCB | Fundamental | Required | Medium | M21 · Migration | - |
+| DC-466 | Preserve solid circular board ink | PCB | Usability | Required | Small | M21 · Migration | - |
 | DC-449 | Resolve footprint zone connections | PCB | Fundamental | Required | Medium | M21 · Migration | DC-432 |
 | DC-433 | Keep referenced local documents offline | Library | Fundamental | Required | Large | M21 · Migration | - |
 | DC-434 | Complete large migrated board output requests | Project | Fundamental | Required | Medium | M21 · Migration | - |

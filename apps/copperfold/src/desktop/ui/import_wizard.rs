@@ -71,6 +71,7 @@ fn stage_import(
     report: &Conversion,
     repair: Option<&str>,
 ) -> Result<Destination> {
+    report.verify_sources()?;
     destination(folder)?;
     let filename = crate::imported_manifest_filename(&state.manifest.name)?;
     let folder = std::path::absolute(folder)?;
@@ -103,6 +104,7 @@ fn stage_import(
             Ok(files)
         },
         |manifest| {
+            report.verify_sources()?;
             let handle = same_file::Handle::from_path(manifest)?;
             // An open child prevents Windows from publishing the directory.
             #[cfg(windows)]
@@ -186,10 +188,15 @@ fn messages(r: &Conversion) -> String {
     let mut lines = vec!["Source files".to_owned()];
     lines.extend(r.library_summary.iter().cloned());
     for (file, description) in &r.inputs {
-        let role = match file.extension().and_then(|ext| ext.to_str()) {
-            Some("kicad_sch") => "Schematic · ",
+        let role = match file
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .map(str::to_ascii_lowercase)
+            .as_deref()
+        {
+            Some("kicad_sch" | "sch") => "Schematic · ",
             Some("kicad_pcb") => "PCB · ",
-            Some("kicad_sym") => "Symbol library · ",
+            Some("kicad_sym" | "lib") => "Symbol library · ",
             Some("kicad_mod") => "Footprint · ",
             _ => "",
         };
@@ -299,6 +306,25 @@ impl Page {
     }
 }
 
+struct SourcePreview {
+    kind: Input,
+    files: Vec<(PathBuf, bool)>,
+}
+
+impl SourcePreview {
+    fn probe(path: &Path) -> Result<Self> {
+        let kind = Input::detect(path)?;
+        let files = eda_engine::kicad_project::companions(path)?
+            .into_iter()
+            .map(|path| {
+                let found = path.is_file();
+                (path, found)
+            })
+            .collect();
+        Ok(Self { kind, files })
+    }
+}
+
 #[derive(Default)]
 pub(super) struct ImportWizard {
     pub open: bool,
@@ -309,7 +335,8 @@ pub(super) struct ImportWizard {
     review_issue: Option<String>,
     selected: bool,
     edited: Option<f64>,
-    companions: Vec<(PathBuf, bool)>,
+    source_preview: Option<Result<SourcePreview>>,
+    library_preview: Option<Result<eda_model::DocumentKind>>,
     schematic_only: bool,
     mapping: mapping::Editor,
     pcb: eda_engine::kicad_project::PcbOptions,
@@ -431,18 +458,20 @@ impl ImportWizard {
         self.error.clear();
         match self.page {
             Page::Source => {
-                if self.source.trim().is_empty() || project_path(&self.source).is_some() {
-                    self.focused = false;
-                    self.page = Page::Libraries;
+                if !self.source.trim().is_empty() && project_path(&self.source).is_none() {
+                    self.source_preview = None;
+                    return;
                 }
+                self.focused = false;
+                self.page = Page::Libraries;
             }
             Page::Libraries => {
                 if !self.library_path.trim().is_empty() && !self.add_typed() {
                     return;
                 }
-                let design = project_path(&self.source).map(Path::to_owned);
-                if design.is_none() && (self.libraries.is_empty() || !self.source.trim().is_empty())
-                {
+                let design =
+                    (!self.source.trim().is_empty()).then(|| PathBuf::from(self.source.trim()));
+                if design.is_none() && self.libraries.is_empty() {
                     return;
                 }
                 let only = self.schematic_only
@@ -513,6 +542,8 @@ impl ImportWizard {
     }
 
     fn back(&mut self) {
+        self.source_preview = None;
+        self.library_preview = None;
         self.scroll_to_top = true;
         self.error.clear();
         self.page = match self.page {
@@ -549,7 +580,7 @@ impl ImportWizard {
                 self.destination.clear();
                 self.repair = false;
                 self.accept_micro = false;
-                self.companions.clear();
+                self.source_preview = None;
                 self.edited = None;
                 // Dropping the handle detaches a read-only worker. Only this
                 // wizard's current handle can ever supply a review snapshot.
@@ -770,7 +801,7 @@ impl ImportWizard {
 
     fn source_page(&mut self, ui: &mut egui::Ui) -> bool {
         ui.label(
-            "Leave empty to import libraries alone. Add one .kicad_pro project, .kicad_sch schematic or .kicad_pcb board, or paste its path. Add again to replace it.",
+            "Leave empty to import libraries alone. Add one .kicad_pro or .pro project, .kicad_sch or .sch schematic or .kicad_pcb board, or paste its path. Add again to replace it.",
         );
         let field = ui.add(
             egui::TextEdit::singleline(&mut self.source)
@@ -783,38 +814,56 @@ impl ImportWizard {
         }
         if field.changed() {
             self.edited = Some(ui.input(|i| i.time));
-            self.companions.clear();
+            self.source_preview = None;
             self.selected = true;
         }
-        ui.strong("KiCad Design Files");
-        ui.separator();
-        if !self.source.trim().is_empty() {
-            if ui
-                .add(
-                    egui::Button::selectable(self.selected, &self.source)
-                        .wrap()
-                        .min_size(egui::vec2(ui.available_width(), 22.)),
-                )
-                .clicked()
-            {
-                self.selected = !self.selected || !ui.input(|i| i.modifiers.command);
-            }
-        } else {
-            ui.weak("No design selected");
-        }
+        egui::Frame::group(ui.style())
+            .fill(ui.visuals().extreme_bg_color)
+            .inner_margin(4.)
+            .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.set_min_height((ui.ctx().content_rect().height() - 560.).clamp(65., 205.));
+                ui.strong("KiCad Design Files");
+                ui.separator();
+                if !self.source.trim().is_empty() {
+                    if ui
+                        .add(
+                            egui::Button::selectable(self.selected, &self.source)
+                                .wrap()
+                                .min_size(egui::vec2(ui.available_width(), 22.)),
+                        )
+                        .clicked()
+                    {
+                        self.selected = !self.selected || !ui.input(|i| i.modifiers.command);
+                    }
+                } else {
+                    ui.weak("No design selected");
+                }
+            });
         ui.horizontal(|ui| {
             if ui.button("Add…").clicked()
                 && let Some(file) = rfd::FileDialog::new()
                     .add_filter(
                         "KiCad design files",
-                        &["kicad_pro", "kicad_sch", "kicad_pcb"],
+                        &[
+                            "kicad_pro",
+                            "kicad_sch",
+                            "kicad_pcb",
+                            "pro",
+                            "sch",
+                            "PRO",
+                            "SCH",
+                            "KICAD_PRO",
+                            "KICAD_SCH",
+                            "KICAD_PCB",
+                        ],
                     )
-                    .add_filter("Legacy KiCad files", &["sch", "pro", "lib", "brd"])
+                    .add_filter("Legacy KiCad files", &["sch", "pro", "SCH", "PRO"])
                     .pick_file()
             {
                 self.source = file.display().to_string();
                 self.selected = true;
-                self.companions.clear();
+                self.source_preview = None;
                 self.edited = None;
             }
             if ui
@@ -825,21 +874,40 @@ impl ImportWizard {
                 .clicked()
             {
                 self.source.clear();
-                self.companions.clear();
+                self.source_preview = None;
                 self.selected = false;
                 field.request_focus();
             }
         });
         ui.separator();
         let project = Path::new(self.source.trim());
+        if !self.source.trim().is_empty()
+            && self
+                .edited
+                .is_some_and(|edited| ui.input(|i| i.time) - edited < 0.25)
+        {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(260));
+            return false;
+        }
         let input = if self.source.trim().is_empty() {
             Input::Project
         } else {
-            match Input::detect(project) {
-                Ok(input) => input,
-                Err(error) => {
+            match self
+                .source_preview
+                .get_or_insert_with(|| SourcePreview::probe(project))
+            {
+                Ok(preview) => preview.kind,
+                Err(e) => {
                     self.schematic_only = false;
-                    ui.colored_label(ui.visuals().error_fg_color, error.to_string());
+                    ui.colored_label(
+                        ui.visuals().error_fg_color,
+                        format!("Check {} and retry. {e:#}", project.display()),
+                    );
+                    if ui.button("Recheck file").clicked() {
+                        self.source_preview = None;
+                        field.request_focus();
+                    }
                     return false;
                 }
             }
@@ -859,33 +927,17 @@ impl ImportWizard {
             ui.strong(limit);
             ui.label("Only the selected design and its dependencies are read. Same-name projects and companion designs are ignored.");
         }
-        let extensions = match input {
-            Input::Project => &["kicad_pro", "kicad_sch", "kicad_pcb"][..],
-            Input::Schematic => &["kicad_sch"][..],
-            Input::Board => &["kicad_pcb"][..],
-            Input::Libraries => unreachable!(),
+        let Some(Ok(preview)) = &self.source_preview else {
+            return false;
         };
-        if self.companions.is_empty() {
-            if self
-                .edited
-                .is_some_and(|edited| ui.input(|i| i.time) - edited < 0.25)
+        for (file, found) in &preview.files {
+            let role = match file
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(str::to_ascii_lowercase)
+                .as_deref()
             {
-                ui.ctx()
-                    .request_repaint_after(std::time::Duration::from_millis(260));
-                return false;
-            }
-            let resolved = project
-                .canonicalize()
-                .unwrap_or_else(|_| project.to_owned());
-            for ext in extensions {
-                let file = resolved.with_extension(ext);
-                let found = file.is_file();
-                self.companions.push((file, found));
-            }
-        }
-        for (file, found) in &self.companions {
-            let role = match file.extension().and_then(|e| e.to_str()) {
-                Some("kicad_sch") => "Root schematic",
+                Some("kicad_sch" | "sch") => "Root schematic",
                 Some("kicad_pcb") => "PCB",
                 _ => "Project",
             };
@@ -926,6 +978,7 @@ impl ImportWizard {
     fn add_typed(&mut self) -> bool {
         if self.add_files(vec![PathBuf::from(self.library_path.trim())]) {
             self.library_path.clear();
+            self.library_preview = None;
             true
         } else {
             false
@@ -944,7 +997,7 @@ impl ImportWizard {
         } else {
             ui.label(format!("Optional libraries for {}", self.source.trim()));
         }
-        ui.label("Select .kicad_sym files and individual .kicad_mod files inside .pretty folders. Selected definitions share one pair of project libraries.");
+        ui.label("Select .kicad_sym or .lib symbols and individual .kicad_mod files inside .pretty folders. Selected definitions share one pair of project libraries.");
         ui.label("Paste one path and press Enter or Add Path. Next includes the typed path.");
         let field = ui.add(
             egui::TextEdit::singleline(&mut self.library_path)
@@ -957,13 +1010,33 @@ impl ImportWizard {
         }
         if field.changed() {
             self.error.clear();
+            self.library_preview = None;
         }
-        let typed = !self.library_path.trim().is_empty();
-        let kind = library_kind(Path::new(self.library_path.trim()));
-        let valid = typed && kind.is_ok();
-        if typed && let Err(e) = kind {
-            ui.colored_label(ui.visuals().error_fg_color, e.to_string());
-        }
+        let valid = if self.library_path.trim().is_empty() {
+            false
+        } else {
+            match self
+                .library_preview
+                .get_or_insert_with(|| library_kind(Path::new(self.library_path.trim())))
+            {
+                Ok(kind) => {
+                    ui.label(if *kind == eda_model::DocumentKind::SymbolLibrary {
+                        "Symbol library"
+                    } else {
+                        "Footprint"
+                    });
+                    true
+                }
+                Err(e) => {
+                    ui.colored_label(ui.visuals().error_fg_color, e.to_string());
+                    if ui.button("Recheck file").clicked() {
+                        self.library_preview = None;
+                        field.request_focus();
+                    }
+                    false
+                }
+            }
+        };
         ui.horizontal_wrapped(|ui| {
             let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             if ui
@@ -976,35 +1049,54 @@ impl ImportWizard {
             }
         });
         ui.separator();
-        if self.libraries.is_empty() {
-            ui.weak("No library files selected");
-        }
-        for file in &self.libraries {
-            let selected = self.selected_libraries.contains(file);
-            if ui
-                .add(
-                    egui::Button::selectable(selected, file.display().to_string())
-                        .wrap()
-                        .min_size(egui::vec2(ui.available_width(), 22.)),
-                )
-                .clicked()
-            {
-                let multi = ui.input(|i| i.modifiers.command);
-                if !multi {
-                    self.selected_libraries.clear();
+        egui::Frame::group(ui.style())
+            .fill(ui.visuals().extreme_bg_color)
+            .inner_margin(4.)
+            .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.set_min_height((ui.ctx().content_rect().height() - 560.).clamp(65., 205.));
+                ui.strong("KiCad Symbol and Footprint Library Files");
+                ui.separator();
+                if self.libraries.is_empty() {
+                    ui.weak("No library files selected");
                 }
-                if selected && multi {
-                    self.selected_libraries.remove(file);
-                } else {
-                    self.selected_libraries.insert(file.clone());
+                for file in &self.libraries {
+                    let selected = self.selected_libraries.contains(file);
+                    if ui
+                        .add(
+                            egui::Button::selectable(selected, file.display().to_string())
+                                .wrap()
+                                .min_size(egui::vec2(ui.available_width(), 22.)),
+                        )
+                        .clicked()
+                    {
+                        let multi = ui.input(|i| i.modifiers.command);
+                        if !multi {
+                            self.selected_libraries.clear();
+                        }
+                        if selected && multi {
+                            self.selected_libraries.remove(file);
+                        } else {
+                            self.selected_libraries.insert(file.clone());
+                        }
+                    }
                 }
-            }
-        }
+            });
         ui.horizontal_wrapped(|ui| {
             if ui.button("Add…").clicked()
                 && let Some(files) = rfd::FileDialog::new()
-                    .add_filter("KiCad library files", &["kicad_sym", "kicad_mod"])
-                    .add_filter("Legacy KiCad libraries", &["lib", "mod"])
+                    .add_filter(
+                        "KiCad library files",
+                        &[
+                            "kicad_sym",
+                            "kicad_mod",
+                            "lib",
+                            "LIB",
+                            "KICAD_SYM",
+                            "KICAD_MOD",
+                        ],
+                    )
+                    .add_filter("Legacy KiCad libraries", &["lib", "LIB"])
                     .pick_files()
             {
                 self.add_files(files);
@@ -1082,12 +1174,16 @@ impl ImportWizard {
                 .show(ui, |ui| {
                     for doc in &p.state.manifest.documents {
                         ui.label(&doc.path);
-                        for source in p
-                            .report
-                            .inputs
-                            .keys()
-                            .filter(|file| library_kind(file).ok() == Some(doc.kind))
-                        {
+                        for source in p.report.inputs.keys().filter(|file| {
+                            if file
+                                .extension()
+                                .is_some_and(|e| e.eq_ignore_ascii_case("lib"))
+                            {
+                                doc.kind == eda_model::DocumentKind::SymbolLibrary
+                            } else {
+                                library_kind(file).ok() == Some(doc.kind)
+                            }
+                        }) {
                             ui.label(format!("    From {}", source.display()));
                         }
                     }
@@ -1112,7 +1208,7 @@ impl ImportWizard {
                 "Next saves the reviewed snapshot in {}",
                 self.destination.trim()
             ));
-            ui.label("Later source changes are ignored. Return to KiCad Library Files to rescan.");
+            ui.label("Legacy input changes block saving. Return to KiCad Library Files to rescan after changes.");
             if let Some((label, _)) = &p.link {
                 ui.checkbox(&mut self.repair, label);
             }
@@ -1185,6 +1281,23 @@ mod tests {
             fs::copy(f.path(), dir.join(f.file_name())).unwrap();
         }
         dir.join("Dual.kicad_pro")
+    }
+
+    #[test]
+    fn changed_legacy_sheet_requires_rescan_before_publication() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("Header.sch");
+        let data = "EESchema Schematic File Version 4\n$Descr A4 11693 8268\nSheet 1 1\n$EndDescr\n$EndSCHEMATC\n";
+        fs::write(&path, data)?;
+        let preview = Preview::analyze(&path, false)?;
+        let dest = dir.path().join("New");
+        fs::write(&path, data.replace("11693", "11694"))?;
+        let err = publish(&dest, &preview.state, &preview.report).unwrap_err();
+        assert!(err.to_string().contains("rescan") && !dest.exists());
+        let preview = Preview::analyze(&path, false)?;
+        publish(&dest, &preview.state, &preview.report)?;
+        assert!(dest.join("Header.cfproj").is_file());
+        Ok(())
     }
 
     #[test]

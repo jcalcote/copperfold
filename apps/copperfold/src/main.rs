@@ -21,11 +21,11 @@ Usage: copperfold [project.cfproj|group.cfgroup]
        copperfold cli <project.cfproj> pdf <schematics|pcb|drawings> <new.pdf> [profile-json]
        copperfold cli <project.cfproj> <project|part-options|mechanical|step-attach|step-export|git-status|git-compare|filter|testpoints|sim-parts|sim-verify|simulate|erc|drc|eco|apply-eco|save|export|local-release|library-refresh|library-search|library-preview|library-import> [arguments]
        copperfold project create <directory> <name> [managed|rules]
-       copperfold project import-kicad <project.kicad_pro|root.kicad_sch|board.kicad_pcb> <new-directory> [--prior-project NAME]
-       copperfold project import-kicad-schematic <project.kicad_pro|root.kicad_sch> <new-directory> [--prior-project NAME]
+       copperfold project import-kicad <project.kicad_pro|project.pro|root.kicad_sch|root.sch|board.kicad_pcb> <new-directory> [--prior-project NAME]
+       copperfold project import-kicad-schematic <project.kicad_pro|project.pro|root.kicad_sch|root.sch> <new-directory> [--prior-project NAME]
        copperfold project import-kicad-masks <project.cfproj> <project.kicad_pro> <new-directory>
        copperfold project import-kicad-pours <project.cfproj> <project.kicad_pro> <new-directory>
-       copperfold project inspect-kicad <project.kicad_pro|root.kicad_sch|board.kicad_pcb> [--prior-project NAME]
+       copperfold project inspect-kicad <project.kicad_pro|project.pro|root.kicad_sch|root.sch|board.kicad_pcb> [--prior-project NAME]
        copperfold fixture create <directory>
        copperfold recover inspect <project.cfproj>
        copperfold recover candidates <project.cfproj>

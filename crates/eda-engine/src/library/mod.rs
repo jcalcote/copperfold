@@ -266,7 +266,9 @@ pub const PROVIDERS: &[Provider] = &[
         default_locator: "",
         connect: |locator| {
             let path = std::path::Path::new(locator);
-            if path.extension().is_some_and(|e| e == "kicad_pro") {
+            if path.extension().is_some_and(|e| {
+                e.eq_ignore_ascii_case("kicad_pro") || e.eq_ignore_ascii_case("pro")
+            }) {
                 Ok(Box::new(crate::kicad_project::Source::open(path)?))
             } else {
                 Ok(Box::new(kicad::Package::open(locator)?))

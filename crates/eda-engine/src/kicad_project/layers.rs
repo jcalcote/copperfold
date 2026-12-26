@@ -354,12 +354,16 @@ pub(super) fn analyze(doc: &Node, board: &mut Board, report: &mut Conversion) ->
     let count = map.rows.iter().filter(|r| r.copper.is_some()).count();
     let setup = doc.one("setup")?;
     let source = board.stack_details.source.get_or_insert_default();
-    if let Some(general) = doc.children("general").next()
-        && general.children("thickness").next().is_some()
-    {
-        thickness(general)?;
-        source.board_mm = Some(general.value("thickness")?.into());
-    }
+    let total = if doc.children("general").next().is_some() {
+        let general = doc.one("general")?;
+        let total = thickness(general)?;
+        if total.is_some() {
+            source.board_mm = Some(general.value("thickness")?.into());
+        }
+        total
+    } else {
+        None
+    };
     for field in setup.items().iter().skip(1) {
         if matches!(
             field.atom(0),
@@ -566,9 +570,32 @@ pub(super) fn analyze(doc: &Node, board: &mut Board, report: &mut Conversion) ->
         board.stack = rows;
         board.copper_layers = count as u8;
     } else {
-        if count > 2 {
+        if count > 2 || total.is_some() {
             board.stack = preset(count as u8);
             board.copper_layers = count as u8;
+        }
+        if let Some(total) = total {
+            // With no explicit stack, retain the nominal foils and distribute
+            // the remaining nanometres evenly. Never round away the total.
+            let foils = board.stack.iter().map(|r| r.copper_um.nm()).sum::<u64>();
+            let gaps = (count - 1) as u64;
+            ensure!(
+                (foils + gaps..=50_000_000).contains(&total.nm()),
+                "Board thickness {total} µm cannot accommodate {count} estimated 35 µm foils and positive dielectric gaps within the 50 mm limit. Supply a valid stackup and rescan."
+            );
+            let gap_total = total.nm() - foils;
+            for (i, row) in board.stack[..count - 1].iter_mut().enumerate() {
+                row.dielectric_um = eda_model::Microns::from_nm(
+                    gap_total / gaps + u64::from((i as u64) < gap_total % gaps),
+                )
+                .context("Unsupported estimated dielectric thickness")?;
+            }
+            let note = format!(
+                "Estimated stack uses source thickness {} mm, {count} nominal 35 µm copper foils and FR-4 in each dielectric gap. Verify foil and dielectric thicknesses with the fabricator.",
+                source.board_mm.as_deref().unwrap_or_default()
+            );
+            source.stack.push(note.clone());
+            report.notices.insert(note);
         }
         report
             .notices

@@ -4,7 +4,7 @@ mod footprint;
 pub(crate) use footprint::drop_settings;
 mod models;
 pub(crate) mod protection;
-pub(crate) use models::local_models;
+pub(crate) use models::{local_models, supported as supported_model};
 pub(crate) mod fields;
 mod geometry;
 pub(crate) mod power;

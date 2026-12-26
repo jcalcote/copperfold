@@ -3412,3 +3412,10 @@ DC-373–376 retain table editing, generated schedules, controlled templates and
 
 - Result. Tested source priority, pad and footprint inheritance, hatch, islands, clipping, threshold, conflict and contact after native reopen. Verified 165 attached teardrops and host edits, undo, six-layer mounting and jumper controls and J4 continuity. Cache difference notices require review. Stock paired Minima and PIC remain M9 controls.
 - Interaction. X11 and native Wayland File → Import Wizard, PCB, Tools → Polygon Pours → Polygon Manager, context repour, membership, priority, shelf and restore, Tools → Teardrops, Add, Remove, Cancel and history. REF-83 differences and unverified alternates in the review. Advanced taper authoring remains DC-225.
+
+## M8S legacy migration
+
+2026-12-25 · IO-001/002/004/005 · [Contract and public sources](013-m08s.md) · [Independent checks](../verification/013-m08s.md)
+
+- Result. Legacy projects, loose sheets and supplied caches, offline library placement, net classes and edited plot checks. ECC83 matched all 13 connectivity groups and 33 holes after retirement. Legacy pours have measurable differences. Review refill and silk before fabrication.
+- Interaction. X11 and native Wayland File → Import Wizard from startup and editor, typed paths, Next, Back, explicit library repair, source-change refusal, Finish, schematic title, board inspection, DRC and Save All. Narrow checks included wrong file, Remove, cancellation and dirty editor. Native picker and other systems unverified.

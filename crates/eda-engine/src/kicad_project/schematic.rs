@@ -9,6 +9,10 @@ use eda_model::{
 
 #[derive(Clone, Default, Serialize)]
 pub struct Conversion {
+    #[serde(skip)]
+    pub(crate) snapshot: legacy::Snapshot,
+    #[serde(skip)]
+    pub(crate) board_path: Option<PathBuf>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub pcb_effects: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -41,6 +45,11 @@ pub struct Conversion {
     pub notices: BTreeSet<String>,
 }
 
+impl Conversion {
+    pub fn verify_sources(&self) -> Result<()> {
+        self.snapshot.check()
+    }
+}
 fn valid_pin_number(number: &str) -> bool {
     !number.is_empty() && number.trim() == number && !number.contains(char::is_control)
 }
@@ -470,6 +479,26 @@ fn drawing(
     page.port_label_links = true;
     page.graphics = art::read(doc, defaults, notices)?;
     page.notes = annotations::read(doc, defaults, notices)?;
+    if doc.children("title_block").next().is_some() {
+        let block = doc.one("title_block")?;
+        for (key, field) in [
+            ("title", &mut page.page.title),
+            ("rev", &mut page.page.revision),
+        ] {
+            if let Ok(value) = block.scalar(key)
+                && !value.trim().is_empty()
+            {
+                if value.contains("${") || value.trim_start().starts_with('=') {
+                    notices.insert(format!(
+                        "{} · Page {key} uses the native default. Check source expression {value:?}.",
+                        page.name
+                    ));
+                } else {
+                    *field = value.into();
+                }
+            }
+        }
+    }
     if doc.children("paper").next().is_some() {
         let paper = doc.one("paper")?;
         if let Some((width, height)) =
@@ -1559,21 +1588,29 @@ pub fn convert_schematic_with_prior(
     project: &Path,
     prior: Prior<'_>,
 ) -> Result<(ProjectState, Conversion)> {
+    convert_sheet_selection(project, prior, &[])
+}
+pub(crate) fn convert_sheet_selection(
+    project: &Path,
+    prior: Prior<'_>,
+    libraries: &[PathBuf],
+) -> Result<(ProjectState, Conversion)> {
     ensure!(
         Input::detect(project)? != Input::Board,
         "Select a schematic or project. Use import-kicad for a standalone PCB."
     );
-    let source = Source::open_with_prior(project, prior)
+    let source = Source::open_selection(project, prior, libraries)
         .with_context(|| format!("Check {}", project.display()))?;
     let project = project.canonicalize()?;
     let filename = Path::new(project.file_name().context("Missing project name")?);
     let mut inputs = BTreeMap::from([(filename.to_owned(), "Project settings".to_owned())]);
     let loose = source.kind == Input::Schematic;
+    let board_path = source.files.board.strip_prefix(&source.root)?.to_owned();
     if loose {
         inputs.clear();
     } else if let Some(b) = &source.report.board {
         inputs.insert(
-            filename.with_extension("kicad_pcb"),
+            board_path.clone(),
             format!(
                 "{} footprints · {} segments · {} arcs · {} vias · {} copper zones · {} rule areas",
                 b.footprints.len(),
@@ -1590,6 +1627,9 @@ pub fn convert_schematic_with_prior(
             "Missing {}. Placed parts need linked footprints in both modes.",
             project.with_extension("kicad_pcb").display()
         );
+    }
+    for cache in &source.files.caches {
+        inputs.insert(cache.clone(), "Legacy symbol cache".into());
     }
     for file in source.sheets.keys() {
         let instances = source
@@ -1929,16 +1969,18 @@ pub fn convert_schematic_with_prior(
     }
     for (index, sheet) in report.sheets.iter().enumerate() {
         let (_, id, scope) = visits[sheet.instance_path.as_str()];
+        let doc = &source.sheets[&sheet.file];
+        let declared = doc.children("legacy_sheet").next();
         let Some(page) = state
             .schematic
             .sheets
             .iter_mut()
-            .find(|p| p.id == id && !p.notes.is_empty())
+            .find(|p| p.id == id && (!p.notes.is_empty() || declared.is_some()))
         else {
             continue;
         };
-        let values = annotations::variables(
-            &source.sheets[&sheet.file],
+        let mut values = annotations::variables(
+            doc,
             sheet,
             &state.manifest.name,
             vars.clone(),
@@ -1947,6 +1989,17 @@ pub fn convert_schematic_with_prior(
                 .map_or_else(|| (index + 1).to_string(), |n| (*n).to_owned()),
             report.sheets.len(),
         )?;
+        if let Some(record) = declared {
+            let (number, count) = (record.atom(1)?, record.atom(2)?);
+            if count != values["##"] || number != values["#"] {
+                notices.insert(format!(
+                    "{} · Sheet {number} of {count} retained in text variables. Native hierarchy visit {} of {}. Check sheet numbering.",
+                    sheet.file.display(), values["#"], values["##"]
+                ));
+            }
+            values.insert("#".into(), number.into());
+            values.insert("##".into(), count.into());
+        }
         for t in &page.notes {
             for warning in crate::sheet_text::evaluate(t, &values).warnings {
                 let note = format!("{} · {warning}", sheet.name);
@@ -2205,6 +2258,8 @@ pub fn convert_schematic_with_prior(
         )
     };
     let result = Conversion {
+        snapshot: source.files.snapshot,
+        board_path: Some(board_path),
         disagreements,
         pcb_effects: vec![],
         schematic: Some(SchematicReview::analyze(&state)),

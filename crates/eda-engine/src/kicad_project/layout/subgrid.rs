@@ -193,3 +193,38 @@ impl<'a> Joins<'a> {
         Ok(())
     }
 }
+
+pub(super) fn covered_dot(n: &Node, doc: &Node, report: &mut Conversion) -> Result<bool> {
+    let [x, y] = source(n, "start")?;
+    if [x, y] != source(n, "end")? {
+        return Ok(false);
+    }
+    standalone::validate_route(n, "segment")?;
+    ensure!(
+        !copper_locked(n)?
+            && n.children("uuid").next().is_none()
+            && n.children("tstamp").next().is_none(),
+        "Referenced or locked zero-length track"
+    );
+    for other in doc.children("segment") {
+        if n.scalar("net")? != other.scalar("net")?
+            || n.scalar("layer")? != other.scalar("layer")?
+            || nm(n.scalar("width")?)? != nm(other.scalar("width")?)?
+        {
+            continue;
+        }
+        let [a, b] = source(other, "start")?;
+        let [c, d] = source(other, "end")?;
+        if [a, b] != [c, d]
+            && (a.min(c)..=a.max(c)).contains(&x)
+            && (b.min(d)..=b.max(d)).contains(&y)
+            && (i128::from(c) - i128::from(a)) * (i128::from(y) - i128::from(b))
+                == (i128::from(d) - i128::from(b)) * (i128::from(x) - i128::from(a))
+        {
+            standalone::validate_route(other, "segment")?;
+            report.notices.insert(format!("Normalized zero-length track at ({x}, {y}) nm on {} net {}. Same-width retained segment covers its copper. Review the source dangling end.",n.scalar("layer")?,n.scalar("net")?));
+            return Ok(true);
+        }
+    }
+    bail!("Uncovered zero-length track at ({x}, {y}) nm. Repair and retry.")
+}

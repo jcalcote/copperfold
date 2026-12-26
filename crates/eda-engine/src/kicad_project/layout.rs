@@ -251,14 +251,25 @@ pub fn convert_project_with_prior(
     path: &Path,
     prior: Prior<'_>,
 ) -> Result<(ProjectState, Conversion)> {
+    convert_design_selection(path, prior, &[])
+}
+pub(crate) fn convert_design_selection(
+    path: &Path,
+    prior: Prior<'_>,
+    libraries: &[PathBuf],
+) -> Result<(ProjectState, Conversion)> {
     let input = Input::detect(path)?;
     if input == Input::Schematic {
-        return convert_schematic_with_prior(path, prior);
+        return schematic::convert_sheet_selection(path, prior, libraries);
     }
     let loose = input == Input::Board;
     ensure!(
         !loose || !matches!(prior, Prior::Named(_)),
         "No prior project candidates for a standalone PCB"
+    );
+    ensure!(
+        !legacy::old(path) || !path.symlink_metadata()?.is_symlink(),
+        "Choose a regular legacy source instead of a link"
     );
     let project = path
         .canonicalize()
@@ -290,7 +301,7 @@ pub fn convert_project_with_prior(
             },
         )
     } else {
-        convert_schematic_with_prior(path, prior)?
+        schematic::convert_sheet_selection(path, prior, libraries)?
     };
     if loose {
         names::enable(&mut state, &mut report.notices);
@@ -298,16 +309,24 @@ pub fn convert_project_with_prior(
     let schematic_notes = report.notices.clone();
     let filename = Path::new(path.file_name().context("Missing project name")?);
     let rules = filename.with_extension("kicad_dru");
-    if !loose && path.with_extension("kicad_dru").try_exists()? {
+    if !loose && !legacy::old(path) && path.with_extension("kicad_dru").try_exists()? {
         report.inputs.insert(rules.clone(), "Custom rules".into());
     }
-    let doc = document(&path.with_extension("kicad_pcb"), "kicad_pcb")?;
-    layers::analyze(&doc, &mut state.pcb.board, &mut report).with_context(|| {
-        format!(
-            "Check layer mapping in {}",
-            filename.with_extension("kicad_pcb").display()
-        )
-    })?;
+    let board_path = report
+        .board_path
+        .clone()
+        .unwrap_or_else(|| filename.to_owned());
+    let root = path.parent().context("Missing board directory")?;
+    let doc = document_with_notices(&root.join(&board_path), "kicad_pcb", &mut report.notices)?;
+    if legacy::pcb_rules(&doc) {
+        if loose {
+            report.snapshot.capture(path)?;
+            report.snapshot.capture_models(&doc, root)?;
+        }
+        legacy::review(&doc, &mut report.notices)?;
+    }
+    layers::analyze(&doc, &mut state.pcb.board, &mut report)
+        .with_context(|| format!("Check layer mapping in {}", board_path.display()))?;
     let (origin, outline, profiles, spans) = edges::outline(&doc)?;
     review::inspect(&doc, &mut report.notices)?;
     ensure!(
@@ -882,6 +901,9 @@ pub fn convert_project_with_prior(
         let width_nm = Some(size.nm() as i64);
         let width = size.native();
         if ends[0] == ends[1] {
+            if legacy::pcb_rules(&doc) && subgrid::covered_dot(n, &doc, &mut report)? {
+                continue;
+            }
             joins.add(n, ends[0], net_id, layer, width)?;
             continue;
         }
@@ -1265,7 +1287,7 @@ pub fn convert_project_with_prior(
             .notice_sources
             .entry(note.clone())
             .or_default()
-            .insert(filename.with_extension("kicad_pcb"));
+            .insert(board_path.clone());
     }
     let (_, saved) = read_pours(&mut state, path, &doc, Some((&names, &mut report)))?;
     if let Some(source) = state
@@ -1389,7 +1411,7 @@ pub fn convert_project_with_prior(
             .notice_sources
             .entry(note.clone())
             .or_default()
-            .insert(filename.with_extension("kicad_pcb"));
+            .insert(board_path.clone());
         report.notices.insert(note);
     }
     summarize_board(&state, &mut report, &findings);
@@ -1712,6 +1734,18 @@ fn graphic_polygons(
     Ok(count)
 }
 
+fn silk_width(n: &Node) -> Result<i64> {
+    let stroke = n.one("stroke")?;
+    if stroke.children("type").next().is_some() {
+        ensure!(
+            matches!(stroke.scalar("type")?, "solid" | "default"),
+            "Unsupported silkscreen stroke pattern"
+        );
+    }
+    stroke.scalar("width")?;
+    length(stroke, "width")
+}
+
 fn artwork(
     doc: &Node,
     origin: Point,
@@ -1719,6 +1753,7 @@ fn artwork(
     objects: &mut BTreeMap<String, Vec<Id>>,
 ) -> Result<Vec<LegendLine>> {
     let mut out = vec![];
+    let mut curve_vertices = 0;
     for n in doc.items() {
         let bottom = match n.value("layer") {
             Ok("B.SilkS") => true,
@@ -1739,11 +1774,44 @@ fn artwork(
         };
         match n.atom(0)? {
             "gr_poly" => continue,
-            "gr_line" => line(
-                xy(n.one("start")?)?,
-                xy(n.one("end")?)?,
-                length(n.one("stroke")?, "width")?,
-            ),
+            "gr_line" => line(xy(n.one("start")?)?, xy(n.one("end")?)?, silk_width(n)?),
+            tag @ ("gr_arc" | "gr_circle") => {
+                use eda_model::marks::Curve;
+                if n.children("fill").next().is_some()
+                    && !matches!(n.scalar("fill")?, "no" | "none")
+                {
+                    notes.insert(format!("Unsupported filled {tag} on {} omitted. Recreate this artwork before release.", n.scalar("layer")?));
+                    continue;
+                }
+                let width = silk_width(n)?;
+                let point = |tag| -> Result<Point> {
+                    let p = n.one(tag)?;
+                    ensure!(p.items().len() == 3, "Invalid silkscreen {tag}");
+                    xy(p)
+                };
+                let mut vertices = if tag == "gr_arc" {
+                    Curve::Arc.path(&[point("start")?, point("mid")?, point("end")?])
+                } else {
+                    Curve::Circle.path(&[point("center")?, point("end")?])
+                };
+                vertices.dedup();
+                curve_vertices += vertices.len();
+                ensure!(
+                    vertices.len() >= 3 && curve_vertices <= 500_000,
+                    "Degenerate or oversized silkscreen {tag}. Check geometry and simplify board artwork."
+                );
+                for v in &mut vertices {
+                    v.x -= origin.x;
+                    v.y -= origin.y;
+                }
+                out.push(LegendLine {
+                    id: Id::new_v4(),
+                    bottom,
+                    width,
+                    vertices,
+                });
+                notes.insert("Silkscreen arcs and circles retained as legend polylines with up to 0.001 mm chord deviation. Review curves before fabrication.".into());
+            }
             "gr_rect"
                 if n.scalar("fill").ok() == Some("no")
                     && matches!(n.one("stroke")?.scalar("type"), Ok("solid" | "default")) =>

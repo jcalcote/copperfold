@@ -94,6 +94,8 @@
 
 [M8R zones and teardrops](../verification/013-m08r.md) · [Acceptance](../specs/workflow-matrix.md#m8r-zones-and-teardrops) · 2026-12-25. IO-001/002/004/005. 126 pad and island probes, five threshold controls, source priority ties, 165 attached tapers and owner edits. Full PIC and Minima follow in M9.
 
+[M8S legacy migration](../verification/013-m08s.md) · [Acceptance](../specs/workflow-matrix.md#m8s-legacy-migration) · 2026-12-25. IO-001/002/004/005. Legacy .pro, .sch and .lib including offline re-use and matched ECC83 connectivity. Review actual pours and DC-466 before relying on artwork.
+
 ## Tasks
 
 | ID and user task | Altium source and date | Required for 1.0 | Status | Counterpart | Design evidence | Interaction evidence | Gap, next release or deferral reason |

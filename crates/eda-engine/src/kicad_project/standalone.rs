@@ -13,14 +13,30 @@ pub enum Input {
 
 impl Input {
     pub fn detect(path: &Path) -> Result<Self> {
-        match path.extension().and_then(|e| e.to_str()) {
+        match path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(str::to_ascii_lowercase)
+            .as_deref()
+        {
+            Some("pro" | "sch") if path.is_file() => Ok(if legacy::ext(path, "pro") {
+                Self::Project
+            } else {
+                Self::Schematic
+            }),
             Some("kicad_pro") => Ok(Self::Project),
             Some("kicad_sch") => Ok(Self::Schematic),
             Some("kicad_pcb") => Ok(Self::Board),
-            Some("sch" | "pro" | "lib" | "brd") => bail!(
-                "Legacy KiCad file. Open and save in modern KiCad first, then choose the .kicad_pro, .kicad_sch or .kicad_pcb design."
+            Some("sch" | "pro") => bail!(
+                "Missing {}. Select a readable file or save in modern KiCad first.",
+                path.display()
             ),
-            _ => bail!("Choose a .kicad_pro project, .kicad_sch schematic or .kicad_pcb board."),
+            Some("lib" | "brd") => bail!(
+                "Select .lib on KiCad Library Files. For .brd, open and save in modern KiCad first."
+            ),
+            _ => bail!(
+                "Choose a .kicad_pro or .pro project, .kicad_sch or .sch schematic or .kicad_pcb board."
+            ),
         }
     }
     pub fn limitation(self) -> Option<&'static str> {
@@ -233,6 +249,7 @@ fn validate_copper(doc: &Node) -> Result<()> {
             "segment" | "arc" | "via" => validate_route(item, tag)?,
             "zone" => validate_zone(item)?,
             "footprint" => validate_placement(item)?,
+            "host" | "page" | "net_class" if legacy::pcb_rules(doc) => (),
             "version" | "generator" | "generator_version" | "general" | "paper" | "title_block"
             | "layers" | "setup" | "property" | "net" | "group" | "generated" | "target"
             | "dimension" | "image" | "embedded_fonts" | "embedded_files" => (),
@@ -271,7 +288,11 @@ pub(super) fn board<'a>(
     report
         .notices
         .insert(Input::Board.limitation().unwrap().to_owned());
-    report.notices.insert("No project settings, net classes or custom rules imported. Review native DRC defaults, layer stack, routing and regenerated pours before fabrication. symbols.cfschlib is required empty project support.".into());
+    if legacy::pcb_rules(doc) {
+        report.notices.insert("PCB setup and inline classes only. Review unavailable project settings and external rules.".into());
+    } else {
+        report.notices.insert("No project settings, net classes or custom rules imported. Review native DRC defaults, layer stack, routing and regenerated pours before fabrication. symbols.cfschlib is required empty project support.".into());
+    }
     if doc.children("embedded_files").next().is_some()
         || doc.children("embedded_fonts").next().is_some()
     {

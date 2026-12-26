@@ -233,7 +233,10 @@ impl DesktopApp {
                     .changed();
                 if ui.button("Browse…").clicked()
                     && let Some(path) = rfd::FileDialog::new()
-                        .add_filter("Original KiCad project or package", &["kicad_pro", "zip"])
+                        .add_filter(
+                            "Original KiCad project or package",
+                            &["kicad_pro", "zip", "pro", "PRO", "KICAD_PRO"],
+                        )
                         .pick_file()
                 {
                     draft.path = path.to_string_lossy().into_owned();
