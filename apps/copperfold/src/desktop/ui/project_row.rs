@@ -7,6 +7,7 @@ pub(super) struct Row<'a> {
     pub kind: &'a str,
     pub name: &'a str,
     pub selected: bool,
+    pub focused: bool,
     pub strong: bool,
     pub open: bool,
     pub dirty: bool,
@@ -34,12 +35,14 @@ impl Row<'_> {
         let p = ui.painter();
         let mut label = rect;
         label.min.x += 19.;
-        if self.selected || r.hovered() || self.strong {
+        if self.selected || self.focused || r.hovered() || self.strong {
             p.rect_filled(
                 label,
                 0.,
                 if self.selected {
                     ui.visuals().selection.bg_fill
+                } else if self.focused {
+                    ui.visuals().widgets.inactive.bg_fill
                 } else if r.hovered() {
                     ui.visuals().widgets.hovered.bg_fill
                 } else {
@@ -275,6 +278,7 @@ fn project_tree_narrow_row_keeps_name_icon_and_disk_columns_separate() {
                     kind: "Schematic",
                     name: &"long_file".repeat(20),
                     selected: true,
+                    focused: false,
                     strong: false,
                     open: true,
                     dirty: true,

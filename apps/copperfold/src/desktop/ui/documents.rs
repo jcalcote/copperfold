@@ -289,60 +289,14 @@ struct Naming {
 
 impl DesktopApp {
     pub(super) fn new_documents(&mut self, ui: &mut egui::Ui) {
-        for (kind, label, tab) in [
-            (DocumentKind::Schematic, "Schematic", Tab::Schematic),
-            (DocumentKind::Pcb, "PCB", Tab::Pcb),
-            (DocumentKind::OutputJob, "Output Job File", Tab::OutputJob),
+        for (kind, label) in [
+            (DocumentKind::Schematic, "Schematic"),
+            (DocumentKind::Pcb, "PCB"),
+            (DocumentKind::OutputJob, "Output Job File"),
         ] {
             if ui.button((surface::gutter(label), label)).clicked() {
+                self.group.add = Some(kind);
                 ui.close();
-                if !self.flush_drawing() || !self.finish_label_name() {
-                    return;
-                }
-                let Some(expected_revision) = self.revision else {
-                    return;
-                };
-                if kind == DocumentKind::Schematic {
-                    self.create_sheet(None);
-                } else if kind == DocumentKind::Pcb {
-                    match preferences::Preferences::load().and_then(|p| p.templates.new_board()) {
-                        Ok(Some(board)) => self.request_root(
-                            Operation::AddPcbDefault {
-                                expected_revision,
-                                board: Box::new(board),
-                            },
-                            tab,
-                            label,
-                        ),
-                        Ok(None) => self.add_root(expected_revision, kind, tab, label, None),
-                        Err(e) => {
-                            self.documents.recovery = Some(DefaultRecovery {
-                                pcb: true,
-                                job: false,
-                                revision: expected_revision,
-                                child: None,
-                                error: format!("{e:#}"),
-                                standard: Default::default(),
-                            })
-                        }
-                    }
-                } else {
-                    let review = preferences::Preferences::load()
-                        .and_then(|p| p.templates.new_job())
-                        .and_then(|review| {
-                            if let Some(r) = &review {
-                                eda_engine::job_default::validate(&r.job, self.state.as_ref())?;
-                            }
-                            Ok(review)
-                        });
-                    match review {
-                        Ok(Some(r)) => {
-                            self.documents.job_review = Some((expected_revision, r, false))
-                        }
-                        Ok(None) => self.add_root(expected_revision, kind, tab, label, None),
-                        Err(e) => self.job_error(expected_revision, e),
-                    }
-                }
             }
         }
         if self.state.is_some()
@@ -350,7 +304,7 @@ impl DesktopApp {
                 .button((surface::gutter("ActiveBOM"), "ActiveBOM Document…"))
                 .clicked()
         {
-            self.new_bom();
+            self.group.add = Some(DocumentKind::ActiveBom);
             ui.close();
         }
         if self.state.is_some()
@@ -358,8 +312,60 @@ impl DesktopApp {
                 .button((surface::gutter("Draftsman Drawing"), "Draftsman Document…"))
                 .clicked()
         {
-            self.begin_draftsman();
+            self.group.add = Some(DocumentKind::Drawing);
             ui.close();
+        }
+    }
+
+    pub(super) fn add_document(&mut self, kind: DocumentKind) {
+        let Some(expected_revision) = self.revision else {
+            return;
+        };
+        match kind {
+            DocumentKind::Schematic => self.create_sheet(None),
+            DocumentKind::ActiveBom => self.new_bom(),
+            DocumentKind::Drawing => self.begin_draftsman(),
+            DocumentKind::Pcb => {
+                let (tab, label) = (Tab::Pcb, "PCB");
+                match preferences::Preferences::load().and_then(|p| p.templates.new_board()) {
+                    Ok(Some(board)) => self.request_root(
+                        Operation::AddPcbDefault {
+                            expected_revision,
+                            board: Box::new(board),
+                        },
+                        tab,
+                        label,
+                    ),
+                    Ok(None) => self.add_root(expected_revision, kind, tab, label, None),
+                    Err(e) => {
+                        self.documents.recovery = Some(DefaultRecovery {
+                            pcb: true,
+                            job: false,
+                            revision: expected_revision,
+                            child: None,
+                            error: format!("{e:#}"),
+                            standard: Default::default(),
+                        })
+                    }
+                }
+            }
+            DocumentKind::OutputJob => {
+                let (tab, label) = (Tab::OutputJob, "Output Job File");
+                let review = preferences::Preferences::load()
+                    .and_then(|p| p.templates.new_job())
+                    .and_then(|review| {
+                        if let Some(r) = &review {
+                            eda_engine::job_default::validate(&r.job, self.state.as_ref())?;
+                        }
+                        Ok(review)
+                    });
+                match review {
+                    Ok(Some(r)) => self.documents.job_review = Some((expected_revision, r, false)),
+                    Ok(None) => self.add_root(expected_revision, kind, tab, label, None),
+                    Err(e) => self.job_error(expected_revision, e),
+                }
+            }
+            DocumentKind::SymbolLibrary | DocumentKind::FootprintLibrary => unreachable!(),
         }
     }
 
@@ -674,7 +680,7 @@ impl DesktopApp {
                     }
                     let (seed, hint) = first_save_name(name, *suffix);
                     if let Some(label) = hint { ui.label(label); }
-                    if ui.button("Browse…").clicked() && let Some(p)=rfd::FileDialog::new().set_directory(root).set_file_name(seed).add_filter(suffix.primary(),&suffix.0).save_file(){
+                    if ui.button("Browse…").clicked() && let Some(p)=crate::desktop::file_dialog().set_directory(root).set_file_name(seed).add_filter(suffix.primary(),&suffix.0).save_file(){
                         if let Some(relative)=p.strip_prefix(root).ok().and_then(|p|p.to_str()){
                             *name=relative.replace('\\',"/");
                             form.error.clear();
@@ -839,7 +845,7 @@ impl DesktopApp {
             .position(|(ext, _)| source.extension().is_some_and(|s| ext.matches(s)))
             .context("Unsupported native document")?;
         let (ext, description) = free::TYPES[kind];
-        let Some(mut destination) = rfd::FileDialog::new()
+        let Some(mut destination) = crate::desktop::file_dialog()
             .set_title(if copy { "Save Copy As" } else { "Save As" })
             .set_directory(source.parent().unwrap())
             .add_filter(description, &ext.0)

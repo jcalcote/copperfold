@@ -12,6 +12,7 @@ pub(super) mod saved;
 pub(super) use review::{Review, Scope};
 #[derive(Default)]
 pub(super) struct Group {
+    pub add: Option<DocumentKind>,
     pub copy_requested: bool,
     copy: Option<Box<project_copy::Chooser>>,
     pub snapshot: Option<(Tab, bool)>,
@@ -349,6 +350,9 @@ impl DesktopApp {
     }
 
     pub(super) fn dispatch_group(&mut self, ctx: &egui::Context) {
+        // A nested menu may close without closing its parent this frame.
+        // Validate the outgoing editor before mutating the target session.
+        let mut add = self.group.add.take().map(|kind| (self.session(), kind));
         let mut snapshot = self
             .group
             .snapshot
@@ -357,6 +361,9 @@ impl DesktopApp {
         let mut close = self.group.close.take();
         let mut copy = take(&mut self.group.copy_requested).then(|| self.session());
         for (&id, a) in &mut self.group.parked {
+            if let Some(kind) = a.group.add.take() {
+                add = Some((id, kind));
+            }
             if take(&mut a.group.copy_requested) {
                 copy = Some(id);
             }
@@ -394,6 +401,15 @@ impl DesktopApp {
         if let Some(scope) = close {
             self.begin_group_review(ctx, scope);
         }
+        if let Some((id, _)) = add {
+            if self.snapshot_busy() || self.closing() || self.group.review.is_some() {
+                self.open_feedback(
+                    "Finish or cancel the current command before adding a document.".into(),
+                );
+                return;
+            }
+            self.group.raise = Some(id);
+        }
         if let Some(id) = self.group.raise
             && !self.can_activate()
         {
@@ -402,8 +418,14 @@ impl DesktopApp {
             }
             self.group.raise = None;
             self.open_feedback(self.status.clone());
+            add = None;
         }
         self.finish_activation();
+        if let Some((id, kind)) = add
+            && id == self.session()
+        {
+            self.add_document(kind);
+        }
         self.sync_navigation();
     }
     pub(super) fn group_save_button(&mut self, ui: &mut egui::Ui) {

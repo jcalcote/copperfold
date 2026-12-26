@@ -63,12 +63,20 @@ fn independent(path: &Path, existing: bool) -> Result<()> {
             {
                 continue;
             }
+            // An unrelated dropped FIFO can itself have a manifest suffix.
+            // Fail closed for editing without opening it during ownership checks.
+            ensure!(p.is_file(), "Cannot verify owner {}", p.display());
             let owner = fs::read_to_string(&p)
                 .map_err(anyhow::Error::from)
                 .and_then(|text| Ok(eda_format::manifest::parse_project(&text)?))
                 .with_context(|| format!("Cannot verify owner {}", p.display()))?;
             for d in owner.documents {
                 let member = folder.join(&d.path);
+                ensure!(
+                    !special_file(&member),
+                    "Cannot verify member {}",
+                    member.display()
+                );
                 ensure!(
                     normalized(&member) != path
                         && !same_file::is_same_file(path, &member).unwrap_or(false),
@@ -945,7 +953,7 @@ impl Snapshot {
 
 fn choose(kind: usize, parent: &Path, copy: bool) -> Result<Option<PathBuf>> {
     let (ext, name) = TYPES[kind];
-    let Some(mut path) = rfd::FileDialog::new()
+    let Some(mut path) = crate::desktop::file_dialog()
         .set_title(if copy { "Save Copy As" } else { "Save As" })
         .set_directory(parent)
         .add_filter(name, &ext.0)

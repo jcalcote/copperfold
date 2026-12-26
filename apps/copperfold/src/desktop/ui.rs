@@ -3316,7 +3316,8 @@ impl DesktopApp {
                     project_row::Row {
                         kind: "Project",
                         name: &label,
-                        selected,
+                        selected: !self.group.inactive && self.free.active.is_none(),
+                        focused: selected,
                         strong: !self.group.inactive,
                         open: true,
                         dirty: self.documents.dirty.contains(&project_id),
@@ -3373,12 +3374,7 @@ impl DesktopApp {
                     self.show_owner();
                     ui.close();
                 }
-                ui.menu_button("Add New to Project", |ui| {
-                    self.new_documents(ui);
-                    if ui.should_close() {
-                        self.show_owner();
-                    }
-                });
+                ui.menu_button("Add New to Project", |ui| self.new_documents(ui));
                 if ui.button("Validate PCB Project").clicked() {
                     self.show_owner();
                     self.check(Operation::ErcRun);

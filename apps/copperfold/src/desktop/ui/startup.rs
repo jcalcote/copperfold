@@ -6,6 +6,8 @@ use super::group::{
 };
 mod backup;
 mod history;
+#[cfg(target_os = "linux")]
+mod linux_drop;
 use super::project_picker::{self, Picker};
 use super::{DesktopApp, preferences::Preferences, sheet_page::PageFormat};
 use crate::desktop::surface;
@@ -686,6 +688,8 @@ fn update_recent(path: &Path, manifest: &Path, previous: Option<&Path>) -> Resul
 
 #[derive(Default)]
 pub(crate) struct Startup {
+    #[cfg(target_os = "linux")]
+    drops: linux_drop::Drops,
     backup: backup::Timer,
     initialized: bool,
     exited: bool,
@@ -1122,6 +1126,8 @@ impl Startup {
     }
 
     fn draw(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        #[cfg(target_os = "linux")]
+        self.receive_drop(ui, frame);
         if self.editor.is_none()
             && let Some(review) = self.files.review.take()
         {
@@ -1308,6 +1314,14 @@ impl Startup {
                         "Finish or cancel the current command or dialog, then retry Open.".into(),
                     );
                 } else {
+                    // Validate all routes before an identity probe, including
+                    // group and project openers that bypass the free batch.
+                    free::reject_special_files(&mut paths, &mut self.results);
+                    if paths.is_empty() {
+                        self.continue_open();
+                        ui.ctx().request_repaint();
+                        return;
+                    }
                     if let Some(i) = paths.iter().position(|p| group_path(p)) {
                         let path = paths.remove(i);
                         files.pending = paths;

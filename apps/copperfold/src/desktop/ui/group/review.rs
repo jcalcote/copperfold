@@ -1305,6 +1305,59 @@ mod tests {
         Ok((root, app, id))
     }
     #[test]
+    fn add_to_parked_project_respects_gesture_then_names_on_that_owner() -> Result<()> {
+        let (root, mut app, _) = pair()?;
+        let path = root.path().join("Blank/Blank.edaproj");
+        let initial = eda_engine::fixture::project_only("Blank");
+        save_all(&path, &initial)?;
+        let host = Host::start(&path, SessionMode::Visible)?;
+        let next = Box::new(DesktopApp::new(
+            Client::attach_as(&path, eda_engine::undo::Origin::Desktop)?,
+            Some(host),
+        ));
+        let blank = next.session();
+        let original = app.session();
+        let before = app.client.snapshot()?;
+        app.add_owner(next);
+        let ctx = egui::Context::default();
+        app.dragging = true;
+        app.owner_mut(blank).unwrap().group.add = Some(DocumentKind::Schematic);
+        app.dispatch_group(&ctx);
+        assert_eq!(app.session(), original);
+        assert_eq!(app.group.parked[&blank].client.snapshot()?, initial);
+        app.dragging = false;
+        app.open_notice = None;
+        app.owner_mut(blank).unwrap().group.add = Some(DocumentKind::Schematic);
+        app.dispatch_group(&ctx);
+        assert_eq!(app.session(), blank);
+        assert_eq!(app.active_view(), Some(Document(Tab::Schematic)));
+        assert!(app.unnamed(Tab::Schematic));
+        app.run_snapshot(blank, Tab::Schematic, false);
+        assert!(app.closing());
+        assert_eq!(app.group.parked[&original].client.snapshot()?, before);
+        assert!(app.group.parked[&original].documents.dirty.is_empty());
+        assert_eq!(load_project(&path)?, initial);
+        Ok(())
+    }
+
+    #[test]
+    fn add_sheet_to_twin_selects_its_new_sheet() -> Result<()> {
+        let (_root, mut app, right) = pair()?;
+        let original = app.session();
+        let before = app.client.snapshot()?;
+        app.owner_mut(right).unwrap().group.add = Some(DocumentKind::Schematic);
+        app.dispatch_group(&egui::Context::default());
+        assert_eq!(app.session(), right);
+        assert!(
+            matches!(app.active_view(), Some(Document(Tab::Child(_)))),
+            "{}",
+            app.status
+        );
+        assert!(app.unnamed(app.tab));
+        assert_eq!(app.group.parked[&original].client.snapshot()?, before);
+        Ok(())
+    }
+    #[test]
     fn new_drawing_on_parked_twin_opens_on_that_owner() -> Result<()> {
         let (_root, mut app, right) = pair()?;
         let left = app.session();

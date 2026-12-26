@@ -78,6 +78,7 @@ serde = [
 ]
 wayland = [
     "winit/wayland",
+    "winit/rwh_06",
     "bytemuck",
     "arboard?/wayland-data-control",
 ]
@@ -348,3 +349,9 @@ check-cfg = ["cfg(web_sys_unstable_apis)"]
 
 [lints.rustdoc]
 all = "warn"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+wayland-client = "0.31"
+wayland-backend = { version = "0.3", features = ["client_system", "dlopen"] }
+rustix = { version = "1.1", features = ["pipe", "fs"] }
+x11rb = "0.13"

@@ -564,6 +564,9 @@ impl DesktopApp {
             kind: v.kind(),
             name: name.strip_suffix(" *").unwrap_or(&name),
             selected: active,
+            focused: self.group.selected
+                && self.free.focus.is_none()
+                && matches!(v, Document(t) if self.documents.focus == Some(t)),
             open,
             dirty: name.ends_with(" *"),
             vcs: self.preferences.files.vcs.then(|| self.git.badge(&path)),

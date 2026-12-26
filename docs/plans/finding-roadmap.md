@@ -294,16 +294,14 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-472 | Select localized resources | Desktop | Usability | Undecided | Large | M22 · Workspace and input | - |
 | DC-473 | Configure file associations | Desktop | Usability | Desirable | Medium | M22 · Workspace and input | - |
 | DC-474 | Configure startup screens | Desktop | Usability | Desirable | Small | M22 · Workspace and input | - |
-| DC-410 | Verify secondary project first Save As ownership | Desktop | Verification | Required | Medium | M22 · Workspace and input | - |
-| DC-378 | Diagnose virtual Wayland replacement startup | Desktop | Verification | Undecided | Medium | M22 · Workspace and input | - |
 | DC-476 | Extend editable command coverage | Desktop | Usability | Undecided | Large | M22 · Workspace and input | - |
 | DC-477 | Configure interactive shortcut tables | Desktop | Specialized | Desirable | Medium | M22 · Workspace and input | - |
 | DC-478 | Navigate specialist popup families | Desktop | Usability | Desirable | Large | M22 · Workspace and input | - |
 | DC-479 | Search the command surface | Desktop | Usability | Desirable | Medium | M22 · Workspace and input | - |
 | DC-480 | Assign personal command bitmaps | Desktop | Specialized | Post-1.0 | Medium | M22 · Workspace and input | - |
-| DC-028 | Check X11 drop sequencing | Desktop | Verification | Undecided | Medium | M22 · Workspace and input | - |
+| DC-481 | Receive local files in independent editor hosts | Desktop | Usability | Desirable | Medium | M22 · Workspace and input | - |
+| DC-482 | Verify standalone window close after external drop | Desktop | Verification | Undecided | Medium | M22 · Workspace and input | - |
 | DC-255 | Verify chooser ownership | Desktop | Verification | Required | Medium | M22 · Workspace and input | - |
-| DC-263 | Verify Wayland file drops | Desktop | Verification | Undecided | Medium | M22 · Workspace and input | - |
 | DC-315 | Reproduce rapid Wayland selection | Desktop | Verification | Required | Medium | M22 · Workspace and input | - |
 | DC-004 | Preview inactive tabs | Desktop | Usability | Desirable | Medium | M23 · Navigation and editing | - |
 | DC-005 | Inspect related connectivity | Desktop | Usability | Desirable | Large | M23 · Navigation and editing | - |

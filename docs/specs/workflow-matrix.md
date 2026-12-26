@@ -3507,3 +3507,15 @@ DC-373–376 retain table editing, generated schedules, controlled templates and
 | G1–3 | Independent guarded Wire and Track, other kinds still available. Selection alone left fixtures unchanged. | Gear or T,P, search, Primitives, All Off, wheel, individual ticks, OK. Plain skipped, Shift picked, blank retained and re-click cleared. Both lists and narrow page inspected. |
 | G4–5 | TP4 lead finished at pin, undo, save and reopen restored original. No component movement after cancellation. | P,W, edge, Tab pause, resume, Shift+F1 and Esc. P,T edge motion, measured speed and unit changes. Selected R1 to edge, cancel before release, Z → Zoom Last and D2 selection. Logical center indicator substitutes for pointer warp. |
 | G6 | Burst enclosure and paced enclosure selected the same four items. Zoom during enclosure retained its starting corner. | Two Page Ups, drag across R1/D2. Ctrl+A and replacement text passed ordered input test. A late Wayland modifier can still insert a literal character. Physical comparison, Windows and macOS remain unverified. |
+
+### 2026-12-26 · W11/W14 · M6 project ownership
+
+[Contract and public sources](014-m06.md) · [Linux review](../verification/014-m06.md) · [Native drop adapter](../adr/0190-linux-drop-delivery.md). Isolated KWin X11 and native Wayland on disposable Power IO copies.
+
+| Check | Design outcome | Entry and recovery |
+| --- | --- | --- |
+| W1 | Only second manifest and dependencies created, named sheet gained wire on reopen. Original fixture identical. | File → New → Project, second row Add New to Project → Schematic, immediate tab activation, File → Save As, cancel, child Save As, reopen, P,W and Ctrl+S. |
+| W2 | No output on cancellation. Returned to correct editor or wizard. | Ctrl+O, Save Project Group As and KiCad library Add repeated with editor or field focus change, private GTK portal and fallback. DC-255 retains cross-platform checks. |
+| W3 | Valid free peers in order with last active and named missing file. Failed batch retained previous draft and invalidated generation. | GTK URI source over editor and Footprints Batch Generator list. Miss, same names in separate folders, repeat, missing path and corrected retry. Separate hosts and unusual transports excluded. |
+| W4 | Board and schematic retained, project unchanged. | Split Vertical, Ctrl+Tab and reverse, tile, merge, horizontal split, panel preview and F4. Focus main window to close. No new physical display-loss, mixed DPI or separate-host results. |
+| W5 | Distinct successor served DRC and persisted new sheet, fresh opener saw it. | Nested and virtual KWin, successor started during 200 ms lock, client presented buffers. Earlier timeout not reproduced. |

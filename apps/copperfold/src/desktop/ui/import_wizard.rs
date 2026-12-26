@@ -1088,7 +1088,7 @@ impl ImportWizard {
             });
         ui.horizontal_wrapped(|ui| {
             if ui.button("Add…").clicked()
-                && let Some(files) = rfd::FileDialog::new()
+                && let Some(files) = crate::desktop::file_dialog()
                     .add_filter(
                         "KiCad design files",
                         &[
@@ -1320,7 +1320,7 @@ impl ImportWizard {
             });
         ui.horizontal_wrapped(|ui| {
             if ui.button("Add…").clicked()
-                && let Some(files) = rfd::FileDialog::new()
+                && let Some(files) = crate::desktop::file_dialog()
                     .add_filter(
                         "KiCad library files",
                         &[
@@ -1368,7 +1368,7 @@ impl ImportWizard {
                 self.edited = Some(ui.input(|i| i.time));
             }
             if ui.button((surface::gutter("Folder"), "Browse…")).clicked()
-                && let Some(dir) = rfd::FileDialog::new()
+                && let Some(dir) = crate::desktop::file_dialog()
                     .set_title("Choose parent folder")
                     .pick_folder()
             {

@@ -82,8 +82,19 @@ fn open_visible(
     Ok(Some((client, Some(host))))
 }
 
+// Only lend the parent handles to synchronous pickers during this frame.
+// No handles survive a window close or an editor/session replacement.
+scoped_tls::scoped_thread_local!(static PICKER: rfd::FileDialog);
+fn file_dialog() -> rfd::FileDialog {
+    if PICKER.is_set() {
+        PICKER.with(Clone::clone)
+    } else {
+        rfd::FileDialog::new()
+    }
+}
+
 pub(super) fn pick_project(directory: Option<&Path>) -> Option<std::path::PathBuf> {
-    let mut dialog = rfd::FileDialog::new()
+    let mut dialog = file_dialog()
         .set_title("Open Copperfold Project")
         .add_filter("Copperfold project", &eda_format::native::PROJECT.0);
     if let Some(directory) = directory {

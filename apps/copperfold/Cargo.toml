@@ -27,6 +27,7 @@ form_urlencoded = "1.2.3"
 eframe = { workspace = true, features = ["links"] }
 rmcp.workspace = true
 rfd = "=0.18.0"
+scoped-tls = "1.0"
 serde.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }
 tokio.workspace = true
@@ -47,6 +48,8 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSEv
 
 [target.'cfg(target_os = "linux")'.dependencies]
 x11rb = "0.13.2"
+egui-winit = { version = "=0.37.0", default-features = false }
+percent-encoding = "2.3"
 
 [target.'cfg(windows)'.dependencies]
 keyring = { version = "3.6.3", features = ["windows-native"] }

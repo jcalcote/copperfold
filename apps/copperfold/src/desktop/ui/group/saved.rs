@@ -231,7 +231,7 @@ impl Workspace {
             .button((surface::gutter(""), "Open Project Group…"))
             .clicked()
         {
-            if let Some(p) = rfd::FileDialog::new()
+            if let Some(p) = crate::desktop::file_dialog()
                 .set_title("Open Project Group")
                 .add_filter("Project group", &eda_format::native::GROUP.0)
                 .pick_file()
@@ -259,7 +259,7 @@ impl Workspace {
         let next = if !as_new && let Some(old) = &self.saved {
             Saved::write(&old.path, paths, Some(old))?
         } else {
-            let mut path = rfd::FileDialog::new()
+            let mut path = crate::desktop::file_dialog()
                 .set_title("Save Project Group As · choose a new filename")
                 .set_file_name("Project Group 1.cfgroup")
                 .add_filter("Project group", &eda_format::native::GROUP.0)

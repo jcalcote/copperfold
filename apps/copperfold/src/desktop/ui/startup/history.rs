@@ -761,7 +761,8 @@ impl eframe::App for Startup {
         }
         let before = self.layout();
         self.files().windows.drawn = false;
-        self.draw(ui, frame);
+        let dialog = rfd::FileDialog::new().set_parent(frame);
+        crate::desktop::PICKER.set(&dialog, || self.draw(ui, frame));
         self.files().windows.keep_open(ui.ctx());
         self.backups(ui.ctx());
         let paths = self
@@ -771,7 +772,8 @@ impl eframe::App for Startup {
         let files = self.files();
         files.workspace.rename_dialog(ui.ctx());
         if let Some(as_new) = files.workspace.save.take()
-            && let Err(e) = files.workspace.publish(&paths, as_new)
+            && let Err(e) =
+                crate::desktop::PICKER.set(&dialog, || files.workspace.publish(&paths, as_new))
         {
             files.workspace.message = format!("{e:#}");
         }

@@ -46,7 +46,7 @@ pub(super) fn pick() -> Vec<PathBuf> {
     let mut extensions = eda_format::native::PROJECT.0.to_vec();
     extensions.extend(eda_format::native::GROUP.0);
     extensions.extend(TYPES.into_iter().flat_map(|(suffix, _)| suffix.0));
-    let mut picker = rfd::FileDialog::new()
+    let mut picker = crate::desktop::file_dialog()
         .set_title("Open")
         .add_filter("Supported files", &extensions)
         .add_filter("Project group", &eda_format::native::GROUP.0)
@@ -138,6 +138,9 @@ impl Snapshot {
             .iter()
             .position(|(ext, _)| path.extension().is_some_and(|x| ext.matches(x)))
             .context("Unsupported type. Choose a native Copperfold file.")?;
+        // Inspection can fall back to opening a read-only handle without a
+        // lease. Do not block that path on a named pipe in an external drop.
+        ensure!(!special_file(path), "Expected a regular file");
         let lease = if let Some(l) = held {
             l
         } else if kind < 2 {
@@ -1253,6 +1256,23 @@ impl DesktopApp {
     }
 }
 
+// same_file opens a handle, which may block indefinitely on a FIFO. Keep
+// missing paths in the normal pipeline for the existing recovery behavior.
+fn special_file(path: &Path) -> bool {
+    std::fs::metadata(path).is_ok_and(|m| !m.is_file())
+}
+
+pub(super) fn reject_special_files(paths: &mut Vec<PathBuf>, errors: &mut Vec<String>) {
+    paths.retain(|path| {
+        if special_file(path) {
+            errors.push(format!("{} · Expected a regular file", path.display()));
+            false
+        } else {
+            true
+        }
+    });
+}
+
 pub(super) fn split(paths: &mut Vec<PathBuf>) -> Result<Option<PathBuf>> {
     let manifest = paths
         .iter()
@@ -1302,6 +1322,12 @@ impl Batch {
             }
         }
         for (path, result) in rows {
+            // Recheck before looking for an already open owner. A file may
+            // have been replaced while the worker was reading another peer.
+            if special_file(&path) {
+                errors.push(format!("{} · Expected a regular file", path.display()));
+                continue;
+            }
             let owned = editor.as_ref().and_then(|app| {
                 app.owner(&path).or_else(|| {
                     app.group
@@ -1805,6 +1831,41 @@ mod tests {
         assert_eq!(files.active, files.existing(&middle));
         Ok(())
     }
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn open_batch_rejects_special_files_before_dispatch_and_owner_lookup() -> Result<()> {
+        use rustix::fs::{CWD, Mode, mkfifoat};
+        let dir = tempfile::tempdir()?;
+        let pipe = dir.path().join("blocked.cfsch");
+        mkfifoat(CWD, &pipe, Mode::RUSR | Mode::WUSR)?;
+        let project = pipe.with_extension("cfproj");
+        let group = pipe.with_extension("cfgroup");
+        std::os::unix::fs::symlink(&pipe, &project)?;
+        std::os::unix::fs::symlink(&pipe, &group)?;
+        let first = dir.path().join("first.edasch");
+        let last = dir.path().join("last.edasch");
+        for p in [&first, &last] {
+            fs::copy(fixture().join("IO.edasch"), p)?;
+        }
+        let mut paths = vec![first.clone(), pipe.clone(), project, group, last.clone()];
+        let mut problems = vec![];
+        reject_special_files(&mut paths, &mut problems);
+        assert_eq!(paths, [first.clone(), last.clone()]);
+        assert_eq!(problems.len(), 3);
+
+        // Simulate a regular path replaced after the initial routing check.
+        let mut files = Files::default();
+        let errors = Batch::start(vec![first, pipe, last.clone()]).finish(
+            None,
+            &mut files,
+            &mut Navigation::default(),
+        );
+        assert!(errors.contains("blocked.cfsch"));
+        assert_eq!(files.tabs.len(), 2);
+        assert_eq!(files.active, files.existing(&last));
+        Ok(())
+    }
+
     #[test]
     fn open_batch_keeps_order_identity_and_failures() -> Result<()> {
         let temp = tempfile::tempdir()?;

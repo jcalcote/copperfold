@@ -18,6 +18,8 @@ fn count_label(n: usize, noun: &str) -> String {
 
 #[derive(Default)]
 pub(super) struct Dialog {
+    #[cfg(target_os = "linux")]
+    pub(super) native_drop: Option<(egui::Pos2, Vec<PathBuf>, Vec<String>)>,
     inputs: Vec<Input>,
     tables: Vec<String>,
     selected: usize,
@@ -491,7 +493,32 @@ impl Dialog {
                 }
             });
     }
+    fn drop_paths(&mut self, mut paths: Vec<PathBuf>) {
+        let mut seen = std::collections::HashSet::new();
+        paths.retain(|p| {
+            seen.insert(p.clone()) && !self.inputs.iter().any(|input| input.path == *p)
+        });
+        if paths.is_empty() {
+            self.message = "Files already in input list.".into();
+        } else {
+            self.intake(paths);
+        }
+    }
+
     fn drop_files(&mut self, ui: &mut egui::Ui, area: egui::Rect) {
+        #[cfg(target_os = "linux")]
+        if let Some((point, paths, errors)) = self.native_drop.take() {
+            if !errors.is_empty() {
+                self.report = None;
+                self.message = format!("No files added · {}", errors.join("\n"));
+            } else if area.contains(point) && !egui::Popup::is_any_open(ui.ctx()) {
+                self.drop_paths(paths);
+            } else {
+                self.message =
+                    "No files added · Drop CSV files over the input list or use Add Files.".into();
+            }
+            return;
+        }
         let dropped = ui.input(|i| {
             i.raw
                 .dropped_files
@@ -508,7 +535,7 @@ impl Dialog {
                 None => point,
             };
             if point.is_some_and(|p| area.contains(p)) && !egui::Popup::is_any_open(ui.ctx()) {
-                self.intake(dropped);
+                self.drop_paths(dropped);
             } else {
                 self.message =
                     "No files added · Drop CSV files over the input list or use Add Files.".into();
@@ -541,7 +568,7 @@ impl Dialog {
     }
     fn file_buttons(&mut self, ui: &mut egui::Ui) {
         if ui.button("Add Files…").clicked()
-            && let Some(paths) = rfd::FileDialog::new()
+            && let Some(paths) = crate::desktop::file_dialog()
                 .add_filter("CSV", &["csv"])
                 .pick_files()
         {
@@ -549,7 +576,7 @@ impl Dialog {
         }
         ui.add_enabled_ui(!self.tables.is_empty(), |ui| {
             if ui.button("Save CSV…").clicked()
-                && let Some(path) = rfd::FileDialog::new()
+                && let Some(path) = crate::desktop::file_dialog()
                     .add_filter("CSV", &["csv"])
                     .set_file_name(format!(
                         "{}-draft.csv",
@@ -786,6 +813,27 @@ mod tests {
         assert_eq!(fs::read_to_string(path("new.csv")).unwrap(), "sample");
         assert!(save_csv(&path("new.csv"), "second").is_err());
         assert_eq!(fs::read_to_string(path("new.csv")).unwrap(), "sample");
+    }
+
+    #[test]
+    fn drop_retry_keeps_drafts_and_same_named_distinct_inputs() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("A µ/parts.csv");
+        let b = dir.path().join("B/parts.csv");
+        for p in [&a, &b] {
+            fs::create_dir(p.parent().unwrap()).unwrap();
+        }
+        fs::write(&a, "first").unwrap();
+        let mut d = Dialog::default();
+        d.drop_paths(vec![a.clone(), b.clone()]);
+        assert!(d.message.contains("parts.csv"));
+        assert!(d.inputs.is_empty());
+        fs::write(&b, "second").unwrap();
+        d.drop_paths(vec![a.clone(), b.clone(), a.clone()]);
+        assert_eq!(d.tables, ["first", "second"]);
+        d.replace("edited".into());
+        d.drop_paths(vec![a, b]);
+        assert_eq!(d.tables, ["first", "edited"]);
     }
 
     #[test]
