@@ -519,7 +519,8 @@ pub(super) fn inspect(s: &ProjectState, findings: &mut Vec<Finding>) {
         f.explanation
             .push_str(&format!(" · Profile · {}", profile.name));
     }
-    for v in &s.pcb.vias {
+    let free = crate::primitive::free_vias(b).collect::<Vec<_>>();
+    for v in s.pcb.vias.iter().chain(&free) {
         let span = b.expand(v.layer_mask);
         let start = b
             .stack
@@ -686,7 +687,7 @@ pub fn route_boundaries(
     let mut bounds = Vec::new();
     for c in copper(s)
         .into_iter()
-        .filter(|c| c.layers & bit != 0 && c.net_id != Some(net))
+        .filter(|c| c.physical_layers(s) & bit != 0 && (c.net_id != Some(net) || c.forbids(s, bit)))
     {
         let floor = object_gap(
             &s.pcb,
@@ -697,9 +698,11 @@ pub fn route_boundaries(
             || [active, kind(&s.pcb, &c)],
         )
         .0;
-        bounds.push((c.shape, floor));
+        if c.layers & bit != 0 {
+            bounds.push((c.shape, floor));
+        }
         if let Some((at, r)) = c.drill
-            && rules.drill_copper_clearance > floor
+            && (rules.drill_copper_clearance > floor || c.layers & bit == 0)
         {
             bounds.push((art.bore(c.object_id, at, r), rules.drill_copper_clearance));
         }
@@ -954,7 +957,12 @@ pub fn object_rules(s: &ProjectState, id: Id, net: Id, mask: u64) -> Effective {
         .pcb
         .vias
         .iter()
-        .any(|v| v.id == id && s.pcb.board.laser(v));
+        .any(|v| v.id == id && s.pcb.board.laser(v))
+        || s.pcb
+            .board
+            .primitives
+            .iter()
+            .any(|p| p.id == id && p.via_micro);
     resolve_process(s, net, mask, &constraints(s), laser)
 }
 

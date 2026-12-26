@@ -352,6 +352,33 @@ impl Pcb {
         let b = &self.board;
         let s = &b.stack;
         let d = &b.stack_details;
+        if !b.land_policies.is_empty() {
+            let mut seen = 0;
+            for (id, span, pad) in self
+                .vias
+                .iter()
+                .map(|v| (v.id, b.expand(v.layer_mask), false))
+                .chain(self.pads.iter().map(|p| (p.id, b.mask(), true)))
+                .chain(
+                    b.primitives
+                        .iter()
+                        .filter(|p| p.kind == crate::primitive::Kind::Via)
+                        .map(|p| (p.id, b.expand(p.via_mask(b)), false)),
+                )
+            {
+                if let Some(policy) = b.land_policies.get(&id) {
+                    if (policy.source_zones.unwrap_or(0) | policy.repoured) & !span != 0
+                        || pad && policy.mode == crate::pcb::LandMode::EndsOnly
+                    {
+                        return false;
+                    }
+                    seen += 1;
+                }
+            }
+            if seen != b.land_policies.len() {
+                return false;
+            }
+        }
         let valid = |x: &str| !x.trim().is_empty() && !x.contains(['\n', '\r']);
         if d.finish.chars().any(char::is_control)
             || d.implicit_gap
@@ -432,7 +459,17 @@ impl Pcb {
             && b.pours.polygons.iter().all(|p| p.bit() & mask != 0)
             && b.fixed_copper.iter().all(|f| b.signal(f.layer))
             && b.primitives.iter().all(|o| {
-                o.layers() & !mask == 0
+                (o.kind != crate::primitive::Kind::Via
+                    || (o.via_protection.is_none() && !o.via_micro && o.span.is_none())
+                    || {
+                        let span = o.via_mask(b);
+                        span != 0
+                            && (span == 3 || b.via_type(span).is_some())
+                            && (!o.via_micro
+                                || (o.via_protection.is_some() && b.expand(span).count_ones() == 2))
+                            && b.via_type(span).is_none_or(|ty| ty.lands_um.is_empty())
+                    })
+                    && o.layers() & !mask == 0
                     && o.lands_um.iter().all(|(l, _)| l.bit() & mask != 0)
                     && match o.face {
                         crate::primitive::Face::Inner(n) => {

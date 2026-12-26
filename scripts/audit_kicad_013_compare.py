@@ -18,6 +18,21 @@ def field(node, tag):
     return children(node, tag)[0][1:]
 
 
+def exclusion_rows(notes):
+    old = "KiCad DRC exclusion retained for review only (no native suppression): "
+    current = "Source DRC exclusion "
+    for note in notes:
+        if note.startswith(old):
+            yield json.loads(note[len(old):])
+        elif note.startswith(current):
+            # The embedded JSON comment may itself contain the separator.
+            index, status, payload = note[len(current):].split(" · ", 2)
+            row, end = json.JSONDecoder().raw_decode(payload)
+            if not (index.isdecimal() and status and payload[end:].startswith(" · No native waiver.")):
+                raise ValueError(f"Unexpected exclusion review note: {note}")
+            yield row
+
+
 def cm5_inventory(folder, pcb, refs, saved, designators, pads):
     routes = {field(n, "uuid")[0] for tag in ("segment", "arc", "via") for n in children(pcb, tag)}
     for g in children(pcb, "generated"):
@@ -32,9 +47,8 @@ def cm5_inventory(folder, pcb, refs, saved, designators, pads):
     print("  heatsink", heat, "matching native pad numbers", Counter(pads.values()) & heat)
     pro = json.loads((folder / "retired/CM5IO.kicad_pro").read_text())
     exclusions = pro["board"]["design_settings"]["drc_exclusions"]
-    prefix = "KiCad DRC exclusion retained for review only (no native suppression): "
     notes = saved["board"]["routing"]["import_notes"]
-    saved_rows = [json.loads(note[len(prefix):]) for note in notes if note.startswith(prefix)]
+    saved_rows = list(exclusion_rows(notes))
     print("  exclusions", Counter(row[0].split("|")[0] for row in exclusions),
           "same as review notes", sorted(exclusions) == sorted(saved_rows))
 
@@ -106,11 +120,24 @@ def compare_members(folder):
             print(" ", pad[1], net, len(members), members == groups[net])
 
 
+def plot_origin_nm(out):
+    # Older output jobs plotted board-local coordinates directly. For
+    # registered jobs restore the declared origin before comparing flashes.
+    manifest = out / "output_manifest.json"
+    if not manifest.exists():
+        return (0, 0)
+    fabrication = json.loads(manifest.read_text()).get("fabrication", {})
+    return fabrication.get("registration", {}).get("origin_nm", (0, 0))
+
+
 def compare_plots(folder):
     films = folder / "films"
     out = folder / "import-kicad-kicad_pro.reload/outputs"
 
-    def points(path, origin, drill=False):
+    native_origin = plot_origin_nm(out)
+
+    def points(path, origin_nm, drill=False):
+        ox, oy = origin_nm
         f = (ExcellonFile if drill else GerberFile).open(path)
         for obj in f.objects:
             if type(obj).__name__ != "Flash":
@@ -118,15 +145,15 @@ def compare_plots(folder):
             ap = obj.tool if drill else obj.aperture
             key = (type(ap).__name__,) + tuple(round(getattr(ap, k) * 1000)
                                                  for k in ("diameter", "w", "h") if hasattr(ap, k))
-            yield (round(obj.x * 1000) - origin[0], round(obj.y * 1000) - origin[1], key)
+            yield (round(obj.x * 1000 + ox / 1000), round(obj.y * 1000 + oy / 1000), key)
 
     for suffix, name in [("gtl", "top_copper"), ("gbl", "bottom_copper"), ("gts", "top_mask"),
                          ("gtp", "top_paste"), ("drl", "plated")]:
         drill = suffix == "drl"
         source = next(films.glob("*." + suffix))
         native = out / (name + (".drl" if drill else ".gbr"))
-        a = Counter(points(source, (121285, -136525), drill))
-        b = Counter(points(native, (0, 0), drill))
+        a = Counter(points(source, (-121285000, 136525000), drill))
+        b = Counter(points(native, native_origin, drill))
         print(name, a.total(), b.total(), (a & b).total(), list((a - b).items())[:1])
 
 

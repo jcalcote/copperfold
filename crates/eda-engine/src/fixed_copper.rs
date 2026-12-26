@@ -168,10 +168,17 @@ pub(crate) fn obstructs_with(
     precision: geometry::Gap,
 ) -> bool {
     s.pcb.board.fixed_copper.iter().any(|item| {
-        if item.bit() & c.layers == 0 || (item.net_id.is_some() && item.net_id == c.net_id) {
+        if item.bit() & c.physical_layers(s) == 0
+            || (item.net_id.is_some() && item.net_id == c.net_id && !c.forbids(s, item.bit()))
+        {
             return false;
         }
         let ring = outline(item);
+        if item.bit() & c.layers == 0 {
+            return c.bore(s).is_some_and(|tool| {
+                precision.violates(gap(&ring, tool), rules.drill_copper_clearance)
+            });
+        }
         use crate::checks::physical;
         let limit = physical::exact_gap(
             &s.pcb,

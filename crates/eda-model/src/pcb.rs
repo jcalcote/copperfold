@@ -24,6 +24,8 @@ pub enum Layer {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BoardGraphic {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub locked: bool,
     #[serde(default)]
     pub material: GraphicMaterial,
     pub id: Id,
@@ -47,8 +49,30 @@ impl BoardGraphic {
     }
 }
 
+/// Per-occurrence annulus selection. The drill span remains on the via or pad.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LandMode {
+    All,
+    Connected,
+    KeepEnds,
+    EndsOnly,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LandPolicy {
+    pub mode: LandMode,
+    /// Distinguish omitted and explicitly empty saved zone connections.
+    pub source_zones: Option<u64>,
+    /// Foils on which a native edit or repour superseded the source choices.
+    pub repoured: u64,
+}
+
 #[derive(Default, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Board {
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub land_policies: std::collections::BTreeMap<Id, LandPolicy>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub patterns: Vec<crate::tuning::Pattern>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

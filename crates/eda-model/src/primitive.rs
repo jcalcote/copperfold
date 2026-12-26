@@ -73,6 +73,13 @@ pub struct Primitive {
     pub caption: Option<Box<crate::captions::Caption>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub width_nm: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub drill_nm: Option<i64>,
+    /// Imported via before a net is assigned.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub via_protection: Option<crate::pcb::ViaProtection>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub via_micro: bool,
     #[serde(skip_serializing_if = "crate::drawings::Ink::empty")]
     pub ink: crate::drawings::Ink,
     #[serde(skip_serializing_if = "default_value")]
@@ -223,7 +230,12 @@ impl Primitive {
                 seen |= l.bit();
             }
         }
-        if self.span.is_some() && self.kind != Kind::Via {
+        if (self.span.is_some()
+            || self.via_protection.is_some()
+            || self.drill_nm.is_some()
+            || self.via_micro)
+            && self.kind != Kind::Via
+        {
             return false;
         }
         let size = 1..=400_000_000;
@@ -328,7 +340,9 @@ impl Primitive {
                     && !self.rectangular
                     && self.mask_expansion.is_none()
                     && self.paste_expansion.is_none()
-                    && (self.net_id.is_some() || self.span.is_none())
+                    && (self.net_id.is_some()
+                        || self.span.is_none()
+                        || self.via_protection.is_some())
                     && self.face == Face::Multi
                     && (1..self.width).contains(&self.drill)
             }
@@ -363,7 +377,7 @@ impl Primitive {
     }
 }
 impl crate::Pcb {
-    /// Includes unassigned through vias stored with board primitives.
+    /// Includes unassigned vias stored with board primitives.
     pub fn via_ids(&self) -> impl Iterator<Item = Id> + '_ {
         self.vias.iter().map(|v| v.id).chain(
             self.board
@@ -409,6 +423,9 @@ impl crate::Pcb {
 }
 
 impl Primitive {
+    pub fn via_mask(&self, b: &crate::Board) -> u64 {
+        self.span.map_or(3, |[a, end]| b.span(a, end).unwrap_or(0))
+    }
     pub fn land(&self) -> bool {
         matches!(self.kind, Kind::Pad | Kind::Via)
     }

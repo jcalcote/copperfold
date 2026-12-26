@@ -462,6 +462,7 @@ fn filled_artwork_checks_separation_containment_faces_and_repair() {
             Point::new(x, y + size),
         ];
         BoardGraphic {
+            locked: false,
             id: Id::new_v4(),
             material,
             bottom: false,
@@ -520,6 +521,7 @@ fn clear_center_of_a_mask_frame_remains_clear() {
     let mut s = eda_engine::fixture::empty_project("Frame");
     let p = |x: i64, y: i64| Point::new(x * 100_000, y * 100_000);
     let mut frame = BoardGraphic {
+        locked: false,
         id: Id::new_v4(),
         material: SolderMask,
         bottom: false,

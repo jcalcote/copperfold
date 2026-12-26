@@ -4,7 +4,10 @@ use crate::geometry::board_distance;
 use eda_model::Point;
 use i_overlay::{
     core::{fill_rule::FillRule, overlay_rule::OverlayRule},
-    float::single::SingleFloatOverlay,
+    float::{
+        overlay::{FloatOverlay, OverlayOptions},
+        single::SingleFloatOverlay,
+    },
     mesh::float::{
         outline::offset::OutlineOffset,
         stroke::offset::StrokeOffset,
@@ -150,9 +153,13 @@ pub(super) fn graphic(
     fill: &eda_model::pcb::BoardGraphic,
     outline: &[Point],
 ) -> Result<Vec<Item>, ExportError> {
-    const LOST: ExportError = ExportError::Layout(
-        "Overlay contour collapses at this precision. Select metric 4:6 and retry",
-    );
+    let lost = || {
+        ExportError::Layout(if cam.nm() == 1 {
+            "Overlay contour collapses at metric 4:6. Inspect and repair the Overlay artwork"
+        } else {
+            "Overlay contour collapses at this precision. Select metric 4:6 and retry"
+        })
+    };
     let mesh: Vec<_> = fill
         .triangles
         .iter()
@@ -166,7 +173,16 @@ pub(super) fn graphic(
         .collect();
     let board: Vec<_> = outline.iter().map(|p| [p.x as f64, p.y as f64]).collect();
     let mut out = vec![];
-    for shape in mesh.overlay(&board, OverlayRule::Intersect, FillRule::NonZero) {
+    // Point contacts can join a positive island to its surrounding hole
+    // in a single walk. Extract separate simple rings before grid rounding
+    // so the island keeps its winding and new grid collapses still fail.
+    let mut overlay = FloatOverlay::with_subj_and_clip_custom(
+        &mesh,
+        &board,
+        OverlayOptions::ogc(),
+        Default::default(),
+    );
+    for shape in overlay.overlay(OverlayRule::Intersect, FillRule::NonZero) {
         let mut xy = vec![];
         let mut holes = vec![];
         let mut vertices = vec![];
@@ -180,7 +196,7 @@ pub(super) fn graphic(
                         && fill.triangles.len() > 1
                         && (p[0] * 2.54 - x as f64).hypot(p[1] * 2.54 - y as f64) > 100.
                     {
-                        return Err(LOST);
+                        return Err(lost());
                     }
                     Ok(q)
                 })
@@ -190,7 +206,7 @@ pub(super) fn graphic(
                 grid.pop();
             }
             if !crate::board_shape::valid_outline(&grid) {
-                return Err(LOST);
+                return Err(lost());
             }
             if !vertices.is_empty() {
                 holes.push(vertices.len());
@@ -208,9 +224,9 @@ pub(super) fn graphic(
             vertices.push(vertices[0]);
             out.push(Item::Region(vertices));
         } else {
-            let indices = earcutr::earcut(&xy, &holes, 2).map_err(|_| LOST)?;
+            let indices = earcutr::earcut(&xy, &holes, 2).map_err(|_| lost())?;
             if indices.is_empty() || earcutr::deviation(&xy, &holes, 2, &indices) > 1e-8 {
-                return Err(LOST);
+                return Err(lost());
             }
             for &[a, b, c] in indices.as_chunks::<3>().0 {
                 out.push(Item::Region(vec![
@@ -255,6 +271,76 @@ mod tests {
         })
         .collect()
     }
+    #[test]
+    fn overlay_island_touching_a_hole_preserves_all_ink_at_either_origin() {
+        use eda_model::{
+            outputs::{Grid, Registration},
+            pcb::BoardGraphic,
+        };
+        // All source vertices lie exactly on the nanometre grid.
+        let at = |x: i64, y: i64| Point::new(x * 500, y * 500);
+        let outline = [at(0, 0), at(100, 0), at(100, 100), at(0, 100)];
+        let mut triangles = vec![[at(20, 50), at(50, 40), at(50, 60)]];
+        for (l, b, r, t) in [
+            (10, 10, 90, 20),
+            (10, 20, 20, 80),
+            (80, 20, 90, 80),
+            (10, 80, 90, 90),
+        ] {
+            triangles.push([at(l, b), at(r, b), at(r, t)]);
+            triangles.push([at(r, t), at(l, t), at(l, b)]);
+        }
+        let mut fill = BoardGraphic {
+            id: eda_model::Id::new_v4(),
+            bottom: true,
+            triangles,
+            locked: false,
+            material: eda_model::pcb::GraphicMaterial::Overlay,
+        };
+        let expected: Vec<_> = fill
+            .triangles
+            .iter()
+            .map(|t| t.map(|p| [p.x as f64, p.y as f64]).to_vec())
+            .collect();
+        for origin_nm in [[0, 0], [-17_000_000, 28_000_001]] {
+            let cam = Cam(Some(Registration {
+                format: Grid::Mm46,
+                origin_nm,
+                ..Default::default()
+            }));
+            let plotted: Vec<_> = graphic(cam, &fill, &outline)
+                .unwrap()
+                .into_iter()
+                .map(|item| {
+                    let Item::Region(path) = item else {
+                        panic!("expected positive regions")
+                    };
+                    path.iter().map(|p| [p.x, p.y]).collect::<Vec<_>>()
+                })
+                .collect();
+            assert!(
+                expected
+                    .overlay(&plotted, OverlayRule::Xor, FillRule::NonZero)
+                    .is_empty()
+            );
+            let area = plotted
+                .iter()
+                .map(|p| crate::pours::area(p).abs())
+                .sum::<f64>();
+            assert!((area - (80. * 80. - 60. * 60. + 300.) * 500_f64.powi(2)).abs() < 0.001);
+        }
+        // This nonzero sliver really does flatten to (0,0), (3,5), (15,25) nm.
+        fill.triangles = vec![[Point::new(0, 0), Point::new(1, 2), Point::new(6, 10)]];
+        let cam = Cam(Some(Registration {
+            format: Grid::Mm46,
+            ..Default::default()
+        }));
+        let err = graphic(cam, &fill, &outline)
+            .err()
+            .expect("collapsed sliver");
+        assert!(err.to_string().contains("repair the Overlay"));
+    }
+
     #[test]
     fn large_clipped_round_marks_keep_their_radius_within_one_plot_step() {
         let outline = [(0, 0), (10000, 0), (10000, 10000), (0, 10000)].map(|(x, y)| {

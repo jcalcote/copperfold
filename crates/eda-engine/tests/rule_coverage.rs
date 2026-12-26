@@ -400,6 +400,7 @@ fn put(s: &mut ProjectState, kind: Primitive, x: i64) -> Id {
             mask_open: [false; 2],
         }),
         Primitive::Artwork => s.pcb.board.graphics.push(BoardGraphic {
+            locked: false,
             id,
             material: GraphicMaterial::Copper,
             bottom: false,

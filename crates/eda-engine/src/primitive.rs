@@ -23,7 +23,7 @@ pub fn pad(o: &Primitive) -> Copper {
     let shape = if o.rectangular {
         Shape::Rect(a, b)
     } else if x == y {
-        Shape::Circle(at, x)
+        Shape::Circle(at, eda_model::dimension::physical_ticks(w, o.width_nm) / 2.)
     } else {
         Shape::RoundedRect(a, b, x.min(y))
     };
@@ -33,7 +33,10 @@ pub fn pad(o: &Primitive) -> Copper {
         shape,
         layers: o.layers(),
         clearance: 0,
-        drill: (o.drill > 0).then_some((at, o.drill as f64 / 2.)),
+        drill: (o.drill > 0).then_some((
+            at,
+            eda_model::dimension::physical_ticks(o.drill, o.drill_nm) / 2.,
+        )),
     }
 }
 pub(crate) fn edit(
@@ -130,7 +133,11 @@ pub(crate) fn edit(
                 list.remove(i);
             }
             Some(p) if p.kind == Kind::Via && list[i].kind == Kind::Via && p.net_id.is_some() => {
-                if !ordinary_through || mask.is_some_and(|m| m != 3) {
+                if list[i].span != p.span
+                    || list[i].via_micro != p.via_micro
+                    || list[i].via_protection != p.via_protection
+                    || (mask.is_none() && !ordinary_through && p.via_protection.is_none())
+                {
                     return Err(EngineError::SlideBlocked(
                         "Assignment would change the via span, drill process or layer lands",
                     ));
@@ -167,6 +174,9 @@ pub(crate) fn edit(
                         "Unassigning would discard via fabrication settings",
                     ));
                 }
+                let mut p = p;
+                p.width_nm = v.diameter_nm;
+                p.drill_nm = v.drill_nm;
                 pcb.vias.remove(i);
                 pcb.board.primitives.push(p);
                 return Ok(id);
@@ -214,10 +224,10 @@ pub(crate) fn edit(
 
 pub(crate) fn via_land(p: &Primitive, mask: Option<u64>) -> eda_model::Via {
     eda_model::Via {
-        protection: Default::default(),
-        diameter_nm: None,
-        drill_nm: None,
-        micro: None,
+        protection: p.via_protection.unwrap_or_default(),
+        diameter_nm: p.width_nm,
+        drill_nm: p.drill_nm,
+        micro: p.via_protection.map(|_| p.via_micro),
         id: p.id,
         net_id: p.net_id.unwrap_or_default(),
         position: p.points[0],
@@ -324,4 +334,15 @@ pub(crate) fn draw(
         changed.push(id);
     }
     Ok(changed)
+}
+// Unassigned vias still contribute physical operations.
+pub(crate) fn free_vias(b: &eda_model::Board) -> impl Iterator<Item = eda_model::Via> + '_ {
+    b.primitives
+        .iter()
+        .filter(|p| p.kind == eda_model::primitive::Kind::Via)
+        .map(|p| {
+            let mut v = via_land(p, Some(p.via_mask(b)));
+            v.micro = Some(p.via_micro);
+            v
+        })
 }

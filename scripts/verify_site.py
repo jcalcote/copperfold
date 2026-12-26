@@ -112,6 +112,13 @@ def check_versions(live=None):
         assert not re.search(r"New in \d+\.\d+|\d+\.\d+\.\d+ (?:preview guide|visual catalog|development builds)", content), page
     parts = read("start/parts")
     assert 'href="../../atlas/"' in parts and 'href="../../atlas/#wizard"' in parts
+    projects = read("start/projects")
+    assert "<h1>Import a KiCad design or libraries</h1>" in projects
+    assert "KiCad Library Files" in projects and "KiCad Library Files" not in parts
+    assert "Check a design and generate outputs" in projects
+    assert 'href="../../start/projects/"' in parts
+    assert 'docs/specs/library-import.md#convert-kicad-library-files"' in projects
+    assert 'docs/specs/kicad-project-import.md"' in projects
     print(f"Preview {live} matches guides, atlas links, roadmap, downloads and release notes")
 
 

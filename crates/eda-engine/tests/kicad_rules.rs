@@ -1205,6 +1205,7 @@ fn dragging_bores_checks_inner_fills_and_graphic_copper() {
     blocked(&mut s);
     s.pcb.board.fixed_copper.clear();
     s.pcb.board.graphics.push(BoardGraphic {
+        locked: false,
         id,
         bottom: true,
         material: GraphicMaterial::Copper,
@@ -4945,4 +4946,224 @@ fn generated_chain_ownership_and_unknown_controls() {
         fs::write(&pcb, &bad).unwrap();
         assert!(convert_project(&project).is_err());
     }
+}
+
+#[test]
+fn silk_disk_identity_is_unique_across_group_members_and_owners() -> anyhow::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let project = copy(tmp.path());
+    let pcb = project.with_extension("kicad_pcb");
+    let base = fs::read_to_string(&pcb)?;
+    let footprint = "304fc99a-e966-424a-aa18-8f4ed2a59e08";
+    let group = eda_model::Id::new_v4();
+    let add = |field: &str, member: &str| {
+        format!(
+            "(gr_circle(center 44 43)(end 45 43)(stroke(width 0)(type solid))(fill yes)(layer F.SilkS)({field}))(group Logo(uuid {group})(members {member}))"
+        )
+    };
+    for field in [
+        format!("uuid {footprint}"),
+        format!("tstamp {}", footprint.to_uppercase()),
+    ] {
+        for marker in ["(footprint", "(gr_rect"] {
+            fs::write(
+                &pcb,
+                base.replacen(marker, &format!("{}{marker}", add(&field, footprint)), 1),
+            )?;
+            let error = convert_project(&project)
+                .err()
+                .expect("ambiguous group owner");
+            assert!(
+                format!("{error:#}").contains("Duplicate silkscreen circle identity"),
+                "{error:#}"
+            );
+        }
+    }
+    let member = "00000000-0000-0000-0000-0000abcd1234";
+    let valid = base.replacen(
+        "(gr_rect",
+        &format!("{}(gr_rect", add("tstamp ABCD1234", member)),
+        1,
+    );
+    fs::write(
+        &pcb,
+        valid.replacen(
+            "(pad A smd rect",
+            &format!("(pad A smd rect(uuid {member})"),
+            1,
+        ),
+    )?;
+    let error = convert_project(&project)
+        .err()
+        .expect("ambiguous pad owner");
+    assert!(
+        format!("{error:#}").contains("Duplicate silkscreen circle identity"),
+        "{error:#}"
+    );
+    fs::write(&pcb, valid)?;
+    let (s, _) = convert_project(&project)?;
+    let b = &s.pcb.board;
+    assert_eq!(b.placement.groups[&group].members, [b.graphics[0].id]);
+    Ok(())
+}
+
+#[test]
+fn empty_modern_project_inherits_limits_without_erasing_explicit_settings() -> anyhow::Result<()> {
+    use serde_json::json;
+    let dir = tempfile::tempdir()?;
+    let file = copy(dir.path());
+    fs::remove_file(file.with_extension("kicad_dru"))?;
+    let pcb = file.with_extension("kicad_pcb");
+    fs::write(
+        &pcb,
+        fs::read_to_string(&pcb)?.replace("(width 0.2)(net 1)", "(width 0.15)(net 1)"),
+    )?;
+    let cases = [
+        (json!({}), 200),
+        (json!({"net_settings":{}}), 200),
+        (json!({"net_settings":{"classes":[]}}), 200),
+        (
+            json!({"net_settings":{"classes":[{"name":"Default","track_width":0,"clearance":0}]}}),
+            200,
+        ),
+        (
+            json!({"board":{"design_settings":{"rules":{"min_track_width":0,"min_clearance":0}}}}),
+            0,
+        ),
+        (
+            json!({"board":{"design_settings":{"rules":{"min_track_width":0.32,"min_clearance":0.23}}}}),
+            320,
+        ),
+        (
+            json!({"net_settings":{"classes":[{"name":"Local","clearance":0.27,"nets":["VCC"]}]}}),
+            200,
+        ),
+    ];
+    for (i, (project, width)) in cases.into_iter().enumerate() {
+        fs::write(&file, project.to_string())?;
+        let (s, r) = convert_project(&file)?;
+        assert!(
+            r.notices
+                .iter()
+                .any(|n| n.contains("KiCad 10.0.6 defaults"))
+        );
+        let native = dir.path().join(format!("saved{i}/Dual.cfproj"));
+        save_all(&native, &s)?;
+        let offline = load_project(&native)?;
+        assert_eq!(offline.pcb, s.pcb);
+        let p = &offline.pcb;
+        assert_eq!(p.components.len(), 2);
+        assert_eq!(p.tracks.len(), 2);
+        assert_eq!(p.tracks[0].width, native_um(150));
+        let rules = p.board.pours.imported_rules.as_ref().unwrap();
+        assert_eq!(rules.min_track, native_um(width));
+        assert!(p.board.routing.profile().is_none());
+        assert_eq!(rules.clearance, if i == 5 { native_um(230) } else { 0 });
+        assert_eq!(rules.edge, native_um(500));
+        assert_eq!(rules.hole, native_um(250));
+        assert_eq!(
+            p.board.routing.via_ring_um,
+            Some(eda_model::Microns::whole(100))
+        );
+        let default = p
+            .board
+            .routing
+            .rules
+            .iter()
+            .find(|r| r.name == "KiCad · Default")
+            .unwrap();
+        assert_eq!(
+            default.clearance.unwrap().native(),
+            if i == 3 { 0 } else { native_um(200) }
+        );
+        assert_eq!(default.width.is_some(), i != 3);
+        assert_eq!(
+            checks::drc(&offline)
+                .iter()
+                .any(|f| f.rule_id == "DRC_TRACK_WIDTH"),
+            width != 0
+        );
+        if i == 6 {
+            let local = p
+                .board
+                .routing
+                .classes
+                .iter()
+                .find(|c| c.name == "Local")
+                .unwrap();
+            assert_eq!(local.nets, [p.nets[0].id]);
+        }
+    }
+    for invalid in [
+        json!({"board":null}),
+        json!({"board":{"design_settings":{"rules":[]}}}),
+        json!({"board":{"design_settings":{"rules":{"min_track_width":null}}}}),
+        json!({"net_settings":null}),
+        json!({"net_settings":{"classes":"bad"}}),
+        json!({"net_settings":{"classes":null}}),
+        json!({"net_settings":{"classes":[{"name":"Default","clearance":null}]}}),
+        json!({"net_settings":{"classes":[{"name":"Default"},{"name":"Default"}]}}),
+    ] {
+        fs::write(&file, invalid.to_string())?;
+        assert!(convert_project(&file).is_err(), "{invalid}");
+    }
+    Ok(())
+}
+
+#[test]
+fn malformed_class_priority_cannot_weaken_a_shared_net() -> anyhow::Result<()> {
+    use serde_json::json;
+    let dir = tempfile::tempdir()?;
+    let file = copy(dir.path());
+    fs::remove_file(file.with_extension("kicad_dru"))?;
+    let project = json!({"net_settings":{"classes":[
+        {"name":"Local","priority":1,"clearance":0.4,"nets":["VCC"]},
+        {"name":"Other","priority":5,"clearance":0.25,"nets":["VCC"]}
+    ]}});
+    let verify = |priority: i32, expected| -> anyhow::Result<()> {
+        let mut p = project.clone();
+        p["net_settings"]["classes"][0]["priority"] = json!(priority);
+        fs::write(&file, p.to_string())?;
+        let (s, _) = convert_project(&file)?;
+        let net = s.pcb.nets[0].id;
+        assert_eq!(
+            checks::physical::settings(&s, net, 1).copper_clearance,
+            native_um(expected)
+        );
+        Ok(())
+    };
+    verify(1, 400)?;
+    verify(i32::MIN, 400)?;
+    verify(i32::MAX, 250)?;
+    for (key, bad) in [
+        ("priority", json!("bad")),
+        ("priority", json!(null)),
+        ("priority", json!(1.5)),
+        ("priority", json!(2147483648_i64)),
+        ("priority", json!(-2147483649_i64)),
+        ("line_style", json!(false)),
+        ("microvia_diameter", json!("bad")),
+        ("microvia_drill", json!(-0.1)),
+        ("diff_pair_via_gap", json!(null)),
+        ("wire_width", json!("bad")),
+        ("bus_width", json!(1e20)),
+    ] {
+        let mut p = project.clone();
+        p["net_settings"]["classes"][0][key] = bad;
+        fs::write(&file, p.to_string())?;
+        let err = convert_project(&file)
+            .err()
+            .expect("invalid class accepted");
+        assert!(format!("{err:#}").contains(key), "{err:#}");
+    }
+    for key in ["allow_microvias", "allow_blind_buried_vias"] {
+        let mut p = project.clone();
+        p["board"]["design_settings"]["rules"][key] = json!("false");
+        fs::write(&file, p.to_string())?;
+        let err = convert_project(&file)
+            .err()
+            .expect("invalid via flag accepted");
+        assert!(format!("{err:#}").contains(key), "{err:#}");
+    }
+    Ok(())
 }

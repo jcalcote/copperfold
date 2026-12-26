@@ -11513,6 +11513,7 @@ fn draw_pcb_components(
             )
     };
     draw_pcb_pads(
+        state,
         painter,
         view,
         options,
@@ -11522,6 +11523,7 @@ fn draw_pcb_components(
     let labels = draw_pcb_overlay(painter, state, view, selected, &by_id, options);
     primitive::drawings(painter, state, view, options.annotations);
     draw_pcb_pads(
+        state,
         painter,
         view,
         options,
@@ -11534,6 +11536,16 @@ fn draw_pcb_components(
                 continue;
             }
             let center = view.screen(via.position);
+            if let Some(land) = by_id.get(&via.id)
+                && land.layers & options.visible() == 0
+            {
+                painter.circle_filled(
+                    center,
+                    (via.drill as f32 / NATIVE_PER_MM * view.camera.scale / 2.).max(1.),
+                    Color32::from_rgb(25, 47, 42),
+                );
+                continue;
+            }
             let via_color = options
                 .override_color(via.net_id)
                 .unwrap_or(Color32::from_rgb(235, 190, 90));
@@ -11747,6 +11759,7 @@ fn draw_land(
 }
 
 fn draw_pcb_pads<'a>(
+    state: &ProjectState,
     painter: &egui::Painter,
     view: &View,
     options: PcbViewOptions,
@@ -11755,6 +11768,15 @@ fn draw_pcb_pads<'a>(
     for shape in pads {
         let Some(layer) = stack::visible_land(shape.layers, options.visible(), options.active)
         else {
+            if shape.physical_layers(state) & options.visible() != 0
+                && let Some((center, radius)) = shape.drill
+            {
+                painter.circle_filled(
+                    view.screen(Point::new(center.x as i64, center.y as i64)),
+                    (radius as f32 / NATIVE_PER_MM * view.camera.scale).max(1.),
+                    Color32::from_rgb(25, 47, 42),
+                );
+            }
             continue;
         };
         let color = if shape.layers & 3 == 3 {
@@ -11795,7 +11817,7 @@ fn draw_footprint_details(
             view.screen(Point::new(c.position.x + q.x, c.position.y + q.y))
         };
         if slots {
-            if (options.top || options.bottom) && !fp.details.slots.is_empty() {
+            if options.visible() != 0 && !fp.details.slots.is_empty() {
                 for pad in &fp.pads {
                     super::library::draw_slot(painter, fp, pad, screen, scale);
                 }

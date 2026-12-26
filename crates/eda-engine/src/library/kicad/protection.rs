@@ -157,3 +157,76 @@ pub(crate) fn via(n: &Node, old: bool, defaults: [bool; 2]) -> Result<([bool; 2]
         },
     ))
 }
+
+/// PCB flags are ordered setters. The pad reader sets both boolean states,
+/// while the via reader changes mode only for enabled flags.
+pub(crate) fn land_policy(n: &Node) -> Result<Option<eda_model::pcb::LandPolicy>> {
+    use eda_model::pcb::{LandMode::*, LandPolicy};
+    let via = n.atom(0)? == "via";
+    let mut mode = All;
+    let mut zones = None;
+    let mut seen = std::collections::BTreeSet::new();
+    for f in n.items().iter().skip(1) {
+        let Ok(
+            tag @ ("remove_unused_layers"
+            | "keep_end_layers"
+            | "start_end_only"
+            | "zone_layer_connections"),
+        ) = f.atom(0)
+        else {
+            continue;
+        };
+        ensure!(seen.insert(tag), "Duplicate {tag}");
+        if tag == "zone_layer_connections" {
+            let mut mask = 0;
+            for i in 1..f.items().len() {
+                let raw = f.atom(i)?;
+                let l = crate::kicad_project::copper_layer(raw)
+                    .context("Expected a copper layer for zone_layer_connections")?;
+                if let eda_model::Layer::Inner(k) = l {
+                    ensure!(
+                        (1..=62).contains(&k) && raw == format!("In{k}.Cu"),
+                        "Invalid zone layer {raw}"
+                    );
+                }
+                ensure!(mask & l.bit() == 0, "Duplicate zone layer {raw}");
+                mask |= l.bit();
+            }
+            zones = Some(mask);
+            continue;
+        }
+        ensure!(
+            via || tag != "start_end_only",
+            "start_end_only requires a via"
+        );
+        let enabled = match f.items().len() {
+            1 => true,
+            2 => match f.atom(1)? {
+                "yes" | "true" => true,
+                "no" | "false" => false,
+                _ => bail!("Invalid {tag} setting"),
+            },
+            _ => bail!("Malformed {tag}"),
+        };
+        mode = match (tag, enabled) {
+            ("remove_unused_layers", true) => Connected,
+            ("keep_end_layers", true) => KeepEnds,
+            ("start_end_only", true) => EndsOnly,
+            (_, false) if via => mode,
+            ("keep_end_layers", false) => Connected,
+            _ => All,
+        };
+    }
+    if mode == All && zones.is_none() {
+        return Ok(None);
+    }
+    ensure!(
+        via || n.atom(2)? == "thru_hole",
+        "Conditional lands require a plated through pad or via"
+    );
+    Ok(Some(LandPolicy {
+        mode,
+        source_zones: zones,
+        repoured: 0,
+    }))
+}

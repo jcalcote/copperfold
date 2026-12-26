@@ -63,6 +63,20 @@ pub(crate) fn set(board: &mut Pcb, ids: Vec<Id>, locked: bool) -> Result<Vec<Id>
 
 /// An ECO can rename or reassign the net. Geometry and identity must survive.
 pub(crate) fn check(before: &Pcb, after: &Pcb) -> Result<(), EngineError> {
+    if before.board.graphics.iter().any(|g| g.locked) {
+        let graphics: HashMap<_, _> = after.board.graphics.iter().map(|g| (g.id, g)).collect();
+        for g in before.board.graphics.iter().filter(|g| g.locked) {
+            if graphics.get(&g.id).is_none_or(|other| {
+                other.bottom != g.bottom
+                    || other.material != g.material
+                    || other.triangles != g.triangles
+            }) {
+                return Err(EngineError::SlideBlocked(
+                    "Locked graphic · clear Locked in PCB Graphic and apply before editing",
+                ));
+            }
+        }
+    }
     for p in before.board.pours.polygons.iter().filter(|p| p.locked) {
         let mut old = p.clone();
         old.locked = false;

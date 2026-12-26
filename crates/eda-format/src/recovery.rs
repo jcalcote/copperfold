@@ -371,6 +371,24 @@ fn expire(index: &mut Index, time: u64, days: u8) -> Result<()> {
     }
     Ok(())
 }
+// On Unix a concurrent process launch can inherit the open file description
+// until exec, even with close-on-exec. Closing our descriptor alone may leave
+// the next save contending with our own completed write.
+struct IndexLock(fs::File);
+
+impl IndexLock {
+    fn acquire(file: fs::File) -> Result<Self> {
+        file.try_lock()?;
+        Ok(Self(file))
+    }
+}
+
+impl Drop for IndexLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 fn record(source: &Source, native: &Path, event: Option<Id>, p: &Policy, time: u64) -> Result<()> {
     let auto = event.is_some();
     let dir = profile()?.join("HistoryIndex").join(source.key());
@@ -382,7 +400,7 @@ fn record(source: &Source, native: &Path, event: Option<Id>, p: &Policy, time: u
         .truncate(false)
         .write(true)
         .open(lock)?;
-    lock.try_lock()?;
+    let _guard = IndexLock::acquire(lock)?;
     let file = dir.join("versions.json");
     safe(&file)?;
     let mut index: Index = if file.try_exists()? {
@@ -483,7 +501,7 @@ pub(crate) fn prune_native(source: &Source, dir: &Path) -> Result<()> {
     let lock = index_dir.join("lock");
     safe(&lock)?;
     let lock = fs::File::options().write(true).open(lock)?;
-    lock.try_lock()?;
+    let _guard = IndexLock::acquire(lock)?;
     let mut index: Index = serde_json::from_slice(&fs::read(&file)?)?;
     let time = now()?;
     let mut changed = false;
@@ -1260,6 +1278,37 @@ mod tests {
         fs::remove_dir_all(dir)?;
         Ok(())
     }
+    #[cfg(unix)]
+    #[test]
+    fn completed_history_write_releases_lock_before_inherited_descriptor_closes() -> Result<()> {
+        let (dir, source, mut p) = setup()?;
+        p.backup.versions = 1;
+        p.history.autosaves = true;
+        let key = profile()?.join("HistoryIndex").join(source.key());
+        fs::create_dir_all(&key)?;
+        let guard = IndexLock::acquire(fs::File::create_new(key.join("lock"))?)?;
+        // A duplicate descriptor shares the open file description just as
+        // a child does between fork and exec.
+        let inherited = guard.0.try_clone()?;
+        let mut rotation = Rotation::default();
+        let slot = rotation
+            .backup(&source, b"saved", vec![], &p, 100, || true)?
+            .unwrap();
+        assert!(rotation.retry(&p).is_err());
+        assert!(!key.join("versions.json").try_exists()?);
+        assert_eq!(fs::read(slot)?, b"saved");
+        drop(guard);
+        rotation.retry(&p)?;
+        drop(inherited);
+        rotation.retry(&p)?;
+        let index: Index = serde_json::from_slice(&fs::read(key.join("versions.json"))?)?;
+        assert_eq!(index.versions.len(), 1);
+        let version = &index.versions[0];
+        assert_eq!(verify(&fs::read(&version.archive)?, version)?, b"saved");
+        fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+
     #[test]
     fn failed_optional_history_does_not_freeze_one_slot() -> Result<()> {
         let (dir, source, mut p) = setup()?;

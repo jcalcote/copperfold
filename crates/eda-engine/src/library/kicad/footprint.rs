@@ -282,6 +282,12 @@ fn custom_polygon(node: &Node, owner: &str, index: usize) -> Result<SymbolStroke
 }
 fn pad(node: &Node, owner: &str, notices: &mut Vec<String>, bottom: bool) -> Result<FootprintPad> {
     let number = node.atom(1)?;
+    if super::protection::land_policy(node)?.is_some() {
+        notice(
+            notices,
+            "Layer-specific land selection belongs to the installed PCB pad. Unplaced library copies retain full nominal lands.",
+        );
+    }
     let source_tenting = super::protection::pad(node)?;
     if super::protection::split(node) {
         notice(notices, super::protection::SPLIT_NOTICE);
@@ -390,7 +396,10 @@ fn pad(node: &Node, owner: &str, notices: &mut Vec<String>, bottom: bool) -> Res
             }
             continue;
         }
-        if tag == "remove_unused_layers" && n.atom(1)? == "no" {
+        if matches!(
+            tag,
+            "remove_unused_layers" | "keep_end_layers" | "zone_layer_connections"
+        ) {
             continue;
         }
         ensure!(

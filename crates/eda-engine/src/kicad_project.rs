@@ -1222,6 +1222,7 @@ fn read_pours(
     });
     let inline = !overlay && (legacy::ext(path, "pro") || legacy::pcb_rules(pcb));
     let mut inline_notes = BTreeSet::new();
+    let mut profile_eligible = true;
     let project: serde_json::Value = if inline {
         ensure!(
             loose || legacy::old(path),
@@ -1236,7 +1237,20 @@ fn read_pours(
     } else if loose {
         serde_json::Value::Null
     } else {
-        settings::read(path)?
+        let mut project = settings::read(path)?;
+        if !overlay {
+            let rules = &project["board"]["design_settings"]["rules"];
+            profile_eligible = [
+                "min_track_width",
+                "min_clearance",
+                "min_through_hole_diameter",
+                "min_via_annular_width",
+            ]
+            .iter()
+            .all(|key| rules.get(*key).is_some());
+            settings::complete_board_settings(&mut project, &mut inline_notes)?;
+        }
+        project
     };
     let (left, bottom) = board_origin(state, pcb)?;
     ensure!(
@@ -1462,6 +1476,7 @@ fn read_pours(
                 names,
                 &mut project_notes,
                 &mut rule_notes,
+                profile_eligible,
             )?;
         }
         // Native policy review and conversion history share the same

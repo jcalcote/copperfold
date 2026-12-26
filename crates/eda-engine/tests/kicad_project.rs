@@ -95,27 +95,69 @@ fn two_instances_use_their_saved_annotations_and_board_land_patterns() {
     let matching = pcb.replace("(size 4 1)", "(size 2 1)");
     fs::create_dir(at("other")).unwrap();
     fs::write(at("other/Diode.step"), format!("{step} ")).unwrap();
-    for (changed, field) in [
-        (
-            matching.replacen("xyz 1 2 3", "xyz 4 5 6", 1),
-            "STEP model placements",
+    let model = r#"(model "${KIPRJMOD}/Diode.step" (offset (xyz 1 2 3)))"#;
+    for (i, changed) in [
+        matching.replacen("xyz 1 2 3", "xyz 4 5 6", 1),
+        matching.replacen("/Diode.step", "/other/Diode.step", 1),
+        matching.replacen("/Diode.step", "/missing.step", 1),
+        matching.replacen(model, "", 1),
+        matching
+            .replacen(model, "", 2)
+            .replacen("(sheetname", &format!("{model} (sheetname"), 1),
+        matching.clone(),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        fs::write(at("Dual.kicad_pcb"), changed).unwrap();
+        let (s, _) = kicad_project::convert_schematic(&project).unwrap();
+        let mut editor = Engine::new(s);
+        let proposal = eda_engine::eco::propose(editor.snapshot(), editor.revision());
+        editor
+            .execute(
+                editor.revision(),
+                Command::ApplyEco {
+                    enabled_row_ids: proposal.rows.iter().map(|r| r.id).collect(),
+                    proposal,
+                },
+            )
+            .unwrap();
+        let installed = |name: &str| {
+            editor
+                .snapshot()
+                .pcb
+                .components
+                .iter()
+                .find(|c| c.designator == name)
+                .unwrap()
+                .footprint_id
+        };
+        let (first, second) = (installed("D1"), installed("D2"));
+        assert_eq!(first == second, i == 5);
+        let get = |id| eda_engine::mechanical::linked(editor.snapshot(), id);
+        let (a, b) = (get(first), get(second));
+        if i != 4 {
+            assert_eq!(b.unwrap().contents, step);
+        }
+        match i {
+            0 => assert!(a.unwrap().placement.contains("4 5 6")),
+            1 => assert_eq!(a.unwrap().contents, format!("{step} ")),
+            2 => assert!(a.unwrap().missing),
+            3 => assert!(a.is_none()),
+            4 => {
+                assert_eq!(a.unwrap().contents, step);
+                assert!(b.is_none());
+            }
+            _ => assert_eq!(a, b),
+        }
+    }
+    for (changed, field) in [(
+        matching.replace(
+            "(property Reference D2",
+            "(property Vendor Beta (layer F.Fab))(property Reference D2",
         ),
-        (
-            matching.replacen("/Diode.step", "/other/Diode.step", 1),
-            "STEP contents",
-        ),
-        (
-            matching.replacen("/Diode.step", "/missing.step", 1),
-            "STEP model presence",
-        ),
-        (
-            matching.replace(
-                "(property Reference D2",
-                "(property Vendor Beta (layer F.Fab))(property Reference D2",
-            ),
-            "Vendor",
-        ),
-    ] {
+        "Vendor",
+    )] {
         fs::write(at("Dual.kicad_pcb"), changed).unwrap();
         let error = kicad_project::convert_schematic(&project).err().unwrap();
         let message = format!("{error:#}");

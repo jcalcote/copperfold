@@ -185,19 +185,25 @@ On the current source build, **Tools → Update From Libraries** compares revisi
 
 ## Import a KiCad design or libraries
 
-Choose one modern KiCad design, independent library files or both. A `.kicad_pro` imports the linked design. A `.kicad_sch` imports the root and supported children with unbound symbols. A `.kicad_pcb` imports the layout and embedded footprints with native rule defaults. Standalone files ignore neighboring projects and companion designs. Review missing footprints or unavailable source rules in the import report. ECO requires both a schematic and a PCB.
+Start with a project, a standalone document or a set of library files. Copperfold writes a new native project and leaves the KiCad sources in place. A `.kicad_pro` imports the linked design. A `.kicad_sch` imports the root and supported children with unbound symbols. A `.kicad_pcb` imports the layout and embedded footprints with native rule defaults. Standalone files ignore neighboring projects and companion designs. Review missing footprints or unavailable source rules in the import report. ECO requires both a schematic and a PCB.
+
+For several projects, add all the paths and check how the wizard groups them. A schematic and board with the same base name in the same directory can form one design. Select **Standalone** to import a document separately. Review each destination under the shared output folder. If you cancel partway through, completed projects remain on disk.
+
+For a single design, follow these steps.
 
 1. Choose **File → Import Wizard**. Use **Add…** or paste the path and check the detected design. For a project, check the matching schematic and board. The project option **Schematics only** starts with an empty board and still needs linked footprints for placed parts in the source PCB.
 2. For libraries alone, leave the design empty. Choose **Next** for **KiCad Library Files**. Use **Add…** to select multiple `.kicad_sym` or `.kicad_mod` files, or paste each path and press Enter. Open `.pretty` folders to select individual footprints. This page is optional with a design.
-3. Choose **Next** to analyze. Check the source files, model links and notices. Return to **KiCad Library Files** and choose **Next** again to rescan after source edits.
+3. Choose **Next** to review logging in **General Options**. Choose **Next** again to analyze. Check the source files, model links and notices. After editing the source, go back to **KiCad Library Files** and repeat the analysis.
 4. In **General Import Options**, enter a new folder under an existing parent. Check the project tree and choose **Next**. For a schematic, review **Schematic Import Options**. Defaults keep pin roles, recognize global power symbols and retain supported RGB colors. Forcing passive pins can hide electrical conflicts. For a board, use **PCB Import Options** to enter exact, case-sensitive testpoint references separated by semicolons, or leave blank. Choose a native stroke font and test stage. Each reference needs one eligible pad on the component face. Inspect **Current Board Layer Mapping**. Select an available inner layer and choose a destination to exchange artwork. **Reset to source order** restores the original assignments. Choose **Next** and review connectivity, any changed stack implications and optional repair.
 5. On **Review Conversion**, **Next** saves the analyzed snapshot and `KiCad import.txt`. **Finish** opens the saved project. If another project document is active, it stays active with its unsaved edits. Select the imported document tab to switch. Closing the wizard after saving leaves the new files in place.
 
 Open **Projects → Libraries** to inspect the [converted definitions](docs/specs/library-import.md#convert-kicad-library-files). Focus the destination sheet before placing a symbol. Assign any missing footprint in **Properties**.
 
-The CLI accepts the three design source types through `copperfold project inspect-kicad <source>` and `copperfold project import-kicad <source> <new-directory>`. For legacy files, open and save the design in modern KiCad first.
+For [KiCad 4 and 5 projects](docs/specs/kicad-project-import.md#legacy-kicad-projects-and-libraries), select the original `.pro`, root `.sch` or `.kicad_pcb`. Keep cache libraries alongside the design. You can also add EESchema `.lib` files on the library page.
 
-Repeated child sheets share an editor and retain their physical references. Inspect imported multilayer stackups in **Design → Layer Stack Manager**. Indexed buses are supported, while grouped buses and aliases remain outside the import profile. [Supported designs and limitations](docs/specs/kicad-project-import.md)
+To inspect a design from the command line, run `copperfold project inspect-kicad <source>`. To convert it, run `copperfold project import-kicad <source> <new-directory>`. For repeatable imports, see [local CLI and MCP migration jobs](docs/specs/mcp.md#local-migration-jobs).
+
+Repeated child sheets share an editor and retain their physical references. Inspect imported multilayer stackups in **Design → Layer Stack Manager**. Check indexed buses, groups and aliases against their expanded net names. Compare regenerated copper with a fresh source refill before manufacturing. [Supported designs and limitations](docs/specs/kicad-project-import.md)
 
 ## Check a design and generate outputs
 

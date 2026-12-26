@@ -241,11 +241,12 @@ pub(super) fn inspect(state: &ProjectState, rules: &RuleSettings, findings: &mut
                 o.id,
                 o.points[0],
                 Id::nil(),
-                scalar(o.width, None),
-                scalar(o.drill, None),
-                3,
-                false,
-                None,
+                scalar(o.width, o.width_nm),
+                scalar(o.drill, o.drill_nm),
+                o.via_mask(board),
+                o.via_micro,
+                o.via_protection
+                    .and_then(|_| board.via_type(o.via_mask(board))),
             )
         });
     let routed = state.pcb.vias.iter().map(|v| {

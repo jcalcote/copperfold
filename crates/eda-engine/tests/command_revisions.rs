@@ -40,6 +40,7 @@ fn empty_project() -> (ProjectState, Id, Id) {
         bindings: vec![],
     };
     let board = Board {
+        land_policies: Default::default(),
         patterns: vec![],
         allow_soldermask_bridges_in_footprints: false,
         parameters: Default::default(),

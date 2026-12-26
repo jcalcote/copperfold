@@ -41,6 +41,10 @@ fn dimension(v: i64) -> Result<i64, ExportError> {
 pub fn generate(s: &ProjectState) -> Result<String, ExportError> {
     let board = &s.pcb.board;
     if board.layers().len() != 2
+        || (!board.land_policies.is_empty()
+            && crate::geometry::copper(s)
+                .iter()
+                .any(|c| c.drill.is_some() && c.layers != 3))
         || !crate::artwork::placed(s).slots.is_empty()
         || s.pcb.vias.iter().any(|v| {
             v.layer_mask != 3

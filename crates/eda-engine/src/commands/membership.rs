@@ -820,6 +820,7 @@ impl Command {
             | Self::SetRoutingPolicy { .. }
             | Self::PublishStack { .. }
             | Self::SetStack { .. }
+            | Self::RepourPolygons { .. }
             | Self::SetPolygons { .. }
             | Self::SetBoardOutline { .. }
             | Self::MoveBoard { .. }

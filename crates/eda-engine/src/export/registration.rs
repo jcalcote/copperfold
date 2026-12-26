@@ -502,7 +502,7 @@ impl Cam {
             }
         }
         let art = crate::artwork::placed(s);
-        for land in crate::geometry::lands(s) {
+        for land in crate::geometry::physical_lands(s) {
             let Some((p, r)) = land.drill else { continue };
             let tool = self.ticks(2. * r, 0)?;
             if tool <= 0 {

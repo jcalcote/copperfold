@@ -85,7 +85,7 @@ pub fn openings(
         .collect();
     let process = process_windows(state, false);
     let custom = custom_ids(state);
-    let mut apertures = offset_lands(shapes, layer, &process, true, |s| {
+    let mut apertures = offset_lands(state, shapes, layer, &process, true, |s| {
         if custom.contains(&s.object_id) {
             return None;
         }
@@ -149,7 +149,7 @@ pub fn variant_paste_openings(
     }
     let process = process_windows(state, true);
     let custom = custom_ids(state);
-    let mut apertures = offset_lands(shapes, layer, &process, false, |s| {
+    let mut apertures = offset_lands(state, shapes, layer, &process, false, |s| {
         if !custom.contains(&s.object_id) && allows_paste(s, layer, &process) {
             pads.get(&s.object_id).map(|v| v.unwrap_or(expansion))
         } else {
@@ -529,6 +529,7 @@ pub(crate) fn process_windows(state: &ProjectState, paste: bool) -> HashMap<Id, 
 }
 
 fn offset_lands(
+    state: &ProjectState,
     shapes: &[Copper],
     layer: u64,
     process: &HashMap<Id, PlacedWindow>,
@@ -537,7 +538,7 @@ fn offset_lands(
 ) -> Vec<Copper> {
     shapes
         .iter()
-        .filter(|s| s.layers & layer != 0)
+        .filter(|s| s.physical_layers(state) & layer != 0)
         .filter_map(|s| {
             let amount = expansion(s)?;
             let shape = match process.get(&s.object_id).map(|w| (w.aperture, w.angle)) {
@@ -651,7 +652,17 @@ mod tests {
             drill: None,
             shape: Shape::Rect(P { x: 0., y: 0. }, P { x: 100., y: 60. }),
         };
-        let aperture = |mask| offset_lands(&[land], 1, &HashMap::new(), mask, |_| Some(5))[0].shape;
+        let aperture = |mask| {
+            offset_lands(
+                &crate::fixture::empty_project("Mask"),
+                &[land],
+                1,
+                &HashMap::new(),
+                mask,
+                |_| Some(5),
+            )[0]
+            .shape
+        };
         assert!(matches!(aperture(true),Shape::RoundedRect(a,b,5.) if a.x == -5. && b.y == 65.));
         assert!(matches!(aperture(false),Shape::Rect(a,b) if a.x == -5. && b.y == 65.));
     }

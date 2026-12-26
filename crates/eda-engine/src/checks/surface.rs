@@ -320,7 +320,7 @@ pub(super) fn process(
             let mut surviving = HashSet::new();
             let mut collapsed = Vec::new();
             for shape in shapes.iter().filter(|c| {
-                c.layers & bit != 0
+                c.physical_layers(s) & bit != 0
                     && (!paste || crate::solder_mask::allows_paste(c, bit, &process))
             }) {
                 let Some(local) = pads.get(&shape.object_id) else {

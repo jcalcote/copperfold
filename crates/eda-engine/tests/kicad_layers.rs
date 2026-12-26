@@ -260,13 +260,13 @@ fn no_hidden_scope_land_override_or_invalid_surface_in_identity() -> anyhow::Res
                 "(layers In1.Cu)(layer F.Cu)(width 0.2)",
             ),
             ("(via blind", "(via blind (layer In2.Cu)"),
-            ("(via blind", "(via blind (remove_unused_layers yes)"),
+            ("(via blind", "(via blind (remove_unused_layers invalid)"),
             (
                 "(via blind",
                 "(via blind (remove_unused_layers no)(remove_unused_layers yes)",
             ),
-            ("(via blind", "(via blind (zone_layer_connections In1.Cu)"),
-            ("(via blind", "(via blind (start_end_only yes)"),
+            ("(via blind", "(via blind (zone_layer_connections In2.Cu)"),
+            ("(via blind", "(via blind (start_end_only yes no)"),
             (
                 "(via blind",
                 "(via blind (secondary_drill (size 1)(layers F.Cu B.Cu))",
@@ -319,7 +319,10 @@ fn no_hidden_scope_land_override_or_invalid_surface_in_identity() -> anyhow::Res
             &pcb,
             FOUR.replacen("(drill 0.7)", &format!("(drill 0.7){extra}"), 1),
         )?;
-        assert!(convert_project(&pcb).is_err());
+        assert_eq!(
+            convert_project(&pcb).is_err(),
+            extra.contains("start_end_only")
+        );
         fs::write(
             &pcb,
             format!(
@@ -327,7 +330,7 @@ fn no_hidden_scope_land_override_or_invalid_surface_in_identity() -> anyhow::Res
                 FOUR.trim_end().strip_suffix(')').unwrap()
             ),
         )?;
-        assert!(convert_project(&pcb).is_err());
+        convert_project(&pcb)?;
     }
     Ok(())
 }
@@ -435,5 +438,512 @@ fn copper_lettering_layer_expression_regenerates_during_swap() -> anyhow::Result
         error.to_string().contains("changes copper connectivity"),
         "{error}"
     );
+    Ok(())
+}
+
+// M12 Q7.1. Bare and explicit controls from the KiCad 10.0.6 film probes.
+// Two through pads and the via initially touch front copper only.
+fn conditional_board(pad: &str, via: &str, extra: &str) -> String {
+    let s = include_str!("../../../fixtures/kicad_rules/Dual.kicad_pcb")
+        .split("  (zone")
+        .next()
+        .unwrap();
+    format!("{s}{extra})")
+        .replace("blind (at 58", &format!("{via} (at 58"))
+        .replace("layers F.Cu In1.Cu", "layers F.Cu B.Cu")
+        .replace(
+            "smd rect(at -1 0)(size 3 1)(net 1 VCC)(layers F.Cu F.Mask F.Paste)",
+            &format!(
+                "thru_hole circle(at -1 0)(size 1 1)(drill 0.4)(net 1 VCC)(layers *.Cu *.Mask){pad}"
+            ),
+        )
+}
+fn land_bits(s: &eda_model::ProjectState) -> (u64, u64) {
+    let copper = eda_engine::geometry::copper(s);
+    let get = |id| {
+        copper
+            .iter()
+            .find(|c| c.object_id == id && c.drill.is_some())
+            .unwrap()
+            .layers
+    };
+    (
+        get(s.pcb.vias[0].id),
+        get(s.pcb.pads.iter().find(|p| p.number == "K").unwrap().id),
+    )
+}
+#[test]
+fn conditional_ki10_flashes_preserve_mask_drill_and_native_state() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let pcb = dir.path().join("Probe.kicad_pcb");
+    for (flag, base) in [
+        ("", 15),
+        ("(remove_unused_layers no)", 15),
+        ("(remove_unused_layers yes)", 1),
+        ("(remove_unused_layers yes)(keep_end_layers yes)", 3),
+        ("(remove_unused_layers yes)(keep_end_layers no)", 1),
+        ("(remove_unused_layers)", 1),
+        ("(remove_unused_layers)(keep_end_layers)", 3),
+    ] {
+        for (zone, bit) in [
+            ("", 0),
+            ("(zone_layer_connections)", 0),
+            ("(zone_layer_connections In2.Cu)", 8),
+        ] {
+            let settings = format!("{flag}{zone}");
+            fs::write(&pcb, conditional_board(&settings, &settings, ""))?;
+            let (s, _) = convert_project(&pcb)?;
+            assert_eq!(land_bits(&s), (base | bit, base | bit), "{settings}");
+            let copper = eda_engine::geometry::copper(&s);
+            for layer in [1, 2] {
+                let mask = eda_engine::solder_mask::openings(&s, &copper, layer, 0);
+                for p in s.pcb.pads.iter().filter(|p| p.number == "K") {
+                    assert!(mask.iter().any(|m| m.object_id == p.id));
+                    assert!(
+                        !eda_engine::solder_mask::paste_openings(&s, &copper, layer, 0)
+                            .iter()
+                            .any(|m| m.object_id == p.id)
+                    );
+                }
+            }
+            assert_eq!(copper.iter().filter(|c| c.drill.is_some()).count(), 3);
+            assert_eq!(s.pcb.vias[0].layer_mask, 3);
+            let doc = eda_format::model_codec::encode_pcb(&s.pcb)?;
+            assert_eq!(eda_format::model_codec::decode_pcb(&doc)?, s.pcb);
+        }
+    }
+    for (flag, bits) in [
+        ("(keep_end_layers no)", (15, 1)),
+        ("(keep_end_layers yes)", (3, 3)),
+        ("(keep_end_layers yes)(remove_unused_layers yes)", (1, 1)),
+    ] {
+        fs::write(&pcb, conditional_board(flag, flag, ""))?;
+        assert_eq!(land_bits(&convert_project(&pcb)?.0), bits);
+    }
+    Ok(())
+}
+
+const INNER_ZONE: &str = "(zone(net 1)(net_name VCC)(layer In1.Cu)(hatch edge 0.5)(connect_pads yes(clearance 0.2))(min_thickness 0.2)(fill yes(thermal_gap 0.4)(thermal_bridge_width 0.4)(island_removal_mode 1))(polygon(pts(xy 45 47)(xy 64 47)(xy 64 55)(xy 45 55)))(filled_polygon(layer In1.Cu)(pts(xy 45 47)(xy 64 47)(xy 64 55)(xy 45 55))))";
+
+#[test]
+fn conditional_saved_flashes_and_live_repours_are_distinct() -> anyhow::Result<()> {
+    use eda_engine::{Command, Engine, pours};
+    let dir = tempfile::tempdir()?;
+    let pcb = dir.path().join("Saved.kicad_pcb");
+    for (zone, bit) in [
+        ("", None),
+        ("(zone_layer_connections)", Some(0)),
+        ("(zone_layer_connections In1.Cu)", Some(4)),
+    ] {
+        let flag = format!("(remove_unused_layers yes){zone}");
+        fs::write(&pcb, conditional_board(&flag, &flag, INNER_ZONE))?;
+        let (s, _) = convert_project(&pcb)?;
+        let via = s.pcb.vias[0].id;
+        assert_eq!(s.pcb.board.land_policies[&via].source_zones, bit);
+        let saved = bit.unwrap_or(0) | 1;
+        assert_eq!(land_bits(&s), (saved, saved));
+        let mut engine = Engine::new(s);
+        let tx = engine
+            .execute(
+                engine.revision(),
+                Command::RepourPolygons { selected: None },
+            )?
+            .transaction_id
+            .unwrap();
+        assert_eq!(land_bits(engine.snapshot()), (5, 5));
+        assert!(
+            pours::fill(engine.snapshot())
+                .iter()
+                .any(|z| z.bit == 4 && z.contacts.contains(&via))
+        );
+        engine.execute(engine.revision(), Command::Undo { transaction_id: tx })?;
+        assert_eq!(land_bits(engine.snapshot()), (saved, saved));
+        engine.execute(engine.revision(), Command::Redo { transaction_id: tx })?;
+        assert_eq!(land_bits(engine.snapshot()), (5, 5));
+    }
+    fs::write(
+        &pcb,
+        conditional_board(
+            "(remove_unused_layers yes)",
+            "(start_end_only)(zone_layer_connections In1.Cu)",
+            INNER_ZONE,
+        ),
+    )?;
+    let mut s = convert_project(&pcb)?.0;
+    s.pcb.tracks[1].layer = Inner(1);
+    let via = &s.pcb.vias[0];
+    assert_eq!(land_bits(&s).0, 3);
+    assert!(
+        pours::fill(&s)
+            .iter()
+            .all(|i| !i.contacts.contains(&via.id) && !i.contains(via.position))
+    );
+    Ok(())
+}
+
+#[test]
+fn conditional_blind_and_buried_drills_have_independent_films() -> anyhow::Result<()> {
+    let d = tempfile::tempdir()?;
+    let dir = d.path();
+    for f in fs::read_dir(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../fixtures/kicad_rules"
+    ))? {
+        let f = f?;
+        fs::copy(f.path(), dir.join(f.file_name()))?;
+    }
+    let file = dir.join("Dual.kicad_pcb");
+    let source = fs::read_to_string(&file)?;
+    for (i, (flags, span, bits)) in [
+        ("(remove_unused_layers yes)", "F.Cu In1.Cu", 1),
+        (
+            "(remove_unused_layers yes)(zone_layer_connections In1.Cu)",
+            "F.Cu In1.Cu",
+            5,
+        ),
+        ("(keep_end_layers)", "F.Cu In2.Cu", 9),
+        ("(start_end_only yes)", "In1.Cu In2.Cu", 12),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        fs::write(
+            &file,
+            source
+                .replace("(via blind", &format!("(via blind {flags}"))
+                .replace(
+                    "(layers F.Cu In1.Cu)(net 1)",
+                    &format!("(layers {span})(net 1)"),
+                ),
+        )?;
+        for ext in ["kicad_pcb", "kicad_pro"] {
+            let (s, _) = convert_project(&file.with_extension(ext))?;
+            let id = s.pcb.vias[0].id;
+            assert_eq!(
+                eda_engine::geometry::copper(&s)
+                    .iter()
+                    .find(|c| c.object_id == id)
+                    .unwrap()
+                    .layers,
+                bits
+            );
+            let out = dir.join(format!("out{i}-{ext}"));
+            eda_engine::export::generate(&s, eda_engine::Engine::new(s.clone()).revision(), &out)?;
+            for (layer, mask) in [("top", 1), ("inner_1", 4), ("inner_2", 8), ("bottom", 2)] {
+                let film = fs::read_to_string(out.join(format!("{layer}_copper.gbr")))?;
+                assert_eq!(
+                    film.contains("X0018000Y0009000D03*"),
+                    bits & mask != 0,
+                    "{flags} {layer}"
+                );
+            }
+            if i == 0 {
+                assert!(out.join("plated-L1-L2.drl").exists());
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn conditional_foil_changes_follow_track_and_arc_contacts() -> anyhow::Result<()> {
+    use eda_engine::{Command, Engine};
+    let d = tempfile::tempdir()?;
+    let path = d.path().join("Route.kicad_pcb");
+    let flags = "(remove_unused_layers yes)(zone_layer_connections In2.Cu)";
+    fs::write(&path, conditional_board(flags, flags, ""))?;
+    let (s, r) = convert_project(&path)?;
+    assert_eq!(land_bits(&s), (9, 9));
+    let (mapped, _) = remap_layers(&s, &r, &SWAP)?;
+    assert_eq!(land_bits(&mapped), (5, 5));
+    let id = s.pcb.tracks.last().unwrap().id;
+    let mut e = Engine::new(s);
+    let tx = e
+        .execute(
+            e.revision(),
+            Command::DeleteRoutedCopper {
+                object_ids: vec![id],
+            },
+        )?
+        .transaction_id
+        .unwrap();
+    assert_eq!(land_bits(e.snapshot()).0, 8);
+    e.execute(e.revision(), Command::Undo { transaction_id: tx })?;
+    assert_eq!(land_bits(e.snapshot()).0, 9);
+    e.execute(e.revision(), Command::Redo { transaction_id: tx })?;
+    let native = d.path().join("offline/Native.cfproj");
+    save_all(&native, e.snapshot())?;
+    assert_eq!(land_bits(&load_project(&native)?).0, 8);
+    // A real interactive routing step can pick up an absent inner land.
+    let via = &e.snapshot().pcb.vias[0];
+    let from = via.position;
+    let to = eda_model::Point::new(from.x, from.y + 1_000_000);
+    let step = eda_engine::commands::interactive::Step {
+        net: Some(via.net_id),
+        layer: Inner(1),
+        origin: (from, Inner(1)),
+        width: "0.4".into(),
+        vertices: [from, to]
+            .into_iter()
+            .map(|p| eda_engine::Coordinate {
+                x: p.x.to_string(),
+                y: p.y.to_string(),
+                unit: eda_model::Unit::Native,
+            })
+            .collect(),
+        radius_um: None,
+        transition: None,
+        prior: vec![],
+        loop_removal: Default::default(),
+        trim: false,
+        walk: false,
+        push: false,
+        push_vias: false,
+        ignore: false,
+        auto_neck: false,
+        gloss: 0,
+        neighbor_gloss: 0,
+        center_ratio: 0,
+        radius_native: None,
+    };
+    let routed = e
+        .execute(
+            e.revision(),
+            Command::RouteStep {
+                step: Box::new(step),
+            },
+        )?
+        .transaction_id
+        .unwrap();
+    assert_eq!(land_bits(e.snapshot()).0, 12);
+    e.execute(
+        e.revision(),
+        Command::Undo {
+            transaction_id: routed,
+        },
+    )?;
+    assert_eq!(land_bits(e.snapshot()).0, 8);
+    for (point, bits) in [("55 49", 1), ("55 46", 0)] {
+        fs::write(
+            &path,
+            conditional_board("", "(remove_unused_layers)", "").replace("58 51", point),
+        )?;
+        let (s, _) = convert_project(&path)?;
+        assert_eq!(land_bits(&s).0, bits);
+    }
+    Ok(())
+}
+
+#[test]
+fn conditional_slot_and_forbidden_via_still_obstruct_drilling() -> anyhow::Result<()> {
+    let d = tempfile::tempdir()?;
+    let path = d.path().join("Slots.kicad_pcb");
+    let flag = "(remove_unused_layers)";
+    let text = conditional_board(flag, "(start_end_only)", "").replace(
+        "circle(at -1 0)(size 1 1)(drill 0.4)",
+        "oval(at -1 0)(size 1.6 1)(drill oval 0.8 0.4)",
+    );
+    fs::write(&path, text)?;
+    let (mut s, _) = convert_project(&path)?;
+    assert_eq!(land_bits(&s), (3, 1));
+    let out = d.path().join("out");
+    eda_engine::export::generate(&s, eda_engine::Engine::new(s.clone()).revision(), &out)?;
+    assert!(
+        fs::read_dir(&out)?
+            .flatten()
+            .any(|f| f.path().extension().is_some_and(|e| e == "drl")
+                && fs::read_to_string(f.path()).unwrap().contains("G85"))
+    );
+    let via = s.pcb.vias[0].id;
+    let track = s.pcb.tracks.last_mut().unwrap();
+    track.layer = Inner(1);
+    let id = track.id;
+    assert_eq!(land_bits(&s).0, 3);
+    assert!(
+        checks::drc(&s)
+            .iter()
+            .any(|f| f.rule_id == "DRC_DRILL_COPPER"
+                && f.object_ids.contains(&via)
+                && f.object_ids.contains(&id))
+    );
+    Ok(())
+}
+
+#[test]
+fn conditional_contacts_require_barrel_overlap_before_flashing() -> anyhow::Result<()> {
+    let d = tempfile::tempdir()?;
+    let path = d.path().join("Contact.kicad_pcb");
+    let remove = "(remove_unused_layers yes)";
+    // KiCad 10.0.6, 0.30 mm bore versus 0.20 mm track or arc.
+    // Nominal 0.70 mm copper cannot bootstrap its own flash.
+    for (at, bits) in [
+        ("58 50.6", 0),
+        ("58 50.7", 0),
+        ("58 50.75", 0),
+        ("58 50.76", 1),
+        ("59.2 51", 1),
+        ("54.8 49.4", 0),
+        ("55 49", 1),
+    ] {
+        fs::write(
+            &path,
+            conditional_board(remove, remove, "").replace("58 51", at),
+        )?;
+        let (s, _) = convert_project(&path)?;
+        assert_eq!(land_bits(&s).0, bits, "{at}");
+    }
+    // A permanent endpoint can establish contact. A zone hint cannot.
+    for (a, b, x, bits) in [
+        (remove, remove, "58.62", [0, 0]),
+        (remove, remove, "58.4", [0, 0]),
+        ("(keep_end_layers yes)", remove, "58.4", [15, 15]),
+        ("(start_end_only)", remove, "58.4", [3, 15]),
+        (
+            "(remove_unused_layers yes)(zone_layer_connections In1.Cu)",
+            remove,
+            "58.4",
+            [4, 0],
+        ),
+        ("", remove, "58.4", [15, 15]),
+    ] {
+        let other = format!("(via {b} (at {x} 48)(size 0.7)(drill 0.3)(layers F.Cu B.Cu)(net 1))");
+        fs::write(
+            &path,
+            conditional_board(remove, a, &other).replace("58 51", "58 48"),
+        )?;
+        let (s, _) = convert_project(&path)?;
+        let copper = eda_engine::geometry::copper(&s);
+        let actual: Vec<_> = s
+            .pcb
+            .vias
+            .iter()
+            .map(|v| copper.iter().find(|c| c.object_id == v.id).unwrap().layers)
+            .collect();
+        assert_eq!(actual, bits, "{a} {b} {x}");
+    }
+    Ok(())
+}
+
+#[test]
+fn conditional_no_net_vias_keep_physical_span_and_assignment_identity() -> anyhow::Result<()> {
+    use eda_engine::{Command, Engine};
+    let d = tempfile::tempdir()?;
+    let path = d.path().join("NoNet.kicad_pcb");
+    for (i, (kind, span, net, mask, tool)) in [
+        ("", "F.Cu B.Cu", "", 15, "plated.drl"),
+        ("", "F.Cu B.Cu", "(net 0)", 15, "plated.drl"),
+        ("blind", "F.Cu In1.Cu", "(net 0)", 5, "plated-L1-L2.drl"),
+        ("blind", "In1.Cu In2.Cu", "", 12, "plated-L2-L3.drl"),
+        ("micro", "F.Cu In1.Cu", "(net 0)", 5, "micro-L1-L2.drl"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let source = conditional_board("", &format!("{kind} (remove_unused_layers yes)"), "")
+            .replace("tenting front back", "tenting")
+            .replace("58 51", "58 49")
+            .replace(
+                "(layers F.Cu B.Cu)(net 1)",
+                &format!("(layers {span}){net}"),
+            );
+        fs::write(&path, source)?;
+        let (s, report) = convert_project(&path)?;
+        let id = s.pcb.via_ids().next().unwrap();
+        assert!(s.pcb.vias.is_empty());
+        if mask != 15 {
+            assert!(remap_layers(&s, &report, &SWAP).is_err());
+        }
+        let dir = d.path().join(i.to_string());
+        let native = dir.join("NoNet.cfproj");
+        save_all(&native, &s)?;
+        let s = load_project(&native)?;
+        let copper = eda_engine::geometry::copper(&s);
+        let c = copper.iter().find(|c| c.object_id == id).unwrap();
+        assert_eq!((c.layers, c.physical_layers(&s), c.net_id), (0, mask, None));
+        for side in [1, 2] {
+            assert_eq!(
+                eda_engine::solder_mask::openings(&s, &copper, side, 0)
+                    .iter()
+                    .any(|p| p.object_id == id),
+                mask & side != 0
+            );
+        }
+        let out = dir.join("out");
+        let mut e = Engine::new(s);
+        eda_engine::export::generate(e.snapshot(), e.revision(), &out)?;
+        assert!(out.join(tool).exists(), "{tool}");
+        let mut p = e
+            .snapshot()
+            .pcb
+            .board
+            .primitives
+            .iter()
+            .find(|p| p.id == id)
+            .unwrap()
+            .clone();
+        p.net_id = Some(e.snapshot().pcb.nets[0].id);
+        let tx = e
+            .execute(
+                e.revision(),
+                Command::EditPrimitive {
+                    object_id: Some(id),
+                    item: Some(p),
+                },
+            )?
+            .transaction_id
+            .unwrap();
+        let board = &e.snapshot().pcb;
+        assert_eq!(board.vias[0].id, id);
+        assert_eq!(board.board.laser(&board.vias[0]), kind == "micro");
+        assert_eq!(board.board.expand(board.vias[0].layer_mask), mask);
+        assert!(board.board.land_policies.contains_key(&id));
+        e.execute(e.revision(), Command::Undo { transaction_id: tx })?;
+        assert_eq!(e.snapshot().pcb.via_ids().next(), Some(id));
+        assert!(e.snapshot().pcb.vias.is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+fn conditional_unassigned_pickup_obeys_free_flag_and_conflicts() -> anyhow::Result<()> {
+    let d = tempfile::tempdir()?;
+    let path = d.path().join("Pickup.kicad_pcb");
+    for (free, y, conflict, pickup) in [
+        ("", "51", false, true),
+        ("(free yes)", "51", false, false),
+        ("", "50.75", false, false),
+        ("", "50.76", false, true),
+        ("", "51", true, false),
+    ] {
+        let mut source = conditional_board("", &format!("{free}(remove_unused_layers yes)"), "")
+            .replace("58 51", &format!("58 {y}"))
+            .replace("(layers F.Cu B.Cu)(net 1)", "(layers F.Cu B.Cu)(net 0)");
+        if conflict {
+            source=source.replace("(net 1 VCC) (footprint","(net 1 VCC)(net 2 OTHER) (segment(start 58 50)(end 58 52)(layer In1.Cu)(width 0.2)(net 2)) (footprint");
+        }
+        fs::write(&path, source)?;
+        let (s, report) = convert_project(&path)?;
+        let id = s.pcb.via_ids().next().unwrap();
+        let copper = eda_engine::geometry::copper(&s);
+        let via = copper.iter().find(|c| c.object_id == id).unwrap();
+        assert_eq!(via.layers, u64::from(pickup));
+        assert_eq!(via.net_id.is_some(), pickup);
+        if pickup {
+            assert_eq!(via.net_id, Some(s.pcb.tracks[0].net_id));
+        }
+        if conflict {
+            assert!(
+                report
+                    .notices
+                    .iter()
+                    .any(|n| n.contains("Multiple nets touch"))
+            );
+            assert!(
+                checks::drc(&s)
+                    .iter()
+                    .any(|f| f.rule_id == "DRC_DRILL_COPPER" && f.object_ids.contains(&id))
+            );
+        }
+    }
     Ok(())
 }

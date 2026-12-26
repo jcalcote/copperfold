@@ -108,15 +108,15 @@ pub(super) fn validate_route(item: &Node, tag: &str) -> Result<()> {
                 }
                 let arity = match key {
                     "uuid" | "tstamp" | "net" | "locked" => 2,
-                    "free"
-                    | "size"
-                    | "drill"
-                    | "remove_unused_layers"
+                    "free" | "size" | "drill" if tag == "via" => 2,
+                    "remove_unused_layers"
                     | "keep_end_layers"
                     | "start_end_only"
+                    | "zone_layer_connections"
                         if tag == "via" =>
                     {
-                        2
+                        kicad::protection::land_policy(item)?;
+                        field.items().len()
                     }
                     "at" | "layers" if tag == "via" => 3,
                     "layer" | "width" if tag != "via" => 2,
@@ -232,7 +232,6 @@ fn validate_placement(fp: &Node) -> Result<()> {
             "zone_connect",
             "clearance",
             "thermal_bridge_angle",
-            "remove_unused_layers",
         ] {
             if pad.children(key).next().is_some() {
                 pad.scalar(key)?;
@@ -333,6 +332,9 @@ pub(super) fn board<'a>(
             }
             let key = if item.children("net").next().is_some() {
                 let net = item.one("net")?;
+                if item.atom(0)? == "via" && matches!(net.items(),[_,Node::Atom(key)] if key=="0") {
+                    continue;
+                }
                 if net.items().len() == 3 && net.atom(1)? == "0" && net.atom(2)?.is_empty() {
                     continue;
                 }

@@ -1694,3 +1694,99 @@ fn placed_mesh_must_survive_output_precision() {
     // The decimal triangle is resolvable, but changing it alone breaks the indexed solid.
     assert!(mesh.package_step("inconsistent").is_err());
 }
+
+#[test]
+fn repeated_channel_owns_its_installed_bodies_offline() -> anyhow::Result<()> {
+    use eda_engine::{eco, kicad_project::convert_project, mechanical::linked};
+    use std::fs;
+    let tmp = tempfile::tempdir()?;
+    let src = tmp.path().join("source");
+    fs::create_dir(&src)?;
+    for f in fs::read_dir(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../fixtures/kicad_rules"
+    ))? {
+        let f = f?;
+        fs::copy(f.path(), src.join(f.file_name()))?;
+    }
+    let pcb = src.join("Dual.kicad_pcb");
+    let pro = src.join("Dual.kicad_pro");
+    let first = "(model a.step(offset(xyz 0 2 1.6)))(model b.step hide(offset(xyz -1 0 1.6)))";
+    let second = (0..8)
+        .map(|i| format!("(model b.step(offset(xyz {i} 0 1.6))(opacity 0.5))"))
+        .collect::<String>();
+    let text = fs::read_to_string(&pcb)?
+        .replace(
+            "(property Reference D1",
+            &format!("{first}(property Reference D1"),
+        )
+        .replace(
+            "(property Reference D2",
+            &format!("{second}(property Reference D2"),
+        );
+    fs::write(&pcb, text)?;
+    let (absent, _) = convert_project(&pro)?;
+    let scene = Scene::build(&absent, None)?;
+    assert_eq!(scene.report()["missing_occurrences"], 10);
+    let bytes = sample().contents;
+    fs::write(src.join("a.step"), &bytes)?;
+    fs::write(src.join("b.step"), format!("{bytes}\n"))?;
+    let (s, _) = convert_project(&pro)?;
+    assert_eq!(s.schematic.components.len(), 1);
+    let installed = |name: &str| {
+        s.pcb
+            .components
+            .iter()
+            .find(|c| c.designator == name)
+            .unwrap()
+            .footprint_id
+    };
+    let (a, b) = (installed("D1"), installed("D2"));
+    assert_ne!(a, b);
+    let file = tmp.path().join("offline/Dual.cfproj");
+    save_all(&file, &s)?;
+    fs::remove_dir_all(src)?;
+    let mut e = Engine::new(load_project(&file)?);
+    let left = linked(e.snapshot(), a).unwrap().clone();
+    let right = linked(e.snapshot(), b).unwrap().clone();
+    assert_eq!(left.contents, bytes);
+    assert!(left.binding(1).hidden);
+    assert_eq!(right.contents, format!("{bytes}\n"));
+    assert_eq!((left.count(), right.count()), (2, 8));
+    let scene = Scene::build(e.snapshot(), None)?;
+    assert_eq!(scene.report()["hidden_occurrences"], 1);
+    assert_eq!(scene.report()["solid_occurrences"], 9);
+    let before = scene.parts.iter().find(|p| p.footprint == b).unwrap();
+    assert_ne!(before.bodies[0].bounds, before.bodies[1].bounds);
+    assert_eq!(before.bodies[1].opacity, 0.5);
+    let mut change = right.clone();
+    change.binding_mut(1).hidden = true;
+    let tx = e
+        .execute(
+            e.revision(),
+            Command::SetStepModel {
+                footprint: b,
+                model: Some(change.clone()),
+            },
+        )?
+        .transaction_id
+        .unwrap();
+    assert_eq!(
+        Scene::build(e.snapshot(), None)?.report()["hidden_occurrences"],
+        2
+    );
+    assert_eq!(linked(e.snapshot(), a), Some(&left));
+    e.execute(e.revision(), Command::Undo { transaction_id: tx })?;
+    assert_eq!(linked(e.snapshot(), b), Some(&right));
+    e.execute(e.revision(), Command::Redo { transaction_id: tx })?;
+    save_all(&file, e.snapshot())?;
+    let reopened = Engine::new(load_project(&file)?);
+    assert_eq!(linked(reopened.snapshot(), a), Some(&left));
+    assert_eq!(linked(reopened.snapshot(), b), Some(&change));
+    assert!(
+        eco::propose(reopened.snapshot(), reopened.revision())
+            .rows
+            .is_empty()
+    );
+    Ok(())
+}

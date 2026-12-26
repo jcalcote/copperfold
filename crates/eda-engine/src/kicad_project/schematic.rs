@@ -1535,35 +1535,12 @@ fn check_repeated_footprint(
     if original.spice_models != current.spice_models {
         differences.insert("simulation definitions (Sim.Library / Spice_Lib_File)");
     }
-    match (&original.step_model, &current.step_model) {
-        (Some(a), Some(b)) => {
-            if a.name != b.name {
-                differences.insert("STEP filename");
-            }
-            if a.missing != b.missing {
-                differences.insert("STEP model presence");
-            }
-            if a.contents != b.contents || a.assets != b.assets {
-                differences.insert("STEP contents");
-            }
-            if a.bindings != b.bindings
-                || a.placement != b.placement
-                || a.additional_placements != b.additional_placements
-            {
-                differences.insert("STEP model placements");
-            }
-        }
-        (None, None) => {
-            // An unavailable model has no resolved placement to compare.
-            let models = |n: &Node| serde_json::to_string(&n.children("model").collect::<Vec<_>>());
-            if models(first)? != models(&source.footprints[&fp.uuid])? {
-                differences.insert("unavailable STEP model references or placements");
-            }
-        }
-        _ => {
-            differences.insert("STEP model presence");
-        }
-    }
+    // Preserve sharing only for matching definitions. Compare both the
+    // declarations (including unavailable paths) and the resolved models.
+    let declared = |n: &Node| serde_json::to_string(&n.children("model").collect::<Vec<_>>());
+    let local_body = original.step_model != current.step_model
+        || declared(first)? != declared(&source.footprints[&fp.uuid])?;
+    let bodies_present = original.step_model.is_some() || current.step_model.is_some();
     ensure!(
         differences.is_empty(),
         "Repeated channels {first_ref} and {} differ in {}. Match these fields and attachments in the source or use separate sheet definitions, then import again.",
@@ -1602,7 +1579,21 @@ fn check_repeated_footprint(
         lengths(&shared) == lengths(&current),
         "Repeated channels must share package pin lengths"
     );
-    if different_text || shared != current {
+    if local_body || different_text || shared != current {
+        let mut footprint = part.footprint;
+        // The override is not linked to the shared symbol's import origin,
+        // so even matching models must follow a separate physical footprint.
+        if local_body || bodies_present {
+            let body = part.symbol.import.and_then(|o| o.step_model);
+            if let Some(m) = &body {
+                crate::mechanical::collection_bytes(
+                    state,
+                    [crate::mechanical::attachment_bytes(m)],
+                )?;
+            }
+            notices.insert(format!("{} retains its own 3D body selection ({} occurrences). Review visibility, alignment and missing files in 3D.",fp.reference,body.as_ref().map_or(0,|m|m.count())));
+            footprint.details.step = body;
+        }
         let physical = crate::channels::scoped(scope, package);
         notices.insert(format!("{} retains its own PCB footprint geometry at {path}. Review the physical placement before production.",fp.reference));
         state
@@ -1610,11 +1601,8 @@ fn check_repeated_footprint(
             .extensions
             .entry(crate::channels::FOOTPRINT_OVERRIDES.into())
             .or_default()
-            .insert(
-                physical.to_string(),
-                serde_json::to_string(&part.footprint.id)?,
-            );
-        state.footprints.footprints.push(part.footprint);
+            .insert(physical.to_string(), serde_json::to_string(&footprint.id)?);
+        state.footprints.footprints.push(footprint);
     }
     Ok(())
 }

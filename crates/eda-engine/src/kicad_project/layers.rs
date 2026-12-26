@@ -200,14 +200,7 @@ fn validate_scope(n: &Node, tag: &str) -> Result<()> {
         "zone" => ensure!(single + multi == 1, "Missing zone layers"),
         "via" | "pad" => {
             ensure!(multi == 1, "Expected {tag} layer list");
-            for key in ["remove_unused_layers", "keep_end_layers", "start_end_only"] {
-                if n.children(key).next().is_some() {
-                    ensure!(
-                        matches!(n.scalar(key)?, "no" | "false"),
-                        "Unsupported {tag} {key}. Native lands must cover the full drill span."
-                    );
-                }
-            }
+            kicad::protection::land_policy(n)?;
             if tag == "via" {
                 for field in n.items().iter().skip(1).filter_map(|f| f.atom(0).ok()) {
                     ensure!(
@@ -223,6 +216,7 @@ fn validate_scope(n: &Node, tag: &str) -> Result<()> {
                                 | "free"
                                 | "remove_unused_layers"
                                 | "keep_end_layers"
+                                | "zone_layer_connections"
                                 | "start_end_only"
                                 | "tenting"
                                 | "covering"
@@ -296,6 +290,9 @@ fn references(n: &Node, map: &mut LayerMapping) -> Result<()> {
         _ => (),
     }
     for child in n.items().iter().skip(1) {
+        if matches!(tag, "via" | "pad") && child.atom(0).ok() == Some("zone_layer_connections") {
+            continue;
+        }
         if tag == "pad" && child.atom(0).ok() == Some("padstack") {
             kicad::protection::pad(n)
                 .with_context(|| format!("Check pad {} padstack", n.atom(1).unwrap_or("?")))?;
@@ -630,7 +627,12 @@ pub(super) fn describe(state: &ProjectState, report: &mut Conversion) {
     let pcb = &state.pcb;
     let board = &pcb.board;
     let map = &mut report.layers;
-    for via in &pcb.vias {
+    for via in pcb
+        .vias
+        .iter()
+        .cloned()
+        .chain(crate::primitive::free_vias(board))
+    {
         if via.layer_mask != 3 || via.micro == Some(true) {
             let span = board
                 .layers()
@@ -833,6 +835,17 @@ pub fn remap_layers(
                 a.face = zones::face(group.layer);
             }
         }
+    }
+    for policy in pcb.board.land_policies.values_mut() {
+        let remap = |mask: u64| {
+            layers
+                .iter()
+                .zip(targets)
+                .filter(|(a, _)| a.bit() & mask != 0)
+                .fold(0, |m, (_, b)| m | b.bit())
+        };
+        policy.source_zones = policy.source_zones.map(remap);
+        policy.repoured = remap(policy.repoured);
     }
     for p in &mut pcb.board.pours.polygons {
         p.layer = translate(p.layer)?;

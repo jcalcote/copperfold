@@ -197,7 +197,7 @@ pub(crate) fn board_conflict(s: &ProjectState) -> Result<(), (&'static str, Stri
             if o.stroke() && o.layers() != 0 {
                 Some((o.layers(), false))
             } else if o.kind == eda_model::primitive::Kind::Via {
-                Some((b.mask(), false))
+                Some((b.expand(o.via_mask(b)), o.via_micro))
             } else {
                 None
             }

@@ -19,6 +19,8 @@ impl Graphics {
         self.placing || self.resize.is_some() || self.dialog.is_some() || self.drag.is_some()
     }
 }
+const LOCKED_GRAPHIC: &str =
+    "Graphic locked • Press Enter, clear Locked and click OK before editing";
 const OUTER_LAYER_REQUIRED: &str =
     "Graphics require an outer layer. Select Top Layer or Bottom Layer and try again.";
 fn graphic_target(layer: Layer) -> Option<(bool, Material)> {
@@ -379,7 +381,16 @@ impl Dialog {
     }
     fn controls(&mut self, ui: &mut egui::Ui) {
         let new = self.previous.is_none();
-        ui.heading(if new { "Import Image" } else { "PCB Graphic" });
+        ui.horizontal(|ui| {
+            ui.heading(if new { "Import Image" } else { "PCB Graphic" });
+            if !new {
+                ui.checkbox(&mut self.draft.locked, "Locked");
+            }
+        });
+        let locked = self.previous.as_ref().is_some_and(|g| g.locked);
+        if locked {
+            ui.label("Clear Locked and click OK before editing.");
+        }
         if new {
             ui.horizontal(|ui| {
                 let response = ui.add(
@@ -411,17 +422,19 @@ impl Dialog {
             });
             ui.label("Compose as Union (fixed) • Convert SVG text to paths");
         }
-        ui.horizontal(|ui| {
-            ui.selectable_value(&mut self.draft.bottom, false, "Top");
-            ui.selectable_value(&mut self.draft.bottom, true, "Bottom");
-            ui.separator();
-            for (m, label) in [
-                (Material::Overlay, "Overlay"),
-                (Material::Copper, "Copper"),
-                (Material::SolderMask, "Solder mask opening"),
-            ] {
-                ui.selectable_value(&mut self.draft.material, m, label);
-            }
+        ui.add_enabled_ui(!locked, |ui| {
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut self.draft.bottom, false, "Top");
+                ui.selectable_value(&mut self.draft.bottom, true, "Bottom");
+                ui.separator();
+                for (m, label) in [
+                    (Material::Overlay, "Overlay"),
+                    (Material::Copper, "Copper"),
+                    (Material::SolderMask, "Solder mask opening"),
+                ] {
+                    ui.selectable_value(&mut self.draft.material, m, label);
+                }
+            })
         });
         if self.draft.material == Material::Copper {
             ui.label("No Net • Run DRC to check copper clearance.");
@@ -454,7 +467,7 @@ impl Dialog {
                 w / NATIVE_PER_MM,
                 h / NATIVE_PER_MM
             ));
-            if !new {
+            if !new && !locked {
                 let mut width = w / NATIVE_PER_MM;
                 if ui
                     .add(
@@ -575,7 +588,7 @@ impl DesktopApp {
                 save = ui
                     .add_enabled(!d.draft.triangles.is_empty(), egui::Button::new("OK"))
                     .clicked();
-                if let Some(previous)=&d.previous {
+                if let Some(previous)=&d.previous && !previous.locked {
                     if previous.material!=d.draft.material || previous.bottom!=d.draft.bottom{
                         copy=ui.button("Copy to layer").on_hover_text("Keep the original and create an aligned, independent copy on the selected layer").clicked();
                     }
@@ -596,7 +609,9 @@ impl DesktopApp {
                 graphic: save.then(|| d.draft.clone()),
             }) {
                 self.graphics.selected = save.then_some(d.draft.id);
-                self.status = if save {
+                self.status = if save && d.draft.locked {
+                    LOCKED_GRAPHIC
+                } else if save {
                     "Graphic applied • Drag to move • Double-click to edit • Delete to remove"
                 } else {
                     "Graphic removed"
@@ -649,6 +664,10 @@ impl DesktopApp {
                 .cloned()
             {
                 if key(egui::Key::Delete) {
+                    if g.locked {
+                        self.status = LOCKED_GRAPHIC.into();
+                        return true;
+                    }
                     self.execute_result(Command::SetBoardGraphic {
                         previous: Some(g),
                         graphic: None,
@@ -755,6 +774,7 @@ impl DesktopApp {
                             dialog: Some(Dialog {
                                 previous: None,
                                 draft: BoardGraphic {
+                                    locked: false,
                                     id: Id::new_v4(),
                                     bottom,
                                     material,
@@ -793,7 +813,12 @@ impl DesktopApp {
                 self.graphics.selected = Some(g.id);
                 self.status =
                     "Graphic selected • Drag to move • Enter to edit • Delete to remove".into();
-                if drag {
+                if g.locked {
+                    self.status = LOCKED_GRAPHIC.into();
+                    if !drag && r.double_clicked() {
+                        self.edit_graphic(g);
+                    }
+                } else if drag {
                     self.graphics.drag = Some((v.native(pos, self.grid), g));
                 } else if r.double_clicked() {
                     self.edit_graphic(g);
@@ -927,6 +952,11 @@ impl DesktopApp {
             {
                 if let Some(original) = self.graphic_hit(s, v, pos) {
                     self.graphics.selected = Some(original.id);
+                    if original.locked {
+                        self.status = LOCKED_GRAPHIC.into();
+                        self.graphics.resize = None;
+                        return;
+                    }
                     self.graphics.resize = Some(Resize::Handles {
                         original,
                         drag: None,
@@ -1013,6 +1043,7 @@ mod tests {
         let path = d.path().join("mark.svg");
         std::fs::write(&path,r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="50"><rect width="100" height="50"/></svg>"#).unwrap();
         let mut mark = BoardGraphic {
+            locked: false,
             id: Id::new_v4(),
             bottom: false,
             material: Material::Overlay,
@@ -1050,6 +1081,7 @@ mod tests {
     #[test]
     fn resize_keeps_the_opposite_anchor_and_rejects_collapse() {
         let g = BoardGraphic {
+            locked: false,
             id: Id::new_v4(),
             bottom: true,
             material: Material::SolderMask,
@@ -1094,6 +1126,7 @@ mod tests {
         let path = dir.path().join("logo.svg");
         let mut d = Dialog {
             draft: BoardGraphic {
+                locked: false,
                 id: Id::new_v4(),
                 bottom: false,
                 material: Material::Copper,

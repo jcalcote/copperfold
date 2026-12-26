@@ -619,6 +619,9 @@ pub enum Command {
     SetStack {
         stack: Vec<eda_model::stack::StackLayer>,
     },
+    RepourPolygons {
+        selected: Option<Id>,
+    },
     SetPolygons {
         polygons: Vec<eda_model::pcb::Polygon>,
     },
@@ -2112,6 +2115,14 @@ impl Engine {
         if documents.contains(&next.pcb.id) || documents.contains(&next.footprints.id) {
             let before = objects.len();
             crate::teardrops::retire(&self.state, &mut next, &mut objects)?;
+            if !next.pcb.board.land_policies.is_empty() {
+                crate::land_policy::reconcile(&self.state, &mut next);
+                if self.state.pcb.board.land_policies != next.pcb.board.land_policies
+                    && !documents.contains(&next.pcb.id)
+                {
+                    documents.push(next.pcb.id);
+                }
+            }
             if objects.len() != before && !documents.contains(&next.pcb.id) {
                 documents.push(next.pcb.id);
             }
@@ -2192,6 +2203,7 @@ impl Engine {
         if next.pcb.board.primitives != self.state.pcb.board.primitives {
             for o in &mut next.pcb.board.primitives {
                 o.width_nm = eda_model::dimension::retained_nm(o.width, o.width_nm);
+                o.drill_nm = eda_model::dimension::retained_nm(o.drill, o.drill_nm);
             }
         }
         if next.pcb.applied_constraints != self.state.pcb.applied_constraints
@@ -4222,10 +4234,13 @@ fn apply_reporting(
                         crate::checks::physical::guard(state, &[id])?;
                     }
                 } else if let Some(p) = state.pcb.board.primitives.iter().find(|p| p.id == id) {
-                    // Free no-net vias have no type or span overrides.
-                    let limits =
-                        crate::checks::physical::settings(state, Id::nil(), state.pcb.board.mask());
-                    crate::checks::via::validate(&limits, p.width, p.drill)?;
+                    let mask = p.via_mask(&state.pcb.board);
+                    let limits = crate::checks::physical::settings(
+                        state,
+                        Id::nil(),
+                        state.pcb.board.expand(mask),
+                    );
+                    crate::checks::via::validate_span(state, mask, &limits, p.width, p.drill)?;
                 }
             }
             if let Some(old) = before {
@@ -4923,6 +4938,10 @@ fn apply_reporting(
                 docs.push(state.output_job.id);
             }
             Ok((vec![state.pcb.board.id], docs, vec![]))
+        }
+        Command::RepourPolygons { selected } => {
+            let ids = crate::land_policy::repour(state, selected)?;
+            Ok((ids, vec![state.pcb.id], vec![]))
         }
         Command::SetPolygons { mut polygons } => {
             for z in &mut polygons {

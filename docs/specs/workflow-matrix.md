@@ -3454,3 +3454,11 @@ DC-373–376 retain table editing, generated schedules, controlled templates and
 
 - Result. Native variant population, ECO, reload and manufacturing checks plus an independent KiCad XML, board and drill comparison establish checks for a future translator. Neither vendor import nor reverse KiCad export is implemented. Custom OrCAD and xDX power graphics remain DC-175.
 - Interaction. Public wizard, CIS fields, importer selection, reporting, parameter and connectivity options, link recovery and finishing sequence mapped to proposed paths. No corresponding Copperfold desktop command to exercise. Both platforms unverified for these transfers. No shipping capability added.
+
+## M12 migration qualification
+
+2026-12-26 · IO-001/002 · DC-441/466 · [Contract](013-m12.md) · [Evidence and limits](../verification/013-m12.md) · [Conditional lands](../adr/0186-conditional-lands.md)
+
+- Result. Independent plots on both legend faces, preserved lock and group ownership, recovery stress and real lock contention, four-layer conditional via and pad cases, drills, repeated STEP bodies with source removed and rule default controls. The [evidence](../verification/013-m12.md) distinguishes cached flashes from regenerated copper and records differences. Check contacts and clearances before manufacturing.
+- Interaction. Public references in M2, M8P, M10 and M12, checked 2026-12-26. X11 and native Wayland. File → Import Wizard at startup and over an edited project, invalid path, Back, narrow review, Finish, Messages and switching. Graphic selection, drag, Escape, Enter, lock, Delete, undo and redo. Tools → Polygon Pours → Repour All, layer tab and Shift+S. Components in 3D, change one body, apply, undo and redo, Save All and offline inspection. Ctrl+S on the PCB alone leaves the footprint library dirty. Alternate entry points beyond the linked replays remain unverified.
+- Full output. Minima was also tested with its original registration and bottom overlay enabled. The shared-vertex contour correction preserved holes and islands. See the independent area and edge checks in the [qualification record](../verification/013-m12.md). Whole-board silkscreen equivalence remains unverified.

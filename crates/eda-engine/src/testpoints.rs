@@ -36,7 +36,11 @@ fn diameter(shape: Shape) -> f64 {
     }
 }
 pub fn sites(s: &ProjectState) -> Vec<Site> {
-    let shapes = lands(s);
+    let shapes = if s.pcb.board.land_policies.is_empty() {
+        lands(s)
+    } else {
+        crate::geometry::copper(s)
+    };
     let rules = checks::constraints(s);
     let masks = [rules.top_mask_expansion, rules.bottom_mask_expansion]
         .into_iter()
@@ -81,7 +85,11 @@ pub fn sites(s: &ProjectState) -> Vec<Site> {
             let geom = copper.get(&id);
             let width = std::array::from_fn(|i| {
                 masks[i].get(&id).map_or(0, |w| {
-                    w.min(geom.map_or(0., |g| diameter(g.shape))).round() as i64
+                    w.min(
+                        geom.filter(|g| g.layers & (1 << i) != 0)
+                            .map_or(0., |g| diameter(g.shape)),
+                    )
+                    .round() as i64
                 })
             });
             let center = geom.map(|g| g.shape.center());

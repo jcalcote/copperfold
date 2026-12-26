@@ -633,7 +633,8 @@ fn build_pass(
 ) -> Vec<Island> {
     let rules = crate::checks::constraints(s);
     let pcb = &s.pcb;
-    let all = geometry::copper(s);
+    let mut all = geometry::nominal_copper(s);
+    crate::land_policy::apply(s, &mut all, true);
     let extensions = if crate::artwork::has_extensions(s) {
         crate::artwork::extensions(s, &all.iter().collect::<Vec<_>>())
     } else {
@@ -853,6 +854,21 @@ fn build_pass(
         }
         for h in &geometry::bore_obstacles(s, rules.drill_copper_clearance) {
             cuts.push(vec![envelope(h.shape, h.required as f64)]);
+        }
+        // An omitted annulus never removes the plated hole. Isolate even a
+        // same-net pour from the barrel on a forbidden skip layer.
+        if !pcb.board.land_policies.is_empty() {
+            for c in &all {
+                if let Some((p, r)) = c.drill
+                    && c.layers & bit == 0
+                    && c.physical_layers(s) & bit != 0
+                {
+                    cuts.push(vec![envelope(
+                        art.bore(c.object_id, p, r),
+                        (rules.drill_copper_clearance as f64).max(clearance).max(1.),
+                    )]);
+                }
+            }
         }
         for c in all.iter().filter(|c| c.layers & bit != 0) {
             let gap = spacing(

@@ -69,7 +69,7 @@ DESCRIPTIONS = {
     "start/routing/": "Try multilayer PCB routing, schematic buses and signal harnesses with the Copperfold EDA demo projects.",
     "start/simulation/": "Run ngspice simulations in Copperfold EDA. Place probes and inspect circuit voltages and frequency response.",
     "start/parts/": "Find components, import libraries, configure footprints and review supplier information for a Copperfold PCB project.",
-    "start/projects/": "Import a KiCad project, run design checks, create Draftsman drawings and generate Gerber and drill files in Copperfold EDA.",
+    "start/projects/": "Import a KiCad design or libraries, run design checks, create Draftsman drawings and generate Gerber and drill files in Copperfold EDA.",
     "start/agents/": "Connect an MCP client to Copperfold EDA or use the command line to check a circuit board and export manufacturing files.",
     "start/mcp/": "Explore the Copperfold MCP server, project sessions, tool schemas and commands for schematic and PCB editing.",
     "guide/": "Learn where Copperfold EDA differs from Altium Designer in project setup, schematic capture, routing, simulation and drawing workflows.",
@@ -262,8 +262,8 @@ def main():
     sections = [("start/", "Get started", "Try buses and routing"),
                 ("start/routing/", "Try buses and routing", "Simulate a circuit"),
                 ("start/simulation/", "Simulate a circuit", "Find or create a part"),
-                ("start/parts/", "Find or create a part", "Import a KiCad project"),
-                ("start/projects/", "Import a KiCad project", "Use the CLI or connect an agent"),
+                ("start/parts/", "Find or create a part", "Import a KiCad design or libraries"),
+                ("start/projects/", "Import a KiCad design or libraries", "Use the CLI or connect an agent"),
                 ("start/agents/", "Use the CLI or connect an agent", "Community and development")]
     for page, title, end in sections:
         text = excerpt(title, end)

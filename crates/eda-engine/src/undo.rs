@@ -102,6 +102,7 @@ impl Command {
             Self::SetRoutingPlan { .. } => "Edit routing plan",
             Self::SetRoutingPolicy { .. } => "Edit physical constraints",
             Self::PublishStack { .. } | Self::SetStack { .. } => "Edit layer stack",
+            Self::RepourPolygons { .. } => "Repour polygons",
             Self::SetPolygons { .. } => "Edit polygons",
             Self::SetBoardOutline { .. } => "Edit board shape",
             Self::MoveBoard { .. } => "Move board",

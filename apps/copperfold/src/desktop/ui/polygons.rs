@@ -793,6 +793,25 @@ impl DesktopApp {
         }
     }
     fn repour(&mut self) {
+        self.repour_scope(None);
+    }
+    fn repour_scope(&mut self, selected: Option<Id>) {
+        if let Some(s) = &self.state
+            && s.pcb.board.land_policies.values().any(|p| {
+                matches!(
+                    p.mode,
+                    eda_model::pcb::LandMode::Connected | eda_model::pcb::LandMode::KeepEnds
+                )
+            })
+        {
+            let revision = self.revision;
+            if !self.execute_result(Command::RepourPolygons { selected }) {
+                return;
+            }
+            if self.polygons.revision == revision {
+                self.polygons.revision = self.revision;
+            }
+        }
         eda_engine::pours::invalidate();
         if let Some(s) = &self.state {
             let n = eda_engine::pours::fill(s).len();
@@ -820,7 +839,7 @@ impl DesktopApp {
             .add_enabled(selected, egui::Button::new("Repour Selected"))
             .clicked()
         {
-            self.repour();
+            self.repour_scope(self.selection.single());
             ui.close();
         }
         if ui.button("Repour All").clicked() {
@@ -936,7 +955,7 @@ impl DesktopApp {
                 }
                 ui.horizontal(|ui| {
                     if manager.original.is_some() && ui.button("Repour Selected").clicked() {
-                        action = "repour";
+                        action = "repour selected";
                     }
                     if ui.button("Repour All").clicked() {
                         action = "repour";
@@ -1127,6 +1146,10 @@ impl DesktopApp {
                 self.activate_layer(layer);
             }
             "apply" | "delete" => self.apply_polygon(action == "delete"),
+            "repour selected" => {
+                let selected = manager.original.as_ref().map(|z| z.id);
+                self.repour_scope(selected);
+            }
             "repour" => self.repour(),
             _ => (),
         }
@@ -1272,7 +1295,7 @@ impl DesktopApp {
                                 if ui.button(label).clicked() {
                                     ui.close();
                                     if label == "Repour Selected" {
-                                        self.repour();
+                                        self.repour_scope(Some(z.id));
                                     } else {
                                         let anchor=self.selection.wire_context.map(|pos|v.native(pos,self.grid));
                                         self.selection.replace(Some(z.id));

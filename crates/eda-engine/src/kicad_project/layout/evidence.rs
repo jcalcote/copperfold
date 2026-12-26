@@ -10,6 +10,7 @@ pub(crate) struct SourceGeometry {
     bindings: BTreeMap<Id, (Id, Id, String, Option<Id>)>,
     arcs: Vec<Id>,
     vias: Vec<Id>,
+    propagated: BTreeMap<Id, Id>,
     cache: zones::Saved,
     polygons: Vec<eda_model::pcb::Polygon>,
 }
@@ -19,7 +20,14 @@ fn matches_length(field: &Node, index: usize, native: i64) -> Result<bool> {
 }
 
 impl SourceGeometry {
-    pub(super) fn new(doc: Node, origin: Point, s: &ProjectState, cache: zones::Saved) -> Self {
+    pub(super) fn new(
+        doc: Node,
+        origin: Point,
+        s: &ProjectState,
+        cache: zones::Saved,
+        vias: Vec<Id>,
+        propagated: BTreeMap<Id, Id>,
+    ) -> Self {
         Self {
             doc,
             origin,
@@ -50,7 +58,8 @@ impl SourceGeometry {
                 .filter(|p| p.routed && p.arc())
                 .map(|p| p.id)
                 .collect(),
-            vias: s.pcb.vias.iter().map(|v| v.id).collect(),
+            vias,
+            propagated,
         }
     }
     fn world(&self, p: &Node) -> Result<Point> {
@@ -278,7 +287,7 @@ impl SourceGeometry {
             "Unexpected native routes"
         );
         ensure!(
-            self.vias.len() == board.vias.len()
+            self.vias.len() == board.via_ids().count()
                 && self.vias.len() == self.doc.children("via").count(),
             "Via inventory changed"
         );
@@ -287,7 +296,24 @@ impl SourceGeometry {
                 .vias
                 .iter()
                 .find(|v| v.id == *id)
+                .cloned()
+                .or_else(|| {
+                    board
+                        .board
+                        .primitives
+                        .iter()
+                        .find(|p| p.id == *id && p.kind == eda_model::primitive::Kind::Via)
+                        .map(|p| crate::primitive::via_land(p, Some(p.via_mask(&board.board))))
+                })
                 .context("Missing via")?;
+            ensure!(
+                if pad_key(n).is_none() {
+                    v.net_id == self.propagated.get(id).copied().unwrap_or_default()
+                } else {
+                    !v.net_id.is_nil()
+                },
+                "Via {id} assignment changed"
+            );
             let span = n.one("layers")?;
             let mask = board.board.span(
                 copper_layer(span.atom(1)?).context("Via start")?,

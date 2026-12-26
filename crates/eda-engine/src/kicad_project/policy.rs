@@ -498,6 +498,7 @@ pub(super) fn read(
     names: &BTreeMap<String, Id>,
     notes: &mut BTreeSet<String>,
     rule_notes: &mut BTreeSet<String>,
+    profile_eligible: bool,
 ) -> Result<()> {
     let settings = &project["net_settings"];
     let minima = &project["board"]["design_settings"]["rules"];
@@ -691,7 +692,9 @@ pub(super) fn read(
     if let Some(ring) = ring {
         notes.insert(format!("Minimum via annular ring: {ring} µm."));
     }
-    if let [Some(width), Some(clearance), Some(drill), Some(ring)] = [width, clearance, drill, ring]
+    if profile_eligible
+        && let [Some(width), Some(clearance), Some(drill), Some(ring)] =
+            [width, clearance, drill, ring]
     {
         let name = "KiCad board limits".to_owned();
         p.active = Some(name.clone());

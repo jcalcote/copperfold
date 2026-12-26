@@ -188,3 +188,4 @@ Each dated ADR records a decision, its reason, consequences, and the specificati
 | [0183](0183-tuning-patterns.md) | Keep editable tuning relationships and actual routed members together. |
 | [0184](0184-import-evidence.md) | Keep unresolved terminals in the design independently of migration reports. |
 | [0185](0185-migration-ownership.md) | Separate migration jobs from active project ownership and preserve progress inspection. |
+| [0186](0186-conditional-lands.md) | Resolve conditional copper lands independently of physical drill spans. |

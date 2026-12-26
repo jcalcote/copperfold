@@ -89,15 +89,7 @@ pub fn span(b: &Board, v: &Via) -> String {
     )
 }
 
-// Unassigned primitive vias are ordinary through holes. They use the
-// same board processes even though they carry no electrical net.
-fn free_vias(b: &Board) -> impl Iterator<Item = Via> + '_ {
-    b.primitives
-        .iter()
-        .filter(|p| p.kind == eda_model::primitive::Kind::Via)
-        .map(|p| crate::primitive::via_land(p, None))
-}
-
+use crate::primitive::free_vias;
 /// A shared companion to the container, even when several generators need it.
 pub fn planned_schedule(s: &ProjectState, generators: &[G]) -> Option<&'static str> {
     (generators
@@ -108,7 +100,7 @@ pub fn planned_schedule(s: &ProjectState, generators: &[G]) -> Option<&'static s
 }
 
 pub fn needs_review(s: &ProjectState) -> bool {
-    if s.pcb.board.via_process != Default::default() && free_vias(&s.pcb.board).next().is_some() {
+    if free_vias(&s.pcb.board).any(|v| choices(&s.pcb.board, &v).iter().any(Choice::attention)) {
         return true;
     }
     s.pcb
@@ -120,7 +112,8 @@ pub fn needs_review(s: &ProjectState) -> bool {
 pub(crate) fn review(s: &ProjectState, notes: &mut BTreeSet<String>) {
     let b = &s.pcb.board;
     let mut active = BTreeSet::new();
-    for v in &s.pcb.vias {
+    let free = free_vias(b).collect::<Vec<_>>();
+    for v in s.pcb.vias.iter().chain(&free) {
         for c in choices(b, v).iter().filter(|c| c.attention()) {
             if c.applicable {
                 active.insert(format!("{} {}", c.scope, c.feature));

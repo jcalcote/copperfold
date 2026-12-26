@@ -581,7 +581,13 @@ pub(crate) fn convert_design_selection(
         }
         board.board.primitives.push(p);
     }
-    board.board.legend = artwork(&doc, origin, &mut report.notices, &mut objects)?;
+    board.board.legend = artwork(
+        &doc,
+        &mut board.board.graphics,
+        origin,
+        &mut report.notices,
+        &mut objects,
+    )?;
     let mut sheets = BTreeMap::<String, Vec<Id>>::new();
     graphic_polygons(
         &mut board.board,
@@ -769,7 +775,10 @@ pub(crate) fn convert_design_selection(
                 if pad.atom(2)? != "np_thru_hole" {
                     report.notices.insert(format!("{name}: unnumbered {} land retained without a net. Check mechanical and shield connections.",pad.atom(2)?));
                 }
-                if pad.atom(2)? == "np_thru_hole" || kicad::protection::pad(pad)?.is_none() {
+                if pad.atom(2)? == "np_thru_hole"
+                    || kicad::protection::pad(pad)?.is_none()
+                        && kicad::protection::land_policy(pad)?.is_none()
+                {
                     continue;
                 }
             }
@@ -790,6 +799,13 @@ pub(crate) fn convert_design_selection(
                 })
                 .with_context(|| format!("Pad geometry mismatch {name}.{number}"))?;
             mapped.insert(p.id);
+            if let Some(policy) = kicad::protection::land_policy(pad)? {
+                ensure!(
+                    policy.source_zones.unwrap_or(0) & !board.board.mask() == 0,
+                    "Pad {name}.{number} zone connection outside stack"
+                );
+                board.board.land_policies.insert(p.id, policy);
+            }
             p.source_tenting = kicad::protection::pad(pad)?.map(|mut flags| {
                 if c.bottom {
                     flags.reverse();
@@ -1107,6 +1123,8 @@ pub(crate) fn convert_design_selection(
     (board.board.via_tenting, board.board.via_process) =
         kicad::protection::setup(doc.one("setup")?)?;
     let mut spans = std::collections::BTreeMap::new();
+    let mut via_ids = Vec::new();
+    let mut pending = BTreeSet::new();
     for n in doc.children("via") {
         let at = n.one("at")?;
         let (tented, protection) =
@@ -1191,6 +1209,49 @@ pub(crate) fn convert_design_selection(
                 "Via teardrop settings retained for review. Add uses native taper settings.".into(),
             );
         }
+        if let Some(policy) = kicad::protection::land_policy(n)? {
+            ensure!(
+                policy.source_zones.unwrap_or(0) & !board.board.expand(layer_mask) == 0,
+                "Via zone connection outside drill span"
+            );
+            board.board.land_policies.insert(id, policy);
+        }
+        via_ids.push(id);
+        if n.children("net").next().is_some() {
+            n.scalar("net")?;
+        }
+        if pad_key(n).is_none() {
+            use eda_model::primitive::{Face, Kind, Primitive};
+
+            ensure!(
+                !board.board.drops.via_settings.contains_key(&id),
+                "Unassigned via teardrop settings require review"
+            );
+            let p = Primitive {
+                id,
+                kind: Kind::Via,
+                via_protection: Some(protection),
+                via_micro: micro,
+                span: (layer_mask != 3)
+                    .then(|| board.board.terminals(layer_mask))
+                    .flatten(),
+                face: Face::Multi,
+                points: vec![world(at)?],
+                locked: copper_locked(n)?,
+                width: size.native(),
+                width_nm: Some(size.nm() as i64),
+                drill: drill.native(),
+                drill_nm: Some(drill.nm() as i64),
+                tented,
+                ..Default::default()
+            };
+            ensure!(p.valid(), "Invalid unassigned via");
+            board.board.primitives.push(p);
+            if n.value("free").ok() != Some("yes") {
+                pending.insert(id);
+            }
+            continue;
+        }
         board.vias.push(Via {
             protection,
             diameter_nm: Some(size.nm() as i64),
@@ -1208,6 +1269,28 @@ pub(crate) fn convert_design_selection(
         });
     }
 
+    if !board.board.land_policies.is_empty() {
+        use eda_model::pcb::LandMode::*;
+        for (mode, description) in [
+            (All, "All lands"),
+            (Connected, "Connected layers only"),
+            (KeepEnds, "Start, end and connected layers"),
+            (EndsOnly, "Start and end only, no internal contacts"),
+        ] {
+            let count = board
+                .board
+                .land_policies
+                .values()
+                .filter(|p| p.mode == mode)
+                .count();
+            if count > 0 {
+                report.notices.insert(format!(
+                    "Layer-specific pad and via lands · {description} · {count}"
+                ));
+            }
+        }
+        report.notices.insert("Drill spans, plating and mask openings remain independent of land removal. Saved zone connections control conditional flashes until repour or a relevant edit. Check both saved and repoured films.".into());
+    }
     if !rooms.is_empty() {
         report.notices.insert(format!("{} placement areas retained as rooms without a containment rule. Check room members before replication.",rooms.len()));
     }
@@ -1221,7 +1304,10 @@ pub(crate) fn convert_design_selection(
             let Node::Atom(uuid) = member else {
                 bail!("Invalid group member")
             };
-            if let Some(ids) = objects.get(uuid) {
+            if let Some(ids) = objects
+                .get(uuid)
+                .or_else(|| objects.get(&board_identity(uuid).ok()?.to_string()))
+            {
                 group.members.extend(ids);
             } else if let Some(room) = rooms.get(uuid) {
                 group.rooms.push(room.clone());
@@ -1356,6 +1442,35 @@ pub(crate) fn convert_design_selection(
     {
         source.residuals = residuals;
     }
+    let mut propagated = BTreeMap::new();
+    for (id, nets) in crate::land_policy::propagated(&state, pending) {
+        if nets.len() == 1 {
+            let net = *nets.first().unwrap();
+            let pcb = &mut state.pcb;
+            let i = pcb
+                .board
+                .primitives
+                .iter()
+                .position(|p| p.id == id)
+                .context("Missing unassigned via")?;
+            let p = pcb.board.primitives.remove(i);
+            let mut v = crate::primitive::via_land(&p, Some(p.via_mask(&pcb.board)));
+            v.net_id = net;
+            propagated.insert(id, net);
+            report.notices.insert(format!("Via at {:.6}, {:.6} mm takes net {} from touching copper under KiCad net propagation. Review the connection.",v.position.x as f64*0.00000254,v.position.y as f64*0.00000254,pcb.nets.iter().find(|n|n.id==net).context("Missing propagated net")?.name));
+            pcb.vias.push(v);
+        } else if nets.len() > 1 {
+            report.notices.insert("Multiple nets touch an unassigned via. Retained No Net. Check drill and copper clearance in DRC.".into());
+        }
+    }
+    if crate::primitive::free_vias(&state.pcb.board)
+        .next()
+        .is_some()
+    {
+        report.notices.insert(
+            "Unassigned vias remain No Net. Assign a net in Via Properties before routing.".into(),
+        );
+    }
     read_masks(&mut state, &doc, false)?;
     for bit in [1, 2] {
         for paste in [false, true] {
@@ -1462,7 +1577,7 @@ pub(crate) fn convert_design_selection(
     // mask rules and process settings. Reuse the final fill cache.
     report.board_path = Some(board_path);
     report.physical = Some(std::sync::Arc::new(evidence::SourceGeometry::new(
-        doc, origin, &state, saved,
+        doc, origin, &state, saved, via_ids, propagated,
     )));
     report.refresh_geometry(&state, None)?;
     summarize_board(&state, &mut report, &findings);
@@ -1519,7 +1634,7 @@ pub(super) fn summarize_board(
     report.board_summary = Some(format!(
         "Tracks {} · Vias {} · Polygons {} · Holes {} · Arcs {} · Keepouts {}\nClasses {} · Rules {} · Profiles {} · DRC findings {}",
         b.tracks.len(),
-        b.vias.len(),
+        b.via_ids().count(),
         b.board.pours.polygons.len(),
         crate::geometry::nonplated_holes(state).len(),
         b.board.primitives.iter().filter(|p| p.arc()).count(),
@@ -1793,6 +1908,7 @@ fn graphic_polygons(
         );
         if filled {
             board.graphics.push(eda_model::pcb::BoardGraphic {
+                locked: false,
                 material,
                 id: Id::new_v4(),
                 bottom,
@@ -1827,13 +1943,226 @@ fn silk_width(n: &Node) -> Result<i64> {
     length(stroke, "width")
 }
 
+// Reject underflow before conversion to the native grid. In particular,
+// "-1e-999" parses as -0.0, which otherwise passes a nonnegative check.
+fn disk_number(raw: &str) -> Result<f64> {
+    let value = raw.parse::<f64>()?;
+    let mantissa = raw.split(['e', 'E']).next().unwrap_or_default();
+    ensure!(
+        value.is_finite() && (value != 0. || !mantissa.bytes().any(|c| matches!(c, b'1'..=b'9'))),
+        "Invalid silkscreen circle number {raw}"
+    );
+    Ok(value)
+}
+
+fn board_identity(raw: &str) -> Result<Id> {
+    if raw.len() == 8 && raw.bytes().all(|c| c.is_ascii_hexdigit()) {
+        Ok(Id::from_u128(u32::from_str_radix(raw, 16)?.into()))
+    } else {
+        Ok(raw.parse()?)
+    }
+}
+
+// Group members are references, not declarations. Check the whole board
+// before another owner's import can overwrite a disk's source mapping.
+fn check_disk_owners(doc: &Node, disks: &BTreeSet<Id>) -> Result<()> {
+    if disks.is_empty() {
+        return Ok(());
+    }
+    let mut owners = BTreeSet::new();
+    let mut todo = vec![doc];
+    while let Some(n) = todo.pop() {
+        for field in n.items().iter().filter(|f| matches!(f, Node::List(_))) {
+            match field.atom(0) {
+                Ok("uuid" | "tstamp") => {
+                    if let Ok(raw) = field.atom(1)
+                        && let Ok(id) = board_identity(raw)
+                        && disks.contains(&id)
+                    {
+                        ensure!(
+                            owners.insert(id),
+                            "Duplicate silkscreen circle identity {id}"
+                        );
+                    }
+                }
+                _ => todo.push(field),
+            }
+        }
+    }
+    Ok(())
+}
+
+fn disk_identity(n: &Node) -> Result<Option<(&str, Id)>> {
+    let mut key = None;
+    for field in ["uuid", "tstamp"] {
+        if n.children(field).next().is_some() {
+            ensure!(key.is_none(), "Conflicting silkscreen circle identities");
+            let raw = n.scalar(field)?;
+            let id = if field == "tstamp" {
+                board_identity(raw)?
+            } else {
+                raw.parse::<Id>()?
+            };
+            ensure!(!id.is_nil(), "Empty silkscreen circle identity");
+            key = Some((raw, id));
+        }
+    }
+    Ok(key)
+}
+
+fn disk_locked(n: &Node) -> Result<bool> {
+    let count = n
+        .items()
+        .iter()
+        .filter(|f| matches!(f, Node::Atom(s) if s=="locked"))
+        .count();
+    ensure!(
+        count <= 1 && (count == 0 || n.children("locked").next().is_none()),
+        "Conflicting silkscreen circle locks"
+    );
+    if n.children("locked").next().is_none() {
+        return Ok(count == 1);
+    }
+    if n.one("locked")?.items().len() == 1 {
+        return Ok(true);
+    }
+    match n.scalar("locked")? {
+        "yes" | "true" | "1" => Ok(true),
+        "no" | "false" | "0" => Ok(false),
+        _ => bail!("Invalid silkscreen circle lock"),
+    }
+}
+
+fn disk_width(n: &Node, notes: &mut BTreeSet<String>) -> Result<f64> {
+    // KiCad 10 plots an omitted width as zero on a filled circle.
+    // Distinguish it from an ambiguous or malformed width.
+    let source = if n.children("stroke").next().is_some() {
+        ensure!(
+            n.children("width").next().is_none(),
+            "Conflicting circle strokes"
+        );
+        let stroke = n.one("stroke")?;
+        ensure!(
+            stroke
+                .items()
+                .iter()
+                .skip(1)
+                .all(|f| matches!(f.atom(0), Ok("width" | "type" | "color")))
+                && (stroke.children("type").next().is_none()
+                    || matches!(stroke.scalar("type")?, "solid" | "default")),
+            "Unsupported filled silkscreen circle stroke"
+        );
+        if stroke.children("color").next().is_some() {
+            let color = stroke.one("color")?;
+            ensure!(color.items().len() == 5, "Invalid silkscreen circle color");
+            for i in 1..=3 {
+                color.atom(i)?.parse::<u8>()?;
+            }
+            ensure!(
+                (0.0..=1.).contains(&disk_number(color.atom(4)?)?),
+                "Invalid silkscreen circle opacity"
+            );
+            notes.insert(format!(
+                "{} · Filled circle stroke colors use the native Overlay display color.",
+                n.scalar("layer")?
+            ));
+        }
+        stroke
+    } else {
+        n
+    };
+    if source.children("width").next().is_none() {
+        notes.insert(format!(
+            "{} · Filled circles without a stroke width use zero outline width.",
+            n.scalar("layer")?
+        ));
+        return Ok(0.);
+    }
+    let width = disk_number(source.scalar("width")?)?;
+    ensure!(width >= 0., "Invalid filled silkscreen circle width");
+    Ok(width)
+}
+
+// A solid stroke is centered on the circle. Fold its outer half into a
+// single radial mesh so dragging the fill cannot leave a detached outline.
+fn silk_disk(
+    n: &Node,
+    origin: Point,
+    bottom: bool,
+    notes: &mut BTreeSet<String>,
+) -> Result<eda_model::pcb::BoardGraphic> {
+    for field in n.items().iter().skip(1) {
+        if matches!(field, Node::Atom(s) if s=="locked") {
+            continue;
+        }
+        match field.atom(0)? {
+            "center" | "end" | "layer" | "fill" | "stroke" | "width" | "uuid" | "tstamp"
+            | "locked" => {}
+            key @ ("status" | "net" | "solder_mask_margin") => {
+                let raw = n.scalar(key)?;
+                // A quoted "0" is an assigned net name, not a net code.
+                ensure!(
+                    match key {
+                        "net" => matches!(field.items(),[_, Node::Atom(s)] if s=="0"),
+                        "status" => raw == "0",
+                        _ => disk_number(raw)? == 0.,
+                    },
+                    "Unsupported filled silkscreen circle {key}"
+                );
+                notes.insert(format!(
+                    "{} · Zero {key} on filled circles has no effect on native Overlay graphics.",
+                    n.scalar("layer")?
+                ));
+            }
+            key => bail!("Unsupported filled silkscreen circle field {key}"),
+        }
+    }
+    let width = disk_width(n, notes)?;
+    let center = n.one("center")?;
+    let end = n.one("end")?;
+    ensure!(
+        center.items().len() == 3 && end.items().len() == 3,
+        "Invalid silkscreen circle controls"
+    );
+    let point = |node: &Node| -> Result<Point> {
+        Ok(Point::new(
+            mm(disk_number(node.atom(1)?)?)?,
+            -mm(disk_number(node.atom(2)?)?)?,
+        ))
+    };
+    let c = point(center)?;
+    let e = point(end)?;
+    ensure!(c != e, "Degenerate filled silkscreen circle");
+    let radius =
+        (((e.x - c.x) as f64).hypot((e.y - c.y) as f64) + mm(width)? as f64 / 2.).round() as i64;
+    let center = Point::new(c.x - origin.x, c.y - origin.y);
+    // Start on +X. The native quarter-symmetric path includes each extremum.
+    let mut rim =
+        eda_model::marks::Curve::Circle.path(&[center, Point::new(center.x + radius, center.y)]);
+    rim.dedup();
+    let disk = eda_model::pcb::BoardGraphic {
+        locked: disk_locked(n)?,
+        id: Id::new_v4(),
+        bottom,
+        material: eda_model::pcb::GraphicMaterial::Overlay,
+        triangles: rim.windows(2).map(|p| [center, p[0], p[1]]).collect(),
+    };
+    ensure!(
+        disk.valid_geometry(),
+        "Degenerate or oversized filled silkscreen circle"
+    );
+    Ok(disk)
+}
+
 fn artwork(
     doc: &Node,
+    graphics: &mut Vec<eda_model::pcb::BoardGraphic>,
     origin: Point,
     notes: &mut BTreeSet<String>,
     objects: &mut BTreeMap<String, Vec<Id>>,
 ) -> Result<Vec<LegendLine>> {
     let mut out = vec![];
+    let mut disk_ids = BTreeSet::new();
     let mut curve_vertices = 0;
     for n in doc.items() {
         let bottom = match n.value("layer") {
@@ -1861,6 +2190,29 @@ fn artwork(
                 if n.children("fill").next().is_some()
                     && !matches!(n.scalar("fill")?, "no" | "none")
                 {
+                    if tag == "gr_circle" {
+                        ensure!(
+                            matches!(n.scalar("fill")?, "yes" | "solid"),
+                            "Unsupported silkscreen circle fill"
+                        );
+                        let disk = silk_disk(n, origin, bottom, notes)?;
+                        curve_vertices += disk.triangles.len();
+                        ensure!(curve_vertices <= 500_000, "Oversized silkscreen artwork");
+                        let layer = n.scalar("layer")?;
+                        notes.insert(format!("{layer} · Filled circles including solid strokes retained as editable overlay graphics. No circular radius editing. Review faceted outlines before fabrication."));
+                        if disk.locked {
+                            notes.insert(format!("{layer} · Source lock retained on filled circles. Clear Locked in PCB Graphic and apply before editing."));
+                        }
+                        if let Some((uuid, id)) = disk_identity(n)? {
+                            ensure!(
+                                disk_ids.insert(id) && !objects.contains_key(uuid),
+                                "Duplicate silkscreen circle identity"
+                            );
+                            objects.insert(id.to_string(), vec![disk.id]);
+                        }
+                        graphics.push(disk);
+                        continue;
+                    }
                     notes.insert(format!("Unsupported filled {tag} on {} omitted. Recreate this artwork before release.", n.scalar("layer")?));
                     continue;
                 }
@@ -1984,6 +2336,7 @@ fn artwork(
             objects.insert(uuid.to_owned(), out[start..].iter().map(|l| l.id).collect());
         }
     }
+    check_disk_owners(doc, &disk_ids)?;
     Ok(out)
 }
 
@@ -2064,6 +2417,263 @@ pub fn suggested_link(s: &ProjectState) -> Option<(String, Track)> {
 
 #[cfg(test)]
 mod tests {
+    const SILK_DISK: &str = "(gr_circle(center 51 44)(end 52.2 45.6)(stroke(width 0.2)(type solid))(fill yes)(layer F.SilkS)(locked yes))";
+
+    #[test]
+    fn silk_disk_retains_stroke_and_fill_as_one_selection() -> Result<()> {
+        let back = SILK_DISK
+            .replace("F.SilkS", "B.SilkS")
+            .replace("width 0.2", "width 0");
+        let hollow = SILK_DISK
+            .replace("fill yes", "fill no")
+            .replace("(locked yes)", "");
+        let doc = Node::parse(&format!("(board {SILK_DISK}{SILK_DISK}{back}{hollow})"))?;
+        let origin = Point::new(mm(39.)?, -mm(61.)?);
+        let mut graphics = vec![];
+        let mut notes = BTreeSet::new();
+        let lines = artwork(
+            &doc,
+            &mut graphics,
+            origin,
+            &mut notes,
+            &mut BTreeMap::new(),
+        )?;
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].vertices.first(), lines[0].vertices.last());
+        assert!(notes.iter().any(|s| s.contains("Source lock retained")));
+        assert!(notes.iter().any(|s| s.contains("editable overlay")));
+        assert_eq!(graphics.len(), 3);
+        assert!(graphics.iter().all(|g| g.locked));
+        assert_ne!(graphics[0].id, graphics[1].id);
+        assert_eq!(graphics[0].triangles, graphics[1].triangles);
+        for (g, bottom, r) in [(&graphics[0], false, 2.1), (&graphics[2], true, 2.)] {
+            assert_eq!(g.bottom, bottom);
+            assert_eq!(g.material, eda_model::pcb::GraphicMaterial::Overlay);
+            let ink = |x| -> Result<bool> {
+                let q = Point::new(mm(12. + x)?, mm(17.)?).into();
+                Ok(g.triangles
+                    .iter()
+                    .any(|t| crate::geometry::inside_polygon(q, &t.map(Into::into))))
+            };
+            assert!(ink(0.)? && ink(r - 0.003)? && !ink(r + 0.003)?);
+            let mut area = 0.;
+            let mut last = g.triangles.last().unwrap()[2];
+            for &[center, a, b] in &g.triangles {
+                assert_eq!(last, a);
+                last = b;
+                let xy = |p: Point| (p.x as f64 * 0.00000254 - 12., p.y as f64 * 0.00000254 - 17.);
+                let (x, y) = xy(a);
+                let (u, v) = xy(b);
+                assert!(xy(center).0.hypot(xy(center).1) < 0.00001);
+                let cross = x * v - y * u;
+                assert!(cross > 0.);
+                assert!(x.hypot(y) <= r + 0.002 && cross / (x - u).hypot(y - v) >= r - 0.002);
+                area += cross / 2.;
+            }
+            assert!(
+                (area - std::f64::consts::PI * r * r).abs() < std::f64::consts::TAU * r * 0.002
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn silk_disk_lock_requires_separate_unlock_after_native_reopen() -> Result<()> {
+        use crate::{Command, Coordinate, Engine};
+        use eda_format::project_io::{load_project, save_all};
+        let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/power_io_routed/power_io.edaproj");
+        let mut state = load_project(&source)?;
+        let folder = tempfile::tempdir()?;
+        let path = folder.path().join("power_io.edaproj");
+        let disk = silk_disk(
+            &Node::parse(SILK_DISK)?,
+            Point::new(mm(39.)?, -mm(61.)?),
+            false,
+            &mut BTreeSet::new(),
+        )?;
+        state.pcb.board.graphics.push(disk.clone());
+        save_all(&path, &state)?;
+        let mut engine = Engine::new(load_project(&path)?);
+        let edit = |graphic| Command::SetBoardGraphic {
+            previous: Some(disk.clone()),
+            graphic,
+        };
+        let mut unlocked = disk.clone();
+        unlocked.locked = false;
+        let mut changed = unlocked.clone();
+        changed.bottom = true;
+        let mut moved = disk.clone();
+        for p in moved.triangles.iter_mut().flatten() {
+            p.x += 100;
+        }
+        for command in [
+            edit(None),
+            edit(Some(changed.clone())),
+            edit(Some(moved)),
+            Command::MoveBoard {
+                offset: Coordinate {
+                    x: "1".into(),
+                    y: "0".into(),
+                    unit: eda_model::Unit::Millimeter,
+                },
+            },
+        ] {
+            let revision = engine.revision();
+            let error = engine.execute(revision, command).unwrap_err();
+            assert!(error.to_string().contains("Locked graphic"), "{error}");
+            assert_eq!(engine.revision(), revision);
+            assert_eq!(engine.snapshot().pcb.board.graphics.last(), Some(&disk));
+        }
+        engine.execute(engine.revision(), edit(Some(unlocked.clone())))?;
+        let transaction_id = engine.undo_tip().unwrap();
+        engine.execute(engine.revision(), Command::Undo { transaction_id })?;
+        assert_eq!(engine.snapshot().pcb.board.graphics.last(), Some(&disk));
+        engine.execute(engine.revision(), Command::Redo { transaction_id })?;
+        engine.execute(
+            engine.revision(),
+            Command::SetBoardGraphic {
+                previous: Some(unlocked),
+                graphic: Some(changed.clone()),
+            },
+        )?;
+        save_all(&path, engine.snapshot())?;
+        assert_eq!(
+            load_project(&path)?.pcb.board.graphics.last(),
+            Some(&changed)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn silk_disk_omitted_width_matches_zero_and_reports_lock() -> Result<()> {
+        let mut notes = BTreeSet::new();
+        let mut graphics = vec![];
+        let doc = Node::parse(&format!(
+            "(board {})",
+            [
+                "",
+                "(stroke)",
+                "(stroke(type default))",
+                "(width 0)",
+                "(stroke(width 0)(type solid))",
+                "(stroke(width 0)(type solid))(status 0)(net 0)(solder_mask_margin 0)"
+            ]
+            .map(|s| SILK_DISK
+                .replace("(stroke(width 0.2)(type solid))", s)
+                .replace("(locked yes)", "(locked)"))
+            .join("")
+        ))?;
+        assert!(
+            artwork(
+                &doc,
+                &mut graphics,
+                Point::default(),
+                &mut notes,
+                &mut BTreeMap::new()
+            )?
+            .is_empty()
+        );
+        assert_eq!(graphics.len(), 6);
+        assert!(graphics.iter().all(|g| g.locked));
+        assert!(
+            graphics
+                .iter()
+                .all(|g| g.triangles == graphics[0].triangles)
+        );
+        assert!(notes.iter().any(|s| s.contains("zero outline width")));
+        assert!(notes.iter().any(|s| s.contains("Source lock retained")));
+        Ok(())
+    }
+
+    #[test]
+    fn silk_disk_color_and_identity_preserve_geometry() -> Result<()> {
+        let id = Id::new_v4();
+        let tagged = SILK_DISK.replace("locked yes", &format!("uuid {id}"));
+        for color in ["0 0 0 0", "225 35 12 1"] {
+            let colored = tagged.replace("type solid", &format!("type solid)(color {color}"));
+            let mut notes = BTreeSet::new();
+            let mut graphics = vec![];
+            let mut objects = BTreeMap::new();
+            let doc = Node::parse(&format!("(board {colored}{SILK_DISK})"))?;
+            assert!(
+                artwork(
+                    &doc,
+                    &mut graphics,
+                    Point::default(),
+                    &mut notes,
+                    &mut objects
+                )?
+                .is_empty()
+            );
+            assert_eq!(graphics[0].triangles, graphics[1].triangles);
+            assert!(!graphics[0].locked && graphics[1].locked);
+            assert_eq!(objects[&id.to_string()], [graphics[0].id]);
+            assert!(notes.iter().any(|s| s.contains("Overlay display color")));
+        }
+        let repeated = Node::parse(&format!("(board {tagged}{tagged})"))?;
+        assert!(
+            artwork(
+                &repeated,
+                &mut vec![],
+                Point::default(),
+                &mut BTreeSet::new(),
+                &mut BTreeMap::new()
+            )
+            .is_err()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn silk_disk_rejects_ambiguous_or_degenerate_ink() -> Result<()> {
+        for broken in [
+            SILK_DISK.replace("width 0.2", "width -0.000001"),
+            SILK_DISK.replace("width 0.2", "width NaN"),
+            SILK_DISK.replace("width 0.2", "width -1e-999"),
+            SILK_DISK.replace("width 0.2", "width 1e-999"),
+            SILK_DISK.replace("type solid", "type solid)(color 0 0 0"),
+            SILK_DISK.replace("type solid", "type solid)(color 256 0 0 1"),
+            SILK_DISK.replace("type solid", "type solid)(color 0 0 0 2"),
+            SILK_DISK.replace("type solid", "type solid)(color 0 0 0 1)(color 0 0 0 0"),
+            SILK_DISK.replace("locked yes", "locked no yes"),
+            SILK_DISK.replace("locked yes", "locked yes)(locked no"),
+            SILK_DISK.replace("(locked yes)", "locked (locked no)"),
+            SILK_DISK.replace("locked yes", "uuid wrong)(uuid whut"),
+            SILK_DISK.replace("locked yes", "uuid wrong"),
+            SILK_DISK.replace("locked yes", "tstamp 1234ABCD)(tstamp 1234ABCD"),
+            SILK_DISK.replace("width 0.2", "width 0.2 1"),
+            SILK_DISK.replace("width 0.2", "width"),
+            SILK_DISK.replace("(fill yes)", "(width 0.1)(fill yes)"),
+            SILK_DISK.replace("width 0.2", "width 0.2)(width 0.1"),
+            SILK_DISK.replace("type solid", "type dash"),
+            SILK_DISK.replace("type solid", "type solid)(unknown 1"),
+            SILK_DISK.replace("fill yes", "fill hatch"),
+            SILK_DISK.replace("locked yes", "net 1"),
+            SILK_DISK.replace("locked yes", r#"net "0""#),
+            SILK_DISK.replace("locked yes", "status 1"),
+            SILK_DISK.replace("locked yes", "solder_mask_margin 0.1"),
+            SILK_DISK.replace("52.2 45.6", "51 44"),
+            SILK_DISK.replace("52.2 45.6", "99999 44"),
+        ] {
+            let doc = Node::parse(&format!("(kicad_pcb {broken})"))?;
+            let mut graphics = vec![];
+            assert!(
+                artwork(
+                    &doc,
+                    &mut graphics,
+                    Point::default(),
+                    &mut BTreeSet::new(),
+                    &mut BTreeMap::new()
+                )
+                .is_err(),
+                "{broken}"
+            );
+            assert!(graphics.is_empty());
+        }
+        Ok(())
+    }
+
     use super::*;
     #[test]
     fn separate_mount_contacts_distinguish_numeric_names_and_legacy_aliases() {

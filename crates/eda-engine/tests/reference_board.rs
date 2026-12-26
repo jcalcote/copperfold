@@ -2989,6 +2989,7 @@ fn board_graphics_persist_plot_on_the_selected_layer_and_check_clearance() {
     let mut engine = Engine::new(load_project(&project).unwrap());
     let a = Point::new(3_000_000, 9_000_000);
     let make = |material, bottom| BoardGraphic {
+        locked: false,
         id: Id::new_v4(),
         material,
         bottom,

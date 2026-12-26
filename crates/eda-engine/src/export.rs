@@ -294,6 +294,22 @@ impl Item {
 pub fn omitted_lands(state: &ProjectState) -> Vec<(Id, eda_model::Layer)> {
     let shapes = copper(state);
     let mut omitted = vec![];
+    if !state.pcb.board.land_policies.is_empty() {
+        for c in shapes.iter().filter(|c| {
+            c.drill.is_some() && state.pcb.board.land_policies.contains_key(&c.object_id)
+        }) {
+            let removed = c.physical_layers(state) & !c.layers;
+            omitted.extend(
+                state
+                    .pcb
+                    .board
+                    .layers()
+                    .into_iter()
+                    .filter(|l| l.bit() & removed != 0)
+                    .map(|l| (c.object_id, l)),
+            );
+        }
+    }
     for layer in state
         .pcb
         .board
@@ -926,6 +942,19 @@ fn exact_drills(s: &ProjectState) -> std::collections::HashMap<Id, i64> {
                 eda_model::dimension::retained_nm(v.drill, v.drill_nm)?,
             ))
         })
+        .chain(
+            s.pcb
+                .board
+                .primitives
+                .iter()
+                .filter(|p| p.kind == eda_model::primitive::Kind::Via)
+                .filter_map(|p| {
+                    Some((
+                        p.id,
+                        eda_model::dimension::retained_nm(p.drill, p.drill_nm)?,
+                    ))
+                }),
+        )
         .collect()
 }
 fn slot_paths_for(
@@ -939,7 +968,7 @@ fn slot_paths_for(
     }
     let drills = exact_drills(state);
     let mut ordinals = BTreeMap::<i64, usize>::new();
-    for land in crate::geometry::lands(state) {
+    for land in crate::geometry::physical_lands(state) {
         if land.layers & 3 == 3
             && let Some((_, r)) = land.drill
         {
@@ -1022,9 +1051,16 @@ fn programs(
         .iter()
         .filter(|v| board.laser(v))
         .map(|v| v.id)
+        .chain(
+            board
+                .primitives
+                .iter()
+                .filter(|p| p.via_micro)
+                .map(|p| p.id),
+        )
         .collect();
     let drills = exact_drills(state);
-    for c in crate::geometry::lands(state) {
+    for c in crate::geometry::physical_lands(state) {
         let Some((p, r)) = c.drill else { continue };
         let mask = if c.layers & 3 == 3 { 3 } else { c.layers };
         let micro = lasers.contains(&c.object_id);

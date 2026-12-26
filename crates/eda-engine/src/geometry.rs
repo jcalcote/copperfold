@@ -187,6 +187,44 @@ pub struct Copper {
 }
 
 impl Copper {
+    /// Actual span of a plated drill even if no annulus is flashed.
+    pub fn physical_layers(&self, state: &ProjectState) -> u64 {
+        if self.drill.is_none() || !state.pcb.board.land_policies.contains_key(&self.object_id) {
+            return self.layers;
+        }
+        state.pcb.board.expand(
+            state
+                .pcb
+                .vias
+                .iter()
+                .find(|v| v.id == self.object_id)
+                .map_or_else(
+                    || {
+                        state
+                            .pcb
+                            .board
+                            .primitives
+                            .iter()
+                            .find(|p| {
+                                p.id == self.object_id && p.kind == eda_model::primitive::Kind::Via
+                            })
+                            .map_or(3, |p| p.via_mask(&state.pcb.board))
+                    },
+                    |v| v.layer_mask,
+                ),
+        )
+    }
+
+    pub(crate) fn forbids(&self, state: &ProjectState, mask: u64) -> bool {
+        state
+            .pcb
+            .board
+            .land_policies
+            .get(&self.object_id)
+            .is_some_and(|p| p.mode == eda_model::pcb::LandMode::EndsOnly)
+            && self.physical_layers(state) & mask & !self.layers != 0
+    }
+
     /// Resolve the tool centerline when the caller is checking a single
     /// obstacle. Bulk checks use the precomputed artwork slot table.
     pub(crate) fn bore(&self, state: &ProjectState) -> Option<Shape> {
@@ -253,11 +291,21 @@ impl Gap {
         clearance: i64,
         drill_gap: i64,
     ) -> bool {
-        if a.layers & b.layers == 0
-            || (a.net_id.is_some() && a.net_id == b.net_id)
+        if (a.net_id.is_some()
+            && a.net_id == b.net_id
+            && !a.forbids(state, b.layers)
+            && !b.forbids(state, a.layers))
             || a.object_id == b.object_id
         {
             return false;
+        }
+        if a.layers & b.layers == 0 {
+            return a.physical_layers(state) & b.layers != 0
+                && a.bore(state)
+                    .is_some_and(|hole| self.violates(separation(hole, b.shape), drill_gap))
+                || b.physical_layers(state) & a.layers != 0
+                    && b.bore(state)
+                        .is_some_and(|hole| self.violates(separation(hole, a.shape), drill_gap));
         }
         let pcb = &state.pcb;
         use crate::checks::physical;
@@ -444,6 +492,11 @@ pub(crate) fn footprint_bores(state: &ProjectState) -> Vec<PlacedBore> {
 }
 
 pub fn copper(state: &ProjectState) -> Vec<Copper> {
+    let mut out = nominal_copper(state);
+    crate::land_policy::apply(state, &mut out, false);
+    out
+}
+pub(crate) fn nominal_copper(state: &ProjectState) -> Vec<Copper> {
     let mut out = build_copper(state, &state.pcb.tracks);
     crate::captions::append_copper(&state.pcb, &mut out);
     out.extend(
@@ -575,7 +628,14 @@ pub fn placed_land(
 pub fn placed_slots(state: &ProjectState) -> HashMap<Id, Shape> {
     crate::artwork::placed(state).slots.into_iter().collect()
 }
+/// Potential route endpoints. A new route can restore a conditional annulus,
+/// but it cannot turn an end-only via into an inner-layer connection.
 pub fn lands(state: &ProjectState) -> Vec<Copper> {
+    let mut out = physical_lands(state);
+    crate::land_policy::targets(&state.pcb.board, &mut out);
+    out
+}
+pub(crate) fn physical_lands(state: &ProjectState) -> Vec<Copper> {
     build_copper(state, &[])
 }
 fn build_copper(state: &ProjectState, tracks: &[eda_model::Track]) -> Vec<Copper> {
@@ -639,7 +699,11 @@ fn build_copper(state: &ProjectState, tracks: &[eda_model::Track]) -> Vec<Copper
     let board = &state.pcb.board;
     for p in board.primitives.iter().filter(|p| p.land()) {
         let mut pad = crate::primitive::pad(p);
-        pad.layers = board.expand(pad.layers);
+        pad.layers = board.expand(if p.kind == eda_model::primitive::Kind::Via {
+            p.via_mask(board)
+        } else {
+            pad.layers
+        });
         stack_land(&mut shapes, board, pad, &p.lands_um);
     }
     for track in tracks {

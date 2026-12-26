@@ -48,7 +48,7 @@ pub(super) fn build(s: &ProjectState, t: f64) -> Result<(Vec<Surface>, Vec<Area>
     let art = crate::artwork::placed(s);
     let mut holes: Area = copper
         .iter()
-        .filter(|c| c.layers & 3 == 3)
+        .filter(|c| c.physical_layers(s) & 3 == 3)
         .filter_map(|c| c.drill.map(|(p, r)| outline(art.bore(c.object_id, p, r))))
         .collect();
     holes.extend(
@@ -71,7 +71,7 @@ pub(super) fn build(s: &ProjectState, t: f64) -> Result<(Vec<Surface>, Vec<Area>
     let section = |bit: u64| {
         let bores: Area = copper
             .iter()
-            .filter(|c| c.layers & 3 != 3 && c.layers & bit != 0)
+            .filter(|c| c.physical_layers(s) & 3 != 3 && c.physical_layers(s) & bit != 0)
             .filter_map(|c| c.drill.map(|(p, r)| outline(Shape::Circle(p, r))))
             .collect();
         if bores.is_empty() {

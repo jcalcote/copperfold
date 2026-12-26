@@ -106,6 +106,8 @@
 
 [M11 format feasibility](../verification/013-m11.md) · [Acceptance](../specs/workflow-matrix.md#m11-format-feasibility) · 2026-12-26. IO-003/006. Reviewed migration prerequisites, paired recovery and population evidence. Future options remain unverified.
 
+[M12 migration qualification](../verification/013-m12.md) · [Acceptance](../specs/workflow-matrix.md#m12-migration-qualification) · 2026-12-26. IO-001/002. Conditional lands and drill spans, repeated model ownership, project defaults, solid legend and history contention. Compare regenerated copper with fresh source fills before manufacturing.
+
 ## Tasks
 
 | ID and user task | Altium source and date | Required for 1.0 | Status | Counterpart | Design evidence | Interaction evidence | Gap, next release or deferral reason |

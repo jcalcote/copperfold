@@ -278,7 +278,7 @@ fn known_fields(kind: u8, stream: &str, tag: u16) -> Option<&'static [u16]> {
         (1, "Main", 6) => Some(&[1, 2, 3]),
         (2, "Board/Data", 40) => Some(&[
             1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24,
-            25, 26, 27,
+            25, 26, 27, 28,
         ]),
         (2, "Board/Data", 49) => Some(&[1, 2, 3, 4, 5]),
         (2, "Board/Data", 48) => Some(&[1, 2, 3, 4, 5]),
@@ -2033,6 +2033,9 @@ pub fn encode_pcb(model: &Pcb) -> Result<NativeDocument, FormatError> {
             .routing
             .validate(model)
             .map_err(|e| FormatError::Invalid(e.into()))?;
+        if !model.board.land_policies.is_empty() {
+            fields.push(process_field(28, &model.board.land_policies)?);
+        }
         if !model.board.parameters.empty() {
             fields.push(process_field(23, &model.board.parameters)?);
         }
@@ -2560,6 +2563,7 @@ pub fn decode_pcb(doc: &NativeDocument) -> Result<Pcb, FormatError> {
         } else {
             read_appearance(board_rows[0], 19)?
         },
+        land_policies: process_value(board_rows[0], 28)?.unwrap_or_default(),
         patterns: process_value(board_rows[0], 27)?.unwrap_or_default(),
         timing: read_appearance(board_rows[0], 14)?,
         signals: read_appearance(board_rows[0], 13)?,

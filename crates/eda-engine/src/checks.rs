@@ -944,7 +944,9 @@ pub fn route_preview_warning(
             return Some("Copper clearance");
         }
         if shapes.iter().any(|other| {
-            if other.layers & mask == 0 || other.net_id == Some(net) {
+            if other.physical_layers(state) & mask == 0
+                || (other.net_id == Some(net) && !other.forbids(state, mask))
+            {
                 return false;
             }
             if let Some((center, radius)) = other.drill
@@ -954,6 +956,9 @@ pub fn route_preview_warning(
                 )
             {
                 return true;
+            }
+            if other.layers & mask == 0 {
+                return false;
             }
             let required = physical::exact_gap(
                 &state.pcb,
@@ -1373,9 +1378,9 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
             }
         }
         for other in shapes.iter().filter(|c| {
-            c.layers & region.bit != 0
+            c.physical_layers(state) & region.bit != 0
                 && c.object_id != region.id
-                && (region.net.is_none() || c.net_id != region.net)
+                && (region.net.is_none() || c.net_id != region.net || c.forbids(state, region.bit))
         }) {
             if let Some((center, radius)) = other.drill
                 && distance(art.bore(other.object_id, center, radius))
@@ -1391,6 +1396,9 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
                     ),
                     other.shape.center(),
                 ));
+            }
+            if other.layers & region.bit == 0 {
+                continue;
             }
             let gap = distance(crate::geometry::measured_copper(&state.pcb, other));
             let (required, source) = physical::exact_gap(
@@ -1652,7 +1660,9 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
         } else {
             rules.annular_ring
         };
-        if let (Some(required), Some((center, radius))) = (ring, shape.drill) {
+        if shape.layers != 0
+            && let (Some(required), Some((center, radius))) = (ring, shape.drill)
+        {
             let ring = shape
                 .shape
                 .annulus(art.bore(shape.object_id, center, radius));
@@ -1781,6 +1791,15 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
             .iter()
             .filter(|v| state.pcb.board.laser(v))
             .map(|v| v.id)
+            .chain(
+                state
+                    .pcb
+                    .board
+                    .primitives
+                    .iter()
+                    .filter(|p| p.via_micro)
+                    .map(|p| p.id),
+            )
             .collect();
         let laser_min = if state
             .pcb
@@ -1847,8 +1866,13 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
         let mut bores: Vec<_> = shapes
             .iter()
             .filter_map(|s| {
-                s.drill
-                    .map(|(p, r)| (s.object_id, measured_bore(s, p, r), s.layers))
+                s.drill.map(|(p, r)| {
+                    (
+                        s.object_id,
+                        measured_bore(s, p, r),
+                        s.physical_layers(state),
+                    )
+                })
             })
             .collect();
         bores.extend(
@@ -2016,16 +2040,20 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
             for (j, other) in shapes.iter().enumerate() {
                 if i == j
                     || a.object_id == other.object_id
-                    || a.layers & other.layers == 0
-                    || (a.net_id.is_some() && a.net_id == other.net_id)
+                    || a.physical_layers(state) & other.layers == 0
+                    || (a.net_id.is_some()
+                        && a.net_id == other.net_id
+                        && !a.forbids(state, other.layers))
                 {
                     continue;
                 }
                 let bore = measured_bore(a, center, radius);
                 let gap = separation(bore, measured[j]);
-                if drill_limit.map_or(gap < rules.drill_copper_clearance as f64, |v| {
-                    (gap * 2.54).round() < v.nm() as f64
-                }) {
+                if (gap == 0. && a.layers & other.layers == 0)
+                    || drill_limit.map_or(gap < rules.drill_copper_clearance as f64, |v| {
+                        (gap * 2.54).round() < v.nm() as f64
+                    })
+                {
                     findings.push(located(
                         measured_finding(
                             "DRC_DRILL_COPPER",
