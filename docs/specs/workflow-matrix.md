@@ -3447,3 +3447,10 @@ DC-373–376 retain table editing, generated schedules, controlled templates and
 
 - Result. Two same-name projects, explicit shared child, stale dependency and destination collisions. Publish reviewed subsets via CLI and job-scoped stdio. Retire inputs and compare reopened documents, placements, net assignments and reports. Check linked P101 placement exclusion against BOM. Long CM5 IO DRC and generation complete with progress and inspection, ten clearance findings retained. Exercise changed and reused model bytes.
 - Interaction. Linux X11 and native Wayland File → Import Wizard, entered and browsed designs, selection, standalone, Back and rescan, destination repair, Finish and recovery through Open Project → Recent, Messages → Import. Both exercised Tools → Design Rule Check and File → Generate Outputs. Multiple results open individually. See verification for keyboard, narrow window, cancellation and platform limits. No claim of simultaneous Altium project-group loading.
+
+## M11 format feasibility
+
+2026-12-26 · IO-003/006, A4a–g · [Contract](013-m11.md) · [Assessment and evidence](../verification/013-format-feasibility.md) · [Reviews](../verification/013-m11.md)
+
+- Result. Native variant population, ECO, reload and manufacturing checks plus an independent KiCad XML, board and drill comparison establish checks for a future translator. Neither vendor import nor reverse KiCad export is implemented. Custom OrCAD and xDX power graphics remain DC-175.
+- Interaction. Public wizard, CIS fields, importer selection, reporting, parameter and connectivity options, link recovery and finishing sequence mapped to proposed paths. No corresponding Copperfold desktop command to exercise. Both platforms unverified for these transfers. No shipping capability added.
