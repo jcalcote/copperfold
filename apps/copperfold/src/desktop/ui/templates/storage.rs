@@ -53,7 +53,7 @@ impl Snapshot {
         let size = ordinary(path)?.len();
         ensure!(
             size <= *budget,
-            "Template input limit exceeded at {}",
+            "File input limit exceeded at {}",
             path.display()
         );
         let file = fs::File::open(path)?;

@@ -3469,3 +3469,12 @@ DC-373–376 retain table editing, generated schedules, controlled templates and
 
 - Design check. On independent hierarchical Power IO copies verify root and child sheet identity and no editor revision on opening Preferences. Linux X11 and native Wayland displayed the expected hierarchy and revision zero before the dialog. This is a visual baseline. Persistence and engineering results require the later task exercises.
 - Interaction check. Launch by project path, click the upper-right gear, inspect System – General and footer against [Preferences](https://www.altium.com/documentation/altium-designer/preferences), checked 2026-12-26. Both backends reached the page. Category reset and file transfer remain open for M2. No shortcut or alternate entry credit.
+
+### 2026-12-26 · W11 · Preference scopes and portable profiles
+
+[M2 contract](014-m02.md) · [Independent checks](../verification/014-m02.md) · [Preferences](https://www.altium.com/documentation/altium-designer/preferences) and [selective recovery](https://www.altium.com/documentation/knowledge-base/altium-designer/reset-the-altium-designer-configuration-to-the-installation-defaults), accessed 2026-12-26.
+
+| Check | Linux X11 and native Wayland design result | Interaction and recovery |
+| --- | --- | --- |
+| DC-001 T1/T3 | Reset View alone, System branch then all. Only all dropped the separate Backup change. Applied reset survived restart. Both copied projects unchanged. | Gear, selected tree row and parent, defaults menu, dirty marks, Apply and Escape exercised. T then P opened Schematic General at narrow width. Full keyboard tree navigation, PCB recall and detached routes unverified in this run. |
+| DC-002 T2/T3 | Exported draft without applying. Restored View only, preserving General. Startup changed only shared document restoration. Concurrent profile and changed file were rejected. | Typed paths through Save and Load. Empty selection disabled OK. Review stayed fixed after the Wayland correction. Local .cfprefs replaces DXPPrf. Browse, physical workstation transfer, Windows and macOS unverified. |

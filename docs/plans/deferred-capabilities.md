@@ -12,8 +12,8 @@ Keep IDs stable. Add a row when design or implementation review uncovers a separ
 
 | ID | State | Capability and evidence | User impact | Owner | Closure check |
 | --- | --- | --- | --- | --- | --- |
-| DC-001 | Open | [Category and global defaults](retro-03-preferences.md) | Resetting many pages requires individual changes. | Preferences Portability | Reset one branch with unrelated changes pending. Verify Apply, Cancel and global reset after restart. |
-| DC-002 | Open | [Preferences file transfer](retro-03-preferences.md) | Users cannot carry a setup to another workstation. | Preferences Portability | Export without credentials, load into a fresh profile and recover from a malformed import. |
+| DC-001 | Verified | [Page and branch resets](../verification/014-m02.md) | Scope now follows the selected page, parent or host even under filtering. | [M2 70a3fd65](../specs/014-m02.md) | Reset a branch with unrelated pending edits. Apply, cancel and check global reset after restart. |
+| DC-002 | Verified | [Portable profile](../verification/014-m02.md) | Selective transfer preserves host-only values. Native Browse unverified. | [M2 70a3fd65](../specs/014-m02.md) | Export without credentials. Load a subset in a fresh profile, reject a changed or malformed file and retry. |
 | DC-003 | Open | [Shortcut customization](../parity/design-environment.md) ENV-004 | Users must use fixed bindings. | Shortcut Editor | Rebind an editor action, resolve a conflict, restart and restore defaults. |
 | DC-004 | Open | [Auxiliary previews](../specs/retro-03-insight.md) IN2 | A drawing or library tab can lack a preview. | Navigation and Insight | Preview both inactive types without changing focus. Click through to the correct owner. |
 | DC-005 | Open | [Connectivity Insight](../specs/retro-03-insight.md) IN5 | Users cannot inspect all related items through hover. | Navigation and Insight | Hover a multi-part symbol, child and net, then test on-demand activation and dismissal. |

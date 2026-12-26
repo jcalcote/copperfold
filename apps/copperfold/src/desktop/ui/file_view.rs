@@ -52,6 +52,9 @@ fn choose(ui: &mut egui::Ui, name: &str, value: &mut u8, values: &[&str]) {
         });
 }
 impl Options {
+    pub(super) fn valid(&self) -> bool {
+        self.group <= 3 && self.sort <= 11 && self.expansion <= 3 && self.grouping <= 3
+    }
     pub fn controls(&mut self, ui: &mut egui::Ui) {
         ui.checkbox(&mut self.position, "Show project position");
         ui.checkbox(&mut self.paths, "Show full path hints");

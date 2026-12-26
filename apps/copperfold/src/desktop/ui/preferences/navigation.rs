@@ -1,7 +1,8 @@
 use super::*;
 use PreferencePage::*;
+use portable::Reset;
 
-const GROUPS: [&str; 5] = [
+pub(super) const GROUPS: [&str; 5] = [
     "System",
     "Data Management",
     "Schematic",
@@ -114,7 +115,7 @@ impl PreferencePage {
             ),
         }
     }
-    fn matches(self, startup: bool, q: &str) -> bool {
+    pub(super) fn matches(self, startup: bool, q: &str) -> bool {
         if startup
             && !matches!(
                 self,
@@ -135,7 +136,7 @@ impl PreferencePage {
         q.split_whitespace()
             .all(|word| haystack.contains(&word.to_lowercase()))
     }
-    fn heading(self) -> String {
+    pub(super) fn heading(self) -> String {
         let (group, name, _) = self.info();
         format!("{} – {name}", GROUPS[group])
     }
@@ -143,6 +144,9 @@ impl PreferencePage {
 
 #[derive(Default)]
 pub(super) struct NavigationState {
+    pub(super) branch: Option<usize>,
+    file: Option<Box<exchange::Exchange>>,
+    notice: String,
     query: String,
     expanded: [bool; 5],
     reveal: bool,
@@ -150,6 +154,7 @@ pub(super) struct NavigationState {
 
 impl NavigationState {
     pub(super) fn reveal(&mut self, page: PreferencePage) {
+        self.branch = None;
         self.query.clear();
         self.expanded[page.info().0] = true;
         self.reveal = true;
@@ -164,7 +169,8 @@ impl NavigationState {
         let was_filtered = !self.query.is_empty();
         panel_tools::search(ui, &mut self.query);
         if was_filtered && self.query.is_empty() {
-            self.reveal(*page);
+            self.expanded[self.branch.unwrap_or_else(|| page.info().0)] = true;
+            self.reveal = true;
         }
         let filtering = !self.query.is_empty();
         egui::ScrollArea::vertical()
@@ -183,27 +189,32 @@ impl NavigationState {
                     }
                     found = true;
                     let open = filtering || self.expanded[i];
-                    let mut disclosure = ui.selectable_label(false, format!("      {category}"));
-                    disclosure.rect = Rect::from_center_size(
-                        disclosure.rect.left_center() + Vec2::new(8., 0.),
-                        Vec2::splat(9.),
-                    );
-                    egui::collapsing_header::paint_default_icon(
-                        ui,
-                        if open { 1. } else { 0. },
-                        &disclosure,
-                    );
-                    if disclosure
-                        .on_hover_text(if filtering {
-                            "Clear search to collapse"
-                        } else {
-                            "Expand or collapse"
-                        })
-                        .clicked()
-                        && !filtering
-                    {
-                        self.expanded[i] = !open;
-                    }
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 0.;
+                        let (_, mut arrow) =
+                            ui.allocate_exact_size(Vec2::new(17., 20.), egui::Sense::click());
+                        if arrow.clicked() && !filtering {
+                            self.expanded[i] = !open;
+                        }
+                        arrow.rect = Rect::from_center_size(arrow.rect.center(), Vec2::splat(9.));
+                        egui::collapsing_header::paint_default_icon(
+                            ui,
+                            if open { 1. } else { 0. },
+                            &arrow,
+                        );
+                        let row = ui.add_sized(
+                            [ui.available_width(), 20.],
+                            egui::Button::selectable(self.branch == Some(i), *category)
+                                .right_text(""),
+                        );
+                        if row.clicked() {
+                            self.branch = Some(i);
+                            self.expanded[i] = true;
+                        }
+                        if self.branch == Some(i) && self.reveal {
+                            row.scroll_to_me(None);
+                        }
+                    });
                     if open {
                         for p in entries {
                             let name = p.info().1;
@@ -216,14 +227,18 @@ impl NavigationState {
                                 ui.add_space(17.);
                                 let row = ui.add_sized(
                                     [ui.available_width(), 20.],
-                                    egui::Button::selectable(*page == p, label)
-                                        .right_text("")
-                                        .wrap(),
+                                    egui::Button::selectable(
+                                        self.branch.is_none() && *page == p,
+                                        label,
+                                    )
+                                    .right_text("")
+                                    .wrap(),
                                 );
                                 if row.clicked() {
+                                    self.branch = None;
                                     *page = p;
                                 }
-                                if *page == p && self.reveal {
+                                if self.branch.is_none() && *page == p && self.reveal {
                                     row.scroll_to_me(None);
                                 }
                             });
@@ -241,10 +256,24 @@ impl NavigationState {
 #[derive(Default)]
 pub(super) struct Action {
     pub cancel: bool,
-    pub restore: bool,
+    pub restore: Option<Reset>,
     pub ok: bool,
     pub apply: bool,
 }
+fn dropdown(ui: &mut egui::Ui, text: &str, contents: impl FnOnce(&mut egui::Ui)) {
+    let button = ui.menu_button(format!("{text}     "), contents).response;
+    let c = button.rect.right_center() - Vec2::new(9., 0.);
+    ui.painter().add(egui::Shape::convex_polygon(
+        vec![
+            c + Vec2::new(-4., -2.),
+            c + Vec2::new(4., -2.),
+            c + Vec2::new(0., 2.),
+        ],
+        ui.visuals().text_color(),
+        Stroke::NONE,
+    ));
+}
+
 pub(super) fn band(ui: &mut egui::Ui, label: &str) {
     ui.add_space(4.);
     egui::Frame::new()
@@ -272,13 +301,23 @@ impl NavigationState {
         let mut action = Action::default();
         ui.horizontal(|ui| {
             ui.add_space(size.x * 0.5 - 45.);
-            ui.strong("Preferences");
+            ui.strong(if startup {
+                "Preferences · Startup"
+            } else {
+                "Preferences"
+            });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 action.cancel = ui.button("×").on_hover_text("Cancel preferences").clicked()
             });
         });
         ui.separator();
-        let h = (size.y - 80. - if problem.is_some() { 55. } else { 0. }).max(85.);
+        let compact = size.x < 560.;
+        let h = (size.y
+            - 86.
+            - if compact { 32. } else { 0. }
+            - if !self.notice.is_empty() { 24. } else { 0. }
+            - if problem.is_some() { 55. } else { 0. })
+        .max(85.);
         ui.allocate_ui_with_layout(
             Vec2::new(size.x, h),
             egui::Layout::left_to_right(egui::Align::Min),
@@ -287,7 +326,7 @@ impl NavigationState {
                 ui.allocate_ui(Vec2::new(left, h), |ui| {
                     ui.vertical(|ui| {
                         ui.set_width(left);
-                        self.tree(ui, page, startup, dirty);
+                        self.tree(ui, page, startup, &dirty);
                     });
                 });
                 ui.separator();
@@ -319,14 +358,20 @@ impl NavigationState {
                             );
                             painter
                                 .line_segment([c + Vec2::splat(7.), c + Vec2::splat(12.)], stroke);
-                            ui.strong(page.heading());
+                            ui.strong(self.branch.map_or_else(||page.heading(),|i|GROUPS[i].into()));
                         });
                         egui::ScrollArea::both()
                             .id_salt(("settings", *page))
                             .auto_shrink([false, false])
                             .show(ui, |ui| {
                                 ui.set_width(w.max(380.) - 12.);
-                                ui.push_id(*page, |ui| controls(ui, *page));
+                                if let Some(i)=self.branch {
+                                    band(ui,"Preferences pages");
+                                    for &p in PAGES.iter().filter(|p|p.info().0==i&&p.matches(startup,"")){
+                                        if ui.link(p.info().1).clicked(){*page=p;self.reveal(p);}
+                                    }
+                                    ui.weak("Default (Branch) resets every page in this category, including filtered pages.");
+                                }else{ui.push_id(*page, |ui| controls(ui, *page));}
                             });
                     },
                 );
@@ -352,16 +397,62 @@ impl NavigationState {
                     });
             });
         }
-        ui.horizontal(|ui| {
-            action.restore = ui
-                .add_enabled(*page != Providers, egui::Button::new("Set To Defaults"))
-                .on_hover_text(format!("Restore only {}", page.heading()))
-                .clicked();
+        if !self.notice.is_empty() {
+            ui.horizontal(|ui| {
+                if ui.small_button("×").clicked() {
+                    self.notice.clear();
+                }
+                ui.add(egui::Label::new(&self.notice).truncate());
+            });
+        }
+        ui.horizontal_wrapped(|ui| {
+            dropdown(ui, "Set To Defaults", |ui| {
+                if ui
+                    .add_enabled(
+                        self.branch.is_none() && *page != Providers,
+                        egui::Button::new("Default (Page)"),
+                    )
+                    .clicked()
+                {
+                    action.restore = Some(Reset::Page(*page));
+                    ui.close();
+                }
+                if ui
+                    .add_enabled(self.branch.is_some(), egui::Button::new("Default (Branch)"))
+                    .clicked()
+                {
+                    action.restore = self.branch.map(Reset::Branch);
+                    ui.close();
+                }
+                if ui.button("Default (All)").clicked() {
+                    action.restore = Some(Reset::All);
+                    ui.close();
+                }
+                ui.small("Includes filtered pages. Keeps credentials and layouts.");
+            });
+            for (save, menu, label) in [
+                (true, "Save…", "Save to file"),
+                (false, "Load…", "Load from file"),
+            ] {
+                dropdown(ui, menu, |ui| {
+                    if ui.button(label).clicked() {
+                        self.file = Some(Box::new(exchange::Exchange::new(save)));
+                        self.notice.clear();
+                        ui.close();
+                    }
+                });
+            }
+            if compact {
+                ui.end_row();
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let width = if size.x > 520. { 76. } else { 53. };
                 action.apply = ui
-                    .add_sized([width, 24.], egui::Button::new("Apply"))
-                    .clicked();
+                    .add_enabled_ui(PAGES.iter().copied().any(&dirty), |ui| {
+                        ui.add_sized([width, 24.], egui::Button::new("Apply"))
+                            .clicked()
+                    })
+                    .inner;
                 action.cancel |= ui
                     .add_sized([width, 24.], egui::Button::new("Cancel"))
                     .clicked();
@@ -370,7 +461,25 @@ impl NavigationState {
                     .clicked();
             });
         });
+        if action.restore.is_some() || action.apply {
+            self.notice.clear();
+        }
         action
+    }
+    pub(super) fn exchange(
+        &mut self,
+        ctx: &egui::Context,
+        startup: bool,
+        draft: &mut Preferences,
+        saved: &Preferences,
+    ) -> bool {
+        let Some(file) = &mut self.file else {
+            return false;
+        };
+        if file.show(ctx, startup, draft, saved, &mut self.notice) {
+            self.file = None;
+        }
+        true
     }
 }
 

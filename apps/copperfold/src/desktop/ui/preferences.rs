@@ -54,6 +54,9 @@ pub(super) struct Preferences {
     pub rotation_step: String,
     pub scene_steps: [String; 2],
     pub new_sheet: sheet_page::PageFormat,
+    // Keep workstation-specific extensions opaque and out of portable files.
+    #[serde(flatten)]
+    pub extensions: std::collections::BTreeMap<String, serde_json::Value>,
 }
 type Profiles = std::collections::BTreeMap<String, eda_engine::planning::batch::Request>;
 // A normal map silently keeps just the last duplicate. A subsequent
@@ -125,6 +128,7 @@ impl Default for Preferences {
             rotation_step: "90".into(),
             scene_steps: ["30".into(), "500".into()],
             new_sheet: Default::default(),
+            extensions: Default::default(),
         }
     }
 }
@@ -470,9 +474,12 @@ impl StartupPreferences {
                 },
             )
         });
+        if self.nav.exchange(ctx, true, &mut self.draft, &self.saved) {
+            return false;
+        }
         let action = &modal.inner;
-        if action.restore {
-            self.draft.restore_startup(self.page);
+        if let Some(scope) = action.restore {
+            self.draft.restore(scope, true);
             self.error = None;
         }
         if action.apply || action.ok {
@@ -488,11 +495,7 @@ impl StartupPreferences {
             self.saved = self.draft.clone();
             self.error = None;
         }
-        self.templates.edit.is_some()
-            || action.ok
-            || action.cancel
-            || modal.should_close()
-            || ctx.input(|i| i.key_pressed(egui::Key::Escape))
+        self.templates.edit.is_some() || action.ok || action.cancel || modal.should_close()
     }
 }
 
@@ -604,48 +607,10 @@ impl Preferences {
             current
         }
     }
-    fn restore_startup(&mut self, page: PreferencePage) {
-        match page {
-            PreferencePage::General => {
-                self.reopen_group = false;
-                self.manage_missing = true;
-                self.manager = true;
-                self.migration = true;
-            }
-            PreferencePage::View => self.restore_documents = false,
-            _ => self.restore_page(page),
-        }
-    }
 }
 
-// Use one page ownership list for comparison and scoped reset.
-macro_rules! pages {
- ($($page:ident => [$($field:ident $(.$sub:ident)?),*]),*)=>{
- impl Preferences {
- fn modified(&self,saved:&Self,page:PreferencePage)->bool {
- match page {$(PreferencePage::$page=>false $(||self.$field$(.$sub)?!=saved.$field$(.$sub)?)*),*}
- }
- fn restore_page(&mut self,page:PreferencePage) {
- let defaults=Self::default();
- match page {$(PreferencePage::$page=>{$(self.$field$(.$sub)?=defaults.$field$(.$sub)?;)*}),*}
- }
- }
- };
-}
-pages!(
- Scene=>[rotation_step,scene_steps,routing.protect_locked],
- Navigation=>[navigation_dim,cross_select,probe_zoom,probe_dim],
- Backup=>[recovery.backup],LocalHistory=>[recovery.history],
- Projects=>[click_mode,files], Insight=>[previews],
- Transparency=>[panels.fade,panels.near,panels.far,panels.distance,panels.proximity],
- View=>[panels.autosave,panels.delay,panels.hide_delay,panels.speed,panels.animate,panels.disable_fractal,panels.hide,restore_documents,last_tab,previous_close,middle_close,bar],
- Templates=>[templates],Locations=>[document_path],Colors=>[palette],Sheet=>[new_sheet],
- Graphical=>[reset_designators_on_paste,clipboard_reference,center_pickup,drag_orthogonal,always_drag,iec_symbols,hide_sheet_colors],
- Routing=>[pin_swapping,routing.pickup,routing.terminate],
- Wiring=>[wiring,components_cut_wires,optimize_wires],
- General=>[reopen_group,manage_missing,manager,migration,directional_selection,numeric_unit_suffix],
- Wheel=>[wheel], Providers=>[], Simulation=>[libraries,generate_symbol]
-);
+mod exchange;
+mod portable;
 
 impl EditorPages {
     fn remember(&mut self, page: PreferencePage) {
@@ -927,17 +892,19 @@ impl DesktopApp {
                 controls,
             )
         });
-        dialog.visited.remember(dialog.page);
+        if dialog.nav.exchange(ctx, false, draft, &self.preferences) {
+            return;
+        }
+        if dialog.nav.branch.is_none() {
+            dialog.visited.remember(dialog.page);
+        }
         let action = &response.inner;
-        if action.restore {
-            draft.restore_page(dialog.page);
-            if dialog.page == PreferencePage::View {
-                dialog.desktop = Default::default();
-            }
+        if let Some(scope) = action.restore {
+            draft.restore(scope, false);
             if dialog
                 .error
                 .as_ref()
-                .is_some_and(|(page, _)| *page == dialog.page)
+                .is_some_and(|(page, _)| scope.includes(*page))
             {
                 dialog.error = None;
             }
@@ -981,13 +948,7 @@ impl DesktopApp {
             }
         }
         let edit = dialog.templates.edit.take();
-        if action.ok
-            || edit.is_some()
-            || action.cancel
-            || edit_sheet
-            || response.should_close()
-            || ctx.input(|i| i.key_pressed(egui::Key::Escape))
-        {
+        if action.ok || edit.is_some() || action.cancel || edit_sheet || response.should_close() {
             dialog.desktop = Default::default();
             ctx.data_mut(|d| d.remove::<egui::text_edit::TextEditState>(key_id));
             dialog.draft = None;

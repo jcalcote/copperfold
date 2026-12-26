@@ -297,8 +297,6 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-410 | Verify secondary project first Save As ownership | Desktop | Verification | Required | Medium | M22 · Workspace and input | - |
 | DC-378 | Diagnose virtual Wayland replacement startup | Desktop | Verification | Undecided | Medium | M22 · Workspace and input | - |
 | DC-380 | Review Route menu access keys | Desktop | Usability | Desirable | Medium | M22 · Workspace and input | - |
-| DC-001 | Reset preference branches | Desktop | Usability | Desirable | Small | M22 · Workspace and input | - |
-| DC-002 | Transfer safe preferences | Desktop | Usability | Desirable | Medium | M22 · Workspace and input | - |
 | DC-003 | Customize shortcuts | Desktop | Usability | Required | Large | M22 · Workspace and input | - |
 | DC-027 | Tune edge panning | Desktop | Usability | Desirable | Small | M22 · Workspace and input | - |
 | DC-028 | Check X11 drop sequencing | Desktop | Verification | Undecided | Medium | M22 · Workspace and input | - |

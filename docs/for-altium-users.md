@@ -33,6 +33,17 @@ Right-click a missing document and choose **Update File Path…**. A file inside
 
 For Git projects, **Revert Missing File** restores the indexed version without staging other files. **Revert Local Modifications** replaces an existing saved file with its indexed version. Inspect the staged changes and HEAD first.
 
+## Move or reset preferences (current source build)
+
+Open the gear at startup or in a project. In the schematic or PCB editor, **T** then **P** returns to that editor’s last preferences page. Search by page or setting. An asterisk marks a page with pending changes.
+
+- Select a page or click a category name and choose **Set To Defaults → Default (Page)** or **Default (Branch)**. **Default (All)** covers the whole dialog. Search never limits these resets. The launcher changes only the settings it shows. Resetting can clear local folder choices, template registrations and installed library references. The files, named layouts and saved credentials stay in place.
+- Choose **Save → Save to file** to export your current draft without applying it. Browse or type an absolute path ending in `.cfprefs`. Choose a regular file outside linked folders. Copperfold asks before replacing a file. The file limit is 128 KiB.
+- On the other workstation choose **Load → Load from file**. To transfer one page, choose **Apply none**, check that page and click **OK**. Checked pages replace pending edits to portable settings. The launcher shares only startup and advanced controls, document restoration, backup and local history. Open a project on both workstations for editor and panel settings.
+- Review the starred pages. **Apply** saves the changes and keeps Preferences open. **OK** saves and closes. **Cancel** discards changes since the last Apply. If another session changed your settings, cancel and reopen before trying again.
+
+The Copperfold file omits paths, templates, sheet title text, credentials, saved layouts, object placement defaults and project data. Check local folders before enabling automatic backups or global history. Copperfold reads its earlier local settings automatically. Altium DXPPrf files are unsupported.
+
 ## Find a part
 
 The Components panel uses local definitions and independent catalogs. Your Altium Workspace credentials and managed libraries do not transfer.

@@ -7,6 +7,7 @@
 ## Starting points
 
 - Copperfold specifications — [design environment](../specs/design-environment.md) · [ui](../specs/ui.md)
+- [Portable settings and scope](../specs/014-m02.md) · [W11 DC-001/002](../verification/014-m02.md), 2026-12-26. X11 and native Wayland reset and selective local transfer. Desktop profile changes leave design data untouched. Managed installation migration and native picker interaction unverified.
 - [Workflow matrix](../specs/workflow-matrix.md) — W11
 
 [M11 audit](../verification/0.10.0-audit.md) · 2026-12-20 · Current chapter comparison and follow-up schedule.

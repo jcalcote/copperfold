@@ -1,0 +1,415 @@
+//! v1 exchanges page controls only. Never deserialize an imported profile into the
+//! live profile or serialize a profile then try to scrub sensitive values.
+use super::*;
+use anyhow::{Result, ensure};
+use serde_json::{Value, value::RawValue};
+use std::collections::BTreeMap;
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct File {
+    format: String,
+    version: u32,
+    scope: HostScope,
+    #[serde(deserialize_with = "unique_fields")]
+    settings: Fields,
+}
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq)]
+enum HostScope {
+    Startup,
+    Project,
+}
+type Fields = BTreeMap<String, Box<RawValue>>;
+
+fn unique_fields<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Fields, D::Error> {
+    struct Unique;
+    impl<'de> serde::de::Visitor<'de> for Unique {
+        type Value = Fields;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("unique preference fields")
+        }
+        fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Fields, A::Error> {
+            let mut fields = Fields::new();
+            while let Some((k, v)) = map.next_entry()? {
+                if fields.insert(k, v).is_some() {
+                    return Err(serde::de::Error::custom("Duplicate preference"));
+                }
+            }
+            Ok(fields)
+        }
+    }
+    d.deserialize_map(Unique)
+}
+
+// Deserialize directly into concrete types so duplicate struct members are
+// errors. Round-trip each value to reject unknown, aliased and missing members
+// even for structs that accept these in legacy local profiles.
+fn take<T: serde::de::DeserializeOwned + Serialize>(fields: &mut Fields, key: &str) -> Result<T> {
+    let raw = fields
+        .remove(key)
+        .ok_or_else(|| anyhow::anyhow!("Missing {key}"))?;
+    let value: T = serde_json::from_str(raw.get())?;
+    ensure!(
+        serde_json::to_value(&value)? == serde_json::from_str::<Value>(raw.get())?,
+        "Incomplete or unexpected fields in {key}"
+    );
+    Ok(value)
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Reset {
+    Page(PreferencePage),
+    Branch(usize),
+    All,
+}
+impl Reset {
+    pub(super) fn includes(self, p: PreferencePage) -> bool {
+        match self {
+            Self::Page(target) => p == target,
+            Self::Branch(group) => p.info().0 == group,
+            Self::All => true,
+        }
+    }
+}
+
+// Each row lists portable controls (shared, then project-only), followed by
+// local controls. The same ownership determines dirty marks, reset and merge.
+macro_rules! pages {
+ ($($page:ident => [$($($common:ident).+),*] [$($($editor:ident).+),*] [$($($local:ident).+),*]),* $(,)?)=>{
+ impl Preferences {
+ pub(super) fn modified(&self,saved:&Self,page:PreferencePage)->bool {
+ match page {$(PreferencePage::$page=>false $(||self.$($common).+!=saved.$($common).+)* $(||self.$($editor).+!=saved.$($editor).+)* $(||self.$($local).+!=saved.$($local).+)*),*}
+ }
+ fn copy_controls(&mut self,source:&Self,page:PreferencePage,startup:bool,reset:bool){
+ match page {$(PreferencePage::$page=>{
+    $(self.$($common).+.clone_from(&source.$($common).+);)*
+    if !startup {$(self.$($editor).+.clone_from(&source.$($editor).+);)*}
+    if reset {$(self.$($local).+.clone_from(&source.$($local).+);)*}
+ }),*}
+ }
+ fn fields(&self,startup:bool)->Result<Fields>{
+ let mut fields=Fields::new();
+ $(
+ $(fields.insert(stringify!($($common).+).into(),serde_json::value::to_raw_value(&self.$($common).+)?);)*
+ if !startup {$(fields.insert(stringify!($($editor).+).into(),serde_json::value::to_raw_value(&self.$($editor).+)?);)*}
+ )*
+ Ok(fields)
+ }
+ fn unpack(mut fields:Fields,startup:bool)->Result<Self>{
+ let mut draft=Self::default();
+ $(
+ $(draft.$($common).+ = take(&mut fields,stringify!($($common).+))?;)*
+ if !startup {$(draft.$($editor).+ = take(&mut fields,stringify!($($editor).+))?;)*}
+ )*
+ ensure!(fields.is_empty(),"Unexpected preference fields for this scope");
+ draft.validate_portable()?;
+ Ok(draft)
+ }
+ }
+ };
+}
+pages!(
+ General=> [reopen_group,manage_missing,manager,migration] [directional_selection,numeric_unit_suffix] [],
+ View=> [restore_documents] [panels.autosave,panels.delay,panels.hide_delay,panels.speed,panels.animate,panels.disable_fractal,panels.hide,last_tab,previous_close,middle_close,bar] [],
+ Transparency=> [] [panels.fade,panels.near,panels.far,panels.distance,panels.proximity] [],
+ Navigation=> [] [navigation_dim,cross_select,probe_zoom,probe_dim] [],
+ Insight=> [] [previews] [],
+ Projects=> [] [click_mode,files] [],
+ Locations=> [] [] [document_path],
+ Wheel=> [] [wheel] [],
+ Providers=> [] [] [],
+ Backup=> [recovery.backup.enabled,recovery.backup.minutes,recovery.backup.versions] [] [recovery.backup.path],
+ LocalHistory=> [recovery.history.days,recovery.history.autosaves,recovery.history.global] [] [recovery.history.path],
+ Templates=> [] [] [templates],
+ Wiring=> [] [components_cut_wires,optimize_wires,wiring.automatic_entries,wiring.entry_direction,wiring.permanent,
+ wiring.snap,wiring.electrical,wiring.radius,wiring.grid_style,wiring.visible_um,wiring.mils,wiring.metric,wiring.imperial,
+ wiring.dots,wiring.split,wiring.crossover,wiring.in_place,wiring.mark_manual,wiring.increment,wiring.mode,wiring.multiple,
+ wiring.length_um,wiring.box_display,wiring.ends] [],
+ Graphical=> [] [reset_designators_on_paste,clipboard_reference,center_pickup,drag_orthogonal,always_drag,iec_symbols,hide_sheet_colors] [],
+ Colors=> [] [palette] [],
+ Sheet=> [] [new_sheet.width,new_sheet.height,new_sheet.style.appearance,new_sheet.style.columns,new_sheet.style.rows,
+ new_sheet.style.origin,new_sheet.style.margins,new_sheet.style.show_zones,new_sheet.style.title_block]
+ [new_sheet.style.title,new_sheet.style.document_number,new_sheet.style.revision,new_sheet.style.drawn_by],
+ Scene=> [] [rotation_step,scene_steps,routing.protect_locked] [],
+ Routing=> [] [pin_swapping,routing.pickup,routing.terminate] [],
+ Simulation=> [] [libraries.show,generate_symbol] [libraries.folder,libraries.installed],
+);
+
+impl Preferences {
+    #[cfg(test)]
+    pub(super) fn restore_page(&mut self, page: PreferencePage) {
+        self.restore(Reset::Page(page), false);
+    }
+    pub(super) fn restore(&mut self, scope: Reset, startup: bool) {
+        let defaults = Self::default();
+        for &p in navigation::PAGES {
+            if scope.includes(p) && p.matches(startup, "") {
+                self.copy_controls(&defaults, p, startup, true);
+            }
+        }
+    }
+    fn validate_portable(&self) -> Result<()> {
+        let p = &self.panels;
+        ensure!(
+            p.delay <= 2000
+                && p.hide_delay <= 2000
+                && (10..=1000).contains(&p.speed)
+                && (1..=100).contains(&p.near)
+                && (1..=100).contains(&p.far)
+                && (1..=600).contains(&p.distance),
+            "Invalid View or Transparency settings"
+        );
+        ensure!(
+            self.navigation_dim <= 100 && self.click_mode <= 2 && self.files.valid(),
+            "Invalid Navigation or Projects Panel settings"
+        );
+        self.recovery.validate()?;
+        let w = &self.wiring;
+        ensure!(
+            (1..=64).contains(&w.radius)
+                && w.visible_um <= 10000
+                && w.increment <= 999
+                && w.mode <= 2
+                && (2..=10).contains(&w.multiple)
+                && w.length_um >= 10
+                && w.box_display <= 2
+                && w.ends <= 2
+                && w.metric.iter().all(|v| (50..=10000).contains(v))
+                && w.imperial.iter().all(|v| (2..=393).contains(v)),
+            "Invalid Wiring settings"
+        );
+        ensure!(
+            [self.new_sheet.width, self.new_sheet.height]
+                .into_iter()
+                .all(|n| (393701..=1968503937).contains(&n)),
+            "Use a sheet size of 1–5000 mm"
+        );
+        ensure!(
+            self.scene_steps
+                .iter()
+                .chain([&self.rotation_step])
+                .all(|s| s.len() <= 64
+                    && s.bytes()
+                        .all(|b| b.is_ascii_whitespace() || b"0123456789eE+-.".contains(&b))),
+            "Invalid PCB step"
+        );
+        if let Some((page, msg)) = self.problem(&Self::default()) {
+            anyhow::bail!("{} · {msg}", page.heading());
+        }
+        Ok(())
+    }
+}
+
+const FORMAT: &str = "Copperfold Preferences";
+pub(super) fn encode(draft: &Preferences, startup: bool) -> Result<Vec<u8>> {
+    let file = File {
+        format: FORMAT.into(),
+        version: 1,
+        scope: if startup {
+            HostScope::Startup
+        } else {
+            HostScope::Project
+        },
+        settings: draft.fields(startup)?,
+    };
+    let bytes = serde_json::to_vec_pretty(&file)?;
+    decode(&bytes)?;
+    Ok(bytes)
+}
+
+pub(super) fn decode(bytes: &[u8]) -> Result<(Preferences, bool)> {
+    ensure!(
+        bytes.iter().find(|c| !c.is_ascii_whitespace()) == Some(&b'{'),
+        "Expected a Copperfold .cfprefs object"
+    );
+    let file: File = serde_json::from_slice(bytes)?;
+    ensure!(
+        file.format == FORMAT && file.version == 1,
+        "Choose Copperfold Preferences version 1"
+    );
+    let startup = file.scope == HostScope::Startup;
+    Ok((Preferences::unpack(file.settings, startup)?, startup))
+}
+
+pub(super) fn available(p: PreferencePage, limited: bool) -> bool {
+    p.matches(limited, "")
+        && !matches!(
+            p,
+            PreferencePage::Providers | PreferencePage::Locations | PreferencePage::Templates
+        )
+}
+
+pub(super) fn stage(
+    draft: &mut Preferences,
+    source: &Preferences,
+    limited: bool,
+    pages: &[PreferencePage],
+) {
+    for &p in pages {
+        if available(p, limited) {
+            draft.copy_controls(source, p, limited, false);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use PreferencePage::*;
+    use serde_json::json;
+
+    fn fixture() -> Preferences {
+        let mut p = Preferences {
+            reopen_group: true,
+            ..Default::default()
+        };
+        p.extensions
+            .insert("custom".into(), json!({"key":"PRIVATE"}));
+        p.numeric_unit_suffix = true;
+        p.restore_documents = true;
+        p.panels.delay = 555;
+        p.panels.fade = true;
+        p.cross_select = true;
+        p.click_mode = 2;
+        p.previews[0] = true;
+        p.document_path = "PRIVATE".into();
+        p.wheel.layer = 7;
+        p.recovery.backup.minutes = 11;
+        p.recovery.backup.path = "PRIVATE".into();
+        p.recovery.history.days = 4;
+        p.recovery.history.path = "PRIVATE".into();
+        p.templates =
+            serde_json::from_value(json!({"folder":"PRIVATE","visibility":"Both"})).unwrap();
+        p.wiring.increment = 5;
+        p.wiring.interface_names[0] = "PRIVATE".into();
+        p.iec_symbols = true;
+        p.palette.paper = [10, 12, 33];
+        p.new_sheet.style.columns = 7;
+        p.new_sheet.style.drawn_by = "PRIVATE".into();
+        p.new_sheet.style.title = "PRIVATE".into();
+        p.rotation_step = "45".into();
+        p.pin_swapping = false;
+        p.routing.lookahead = !p.routing.lookahead;
+        p.route_favorites
+            .push(["PRIVATE".into(), "".into(), "".into()]);
+        p.generate_symbol = true;
+        p.libraries.folder = Some("PRIVATE".into());
+        p.libraries.installed.push("PRIVATE".into());
+        p
+    }
+    #[test]
+    fn reset_every_page_branch_and_host() {
+        let p = fixture();
+        let defaults = Preferences::default();
+        for &page in navigation::PAGES {
+            assert_eq!(p.modified(&defaults, page), page != Providers, "{page:?}");
+            for scope in [Reset::Page(page), Reset::Branch(page.info().0), Reset::All] {
+                for startup in [false, true] {
+                    let mut d = p.clone();
+                    d.restore(scope, startup);
+                    for &other in navigation::PAGES {
+                        if !other.matches(startup, "") || !scope.includes(other) {
+                            assert!(!d.modified(&p, other));
+                        } else if !(startup && matches!(other, General | View)) {
+                            assert!(!d.modified(&defaults, other), "{other:?}");
+                        }
+                    }
+                    if startup {
+                        assert_eq!(d.panels, p.panels);
+                        assert!(d.numeric_unit_suffix);
+                        if scope.includes(View) {
+                            assert!(!d.restore_documents);
+                        }
+                        if scope.includes(General) {
+                            assert!(!d.reopen_group);
+                        }
+                    }
+                    assert_eq!(d.routing.lookahead, p.routing.lookahead);
+                    assert_eq!(d.wiring.interface_names, p.wiring.interface_names);
+                    assert_eq!(d.route_favorites, p.route_favorites);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn round_trip_without_local_data() -> Result<()> {
+        for startup in [true, false] {
+            let bytes = encode(&fixture(), startup)?;
+            assert!(!std::str::from_utf8(&bytes)?.contains("PRIVATE"));
+            let (p, limited) = decode(&bytes)?;
+            assert_eq!(limited, startup);
+            for &page in navigation::PAGES {
+                assert_eq!(
+                    p.modified(&Preferences::default(), page),
+                    available(page, startup),
+                    "{page:?}"
+                );
+            }
+            let mut target = fixture();
+            stage(
+                &mut target,
+                &Preferences::default(),
+                limited,
+                navigation::PAGES,
+            );
+            assert_eq!(target.document_path, "PRIVATE");
+            assert_eq!(target.extensions, fixture().extensions);
+            assert_eq!(target.wiring.interface_names[0], "PRIVATE");
+            assert_eq!(target.new_sheet.style.drawn_by, "PRIVATE");
+            assert_eq!(target.libraries.installed, fixture().libraries.installed);
+            assert_eq!(target.recovery.backup.path, "PRIVATE");
+            assert_eq!(target.recovery.history.path, "PRIVATE");
+            assert_eq!(target.templates, fixture().templates);
+            assert_eq!(target.route_favorites, fixture().route_favorites);
+            assert_eq!(target.panels.fade, startup);
+            assert!(!target.restore_documents);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn reject_wrong_envelope_nested_duplicates_and_invalid_values() -> Result<()> {
+        let text = String::from_utf8(encode(&fixture(), false)?)?;
+        let file: Value = serde_json::from_str(&text)?;
+        for (key, val) in [
+            ("version", json!(2)),
+            ("scope", json!("Startup")),
+            ("format", json!("DXPPrf")),
+            ("other", json!(1)),
+        ] {
+            let mut changed = file.clone();
+            changed[key] = val;
+            assert!(decode(&serde_json::to_vec(&changed)?).is_err());
+        }
+        for (key, val) in [
+            ("files", json!({})),
+            ("document_path", json!("/tmp/x")),
+            ("rotation_step", json!("NaN")),
+            ("click_mode", json!(9)),
+            ("navigation_dim", json!(101)),
+            ("scene_steps", json!(["1", "1e999"])),
+            (
+                "wheel",
+                json!({"horizontal":0,"vertical":0,"zoom":1,"layer":2}),
+            ),
+            ("reopen_group", json!("true")),
+        ] {
+            let mut changed = file.clone();
+            changed["settings"][key] = val;
+            assert!(decode(&serde_json::to_vec(&changed)?).is_err(), "{key}");
+        }
+        for key in ["version", "reopen_group", "horizontal"] {
+            let name = format!("\"{key}\":");
+            let broken = text.replacen(&name, &format!("{name}0,{name}"), 1);
+            assert!(decode(broken.as_bytes()).is_err(), "{key}");
+        }
+        let mut missing = file.clone();
+        missing["settings"]
+            .as_object_mut()
+            .unwrap()
+            .remove("palette");
+        assert!(decode(&serde_json::to_vec(&missing)?).is_err());
+        Ok(())
+    }
+}
