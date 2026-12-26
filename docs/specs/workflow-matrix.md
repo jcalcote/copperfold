@@ -3405,3 +3405,10 @@ DC-373–376 retain table editing, generated schedules, controlled templates and
 
 - Result. Paired and loose placement controls, physical-only solder nuts, independent eligibility and area exclusion, stack declarations, common plot registration, asymmetric rear placement, X2 aperture classes and fine overlays checked after source retirement. CM5 IO group and STEP checks passed. Stock Minima J701 and sub-grid patterns, PIC naming and large-job IPC remain release checks under M9, M8U and M10.
 - Interaction. X11 and native Wayland Import Wizard Back and Finish, Design → Layer Stack Manager, Pad Stacks, Save All, Undo/Redo, OutJob setup, invalid origin recovery, cancellation, filters and F9. REF-82 differences and unverified variants, alternate entries and editing paths in the evidence. Public-reference comparison only.
+
+## M8R zones and teardrops
+
+2026-12-25 · IO-001/002/004/005 · [Contract and sources](013-m08r.md) · [Independent checks](../verification/013-m08r.md)
+
+- Result. Tested source priority, pad and footprint inheritance, hatch, islands, clipping, threshold, conflict and contact after native reopen. Verified 165 attached teardrops and host edits, undo, six-layer mounting and jumper controls and J4 continuity. Cache difference notices require review. Stock paired Minima and PIC remain M9 controls.
+- Interaction. X11 and native Wayland File → Import Wizard, PCB, Tools → Polygon Pours → Polygon Manager, context repour, membership, priority, shelf and restore, Tools → Teardrops, Add, Remove, Cancel and history. REF-83 differences and unverified alternates in the review. Advanced taper authoring remains DC-225.

@@ -2032,8 +2032,21 @@ pub enum CustomClearance {
     Outline,
     ConvexHull,
 }
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LandRules {
+    pub gap: Option<i64>,
+    pub width: Option<i64>,
+    pub teardrops: std::collections::BTreeMap<String, String>,
+}
+impl LandRules {
+    pub fn empty(&self) -> bool {
+        self.gap.is_none() && self.width.is_none() && self.teardrops.is_empty()
+    }
+}
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FootprintPad {
+    #[serde(default, skip_serializing_if = "LandRules::empty")]
+    pub zone_rules: LandRules,
     /// Anchor dimensions and shape remain physical. The associated filled
     /// copper paths live in footprint coordinates, linked by pad UUID.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2109,8 +2122,28 @@ impl PadFrame {
     }
 }
 impl FootprintPad {
+    pub fn zone_style(&self, footprint: Option<u16>) -> Option<crate::pcb::Connect> {
+        use crate::pcb::Connect;
+        match self.zone_connect.or(footprint) {
+            Some(0) => Some(Connect::None),
+            Some(1) => Some(Connect::Thermal),
+            Some(2) => Some(Connect::Direct),
+            Some(3) => Some(if self.drill > 0 {
+                Connect::Thermal
+            } else {
+                Connect::Direct
+            }),
+            _ => None,
+        }
+    }
+
     pub fn valid_apertures(&self) -> bool {
-        (self.frame.function != Some(PadFunction::Bga) || self.drill == 0)
+        self.zone_connect.is_none_or(|n| n <= 3)
+            && [self.zone_rules.gap, self.zone_rules.width]
+                .into_iter()
+                .flatten()
+                .all(|n| (1..=400_000_000).contains(&n))
+            && (self.frame.function != Some(PadFunction::Bga) || self.drill == 0)
             && (self.mask_side.is_none()
                 || self.drill > 0 && self.layer_mask == 3 && self.process.is_none())
             && self.corner_radius.is_none_or(|r| {

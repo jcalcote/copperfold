@@ -78,6 +78,10 @@ pub(super) fn validate_route(item: &Node, tag: &str) -> Result<()> {
             Node::Atom(value) | Node::QuotedNet(value) => bail!("Unexpected {tag} token {value}"),
             Node::List(_) => {
                 let key = field.atom(0)?;
+                if tag == "via" && key == "teardrops" {
+                    kicad::drop_settings(item)?;
+                    continue;
+                }
                 if tag == "via"
                     && matches!(
                         key,

@@ -2109,8 +2109,12 @@ impl Engine {
                 ));
             }
         }
-        if documents.contains(&next.pcb.id) {
-            crate::teardrops::retire(&self.state, &mut next, &mut objects);
+        if documents.contains(&next.pcb.id) || documents.contains(&next.footprints.id) {
+            let before = objects.len();
+            crate::teardrops::retire(&self.state, &mut next, &mut objects)?;
+            if objects.len() != before && !documents.contains(&next.pcb.id) {
+                documents.push(next.pcb.id);
+            }
         }
         if converting.is_some()
             && crate::connectivity::membership(&self.state)
@@ -4917,6 +4921,9 @@ fn apply_reporting(
         }
         Command::SetPolygons { mut polygons } => {
             for z in &mut polygons {
+                if let Some(old) = state.pcb.board.pours.polygons.iter().find(|p| p.id == z.id) {
+                    z.kicad.clone_from(&old.kicad);
+                }
                 if z.same_net.is_none() && matches!(z.zone, eda_model::pcb::Zone::Pour(_)) {
                     z.same_net = match state.pcb.board.pours.polygons.iter().find(|p| p.id == z.id)
                     {

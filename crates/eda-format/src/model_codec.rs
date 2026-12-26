@@ -278,6 +278,7 @@ fn known_fields(kind: u8, stream: &str, tag: u16) -> Option<&'static [u16]> {
         (1, "Main", 6) => Some(&[1, 2, 3]),
         (2, "Board/Data", 40) => Some(&[
             1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24,
+            25, 26,
         ]),
         (2, "Board/Data", 49) => Some(&[1, 2, 3, 4, 5]),
         (2, "Board/Data", 48) => Some(&[1, 2, 3, 4, 5]),
@@ -299,7 +300,7 @@ fn known_fields(kind: u8, stream: &str, tag: u16) -> Option<&'static [u16]> {
         (4, "Footprints/Data", 33) => Some(&[1]),
         (4, "Footprints/Data", 30) => Some(&[1, 2, 3, 4, 5, 6, 7, 8]),
         (4, "Pads/Data", 31) => Some(&[
-            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22,
+            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23,
         ]),
         _ => None,
     }
@@ -1712,6 +1713,9 @@ pub fn encode_footprints(model: &FootprintLibrary) -> Result<NativeDocument, For
             if let Some(x) = pad.paste_expansion {
                 fields.push(number(14, x));
             }
+            if !pad.zone_rules.empty() {
+                fields.push(process_field(23, &pad.zone_rules)?);
+            }
             if let Some(z) = pad.zone_connect {
                 fields.push(small(15, z));
             }
@@ -1870,6 +1874,7 @@ pub fn decode_footprints(doc: &NativeDocument) -> Result<FootprintLibrary, Forma
                 .map_err(|_| FormatError::Invalid("pad package length".into()))?,
             clearance: read_optional_number(row, 17)?,
             paste_expansion: read_optional_number(row, 14)?,
+            zone_rules: process_value(row, 23)?.unwrap_or_default(),
             zone_connect: optional(row, 15, 6)?
                 .map(|_| read_small(row, 15))
                 .transpose()?,
@@ -1969,7 +1974,8 @@ fn validate_synced(p: &Pcb) -> Result<(), FormatError> {
     Ok(())
 }
 fn extended_primitive(p: &eda_model::primitive::Primitive) -> bool {
-    !p.profile.is_empty()
+    p.source_keepout
+        || !p.profile.is_empty()
         || p.mark.is_some()
         || p.ink.curve.is_some()
         || p.caption.is_some()
@@ -2010,7 +2016,19 @@ pub fn encode_pcb(model: &Pcb) -> Result<NativeDocument, FormatError> {
         }
         if !model.board.drops.empty() {
             fields.push(field(
-                19,
+                if !model.board.drops.unresolved.is_empty()
+                    || !model.board.drops.via_settings.is_empty()
+                    || model
+                        .board
+                        .drops
+                        .owners
+                        .values()
+                        .any(|o| o.imported.is_some() || o.shape.locked)
+                {
+                    26
+                } else {
+                    19
+                },
                 5,
                 serde_json::to_vec(&model.board.drops)
                     .map_err(|e| FormatError::Invalid(e.to_string()))?,
@@ -2082,6 +2100,14 @@ pub fn encode_pcb(model: &Pcb) -> Result<NativeDocument, FormatError> {
                 .any(|z| z.pattern.mode != eda_model::pcb::PourMode::Solid);
             fields.push(field(
                 if model
+                    .board
+                    .pours
+                    .polygons
+                    .iter()
+                    .any(|p| p.kicad.is_some() || p.locked)
+                {
+                    25
+                } else if model
                     .board
                     .pours
                     .polygons
@@ -2378,8 +2404,8 @@ pub fn decode_pcb_template(doc: &NativeDocument) -> Result<Pcb, FormatError> {
                         .and_then(|row| {
                             row.fields.iter().find(|g| {
                                 g.id == f.id
-                                    || ([3, 8, 15, 16, 20].contains(&f.id)
-                                        && [3, 8, 15, 16, 20].contains(&g.id))
+                                    || ([3, 8, 15, 16, 20, 25].contains(&f.id)
+                                        && [3, 8, 15, 16, 20, 25].contains(&g.id))
                             })
                         })
                         .ok_or_else(unsupported)?;
@@ -2493,7 +2519,14 @@ pub fn decode_pcb(doc: &NativeDocument) -> Result<Pcb, FormatError> {
             .transpose()
             .map_err(|e| FormatError::Invalid(e.to_string()))?
             .unwrap_or_default(),
-        drops: read_appearance(board_rows[0], 19)?,
+        drops: if let Some(source) = process_value(board_rows[0], 26)? {
+            if optional(board_rows[0], 19, 5)?.is_some() {
+                return Err(FormatError::Invalid("Duplicate teardrop owners".into()));
+            }
+            source
+        } else {
+            read_appearance(board_rows[0], 19)?
+        },
         timing: read_appearance(board_rows[0], 14)?,
         signals: read_appearance(board_rows[0], 13)?,
         placement: optional(board_rows[0], 12, 5)?
@@ -2524,7 +2557,7 @@ pub fn decode_pcb(doc: &NativeDocument) -> Result<Pcb, FormatError> {
             .unwrap_or_default(),
         pours: {
             let mut plan = None;
-            for field in [3, 8, 15, 16, 20] {
+            for field in [3, 8, 15, 16, 20, 25] {
                 if let Some(bytes) = optional(board_rows[0], field, 5)?
                     && plan.replace(bytes).is_some()
                 {
@@ -2729,7 +2762,7 @@ pub fn decode_pcb(doc: &NativeDocument) -> Result<Pcb, FormatError> {
         && !board_rows[0]
             .fields
             .iter()
-            .any(|f| matches!(f.id, 8 | 15 | 16 | 20) && f.required)
+            .any(|f| matches!(f.id, 8 | 15 | 16 | 20 | 25) && f.required)
     {
         return Err(FormatError::Invalid(
             "Patterned copper requires a mandatory polygon plan".into(),
@@ -2739,10 +2772,24 @@ pub fn decode_pcb(doc: &NativeDocument) -> Result<Pcb, FormatError> {
         && !board_rows[0]
             .fields
             .iter()
-            .any(|f| f.id == 20 && f.required)
+            .any(|f| matches!(f.id, 20 | 25) && f.required)
     {
         return Err(FormatError::Invalid(
             "Same-net policy requires a mandatory polygon plan".into(),
+        ));
+    }
+    if board
+        .pours
+        .polygons
+        .iter()
+        .any(|z| z.kicad.is_some() || z.locked)
+        && !board_rows[0]
+            .fields
+            .iter()
+            .any(|f| f.id == 25 && f.required)
+    {
+        return Err(FormatError::Invalid(
+            "Source island policy or locks require a mandatory polygon plan".into(),
         ));
     }
     if !board.pours.valid(&nets) {

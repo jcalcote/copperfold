@@ -1102,6 +1102,14 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
     let largest_override = physical::max_gap(&state.pcb);
     let search_gap = rules.copper_clearance.max(largest_override);
     let mut findings = surface::findings(state, &rules, &shapes);
+    for (&id, issue) in &state.pcb.board.drops.unresolved {
+        findings.push(finding(
+            "DRC_TEARDROP_HOST",
+            document_id,
+            vec![id],
+            issue.clone(),
+        ));
+    }
     findings.extend(
         crate::connections::board_groups(state)
             .1

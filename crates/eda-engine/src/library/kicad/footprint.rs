@@ -35,6 +35,37 @@ fn package_um(node: &Node) -> Result<Option<u32>> {
     Ok(Some(length))
 }
 
+pub(crate) fn drop_settings(node: &Node) -> Result<std::collections::BTreeMap<String, String>> {
+    let mut controls = std::collections::BTreeMap::new();
+    if node.children("teardrops").next().is_some() {
+        let n = node.one("teardrops")?;
+        for item in n.items().iter().skip(1) {
+            let key = item.atom(0)?;
+            let val = n.scalar(key)?;
+            match key {
+                "enabled" | "allow_two_segments" | "prefer_zone_connections" | "curved_edges" => {
+                    ensure!(matches!(val, "yes" | "no"), "Invalid teardrop {key}")
+                }
+                "best_length_ratio" | "best_width_ratio" | "max_length" | "max_width"
+                | "filter_ratio" => {
+                    let f = val.parse::<f64>()?;
+                    ensure!(f.is_finite() && f >= 0., "Invalid teardrop {key}");
+                }
+                _ => bail!("Unknown teardrop setting {key}"),
+            }
+            controls.insert(key.into(), val.into());
+        }
+    }
+    Ok(controls)
+}
+fn thermal_size(node: &Node, key: &str) -> Result<Option<i64>> {
+    let v = margin(node, key)?;
+    ensure!(
+        v.is_none_or(|n| (1..=400_000_000).contains(&n)),
+        "Invalid {key}"
+    );
+    Ok(v)
+}
 fn clearance(node: &Node) -> Result<Option<i64>> {
     let Some(value) = margin(node, "clearance")? else {
         return Ok(None);
@@ -306,7 +337,7 @@ fn pad(node: &Node, owner: &str, notices: &mut Vec<String>, bottom: bool) -> Res
             "convexhull" => {
                 notice(
                     notices,
-                    "Custom pad convexhull zone option retained. Review generated pours against source outlines before fabrication.",
+                    "Custom pad convexhull applies to zone clearances. Contact checks use the actual copper outline.",
                 );
                 CustomClearance::ConvexHull
             }
@@ -354,7 +385,7 @@ fn pad(node: &Node, owner: &str, notices: &mut Vec<String>, bottom: bool) -> Res
             if n.value("enabled").ok() != Some("no") {
                 notice(
                     notices,
-                    "KiCad pad teardrop settings are not live. Project import reads saved teardrop copper separately. Inspect pad entries before fabrication.",
+                    "KiCad teardrop parameters retained for review. Attached contours retire on host changes. Add uses native straight taper settings. Inspect before fabrication.",
                 );
             }
             continue;
@@ -375,6 +406,9 @@ fn pad(node: &Node, owner: &str, notices: &mut Vec<String>, bottom: bool) -> Res
                     | "solder_paste_margin"
                     | "zone_connect"
                     | "thermal_bridge_angle"
+                    | "thermal_gap"
+                    | "thermal_bridge_width"
+                    | "thermal_width"
                     | "die_length"
                     | "clearance"
                     | "uuid"
@@ -502,6 +536,19 @@ fn pad(node: &Node, owner: &str, notices: &mut Vec<String>, bottom: bool) -> Res
         "pad angle requires more than six decimal places"
     );
     Ok(FootprintPad {
+        zone_rules: eda_model::schematic::LandRules {
+            teardrops: drop_settings(node)?,
+            gap: thermal_size(node, "thermal_gap")?,
+            width: {
+                let modern = thermal_size(node, "thermal_bridge_width")?;
+                let legacy = thermal_size(node, "thermal_width")?;
+                ensure!(
+                    modern.is_none() || legacy.is_none(),
+                    "Ambiguous thermal width"
+                );
+                modern.or(legacy)
+            },
+        },
         custom: policy,
         source_tenting,
         mask_side,
@@ -1019,7 +1066,10 @@ pub(super) fn footprint(
                 .map_err(|e| {
                     anyhow::anyhow!("{reference} pad {} · {e:#}", node.atom(1).unwrap_or("?"))
                 })?;
-                land.clearance = land.clearance.filter(|c| *c != 0).or(local_clearance);
+                land.clearance = land
+                    .clearance
+                    .filter(|c| *c != 0 || version.is_some_and(|v| v >= 20241229))
+                    .or(local_clearance);
                 if land.custom.is_some()
                     && node.one("layers")?.items().len() == 2
                     && node

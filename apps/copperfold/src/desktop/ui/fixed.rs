@@ -325,6 +325,22 @@ impl DesktopApp {
         let Some((_, draft)) = &mut self.fixed.properties else {
             return false;
         };
+        if let Some(issue) = s.pcb.board.drops.unresolved.get(&old.id) {
+            ui.colored_label(Color32::LIGHT_RED, issue);
+        } else if let Some(o) = s.pcb.board.drops.owners.get(&old.id) {
+            ui.strong(if o.imported.is_some() {
+                "Imported teardrop"
+            } else {
+                "Generated teardrop"
+            });
+            ui.label("Host edits retire this region. Editing the contour makes it independent.");
+            ui.collapsing("Hosts", |ui| {
+                ui.label(format!("Track {}\nTerminal {}", o.track, o.land));
+                if let Some(id) = o.imported.as_ref().and_then(|v| v.continuation) {
+                    ui.label(format!("Second track {id}"));
+                }
+            });
+        }
         fields(ui, s, draft, None);
         ui.toggle_value(&mut self.fixed.assigning, "Assign Net · pick object");
         let fill = draft.kind == CopperKind::Fill;

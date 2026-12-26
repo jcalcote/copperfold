@@ -8,71 +8,213 @@ use eda_model::{
     pcb::{CopperKind, DropOwner, DropPad, DropSettings, FixedCopper},
 };
 
-pub(crate) fn retire(before: &ProjectState, after: &mut ProjectState, changed: &mut Vec<Id>) {
-    if after.pcb.board.drops.owners.is_empty() {
+fn runs(t: &Track) -> impl Iterator<Item = (Point, Point)> + '_ {
+    t.vertices
+        .windows(2)
+        .flat_map(|w| [(w[0], w[1]), (w[1], w[0])])
+}
+/// Find a route leaving the land and passing through the narrow end of
+/// the clipped region. A second segment can own the tip after a bend.
+/// Center overlap alone would select every branch at a junction.
+fn attachment(
+    s: &ProjectState,
+    lands: &[Copper],
+    f: &FixedCopper,
+) -> Result<DropOwner, &'static str> {
+    let ring = crate::fixed_copper::outline(f);
+    let tracks: Vec<_> = s
+        .pcb
+        .tracks
+        .iter()
+        .filter(|t| Some(t.net_id) == f.net_id && t.layer == f.layer)
+        .collect();
+    let mut candidates = std::collections::BTreeMap::new();
+    for land in lands.iter().filter(|l| {
+        l.net_id == f.net_id
+            && l.layers & f.bit() != 0
+            && crate::fixed_copper::gap(&ring, l.shape) == 0.
+    }) {
+        let distance = |p| geometry::separation(land.shape, Shape::Circle(p, 0.));
+        let tip = ring
+            .iter()
+            .max_by(|&&a, &&b| distance(a).total_cmp(&distance(b)))
+            .unwrap();
+        if distance(*tip) <= 0. {
+            continue;
+        }
+        for &t in &tracks {
+            let radius = t.width as f64 / 2.;
+            for (a, b) in runs(t) {
+                if distance(a.into()) > 0.
+                    || crate::fixed_copper::gap(&ring, Shape::Capsule(a.into(), b.into(), radius))
+                        > 0.
+                {
+                    continue;
+                }
+                let reaches = |a: Point, b: Point, radius: f64| {
+                    geometry::separation(
+                        Shape::Circle(*tip, 0.),
+                        Shape::Capsule(a.into(), b.into(), radius),
+                    ) <= 2.
+                };
+                let mut add = |next: Option<&Track>| {
+                    let continuation = next.map(|r| r.id);
+                    let routes = std::iter::once(t).chain(next).cloned().collect();
+                    candidates.insert(
+                        (land.object_id, t.id, continuation),
+                        eda_model::pcb::DropAttachment {
+                            anchor: land.anchor(),
+                            continuation,
+                            routes,
+                        },
+                    );
+                };
+                if reaches(a, b, radius) {
+                    add(None);
+                } else if distance(b.into()) > 0.
+                    && crate::fixed_copper::gap(&ring, Shape::Circle(b.into(), radius)) == 0.
+                {
+                    // A segment wholly inside the terminal cannot own
+                    // the taper. Start at the exiting segment instead.
+                    for &next in &tracks {
+                        if next.id != t.id
+                            && runs(next)
+                                .any(|(q, r)| q == b && reaches(q, r, next.width as f64 / 2.))
+                        {
+                            add(Some(next));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if candidates.len() > 1 {
+        return Err("ambiguous route or terminal");
+    }
+    let ((land, track, _), attachment) = candidates
+        .pop_first()
+        .ok_or("missing terminal or route contact")?;
+    Ok(DropOwner {
+        land,
+        track,
+        pad: DropPad::capture(s, land),
+        shape: f.clone(),
+        imported: Some(attachment),
+    })
+}
+pub(crate) fn attach(
+    s: &mut ProjectState,
+    items: Vec<FixedCopper>,
+    notes: &mut std::collections::BTreeSet<String>,
+) {
+    if items.is_empty() {
         return;
+    }
+    let lands = geometry::lands(s);
+    let mut linked = 0;
+    for f in items {
+        match attachment(s, &lands, &f) {
+            Ok(owner) => {
+                s.pcb.board.drops.owners.insert(f.id, owner);
+                linked += 1;
+            }
+            Err(reason) => {
+                let p = f.vertices[0];
+                let message = format!(
+                    "Teardrop {:?} ({:.6}, {:.6}) mm · {reason}. Delete the detached region and regenerate, or refill the source and reimport before output.",
+                    f.layer,
+                    p.x as f64 * 0.00000254,
+                    p.y as f64 * 0.00000254
+                );
+                notes.insert(message.clone());
+                s.pcb.board.drops.unresolved.insert(f.id, message);
+            }
+        }
+        s.pcb.board.fixed_copper.push(f);
+    }
+    notes.insert(format!(
+        "{linked} teardrops attached to routing. {} unresolved.",
+        s.pcb.board.drops.unresolved.len()
+    ));
+}
+
+pub(crate) fn retire(
+    before: &ProjectState,
+    after: &mut ProjectState,
+    changed: &mut Vec<Id>,
+) -> Result<(), EngineError> {
+    let pcb = &mut after.pcb;
+    let board = &mut pcb.board;
+    board
+        .drops
+        .via_settings
+        .retain(|id, _| pcb.vias.iter().any(|v| v.id == *id));
+    board
+        .drops
+        .unresolved
+        .retain(|id, _| board.fixed_copper.iter().any(|f| f.id == *id));
+    if board.drops.owners.is_empty() {
+        return Ok(());
     }
     let old = geometry::lands(before);
     let new = geometry::lands(after);
-    let changed_pads: std::collections::HashSet<_> = after
+    let mut removals = vec![];
+    let pads: std::collections::HashMap<_, _> = after
         .pcb
         .board
         .drops
         .owners
         .values()
-        .filter(|o| o.pad != DropPad::capture(after, o.land))
-        .map(|o| o.land)
+        .map(|o| (o.land, DropPad::capture(after, o.land)))
         .collect();
-    let pcb = &mut after.pcb;
-    let board = &mut pcb.board;
-    let owners = &mut board.drops.owners;
-    owners.retain(|id, o| {
-        if !board.fixed_copper.contains(&o.shape)
-            || o.shape.id != *id
-            || o.shape.locked
-            || o.shape.kind != CopperKind::Teardrop
-        {
-            return false;
+    for (&id, o) in &mut after.pcb.board.drops.owners {
+        let Some(item) = after.pcb.board.fixed_copper.iter().find(|f| f.id == id) else {
+            removals.push(id);
+            continue;
+        };
+        o.shape.locked = item.locked;
+        if o.shape != *item {
+            // A deliberate contour edit makes this an authored region.
+            removals.push(id);
+            continue;
         }
-        if !before.pcb.board.drops.owns(&o.shape) {
-            return true;
+        let Some(original) = before.pcb.board.drops.owners.get(&id) else {
+            continue;
+        };
+        if o.shape.vertices != original.shape.vertices {
+            continue;
         }
-        let unchanged = before
-            .pcb
-            .tracks
-            .iter()
-            .find(|t| t.id == o.track)
-            .is_some_and(|t| {
-                pcb.tracks.iter().any(|v| {
-                    v.id == o.track
-                        && v.net_id == t.net_id
-                        && v.width == t.width
-                        && v.layer == t.layer
-                        && v.vertices == t.vertices
-                })
-            });
-        if o.pad != DropPad::capture(before, o.land)
-            || !old.iter().any(|l| {
-                l.object_id == o.land
-                    && l.net_id == o.shape.net_id
-                    && l.layers & o.shape.bit() != 0
-                    && Some(&l.anchor()) == o.shape.vertices.first()
-            })
-        {
-            return false;
-        }
-        let on_layer = |c: &&Copper| c.object_id == o.land && c.layers & o.shape.bit() != 0;
-        if !unchanged
-            || changed_pads.contains(&o.land)
+        let on_layer = |c: &&Copper| c.object_id == o.land && c.layers & item.bit() != 0;
+        let track_changed = |track| {
+            !before
+                .pcb
+                .tracks
+                .iter()
+                .find(|t| t.id == track)
+                .is_some_and(|t| after.pcb.tracks.iter().any(|v| t.same_copper(v)))
+        };
+        if track_changed(o.track)
+            || o.imported
+                .as_ref()
+                .and_then(|v| v.continuation)
+                .is_some_and(track_changed)
             || !old.iter().filter(on_layer).eq(new.iter().filter(on_layer))
+            || o.pad != pads[&o.land]
         {
-            board.fixed_copper.retain(|f| f.id != *id);
-            changed.push(*id);
-            false
-        } else {
-            true
+            if item.locked || original.shape.locked {
+                return Err(EngineError::RouteEdit(format!(
+                    "Locked teardrop {id} · unlock the teardrop in Properties before editing its host"
+                )));
+            }
+            after.pcb.board.fixed_copper.retain(|f| f.id != id);
+            changed.push(id);
+            removals.push(id);
         }
-    });
+    }
+    for id in removals {
+        after.pcb.board.drops.owners.remove(&id);
+    }
+    Ok(())
 }
 
 fn outline(
@@ -191,6 +333,51 @@ pub(crate) fn apply(
     let mut changed = Vec::new();
     let tracks = s.pcb.tracks.clone();
     let mut pending = Vec::new();
+    let mut occupied = std::collections::HashSet::new();
+    for (&id, o) in &s.pcb.board.drops.owners {
+        if o.imported.is_none() && !o.shape.locked {
+            continue;
+        }
+        occupied.insert((o.land, o.track));
+        let more = o.imported.as_ref().and_then(|a| a.continuation);
+        if ids.is_some_and(|scope| {
+            !scope.contains(&o.track)
+                && !scope.contains(&o.land)
+                && !scope.contains(&id)
+                && !more.is_some_and(|n| scope.contains(&n))
+        }) {
+            continue;
+        }
+        let enabled = match &o.pad {
+            Some(p) if p.drill == 0 => settings.smd,
+            Some(_) => settings.through,
+            None => settings.vias,
+        };
+        if !enabled {
+            continue;
+        }
+        let result = if o.shape.locked {
+            "locked teardrop · unlock in Properties"
+        } else if s
+            .pcb
+            .tracks
+            .iter()
+            .any(|t| (t.id == o.track || Some(t.id) == more) && t.locked)
+        {
+            "locked track"
+        } else if remove {
+            changed.push(id);
+            "removed"
+        } else {
+            "imported contour unchanged · remove before resizing"
+        };
+        rows.push(format!("{:?} · {id} · {result}", o.shape.layer));
+    }
+    for id in &changed {
+        s.pcb.board.drops.owners.remove(id);
+        s.pcb.board.fixed_copper.retain(|f| f.id != *id);
+    }
+    rows.extend(s.pcb.board.drops.unresolved.values().cloned());
     for t in &tracks {
         let n = t.vertices.len();
         for (a, b) in [
@@ -202,6 +389,9 @@ pub(crate) fn apply(
             }) else {
                 continue;
             };
+            if occupied.contains(&(land.object_id, t.id)) {
+                continue;
+            }
             if ids.is_some_and(|v| !v.contains(&t.id) && !v.contains(&land.object_id)) {
                 continue;
             }
@@ -273,6 +463,7 @@ pub(crate) fn apply(
             };
             shape.id = id;
             let owner = DropOwner {
+                imported: None,
                 track: t.id,
                 land: land.object_id,
                 pad: DropPad::capture(s, land.object_id),

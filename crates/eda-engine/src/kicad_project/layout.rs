@@ -1112,6 +1112,13 @@ pub fn convert_project_with_prior(
         residuals.insert(id, [residual(n.one("at")?)?; 2]);
         let size = scalar(n, "size")?;
         let drill = scalar(n, "drill")?;
+        let settings = kicad::drop_settings(n)?;
+        if !settings.is_empty() {
+            board.board.drops.via_settings.insert(id, settings);
+            report.notices.insert(
+                "Via teardrop settings retained for review. Add uses native taper settings.".into(),
+            );
+        }
         board.vias.push(Via {
             protection,
             diameter_nm: Some(size.nm() as i64),
@@ -1260,7 +1267,7 @@ pub fn convert_project_with_prior(
             .or_default()
             .insert(filename.with_extension("kicad_pcb"));
     }
-    read_pours(&mut state, path, &doc, Some((&names, &mut report)))?;
+    let (_, saved) = read_pours(&mut state, path, &doc, Some((&names, &mut report)))?;
     if let Some(source) = state
         .pcb
         .board
@@ -1373,6 +1380,18 @@ pub fn convert_project_with_prior(
             && f.object_ids.iter().any(|id| isolated.contains(id))),
         "Unassigned singleton pad touches other copper"
     );
+    // Compare the same geometry as DRC after installing residuals,
+    // mask rules and process settings. Reuse the final fill cache.
+    let mut notes = BTreeSet::new();
+    zones::compare(&state, saved, &mut notes);
+    for note in notes {
+        report
+            .notice_sources
+            .entry(note.clone())
+            .or_default()
+            .insert(filename.with_extension("kicad_pcb"));
+        report.notices.insert(note);
+    }
     summarize_board(&state, &mut report, &findings);
     crate::mechanical::check_placements(&state)?;
     state.manifest.set_workflow(false);

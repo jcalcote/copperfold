@@ -45,12 +45,142 @@ fn length(ui: &mut egui::Ui, n: &mut i64, name: &str) {
     }
     ui.end_row();
 }
+fn preview(ui: &mut egui::Ui, z: &Polygon, s: &ProjectState) {
+    let (rect, _) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 152.), egui::Sense::hover());
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, 2., Color32::from_rgb(23, 29, 36));
+    let bounds =
+        s.pcb
+            .board
+            .outline
+            .iter()
+            .chain(&z.outline)
+            .fold(egui::Rect::NOTHING, |mut r, p| {
+                r.extend_with(egui::pos2(p.x as f32, -(p.y as f32)));
+                r
+            });
+    let scale =
+        ((rect.width() - 15.) / bounds.width()).min((rect.height() - 15.) / bounds.height());
+    if !scale.is_finite() || scale <= 0. {
+        return;
+    }
+    let draw = |points: &[Point], color| {
+        if points.len() >= 3 {
+            painter.add(egui::Shape::closed_line(
+                points
+                    .iter()
+                    .map(|p| {
+                        rect.center()
+                            + (egui::pos2(p.x as f32, -(p.y as f32)) - bounds.center()) * scale
+                    })
+                    .collect(),
+                egui::Stroke::new(1.5, color),
+            ));
+        }
+    };
+    draw(&s.pcb.board.outline, Color32::GRAY);
+    draw(&z.outline, Color32::GOLD);
+    for hole in &z.voids {
+        draw(hole, Color32::LIGHT_RED);
+    }
+}
+fn source(ui: &mut egui::Ui, z: &Polygon, s: &ProjectState) {
+    let Zone::Pour(net) = z.zone else {
+        return;
+    };
+    if let Some(metadata) = &z.kicad {
+        ui.weak("Isolated zones retain all fragments. Removal and area limits affect only floating fragments of connected zones.");
+        ui.collapsing("KiCad source settings", |ui| {
+            ui.weak("Original values for review. Native settings above govern repour.");
+            if let Some(id) = metadata.uuid {
+                ui.label(format!("Tie order by UUID {id}"));
+            }
+            ui.label(format!(
+                "Corner tolerance {} nm",
+                metadata.max_error_nm.unwrap_or(5000)
+            ));
+            for (key, value) in &metadata.controls {
+                ui.label(format!("{key}  {value}"));
+            }
+        });
+    }
+    ui.collapsing("Effective pad connections", |ui| {
+        ui.weak("Priority from highest to lowest is component rule, pad, footprint, polygon.");
+        egui::ScrollArea::vertical()
+            .id_salt("pad-connections")
+            .max_height(145.)
+            .show(ui, |ui| {
+                let lands: std::collections::HashMap<_, _> = s
+                    .footprints
+                    .footprints
+                    .iter()
+                    .flat_map(|f| {
+                        f.pads
+                            .iter()
+                            .map(move |p| (p.id, (p, f.details.zone_connect)))
+                    })
+                    .collect();
+                let owners: std::collections::HashMap<_, _> =
+                    s.pcb.components.iter().map(|c| (c.id, c)).collect();
+                for pad in s.pcb.pads.iter().filter(|p| p.net_id == Some(net)) {
+                    let Some(&(land, fp)) = lands.get(&pad.footprint_pad_id) else {
+                        continue;
+                    };
+                    let Some(c) = owners.get(&pad.component_id) else {
+                        continue;
+                    };
+                    let rule = z.relief.get(&c.id);
+                    let style = rule
+                        .map(|v| v.style)
+                        .or(land.zone_style(fp))
+                        .or(if land.drill == 0 { z.surface } else { None })
+                        .unwrap_or(z.pads);
+                    let name = match style {
+                        Connect::None => "None",
+                        Connect::Thermal => "Relief",
+                        Connect::Direct => "Direct",
+                    };
+                    let via = if rule.is_some() {
+                        "Component"
+                    } else if land.zone_connect.is_some() {
+                        "Pad"
+                    } else if fp.is_some() {
+                        "Footprint"
+                    } else {
+                        "Polygon"
+                    };
+                    let code =
+                        |n: Option<u16>| n.map_or_else(|| "–".to_string(), |v| v.to_string());
+                    ui.label(format!(
+                        "{}-{}   {name} · {via}   (pad {}, footprint {})",
+                        c.designator,
+                        pad.number,
+                        code(land.zone_connect),
+                        code(fp)
+                    ));
+                    if style == Connect::Thermal {
+                        let gap = rule.map(|v| v.gap).or(land.zone_rules.gap).unwrap_or(z.gap);
+                        let width = rule
+                            .map(|v| v.width)
+                            .or(land.zone_rules.width)
+                            .unwrap_or(z.width);
+                        ui.weak(format!(
+                            "Target gap {:.4} mm · width {:.4} mm",
+                            gap as f64 * 0.00000254,
+                            width as f64 * 0.00000254
+                        ));
+                    }
+                }
+            });
+    });
+}
 fn settings(ui: &mut egui::Ui, z: &mut Polygon, s: &ProjectState) {
     ui.horizontal(|ui| {
         ui.label("Name");
         ui.text_edit_singleline(&mut z.name);
     });
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         for layer in s.pcb.board.layers() {
             ui.selectable_value(&mut z.layer, layer, s.pcb.board.title(layer));
         } //"Bottom Layer");
@@ -68,9 +198,14 @@ fn settings(ui: &mut egui::Ui, z: &mut Polygon, s: &ProjectState) {
                     .nets
                     .iter()
                     .find(|n| n.id == *net)
-                    .map_or("Choose net", |n| n.name.as_str()),
+                    .map_or(if net.is_nil() { "No Net" } else { "Choose net" }, |n| {
+                        n.name.as_str()
+                    }),
             )
             .show_ui(ui, |ui| {
+                if z.kicad.is_some() {
+                    ui.selectable_value(net, Id::nil(), "No Net");
+                }
                 for n in &s.pcb.nets {
                     ui.selectable_value(net, n.id, &n.name);
                 }
@@ -94,6 +229,21 @@ fn settings(ui: &mut egui::Ui, z: &mut Polygon, s: &ProjectState) {
             length(ui, &mut pattern.track_width, "Track Width");
             if pattern.mode == PourMode::Hatched {
                 length(ui, &mut pattern.grid_size, "Grid Size");
+                if let Hatch::Angled(a) = &mut pattern.hatch {
+                    ui.label("Grid angle");
+                    let mut value = f64::from(*a) * 1e-6;
+                    if ui
+                        .add(
+                            egui::DragValue::new(&mut value)
+                                .suffix("°")
+                                .range(-360.0..=360.),
+                        )
+                        .changed()
+                    {
+                        *a = (value * 1e6).round() as i32;
+                    }
+                    ui.end_row();
+                }
                 ui.label("Hatch Mode");
                 ui.horizontal(|ui| {
                     for (kind, name) in [
@@ -107,7 +257,11 @@ fn settings(ui: &mut egui::Ui, z: &mut Polygon, s: &ProjectState) {
                 });
                 ui.end_row();
             }
-            length(ui, &mut pattern.min_length, "Min Prim Length");
+            if z.pattern.hatch_windows(z.kicad.is_some()) {
+                length(ui, &mut z.neck, "Min Thickness");
+            } else {
+                length(ui, &mut z.pattern.min_length, "Min Prim Length");
+            }
         }
         for (label, style) in [("Pads", &mut z.pads), ("Vias", &mut z.vias)] {
             ui.label(label);
@@ -130,7 +284,10 @@ fn settings(ui: &mut egui::Ui, z: &mut Polygon, s: &ProjectState) {
             }
         });
         ui.end_row();
-        if z.surface == Some(Connect::Thermal) || [z.pads, z.vias].contains(&Connect::Thermal) {
+        if z.kicad.is_some()
+            || z.surface == Some(Connect::Thermal)
+            || [z.pads, z.vias].contains(&Connect::Thermal)
+        {
             ui.label("Spoke angle");
             ui.horizontal(|ui| {
                 let mut fixed = z.thermal_angle.is_some();
@@ -172,10 +329,12 @@ fn settings(ui: &mut egui::Ui, z: &mut Polygon, s: &ProjectState) {
         ui.label("Islands");
         ui.checkbox(&mut z.remove_dead, "Remove dead copper");
         ui.end_row();
-        if z.same_net.is_some() || !z.remove_dead {
+        if z.same_net.is_some() && z.kicad.is_none() || !z.remove_dead {
             let scale = (NATIVE_PER_MM as f64).powi(2);
             let mut v = z.min_area as f64 / scale;
-            ui.label(if z.same_net.is_some() {
+            ui.label(if z.kicad.is_some() {
+                "Min floating area"
+            } else if z.same_net.is_some() {
                 "Minimum area"
             } else {
                 "Minimum dead area"
@@ -745,13 +904,18 @@ impl DesktopApp {
             return;
         }
         let Some(s) = &self.state else { return };
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) && !ctx.egui_wants_keyboard_input() {
+            self.polygons = Manager::default();
+            self.status = "Polygon edit cancelled".into();
+            return;
+        }
         let mut open = true;
         let mut action = "";
         let manager = &mut self.polygons;
         surface::tool("Polygon Manager")
             .vscroll(true)
             .open(&mut open)
-            .default_width(460.)
+            .default_width((ctx.content_rect().width() - 96.).clamp(435., 900.))
             .default_height((ctx.content_rect().height() - 120.).clamp(260., 680.))
             .resizable(true)
             .show(ctx, |ui| {
@@ -792,113 +956,151 @@ impl DesktopApp {
                 if manager.draft.is_none() && all.is_empty() {
                     ui.label("Use Place → Polygon Pour to draw an outline.");
                 }
-                egui::ScrollArea::vertical()
-                    .max_height(145.)
-                    .show(ui, |ui| {
-                        let mut list: Vec<_> = all.iter().collect();
-                        list.sort_by_key(|z| std::cmp::Reverse(z.priority));
-                        for z in list {
-                            let net = match z.zone {
-                                Zone::Pour(id) => s
-                                    .pcb
-                                    .nets
-                                    .iter()
-                                    .find(|n| n.id == id)
-                                    .map_or("?", |n| &n.name),
-                                Zone::Cutout => "Cutout",
-                                Zone::Keepout => "Keepout",
-                            };
-                            let count = fills.iter().filter(|i| i.polygon == z.id).count();
-                            let status = if z.shelved {
-                                "Shelved".into()
-                            } else if matches!(z.zone, Zone::Pour(_)) {
-                                let mode = match z.pattern.mode {
-                                    PourMode::Solid => "Solid",
-                                    PourMode::Hatched => "Hatched",
-                                    PourMode::Outline => "Outline Only",
-                                };
-                                format!("{mode} · {count} islands")
-                            } else {
-                                "Active".into()
-                            };
-                            if ui
-                                .selectable_label(
-                                    manager.draft.as_ref().is_some_and(|p| p.id == z.id),
-                                    format!(
-                                        "{}   {}   {}   {}   {status}",
-                                        z.priority,
-                                        z.name,
-                                        layer_name(z.layer),
-                                        net
-                                    ),
-                                )
-                                .clicked()
-                            {
-                                if manager.original != manager.draft {
-                                    manager.warning =
+                let wide = ui.available_width() >= 850.;
+                let mut contents = |ui: &mut egui::Ui| {
+                    ui.vertical(|ui| {
+                        if wide {
+                            ui.set_width(382.);
+                        }
+                        egui::ScrollArea::vertical()
+                            .id_salt("polygon-list")
+                            .max_height(if wide { 290. } else { 145. })
+                            .show(ui, |ui| {
+                                let mut list: Vec<_> = all.iter().collect();
+                                list.sort_by_key(|z| z.pour_order());
+                                for z in list {
+                                    let net = match z.zone {
+                                        Zone::Pour(id) if id.is_nil() => "No Net",
+                                        Zone::Pour(id) => s
+                                            .pcb
+                                            .nets
+                                            .iter()
+                                            .find(|n| n.id == id)
+                                            .map_or("?", |n| &n.name),
+                                        Zone::Cutout => "Cutout",
+                                        Zone::Keepout => "Keepout",
+                                    };
+                                    let count = fills.iter().filter(|i| i.polygon == z.id).count();
+                                    let status = if z.shelved {
+                                        "Shelved".into()
+                                    } else if matches!(z.zone, Zone::Pour(_)) {
+                                        let mode = match z.pattern.mode {
+                                            PourMode::Solid => "Solid",
+                                            PourMode::Hatched => "Hatched",
+                                            PourMode::Outline => "Outline Only",
+                                        };
+                                        format!("{mode} · {count} islands")
+                                    } else {
+                                        "Active".into()
+                                    };
+                                    if ui
+                                        .selectable_label(
+                                            manager.draft.as_ref().is_some_and(|p| p.id == z.id),
+                                            format!(
+                                                "{}   {}   {}   {}   {status}",
+                                                z.priority,
+                                                z.name,
+                                                layer_name(z.layer),
+                                                net
+                                            ),
+                                        )
+                                        .clicked()
+                                    {
+                                        if manager.original != manager.draft {
+                                            manager.warning =
                                         "Apply or Cancel your changes before selecting another row"
                                             .into();
-                                    continue;
+                                            continue;
+                                        }
+                                        manager.revision = self.revision;
+                                        manager.warning.clear();
+                                        manager.draft = Some(z.clone());
+                                        manager.original = Some(z.clone());
+                                    }
                                 }
-                                manager.revision = self.revision;
-                                manager.warning.clear();
-                                manager.draft = Some(z.clone());
-                                manager.original = Some(z.clone());
-                            }
+                            });
+                        if wide && let Some(z) = &manager.draft {
+                            preview(ui, z, s);
                         }
                     });
-                if let Some(z) = &mut manager.draft {
-                    ui.separator();
-                    ui.horizontal(|ui| {
-                        if manager.paused {
-                            if ui.button("Resume Placement").clicked() {
-                                action = "draw";
-                            }
-                        } else if manager.original.is_none() && z.outline.is_empty() {
-                            if ui.button("Start Placement").clicked() {
-                                action = "draw";
-                            }
-                            if ui.button("Use Board Outline").clicked() {
-                                z.outline = s.pcb.board.outline.clone();
-                                action = "apply";
-                            }
-                        } else {
-                            if ui.button("Apply").clicked() {
-                                action = "apply";
-                            }
-                            if ui.button("Edit Vertices").clicked() {
-                                action = "edit";
-                            }
-                            if manager.original.is_some() && ui.button("Delete").clicked() {
-                                action = "delete";
-                            }
-                        }
-                        if ui.button("Cancel").clicked() {
-                            action = "cancel";
-                        }
-                    });
-                    if manager.original.as_ref().is_some_and(|o| o.zone != z.zone) {
-                        ui.colored_label(
+                    ui.vertical(|ui| {
+                        if let Some(z) = &mut manager.draft {
+                            let locked = manager.original.as_ref().is_some_and(|p| p.locked);
+                            ui.separator();
+                            ui.horizontal(|ui| {
+                                if manager.paused {
+                                    if ui.button("Resume Placement").clicked() {
+                                        action = "draw";
+                                    }
+                                } else if manager.original.is_none() && z.outline.is_empty() {
+                                    if ui.button("Start Placement").clicked() {
+                                        action = "draw";
+                                    }
+                                    if ui.button("Use Board Outline").clicked() {
+                                        z.outline = s.pcb.board.outline.clone();
+                                        action = "apply";
+                                    }
+                                } else {
+                                    if ui.button("Apply").clicked() {
+                                        action = "apply";
+                                    }
+                                    if ui
+                                        .add_enabled(!locked, egui::Button::new("Edit Vertices"))
+                                        .clicked()
+                                    {
+                                        action = "edit";
+                                    }
+                                    if manager.original.is_some()
+                                        && ui
+                                            .add_enabled(!locked, egui::Button::new("Delete"))
+                                            .clicked()
+                                    {
+                                        action = "delete";
+                                    }
+                                }
+                                if ui.button("Cancel").clicked() {
+                                    action = "cancel";
+                                }
+                            });
+                            if manager.original.as_ref().is_some_and(|o| o.zone != z.zone) {
+                                ui.colored_label(
                             Color32::YELLOW,
                             "Changing net may disconnect pads. Check airwires after rebuilding.",
                         );
-                    }
-                    settings(ui, z, s);
-                    if let Some(error) = z.pattern_error() {
-                        ui.colored_label(Color32::LIGHT_RED, error);
-                    } else if z.pattern.mode == PourMode::Hatched
-                        && z.pattern.track_width >= z.pattern.grid_size
-                    {
-                        ui.label(
-                            "Tracks meet or overlap. Min Prim Length still filters each span.",
-                        );
-                    } else if z.pattern.mode != PourMode::Solid && z.remove_dead {
-                        ui.label(if z.same_net.is_some() {
-                            "Remove dead copper hides islands without a path to a pad."
-                        } else {
-                            "Legacy removal requires a same-net contact."
-                        });
-                    }
+                            }
+                            ui.checkbox(&mut z.locked, "Locked");
+                            if locked {
+                                ui.weak("Clear Locked and Apply before editing.");
+                            }
+                            ui.add_enabled_ui(!locked, |ui| settings(ui, z, s));
+                            source(ui, z, s);
+                            if let Some(error) = z.pattern_error() {
+                                ui.colored_label(Color32::LIGHT_RED, error);
+                            } else if z.pattern.mode == PourMode::Hatched
+                                && z.pattern.track_width >= z.pattern.grid_size
+                            {
+                                ui.label(if z.pattern.hatch_windows(z.kicad.is_some()) {
+                                    "Tracks meet or overlap. No openings remain."
+                                } else {
+                                    "Tracks meet or overlap. Min Prim Length still filters each span."
+                                });
+                            } else if z.kicad.is_none()
+                                && z.pattern.mode != PourMode::Solid
+                                && z.remove_dead
+                            {
+                                ui.label(if z.same_net.is_some() {
+                                    "Remove dead copper hides islands without a path to a pad."
+                                } else {
+                                    "Legacy removal requires a same-net contact."
+                                });
+                            }
+                        }
+                    });
+                };
+                if wide {
+                    ui.horizontal_top(contents);
+                } else {
+                    contents(ui);
                 }
             });
         if !open || action == "cancel" {

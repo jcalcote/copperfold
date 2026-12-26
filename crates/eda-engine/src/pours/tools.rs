@@ -214,7 +214,7 @@ fn reorder(zones: &mut [Polygon], id: Id, raise: bool) -> Result<Vec<Id>> {
         .filter(|(_, z)| z.layer == layer && matches!(z.zone, Zone::Pour(_)))
         .map(|(i, _)| i)
         .collect();
-    order.sort_by_key(|&i| std::cmp::Reverse(zones[i].priority));
+    order.sort_by_key(|&i| zones[i].pour_order());
     let at = order
         .iter()
         .position(|&i| zones[i].id == id)

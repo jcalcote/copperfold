@@ -63,6 +63,8 @@ fn default_value<T: Default + PartialEq>(value: &T) -> bool {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Primitive {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub source_keepout: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub profile: Vec<crate::marks::ProfileSpan>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -153,18 +155,19 @@ impl Primitive {
             }
     }
     pub fn valid(&self) -> bool {
-        if (!self.profile.is_empty()
-            && !match self.kind {
-                Kind::Cutout => crate::marks::valid_spans(&self.points, &self.profile),
-                // Analytic slot tangencies are indexed independently of the
-                // number of chords used to display each semicircle.
-                Kind::Slot => {
-                    self.profile.len() == 4
-                        && self.profile.iter().filter(|s| s.mid.is_some()).count() == 2
-                        && crate::marks::valid_spans(&[Point::default(); 4], &self.profile)
-                }
-                _ => false,
-            })
+        if self.source_keepout && self.kind != Kind::KeepoutRegion
+            || (!self.profile.is_empty()
+                && !match self.kind {
+                    Kind::Cutout => crate::marks::valid_spans(&self.points, &self.profile),
+                    // Analytic slot tangencies are indexed independently of the
+                    // number of chords used to display each semicircle.
+                    Kind::Slot => {
+                        self.profile.len() == 4
+                            && self.profile.iter().filter(|s| s.mid.is_some()).count() == 2
+                            && crate::marks::valid_spans(&[Point::default(); 4], &self.profile)
+                    }
+                    _ => false,
+                })
             || !self.valid_caption()
             || (self.kind != Kind::Dimension
                 && (self.references != [None; 2]

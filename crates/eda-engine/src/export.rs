@@ -673,7 +673,7 @@ fn cancel_retraces(contour: &mut Vec<eda_model::Point>) {
 }
 // A derived pour offset can contain a very narrow jog B-C-D-E. Rounding
 // both mouths to one point creates a spurious self-contact even though
-// the tip C-D still spans one nanometre. On the finest grid only, use the
+// the tip C-D still spans adjacent grid points. On the finest grid, use the
 // nearest *distinct* rounding of a single mouth coordinate. Never apply
 // this to authored copper, exact pinches, crossings or collapsed tips.
 fn round_pour_jogs(cam: Cam, raw: &[[f64; 2]], grid: &mut [eda_model::Point]) -> bool {
@@ -694,7 +694,14 @@ fn round_pour_jogs(cam: Cam, raw: &[[f64; 2]], grid: &mut [eda_model::Point]) ->
     for b in 0..n {
         let ids = [b, (b + 1) % n, (b + 2) % n, (b + 3) % n];
         let [_, c, d, e] = ids;
-        if grid[b] != grid[e] || (grid[c].x - grid[d].x).abs() + (grid[c].y - grid[d].y).abs() != 1
+        // A sub-nanometre tip can straddle both rounding boundaries.
+        // Keep both distinct snapped tip points, even across a diagonal.
+        if grid[b] != grid[e]
+            || grid[c]
+                .x
+                .abs_diff(grid[d].x)
+                .max(grid[c].y.abs_diff(grid[d].y))
+                != 1
         {
             continue;
         }
@@ -775,6 +782,14 @@ fn gerber(
     items: &[Item],
     title: &str,
 ) -> Result<Vec<u8>, ExportError> {
+    if let Some(issue) = state.pcb.board.drops.unresolved.values().next() {
+        return Err(ExportError::Input(issue.clone()));
+    }
+    if !state.valid_drop_hosts() {
+        return Err(ExportError::Input(
+            "Stale teardrop host. Remove and regenerate before output.".into(),
+        ));
+    }
     let mut keys = BTreeSet::new();
     for item in items {
         keys.insert(item.key(cam)?);
@@ -2211,6 +2226,79 @@ fn one_nanometre_pour_jog_keeps_its_tip_and_unique_nearest_mouth() {
         };
         assert!(!round_pour_jogs(selected, &raw, &mut result), "{kind}");
         assert!(!crate::board_shape::valid_outline(&result));
+    }
+}
+
+#[test]
+fn diagonal_pour_tip_keeps_both_endpoints_and_rejects_ambiguous_mouths() {
+    use eda_model::{Point, outputs::Grid};
+    let cam = Cam(Some(Registration {
+        format: Grid::Mm46,
+        ..Default::default()
+    }));
+    // The tip is less than 1 nm across, yet straddles both half-grid
+    // lines. Only the first mouth's x coordinate may change.
+    let nm = [
+        [-1500., 1500.],
+        [-0.47, 0.17],
+        [120.05, 120.69],
+        [120.53, 120.05],
+        [0.01, -0.46],
+        [1500., -1500.],
+        [1500., 1500.],
+    ];
+    for quarter in 0..4 {
+        for mirror in [false, true] {
+            for reverse in [false, true] {
+                for start in 0..nm.len() {
+                    let mut raw = nm.map(|[mut x, mut y]| {
+                        if mirror {
+                            x = -x;
+                        }
+                        for _ in 0..quarter {
+                            (x, y) = (-y, x);
+                        }
+                        [x / 2.54, y / 2.54]
+                    });
+                    let mut expected = raw.map(|[x, y]| cam.point(P { x, y }).unwrap());
+                    let mut dx = if mirror { 1 } else { -1 };
+                    let mut dy = 0;
+                    for _ in 0..quarter {
+                        (dx, dy) = (-dy, dx);
+                    }
+                    expected[1] = Point::new(dx, dy);
+                    if reverse {
+                        raw.reverse();
+                        expected.reverse();
+                    }
+                    raw.rotate_left(start);
+                    expected.rotate_left(start);
+                    let (grid, changed) = pour_contour(cam, &raw).unwrap();
+                    assert!(changed && crate::board_shape::valid_outline(&grid));
+                    assert_eq!(grid, expected);
+                }
+            }
+        }
+    }
+    for kind in ["pinch", "crossing", "equal", "wide", "coarse"] {
+        let mut points = nm;
+        match kind {
+            "pinch" => points[1] = points[4],
+            "crossing" => points.swap(2, 3),
+            "equal" => points[4][1] = -0.47,
+            "wide" => points[3] = [120.96, 120.01],
+            _ => (),
+        }
+        let raw = points.map(|p| p.map(|v| v / 2.54));
+        let mut grid = raw.map(|[x, y]| cam.point(P { x, y }).unwrap());
+        let before = grid;
+        let selected = if kind == "coarse" {
+            Cam::default()
+        } else {
+            cam
+        };
+        assert!(!round_pour_jogs(selected, &raw, &mut grid), "{kind}");
+        assert_eq!(grid, before);
     }
 }
 

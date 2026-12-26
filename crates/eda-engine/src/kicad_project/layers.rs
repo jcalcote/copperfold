@@ -229,6 +229,7 @@ fn validate_scope(n: &Node, tag: &str) -> Result<()> {
                                 | "plugging"
                                 | "capping"
                                 | "filling"
+                                | "teardrops"
                         ),
                         "Unsupported via field {field}. Check via lands and drill span."
                     );

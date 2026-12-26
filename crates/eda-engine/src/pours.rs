@@ -175,6 +175,15 @@ pub(crate) fn area(r: &Ring) -> f64 {
         .sum::<f64>()
         * 0.5
 }
+/// Allow only source-to-native coordinate rounding at the edges of
+/// a saved teardrop. A detached or differently sized cache cannot
+/// replace the source generator's footprint.
+pub(crate) fn inside_source(source: &[Point], saved: &[Point]) -> bool {
+    let bounds = offset(&vec![vec![ring(source)]], 3.);
+    ring(saved)
+        .overlay(&bounds, Difference, FillRule::NonZero)
+        .is_empty()
+}
 fn ring(points: &[Point]) -> Ring {
     let mut r: Ring = points.iter().map(|p| [p.x as f64, p.y as f64]).collect();
     if area(&r) < 0. {
@@ -182,11 +191,62 @@ fn ring(points: &[Point]) -> Ring {
     }
     r
 }
+// A custom pad may request the convex envelope for *zone clearances*
+// only. The copper, drill and contact paths still use its original shape.
+fn clearance_ring(mut outline: Ring, pad: Option<&&eda_model::FootprintPad>) -> Ring {
+    if pad.and_then(|p| p.custom.as_ref())
+        != Some(&eda_model::schematic::CustomClearance::ConvexHull)
+    {
+        return outline;
+    }
+    outline.sort_by(|a, b| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])));
+    outline.dedup();
+    let side = |pts: &[XY]| {
+        let mut side: Ring = vec![];
+        for &p in pts {
+            while side.len() >= 2 {
+                let q = side[side.len() - 2];
+                let r = side[side.len() - 1];
+                if (r[0] - q[0]) * (p[1] - q[1]) > (r[1] - q[1]) * (p[0] - q[0]) {
+                    break;
+                }
+                side.pop();
+            }
+            side.push(p);
+        }
+        side.pop();
+        side
+    };
+    let mut result = side(&outline);
+    outline.reverse();
+    result.extend(side(&outline));
+    result
+}
 fn offset(a: &Areas, d: f64) -> Areas {
     if d == 0. || a.is_empty() {
         return a.clone();
     }
     a.outline(&OutlineStyle::new(d).line_join(LineJoin::Round(0.16)))
+}
+// The corners of a floating fragment contribute to its threshold area.
+// KiCad 10 refill controls (013-m08r) use a 1 µm inset allowance and a
+// whole-circle segment count set by the project chord error. Apply this
+// to the actual fill, independent of whether pruning is currently enabled.
+fn neck_opening(body: &Areas, zone: &eda_model::pcb::Polygon) -> Areas {
+    let half = zone.neck as f64 * 0.5;
+    let Some(source) = &zone.kicad else {
+        return offset(&offset(body, -half), half);
+    };
+    let radius = half - 1000. / 2.54;
+    if radius <= 0. {
+        return body.clone();
+    }
+    let tolerance = f64::from(source.max_error_nm.unwrap_or(5000).max(1)) / 2.54;
+    let half_angle = (1. - (tolerance / radius).min(1.)).acos();
+    let segments = (std::f64::consts::PI / half_angle).round().max(8.);
+    let join = LineJoin::Round(std::f64::consts::TAU / segments);
+    let style = |d| OutlineStyle::new(d).line_join(join.clone());
+    body.outline(&style(-radius)).outline(&style(radius))
 }
 // Native units are 2.54 nm. A nominal whole-µm clearance can round
 // down by half a native unit. The two plotted axial coordinates can then
@@ -302,9 +362,54 @@ pub(crate) fn touches(shape: Shape, outline: &[Vec<P>]) -> bool {
 }
 
 fn within(shape: Shape, outline: &[Vec<P>], tolerance: f64) -> bool {
+    within_rings(shape, outline.iter(), tolerance)
+}
+
+// A board-wide ground pour can have thousands of holes. Prepare
+// conservative boxes once per island, without changing the contact
+// test for any candidate edge or center (including rounded centers).
+fn contact_test(outline: &[Vec<P>]) -> impl Fn(Shape) -> bool + '_ {
+    let bounds: Vec<_> = outline
+        .iter()
+        .map(|ring| {
+            let (mut a, mut b) = (ring[0], ring[0]);
+            for p in ring {
+                a.x = a.x.min(p.x);
+                a.y = a.y.min(p.y);
+                b.x = b.x.max(p.x);
+                b.y = b.y.max(p.y);
+            }
+            (a, b)
+        })
+        .collect();
+    move |shape| {
+        let (a, b) = shape.bounds();
+        let overlaps = |(lo, hi): (P, P)| {
+            lo.x <= a.x.max(b.x) + 1.
+                && lo.y <= a.y.max(b.y) + 1.
+                && hi.x >= a.x.min(b.x) - 1.
+                && hi.y >= a.y.min(b.y) - 1.
+        };
+        overlaps(bounds[0])
+            && within_rings(
+                shape,
+                outline
+                    .iter()
+                    .zip(&bounds)
+                    .filter_map(|(ring, &rect)| overlaps(rect).then_some(ring)),
+                0.,
+            )
+    }
+}
+fn within_rings<'a>(
+    shape: Shape,
+    rings: impl Iterator<Item = &'a Vec<P>> + Clone,
+    tolerance: f64,
+) -> bool {
     let p = shape.center().into();
-    if geometry::inside_polygon(p, &outline[0])
-        && !outline[1..].iter().any(|h| geometry::inside_polygon(p, h))
+    let mut contours = rings.clone();
+    if geometry::inside_polygon(p, contours.next().unwrap())
+        && !contours.any(|h| geometry::inside_polygon(p, h))
     {
         return true;
     }
@@ -316,7 +421,8 @@ fn within(shape: Shape, outline: &[Vec<P>], tolerance: f64) -> bool {
         a.x.max(b.x) + r,
         a.y.max(b.y) + r,
     );
-    outline.iter().any(|ring| {
+    let mut rings = rings;
+    rings.any(|ring| {
         ring.iter()
             .zip(ring.iter().cycle().skip(1))
             .any(|(&c, &d)| {
@@ -547,21 +653,20 @@ fn build_pass(
         .flat_map(|f| &f.pads)
         .map(|p| (p.id, p))
         .collect();
+    let land_rules: std::collections::HashMap<_, _> = pcb
+        .pads
+        .iter()
+        .filter_map(|p| Some((p.id, *overrides.get(&p.footprint_pad_id)?)))
+        .collect();
     let pads: std::collections::HashMap<_, _> = pcb
         .pads
         .iter()
         .map(|p| {
             (
                 p.id,
-                match overrides.get(&p.footprint_pad_id).and_then(|land| {
-                    land.zone_connect
-                        .or_else(|| defaults.get(&land.id).copied())
-                }) {
-                    Some(0) => Some(Connect::None),
-                    Some(1) => Some(Connect::Thermal),
-                    Some(2) => Some(Connect::Direct),
-                    _ => None,
-                },
+                land_rules
+                    .get(&p.id)
+                    .and_then(|land| land.zone_style(defaults.get(&land.id).copied())),
             )
         })
         .chain(
@@ -607,7 +712,7 @@ fn build_pass(
         .chain(&planes)
         .filter(|z| !z.shelved)
         .collect();
-    zones.sort_by_key(|z| std::cmp::Reverse(z.priority));
+    zones.sort_by_key(|z| z.pour_order());
     let board = offset(
         &vec![vec![ring(&pcb.board.outline)]],
         -(rules.board_edge_clearance as f64),
@@ -658,7 +763,9 @@ fn build_pass(
             rules.copper_clearance.max(z.clearance),
         )
         .0 as f64;
-        let mut body = if z.pattern.mode == eda_model::pcb::PourMode::Solid {
+        let windows = z.pattern.hatch_windows(z.kicad.is_some());
+        let solid = z.pattern.mode == eda_model::pcb::PourMode::Solid || windows;
+        let mut body = if solid {
             board.overlay(&ring(&z.outline), Intersect, FillRule::NonZero)
         } else {
             board.overlay(&hatch::metal(z), Intersect, FillRule::NonZero)
@@ -713,7 +820,11 @@ fn build_pass(
                 .into_iter()
                 .map(|r| vec![r])
                 .collect();
-            cuts.extend(offset(&areas, clearance.max(rules.copper_clearance as f64)));
+            if z.kicad.is_some() && k.source_keepout {
+                cuts.extend(areas);
+            } else {
+                cuts.extend(offset(&areas, clearance.max(rules.copper_clearance as f64)));
+            }
         }
         for k in crate::keepout::placed(s) {
             if k.layers & bit != 0 && k.rules.pours {
@@ -726,7 +837,7 @@ fn build_pass(
                 && (r.net != Some(net)
                     || avoid && pcb.board.fixed_copper.iter().any(|f| f.id == r.id))
         }) {
-            let contour = vec![ring(&r.points)];
+            let contour = vec![clearance_ring(ring(&r.points), land_rules.get(&r.id))];
             let distance = spacing(r.net, r.kind()).max(r.clearance() as f64);
             let width = r.width as f64 / 2.;
             let d = if r.net != Some(net)
@@ -779,14 +890,25 @@ fn build_pass(
                 r.style
             } else if let Some(style) = pads.get(&c.object_id) {
                 style
-                    .or(if c.drill.is_none() { z.surface } else { None })
+                    .or(
+                        if land_rules
+                            .get(&c.object_id)
+                            .map_or(c.drill.is_none(), |p| p.drill == 0)
+                        {
+                            z.surface
+                        } else {
+                            None
+                        },
+                    )
                     .unwrap_or(z.pads)
             } else if c.drill.is_some() {
                 z.vias
             } else {
                 Connect::Direct
             };
-            let air = relief.map_or(z.gap, |r| r.gap) as f64;
+            let local = land_rules.get(&c.object_id).map(|land| &land.zone_rules);
+            let air =
+                relief.map_or_else(|| local.and_then(|r| r.gap).unwrap_or(z.gap), |r| r.gap) as f64;
             let extension = extensions.iter().find(|e| {
                 e.pad == c.object_id
                     && e.bit == bit
@@ -803,19 +925,59 @@ fn build_pass(
                     if area(&contour) < 0. {
                         contour.reverse();
                     }
-                    return offset(&vec![vec![contour]], distance);
+                    return offset(
+                        &vec![vec![clearance_ring(contour, land_rules.get(&c.object_id))]],
+                        distance,
+                    );
                 }
                 vec![vec![envelope(c.shape, distance)]]
             };
             match style {
                 Connect::Direct => (),
-                Connect::None => cuts.extend(relief_mask(gap.max(air))),
+                Connect::None => cuts.extend(relief_mask(
+                    if z.kicad.is_some()
+                        && relief.is_none()
+                        && land_rules.contains_key(&c.object_id)
+                    {
+                        gap
+                    } else {
+                        gap.max(air)
+                    },
+                )),
                 Connect::Thermal => {
                     thermal_ids.insert(c.object_id);
                     let masks = relief_mask(air);
                     let mask = &masks[0][0];
-                    let p = c.shape.midpoint();
-                    let (x, y, w) = (p.x, p.y, relief.map_or(z.width, |r| r.width) as f64 / 2.);
+                    // KiCad generates custom spokes at the center of the
+                    // whole copper extent, independent of its anchor.
+                    let custom = extension.filter(|_| z.kicad.is_some() && relief.is_none());
+                    let p = custom.map_or_else(
+                        || c.shape.midpoint(),
+                        |ext| {
+                            let axis =
+                                |f: fn(&P) -> f64| {
+                                    let (lo, hi) =
+                                        ext.ring.iter().map(f).fold(
+                                            (f64::INFINITY, f64::NEG_INFINITY),
+                                            |(lo, hi), v| (lo.min(v), hi.max(v)),
+                                        );
+                                    (lo + hi) * 0.5
+                                };
+                            P {
+                                x: axis(|v| v.x),
+                                y: axis(|v| v.y),
+                            }
+                        },
+                    );
+                    let (x, y, w) = (
+                        p.x,
+                        p.y,
+                        relief.map_or_else(
+                            || local.and_then(|r| r.width).unwrap_or(z.width),
+                            |r| r.width,
+                        ) as f64
+                            / 2.,
+                    );
                     let span = mask
                         .iter()
                         .map(|a| (a[0] - x).hypot(a[1] - y))
@@ -890,7 +1052,17 @@ fn build_pass(
                                 center: c.shape.center(),
                                 rays: rays
                                     .into_iter()
-                                    .map(|end| (thermal::land_contact(c.shape, center, end), end))
+                                    .map(|end| {
+                                        (
+                                            thermal::land_contact(
+                                                c.shape,
+                                                custom.map(|ext| ext.ring.as_slice()),
+                                                center,
+                                                end,
+                                            ),
+                                            end,
+                                        )
+                                    })
                                     .collect(),
                             });
                         }
@@ -907,9 +1079,8 @@ fn build_pass(
             }
         }
         body = smt.clip(body.overlay(&cuts, Difference, FillRule::NonZero));
-        if z.pattern.mode == eda_model::pcb::PourMode::Solid && z.neck > 0 && !body.is_empty() {
-            let d = z.neck as f64 * 0.5;
-            let mut opened = offset(&offset(&body, -d), d);
+        if solid && z.neck > 0 && !body.is_empty() {
+            let mut opened = neck_opening(&body, z);
             // The floating-point offset can create pinholes smaller than a
             // native unit. Remove these numerical residues *before* clipping
             // back to the source so all explicit voids and cuts still apply.
@@ -931,6 +1102,9 @@ fn build_pass(
             }
             body = opened.overlay(&body, Intersect, FillRule::NonZero);
         }
+        if windows {
+            body = hatch::windows(z, body);
+        }
         let thermal = std::sync::Arc::new(thermal_ids);
         for contours in body {
             if sweep
@@ -940,7 +1114,8 @@ fn build_pass(
             {
                 continue;
             }
-            if z.same_net.is_some()
+            if z.kicad.is_none()
+                && z.same_net.is_some()
                 && contours.iter().map(area).sum::<f64>().abs() < z.min_area as f64
             {
                 continue;
@@ -949,11 +1124,10 @@ fn build_pass(
                 .iter()
                 .map(|r| r.iter().map(|&[x, y]| P { x, y }).collect())
                 .collect();
+            let touches_fill = contact_test(&outline);
             let mut contacts: HashSet<_> = all
                 .iter()
-                .filter(|c| {
-                    c.net_id == Some(net) && c.layers & bit != 0 && touches(c.shape, &outline)
-                })
+                .filter(|c| c.net_id == Some(net) && c.layers & bit != 0 && touches_fill(c.shape))
                 .map(|c| c.object_id)
                 .collect();
             for item in pcb
@@ -1058,16 +1232,32 @@ fn build_pass(
     let mut paths = std::collections::HashMap::new();
     for z in zones {
         let Zone::Pour(net) = z.zone else { continue };
-        if z.same_net.is_none() || !z.remove_dead {
+        if z.same_net.is_none() || !(z.remove_dead || z.kicad.is_some() && z.min_area > 0) {
             continue;
         }
         let connected = paths.entry(net).or_insert_with(|| {
             let members: Vec<_> = all.iter().filter(|c| c.net_id == Some(net)).collect();
             reachable(s, &members, net, &result)
         });
+        // KiCad only prunes disconnected fragments when a terminal can
+        // reach at least one island on this foil. A wholly floating zone
+        // survives, but gains no fictitious terminals.
+        if z.kicad.is_some()
+            && !result
+                .iter()
+                .any(|i| i.polygon == z.id && !i.contacts.is_disjoint(connected))
+        {
+            continue;
+        }
         let removed: Areas = result
             .iter()
-            .filter(|i| i.polygon == z.id && i.contacts.is_disjoint(connected))
+            .filter(|i| {
+                i.polygon == z.id
+                    && i.contacts.is_disjoint(connected)
+                    && (z.remove_dead
+                        || i.contours.iter().map(area).sum::<f64>().abs().round()
+                            < z.min_area as f64)
+            })
             .map(|i| i.contours.clone())
             .collect();
         if !removed.is_empty() {
@@ -1335,4 +1525,39 @@ fn stale_pour_catches_foreign_track_and_repour_recovers() {
     assert_eq!(count(), 1);
     invalidate();
     assert_eq!(count(), 0);
+}
+
+#[test]
+fn filtered_contact_matches_full_outline_with_holes_and_tangencies() {
+    let square = |x, y, half| {
+        rect(x, y, half, half)
+            .into_iter()
+            .map(|[x, y]| P { x, y })
+            .collect()
+    };
+    let outline = vec![
+        square(0., 0., 40.),
+        square(-18., 0., 12.),
+        square(18., 0., 12.),
+    ];
+    let contact = contact_test(&outline);
+    for x in -45..=45 {
+        for y in [
+            -41., -13., -12., -11., -0.75, 0., 11., 11.75, 12., 39.5, 40., 41.,
+        ] {
+            let p = P { x: f64::from(x), y };
+            let q = P {
+                x: p.x + 8.,
+                y: y + 3.,
+            };
+            for shape in [
+                Shape::Circle(p, 0.),
+                Shape::Circle(p, 1.),
+                Shape::Capsule(p, q, 2.),
+                Shape::Oriented(p, q, 1., 35.),
+            ] {
+                assert_eq!(contact(shape), touches(shape, &outline));
+            }
+        }
+    }
 }

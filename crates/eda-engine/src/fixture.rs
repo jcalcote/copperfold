@@ -49,6 +49,7 @@ fn pad(
         paste_expansion: None,
         custom: None,
         zone_connect: None,
+        zone_rules: Default::default(),
         thermal_angle: None,
         footprint_only: false,
         corner_radius: None,

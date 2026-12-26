@@ -1,6 +1,7 @@
 //! Local modern KiCad symbol and footprint packages.
 pub(crate) mod drawing;
 mod footprint;
+pub(crate) use footprint::drop_settings;
 mod models;
 pub(crate) mod protection;
 pub(crate) use models::local_models;

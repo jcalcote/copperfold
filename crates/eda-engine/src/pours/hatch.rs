@@ -87,6 +87,7 @@ pub(super) fn metal(z: &Polygon) -> Areas {
         })
         .collect();
     let axes: &[XY] = match p.hatch {
+        Hatch::Angled(_) => &[], // Source hatch uses windows. Outline mode needs no stripes.
         Hatch::Horizontal => &[[1., 0.]],
         Hatch::Vertical => &[[0., 1.]],
         Hatch::Grid90 => &[[1., 0.], [0., 1.]],
@@ -104,4 +105,60 @@ pub(super) fn metal(z: &Polygon) -> Areas {
     // Union first so overlapping strokes don't cancel or produce separate
     // copper islands. The common pour pipeline then applies all exclusions.
     paths.overlay(&Areas::new(), Union, FillRule::NonZero)
+}
+
+/// KiCad's hatch grid is registered to the source page. It cuts square
+/// windows in already clipped copper and leaves a border *inside* the
+/// boundary. Two families of bands avoid enumerating empty grid cells.
+pub(super) fn windows(z: &Polygon, body: Areas) -> Areas {
+    let source = z.kicad.as_ref().unwrap();
+    let p = z.pattern;
+    let angle = match p.hatch {
+        Hatch::Grid90 => 0.,
+        Hatch::Grid45 => 45.,
+        Hatch::Angled(a) => f64::from(a) * 1e-6,
+        Hatch::Vertical | Hatch::Horizontal => unreachable!(),
+    };
+    let (sin, cos) = angle.to_radians().sin_cos();
+    let pitch = p.grid_size as f64;
+    let width = p.track_width.max(z.neck) as f64;
+    if pitch <= width || body.is_empty() {
+        return body;
+    }
+    let boundary = ring(&z.outline);
+    let mut holes = offset(&body, -width);
+    for axis in [[cos, sin], [sin, -cos]] {
+        let along = [-axis[1], axis[0]];
+        let (low, high) = extent(&boundary, axis);
+        let (left, right) = extent(&boundary, along);
+        let page = projection([source.origin.x as f64, source.origin.y as f64], axis);
+        let shift = z.neck as f64 / 2. - page;
+        let start = ((low - shift) / pitch).floor() as i64;
+        let end = ((high - shift) / pitch).ceil() as i64;
+        let mut bands = vec![];
+        for i in start..=end {
+            let a = i as f64 * pitch + shift;
+            let b = a + pitch - width;
+            let point = |x: f64, y: f64| [x * axis[0] + y * along[0], x * axis[1] + y * along[1]];
+            bands.push(vec![
+                point(a, left),
+                point(b, left),
+                point(b, right),
+                point(a, right),
+            ]);
+        }
+        holes = holes.overlay(&bands, Intersect, FillRule::NonZero);
+    }
+    // Offset/clip can leave a triangle with two identical vertices at
+    // native precision. Discard only these generated windows, never
+    // pre-existing clearances or cutouts in the clipped body.
+    holes.retain(|shape| {
+        let r = &shape[0];
+        r.len() != 3
+            || !r
+                .iter()
+                .zip(r.iter().cycle().skip(1))
+                .any(|(p, q)| p.map(f64::round) == q.map(f64::round))
+    });
+    body.overlay(&holes, Difference, FillRule::NonZero)
 }

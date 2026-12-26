@@ -181,7 +181,7 @@ impl Editor {
             .iter()
             .filter(|z| matches!(z.zone, Zone::Pour(_)))
             .collect();
-        list.sort_by_key(|z| std::cmp::Reverse(z.priority));
+        list.sort_by_key(|z| z.pour_order());
         let mut items: Vec<_> = list
             .iter()
             .map(|z| {
@@ -254,7 +254,9 @@ impl Editor {
                             let name = nets
                                 .iter()
                                 .find(|n| n.0 == r.net)
-                                .map_or("?", |n| n.1.as_str());
+                                .map_or(if r.net.is_nil() { "No Net" } else { "?" }, |n| {
+                                    n.1.as_str()
+                                });
                             ui.selectable_value(
                                 &mut self.island,
                                 Some(r.index),

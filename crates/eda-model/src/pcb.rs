@@ -264,6 +264,16 @@ pub struct Track {
     pub width: i64,
     pub vertices: Vec<Point>,
 }
+impl Track {
+    pub fn same_copper(&self, t: &Self) -> bool {
+        self.id == t.id
+            && self.net_id == t.net_id
+            && self.width == t.width
+            && self.width_nm == t.width_nm
+            && self.layer == t.layer
+            && self.vertices == t.vertices
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Via {
@@ -387,6 +397,11 @@ pub enum SameNet {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Polygon {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub locked: bool,
+    /// Source island policy applies only to migrated boards.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kicad: Option<ZoneSource>,
     /// Missing on legacy boards with contact-only dead copper filtering.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub same_net: Option<SameNet>,
@@ -421,7 +436,23 @@ pub struct Polygon {
     pub remove_dead: bool,
     pub min_area: i64,
 }
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ZoneSource {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uuid: Option<Id>,
+    /// Sagitta budget for neck-opening joins. Loose boards use 5 µm.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_error_nm: Option<u32>,
+    pub origin: Point,
+    pub controls: std::collections::BTreeMap<String, String>,
+}
 impl Polygon {
+    // Stable sort preserves native document order within a priority.
+    // KiCad disambiguates imported polygons by descending source UUID.
+    pub fn pour_order(&self) -> std::cmp::Reverse<(i32, Option<Id>)> {
+        std::cmp::Reverse((self.priority, self.kicad.as_ref().and_then(|s| s.uuid)))
+    }
+
     pub fn new(layer: Layer, zone: Zone, outline: Vec<Point>) -> Self {
         Self {
             id: Id::new_v4(),
@@ -429,6 +460,8 @@ impl Polygon {
             voids: vec![],
             thermal_angle: None,
             kicad_thermals: false,
+            locked: false,
+            kicad: None,
             relief: Default::default(),
             surface: None,
             pattern: PourPattern::default(),
@@ -464,6 +497,8 @@ pub enum PourMode {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Hatch {
+    /// Source page orientation in microdegrees.
+    Angled(i32),
     Grid90,
     #[default]
     Grid45,
@@ -495,6 +530,12 @@ impl PourPattern {
     fn is_default(&self) -> bool {
         *self == Self::default()
     }
+    /// Two-axis source hatches cut openings inside the neck-filtered fill.
+    pub fn hatch_windows(&self, source: bool) -> bool {
+        source
+            && self.mode == PourMode::Hatched
+            && !matches!(self.hatch, Hatch::Horizontal | Hatch::Vertical)
+    }
 }
 
 impl Polygon {
@@ -507,6 +548,9 @@ impl Polygon {
             return Some(
                 "Track width and grid size must be positive and minimum length nonnegative",
             );
+        }
+        if matches!(p.hatch, Hatch::Angled(_)) && self.kicad.is_none() {
+            return Some("Source hatch orientation requires a page origin");
         }
         if p.mode == PourMode::Solid {
             return None;
@@ -551,7 +595,7 @@ impl PourPlan {
             ids.insert(z.id)
                 && !z.id.is_nil()
                 && z.bit() != 0
-                && !matches!(z.zone,Zone::Pour(id) if !nets.iter().any(|n|n.id==id))
+                && !matches!(z.zone,Zone::Pour(id) if !(id.is_nil() && z.kicad.is_some()) && !nets.iter().any(|n|n.id==id))
                 && z.pattern_error().is_none()
                 && matches!(z.spokes, 2 | 4)
                 && z.thermal_angle.is_none_or(|a| a < 360)
@@ -688,18 +732,41 @@ impl Pcb {
             || !self.board.drops.owners.iter().all(|(id, o)| {
                 let f = &o.shape;
                 if *id != f.id
-                    || f.vertices.len() != 5
+                    || (o.imported.is_none() && f.vertices.len() != 5)
+                    || f.vertices.is_empty()
                     || !self.board.fixed_copper.contains(f)
                     || !self.board.drops.owns(f)
                 {
                     return false;
                 }
-                let a = f.vertices[0];
+                let a = o
+                    .imported
+                    .as_ref()
+                    .map_or(f.vertices[0], |attachment| attachment.anchor);
+                let matches = |t: &Track| Some(t.net_id) == f.net_id && t.layer == f.layer;
+                if let Some(v) = &o.imported
+                    && (v.routes.len() != 1 + usize::from(v.continuation.is_some())
+                        || v.routes[0].id != o.track
+                        || v.routes.get(1).map(|r| r.id) != v.continuation
+                        || !v
+                            .routes
+                            .iter()
+                            .all(|snapshot| self.tracks.iter().any(|t| snapshot.same_copper(t))))
+                {
+                    return false;
+                }
+                if let Some(id) = o.imported.as_ref().and_then(|v| v.continuation)
+                    && (id == o.track || !self.tracks.iter().any(|t| t.id == id && matches(t)))
+                {
+                    return false;
+                }
                 self.tracks.iter().any(|t| {
                     t.id == o.track
                         && Some(t.net_id) == f.net_id
                         && t.layer == f.layer
-                        && (t.vertices.first() == Some(&a) || t.vertices.last() == Some(&a))
+                        && (o.imported.is_some()
+                            || t.vertices.first() == Some(&a)
+                            || t.vertices.last() == Some(&a))
                 }) && if let Some(pad) = &o.pad {
                     self.pads.iter().any(|p| {
                         p.id == o.land
@@ -803,21 +870,37 @@ impl Board {
 
 #[derive(Default, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Drops {
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub unresolved: std::collections::BTreeMap<Id, String>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub via_settings: std::collections::BTreeMap<Id, std::collections::BTreeMap<String, String>>,
     pub settings: DropSettings,
     pub owners: std::collections::BTreeMap<Id, DropOwner>,
 }
 impl Drops {
     pub fn empty(&self) -> bool {
-        self.owners.is_empty() && self.settings == DropSettings::default()
+        self.unresolved.is_empty()
+            && self.via_settings.is_empty()
+            && self.owners.is_empty()
+            && self.settings == DropSettings::default()
     }
     pub fn owns(&self, f: &FixedCopper) -> bool {
-        f.kind == CopperKind::Teardrop
-            && !f.locked
-            && self.owners.get(&f.id).is_some_and(|o| o.shape == *f)
+        f.kind == CopperKind::Teardrop && self.owners.get(&f.id).is_some_and(|o| o.shape == *f)
     }
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DropAttachment {
+    pub anchor: Point,
+    pub continuation: Option<Id>,
+    /// Clipped contours cannot be checked against a single endpoint.
+    /// Keep the exact routes, independent of their lock state.
+    pub routes: Vec<Track>,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DropOwner {
+    /// KiCad keeps the clipped contour, which need not contain the pad center.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub imported: Option<DropAttachment>,
     pub track: Id,
     pub land: Id,
     pub pad: Option<DropPad>,

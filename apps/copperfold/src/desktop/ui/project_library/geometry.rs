@@ -117,6 +117,8 @@ pub(super) fn items(s: &ProjectState, id: Id, pcb: bool) -> Vec<Primitive<'_>> {
         );
         for (name, value) in [
             ("Clearance", p.clearance),
+            ("Thermal width", p.zone_rules.width),
+            ("Thermal gap", p.zone_rules.gap),
             ("Mask expansion", p.mask_expansion),
             ("Paste expansion", p.paste_expansion),
         ] {
@@ -128,6 +130,10 @@ pub(super) fn items(s: &ProjectState, id: Id, pcb: bool) -> Vec<Primitive<'_>> {
         if let Some(n) = p.package_um {
             item.record
                 .push_str(&format!("\nPackage length {:.3} mm", n as f64 / 1000.));
+        }
+        for (key, v) in &p.zone_rules.teardrops {
+            item.record
+                .push_str(&format!("\nSource teardrop {key} {v}"));
         }
         if let Some(n) = p.zone_connect {
             item.record.push_str(&format!("\nZone connection code {n}"));

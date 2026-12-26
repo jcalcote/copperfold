@@ -243,7 +243,33 @@ impl DesktopApp {
                     }
                     ui.checkbox(&mut o.adjust,"Adjust to fit");
                 }
-                ui.weak("Only generated copper follows host edits. Imported and manually edited regions remain independent.");
+                ui.weak("Host changes retire attached teardrops. Manual regions stay independent.");
+                if let Some(s)=&self.state{
+                    let drops=&s.pcb.board.drops;
+                    let count=drops.owners.values().filter(|o|o.imported.is_some()).count();
+                    if count>0{
+                        ui.label(format!("{count} attached KiCad contours · Remove before resizing. Add uses straight tapers and native size limits."));
+                    }
+                    if !drops.unresolved.is_empty(){
+                        ui.colored_label(Color32::LIGHT_RED,format!("{} detached teardrops block output. Inspect regions in Properties.",drops.unresolved.len()));
+                    }
+                    if count>0 || !drops.via_settings.is_empty() || s.footprints.footprints.iter().flat_map(|f| &f.pads).any(|p|!p.zone_rules.teardrops.is_empty()){
+                        ui.collapsing("Source settings · review only",|ui|{
+                            egui::ScrollArea::vertical().max_height(145.).show(ui,|ui|{
+                                let mut show=|name:String,v:&std::collections::BTreeMap<String,String>|{
+                                    ui.strong(name);
+                                    for (k,val) in v{ui.label(format!("{k}  {val}"));}
+                                };
+                                for f in &s.footprints.footprints{
+                                    for p in &f.pads{
+                                        if !p.zone_rules.teardrops.is_empty(){show(format!("{} · Pad {}",f.name,p.number),&p.zone_rules.teardrops);}
+                                    }
+                                }
+                                for (id,v) in &drops.via_settings{show(format!("Via {id}"),v);}
+                            });
+                        });
+                    }
+                }
             }
             ui.horizontal(|ui|{
                 accept=ui.add_enabled(edit.all||!edit.ids.is_empty(),egui::Button::new("Apply")).clicked();

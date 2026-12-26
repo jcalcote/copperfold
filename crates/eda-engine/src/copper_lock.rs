@@ -32,6 +32,21 @@ pub(crate) fn set(board: &mut Pcb, ids: Vec<Id>, locked: bool) -> Result<Vec<Id>
 
 /// An ECO can rename or reassign the net. Geometry and identity must survive.
 pub(crate) fn check(before: &Pcb, after: &Pcb) -> Result<(), EngineError> {
+    for p in before.board.pours.polygons.iter().filter(|p| p.locked) {
+        let mut old = p.clone();
+        old.locked = false;
+        if !after
+            .board
+            .pours
+            .polygons
+            .iter()
+            .any(|q| q == p || q == &old)
+        {
+            return Err(EngineError::SlideBlocked(
+                "Locked polygon · unlock and apply in Polygon Manager before editing",
+            ));
+        }
+    }
     for item in before.board.fixed_copper.iter().filter(|c| c.locked) {
         if !after.board.fixed_copper.iter().any(|other| {
             other.id == item.id

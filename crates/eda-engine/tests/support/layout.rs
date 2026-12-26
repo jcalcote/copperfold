@@ -16,6 +16,7 @@ pub fn dual() -> ProjectState {
     s.pcb.board.primitives.clear();
     s.pcb.board.pours.polygons.clear();
     s.pcb.board.fixed_copper.clear();
+    s.pcb.board.drops = Default::default();
     s.pcb.vias.clear();
     s.pcb.tracks.retain(|t| t.vertices[0].x < u(15000));
     s.pcb.components.sort_by_key(|c| c.position.x);

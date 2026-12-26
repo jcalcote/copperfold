@@ -92,6 +92,7 @@ fn pad(key: &str, c: &Coordinates, f: &[&str]) -> Result<FootprintPad> {
         paste_expansion: None,
         custom: None,
         zone_connect: None,
+        zone_rules: Default::default(),
         thermal_angle: None,
         id: id(key, "pad", number),
         number: number.into(),

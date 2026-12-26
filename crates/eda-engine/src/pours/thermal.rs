@@ -4,7 +4,7 @@ use super::{Area, Areas, Difference, FillRule, P, Ring, SingleFloatOverlay, geom
 /// The center may be missing from a generated island, e.g. where the
 /// polygon clears a same-net track. Require positive overlap just inside
 /// the actual convex land, independent of the faceted relief envelope.
-pub(super) fn land_contact(shape: geometry::Shape, center: P, end: P) -> P {
+pub(super) fn land_contact(shape: geometry::Shape, custom: Option<&[P]>, center: P, end: P) -> P {
     let (dx, dy) = (end.x - center.x, end.y - center.y);
     let span = dx.hypot(dy);
     let point = |d: f64| P {
@@ -14,7 +14,10 @@ pub(super) fn land_contact(shape: geometry::Shape, center: P, end: P) -> P {
     let (mut lo, mut hi) = (0., span);
     for _ in 0..48 {
         let mid = (lo + hi) * 0.5;
-        if geometry::separation(shape, geometry::Shape::Circle(point(mid), 0.)) == 0. {
+        if custom.map_or_else(
+            || geometry::separation(shape, geometry::Shape::Circle(point(mid), 0.)) == 0.,
+            |ring| geometry::inside_polygon(point(mid), ring),
+        ) {
             lo = mid;
         } else {
             hi = mid;

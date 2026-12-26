@@ -167,7 +167,7 @@ fn unsupported_geometry_does_not_turn_into_solid_or_unrestricted_copper() {
     for (old, new, msg) in [
         (
             "hatch_orientation 45",
-            "hatch_orientation 30",
+            "hatch_orientation NaN",
             "Hatch angle",
         ),
         ("mid 55 49", "mid 55 51", "Degenerate"),
@@ -706,6 +706,10 @@ fn locating_holes_and_front_stencils_follow_linked_footprint() {
         }
     }
     let out = tmp.path().join("cam");
+    // This test flips a package outside the engine. A stale attached
+    // contour must block publication until the host is restored.
+    assert!(export::generate(&s, Engine::new(s.clone()).revision(), &out).is_err());
+    s.pcb.components[parent].bottom = false;
     export::generate(&s, Engine::new(s.clone()).revision(), &out).unwrap();
     let read = |f: &str| fs::read_to_string(out.join(f)).unwrap();
     assert_eq!(read("plated.drl").matches("G85").count(), 2);
@@ -1165,6 +1169,7 @@ fn dragging_bores_checks_inner_fills_and_graphic_copper() {
     let target = point(7000, 10000);
     let a = point(7000, 17000);
     let b = point(8000, 17500);
+    s.pcb.board.drops = Default::default();
     s.pcb.board.fixed_copper = vec![FixedCopper {
         id,
         kind: CopperKind::Fill,
@@ -2268,10 +2273,16 @@ fn unroute_dual_connection_honors_arc_lock_and_blind_via() {
         let pcb = &e.snapshot().pcb;
         assert!(pcb.tracks.is_empty() && pcb.vias.is_empty());
         assert_eq!(pcb.board.primitives.contains(arc), !include);
-        assert_eq!(pcb.board.fixed_copper, s.pcb.board.fixed_copper);
+        assert_eq!(s.pcb.board.drops.owners.len(), 1);
+        assert!(pcb.board.fixed_copper.is_empty() && pcb.board.drops.owners.is_empty());
         e.execute(e.revision(), Command::Undo { transaction_id: tx })
             .unwrap();
         assert_eq!(e.snapshot().pcb.board.primitives, s.pcb.board.primitives);
+        assert_eq!(e.snapshot().pcb.board.drops, s.pcb.board.drops);
+        assert_eq!(
+            e.snapshot().pcb.board.fixed_copper,
+            s.pcb.board.fixed_copper
+        );
         assert_eq!(e.snapshot().pcb.tracks, s.pcb.tracks);
         assert_eq!(e.snapshot().pcb.vias, s.pcb.vias);
     }

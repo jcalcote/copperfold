@@ -290,7 +290,6 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-430 | Retain supplied external 3D models | Library | Fundamental | Required | Large | M21 · Migration | - |
 | DC-463 | Avoid repeated transfers of unchanged model data | Project | Usability | Required | Medium | M21 · Migration | - |
 | DC-465 | Preserve tuning group references to sub-grid traces | PCB | Fundamental | Required | Medium | M21 · Migration | - |
-| DC-432 | Preserve zone semantics | PCB | Fundamental | Required | Large | M21 · Migration | - |
 | DC-449 | Resolve footprint zone connections | PCB | Fundamental | Required | Medium | M21 · Migration | DC-432 |
 | DC-433 | Keep referenced local documents offline | Library | Fundamental | Required | Large | M21 · Migration | - |
 | DC-434 | Complete large migrated board output requests | Project | Fundamental | Required | Medium | M21 · Migration | - |

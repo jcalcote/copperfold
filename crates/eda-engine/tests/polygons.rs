@@ -805,6 +805,15 @@ fn imported_thermal_rechecks_neck_and_disconnected_neighbors() {
             land.zone_connect = Some(0);
         }
     }
+    // Removing K's connection leaves the 0.2 mm clearance. A's
+    // 0.5 mm gap no longer overlaps a neighboring thermal mask.
+    assert_eq!(pours::fill(&s)[0].contacts.len(), 2);
+    for land in s.footprints.footprints.iter_mut().flat_map(|f| &mut f.pads) {
+        land.zone_connect = Some(0);
+    }
+    assert!(!pours::fill(&s).is_empty());
+    assert!(pours::fill(&s).iter().all(|i| i.contacts.is_empty()));
+    s.pcb.board.pours.polygons[0].kicad = None;
     assert!(pours::fill(&s).is_empty());
 }
 
@@ -961,6 +970,7 @@ fn independent_thermal_styles_sample_real_land_and_gap() {
     z.spokes = 2;
     z.thermal_angle = Some(0);
     z.width = mm(0.2);
+    z.clearance = z.gap;
     for (pad, via) in [
         (Connect::Thermal, Connect::Direct),
         (Connect::None, Connect::Thermal),

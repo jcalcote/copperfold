@@ -247,6 +247,7 @@ fn footprint_pad(n: &Node, fp_id: Id, logical: &Node) -> Result<FootprintPad> {
         paste_expansion: None,
         custom: None,
         zone_connect: None,
+        zone_rules: Default::default(),
         thermal_angle: None,
         footprint_only: false,
         corner_radius: None,

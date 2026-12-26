@@ -104,17 +104,20 @@ fn document(path: &Path, kind: &str) -> Result<Node> {
     Ok(node)
 }
 
+fn named_net_syntax(doc: &Node) -> bool {
+    doc.scalar("version")
+        .ok()
+        .and_then(|v| v.parse::<u32>().ok())
+        .is_some_and(|v| v >= 20260206)
+}
+
 // Inspect the token while quotes are available. After this check, keys in
 // table-based files are IDs and keys in tableless files are literal names.
 // The latter can include a numeric name, even "0". Never reinterpret an
 // undeclared numeric code as a net name in a partial or damaged board.
 fn validate_net_syntax(doc: &Node) -> Result<()> {
     let table = doc.children("net").next().is_some();
-    let modern = doc
-        .scalar("version")
-        .ok()
-        .and_then(|v| v.parse::<u32>().ok())
-        .is_some_and(|v| v >= 20260206);
+    let modern = named_net_syntax(doc);
     for field in doc.children("net") {
         ensure!(
             matches!(field.items().get(1), Some(Node::Atom(_))),
@@ -1056,7 +1059,7 @@ pub fn import_pours_with_notices(
         "Overlay requires a .kicad_pro project"
     );
     let pcb = document(&path.with_extension("kicad_pcb"), "kicad_pcb")?;
-    read_pours(state, path, &pcb, None)
+    read_pours(state, path, &pcb, None).map(|(notes, _)| notes)
 }
 fn internal_gap(rule: &Node) -> Option<(&str, eda_model::Microns)> {
     if rule.items().len() != 4 {
@@ -1084,7 +1087,7 @@ fn read_pours(
     path: &Path,
     pcb: &Node,
     source: Option<(&BTreeMap<String, Id>, &mut Conversion)>,
-) -> Result<BTreeSet<String>> {
+) -> Result<(BTreeSet<String>, zones::Saved)> {
     use eda_model::pcb::BoardRules;
     let overlay = source.is_none();
     let loose = source
@@ -1191,8 +1194,15 @@ fn read_pours(
         },
         polygons: vec![],
     };
-    let mut keepouts = vec![];
-    let mut drops = vec![];
+    let mut objects = zones::Objects {
+        implicit_no_net: !overlay && named_net_syntax(pcb),
+        // Validated in Source::open. A loose PCB cannot read a sibling project.
+        max_error_nm: rules["max_error"]
+            .as_f64()
+            .map(|mm| (mm * 1e6).round() as u32),
+        overlay,
+        ..Default::default()
+    };
     let mut zone_notes = BTreeSet::new();
     let mut existing = BTreeMap::new();
     if source.is_none() {
@@ -1225,7 +1235,7 @@ fn read_pours(
             existing.len() == state.pcb.nets.len() && existing.keys().all(|n| !n.trim().is_empty()),
             "Missing or duplicate native net name"
         );
-        zone_notes.insert("Regenerated zones on existing routing by net name and board extents. Verify alignment, pad overrides, contacts and island removal. Cached fills, routing preferences and placement rules do not transfer.".into());
+        zone_notes.insert("Regenerated zones on existing routing by net name and board extents. Verify alignment, pad overrides, contacts and island removal. This overlay uses native dead copper removal even on wholly floating zones. Cached fills, routing preferences and placement rules do not transfer.".into());
     }
     for z in pcb.children("zone") {
         if overlay {
@@ -1246,10 +1256,16 @@ fn read_pours(
             &state.pcb.board,
             (names, &table),
             &mut plan,
-            (&mut keepouts, &mut drops),
+            &mut objects,
             &mut zone_notes,
         )?;
     }
+    let zones::Objects {
+        keepouts,
+        drops,
+        cache,
+        ..
+    } = objects;
     ensure!(
         plan.valid(&state.pcb.nets)
             && (!overlay || !plan.polygons.is_empty() || !keepouts.is_empty()),
@@ -1266,6 +1282,13 @@ fn read_pours(
             "Destination already contains this rule area"
         );
     }
+    ensure!(
+        !overlay || drops.is_empty(),
+        "Use full project import for teardrop copper"
+    );
+    crate::teardrops::attach(state, drops, &mut zone_notes);
+    state.pcb.board.primitives.extend(keepouts);
+    state.pcb.board.pours = plan;
     if let Some((_, report)) = source {
         if let Some(spacing) = rules.get("min_hole_to_hole").filter(|v| !v.is_null()) {
             let gap = policy::json_dimension(spacing)
@@ -1313,14 +1336,7 @@ fn read_pours(
             }
         }
     }
-    ensure!(
-        !overlay || drops.is_empty(),
-        "Use full project import for teardrop copper"
-    );
-    state.pcb.board.fixed_copper.extend(drops);
-    state.pcb.board.primitives.extend(keepouts);
-    state.pcb.board.pours = plan;
-    Ok(zone_notes)
+    Ok((zone_notes, cache))
 }
 
 fn board_origin(state: &eda_model::ProjectState, pcb: &Node) -> Result<(f64, f64)> {

@@ -207,7 +207,10 @@ mod tests {
         let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../fixtures/kicad_rules/Dual.kicad_pro");
         let (mut state, _) = eda_engine::kicad_project::convert_project(&source)?;
+        // Strip the generated contour and its host record together before
+        // creating the deliberately incomplete route.
         state.pcb.board.fixed_copper.clear();
+        state.pcb.board.drops = Default::default();
         state.pcb.board.pours.polygons.clear();
         state.pcb.tracks.truncate(1);
         state.pcb.vias.clear();

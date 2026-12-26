@@ -92,6 +92,8 @@
 
 [M8Q fabrication and placement](../verification/013-m08q.md) · [Acceptance](../specs/workflow-matrix.md#m8q-fabrication-and-placement) · 2026-12-25. IO-001/002/004/005. Preserved process facts, registration, placement flags, X2 classifications and fine overlay contacts. CM5 IO STEP verified separately from timed-out job transport.
 
+[M8R zones and teardrops](../verification/013-m08r.md) · [Acceptance](../specs/workflow-matrix.md#m8r-zones-and-teardrops) · 2026-12-25. IO-001/002/004/005. 126 pad and island probes, five threshold controls, source priority ties, 165 attached tapers and owner edits. Full PIC and Minima follow in M9.
+
 ## Tasks
 
 | ID and user task | Altium source and date | Required for 1.0 | Status | Counterpart | Design evidence | Interaction evidence | Gap, next release or deferral reason |
