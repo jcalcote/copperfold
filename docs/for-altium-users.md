@@ -44,6 +44,17 @@ Open the gear at startup or in a project. In the schematic or PCB editor, **T** 
 
 The Copperfold file omits paths, templates, sheet title text, credentials, saved layouts, object placement defaults and project data. Check local folders before enabling automatic backups or global history. Copperfold reads its earlier local settings automatically. Altium DXPPrf files are unsupported.
 
+## Assign editor shortcuts (current source build)
+
+Open a project schematic or PCB. For a quick change, hold **Ctrl** while clicking **Place → Wire**, **Route → Interactive Routing** or another supported menu or Active Bar command. On a grouped tool, right-click to see its other commands. In **Edit Command**, click **Primary** or **Alternative** and press the combination, or open the adjacent list. The small **×** beside each list clears that assignment.
+
+Check **Currently in use by** under both fields. If Wire takes **Shift+F**, **OK** removes that key from Find Similar Objects on schematics and saves immediately. Find Similar keeps its other shortcut. PCB assignments stay separate. **Cancel** or **Esc** discards the current edit. If a save fails, your last applied bindings still work. Resolve the write error and retry, or cancel and reopen Preferences to reload changes from another session.
+
+- **Browse or restore.** Choose **View → Toolbars → Customize**, press **B** on an idle canvas and choose **Customize**, or double-click unused menu or toolbar space. Right-clicking that space also offers **Customize**. Filter **Commands**, select a command and choose **Edit**, or double-click its row here or in the shortcut list below the menu. **Restore command** previews both factory slots and shows any key to reclaim before **OK**. **Toolbars → Restore** resets the entire active editor table after confirmation.
+- **Editable commands.** Both editors offer Find Similar Objects, Clear Filter, Cross Probe and Cross Select Mode. Schematics also offer Part, Wire, Manual Junction and Net Label. PCB adds Interactive Routing, Un-Route Net and Connected Copper. Other commands, including targeted probes, keep their existing controls.
+- **Fixed keys.** Pick from the listed Ctrl, Shift or Ctrl+Shift letter combinations and available function keys (F6–F8, F10, F13–F24). Use the physical Ctrl key. File commands, clipboard, history, alignment, panel and view controls, search keys, Alt and system shortcuts have reservations. Plain letters including **P** then **P** retain their menu sequences. During a tool, press **Shift+F1** for its fixed actions. **Ctrl+W** during PCB routing still controls clearance boundaries.
+- **Transfer.** With a project open, use the preference file steps above. Check **Schematic Shortcuts**, **PCB Shortcuts** or both. Review the tables before applying. Earlier Copperfold preference files without shortcut tables leave your keys unchanged.
+
 ## Find a part
 
 The Components panel uses local definitions and independent catalogs. Your Altium Workspace credentials and managed libraries do not transfer.

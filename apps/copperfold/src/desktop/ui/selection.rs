@@ -1497,10 +1497,7 @@ impl DesktopApp {
         state: &ProjectState,
         view: &View,
     ) {
-        if ui.button("Clear Filter    Shift+C").clicked() {
-            self.clear_filter();
-            ui.close();
-        }
+        self.command_button(ui, EditorAction::ClearFilter);
         if let Some(rev) = self.revision {
             self.object_list.update(state, rev, self.tab);
         }

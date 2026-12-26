@@ -7,6 +7,10 @@ use std::{io::Write, path::PathBuf};
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub(super) struct Preferences {
+    #[serde(deserialize_with = "shortcuts::read_sch")]
+    pub schematic_shortcuts: shortcuts::Bindings,
+    #[serde(deserialize_with = "shortcuts::read_pcb")]
+    pub pcb_shortcuts: shortcuts::Bindings,
     pub generate_symbol: bool,
     pub libraries: eda_engine::simulation::discovery::Libraries,
     pub probe_reports: std::collections::BTreeMap<String, eda_model::outputs::Report>,
@@ -83,6 +87,8 @@ fn read_profiles<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Profiles, D::
 impl Default for Preferences {
     fn default() -> Self {
         Self {
+            schematic_shortcuts: Default::default(),
+            pcb_shortcuts: Default::default(),
             generate_symbol: false,
             libraries: Default::default(),
             probe_reports: Default::default(),
@@ -551,6 +557,8 @@ struct EditorPages {
 }
 #[derive(Default, PartialEq, Clone, Copy, Hash, Debug)]
 enum PreferencePage {
+    SchShortcuts,
+    PcbShortcuts,
     Wheel,
     Scene,
     Navigation,
@@ -841,6 +849,27 @@ impl DesktopApp {
                             Color32::LIGHT_RED,
                             "Enter positive steps up to 360° and 100000000 mil.",
                         );
+                    }
+                }
+                SchShortcuts | PcbShortcuts => {
+                    band(ui, "General shortcuts");
+                    ui.label("Edit assignments in View → Toolbars → Customize.");
+                    let editor = if page == SchShortcuts {
+                        shortcuts::Editor::Sch
+                    } else {
+                        shortcuts::Editor::Pcb
+                    };
+                    for &a in editor.actions() {
+                        let label = editor.table(draft).label(a);
+                        ui.horizontal(|ui| {
+                            a.preview(ui);
+                            ui.label(a.definition().title);
+                            if label.is_empty() {
+                                ui.weak("Unbound");
+                            } else {
+                                ui.strong(label);
+                            }
+                        });
                     }
                 }
                 Routing => {

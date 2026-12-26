@@ -296,8 +296,9 @@ impl DesktopApp {
             None,
         );
         self.status = format!(
-            "Selected {} schematic connection objects · Shift+C clears dimming",
-            self.selection.ids.len()
+            "Selected {} schematic connection objects · {} to remove dimming",
+            self.selection.ids.len(),
+            self.command_tip(EditorAction::ClearFilter)
         );
         self.tool = Tool::Select;
     }

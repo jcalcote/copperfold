@@ -190,3 +190,4 @@ Each dated ADR records a decision, its reason, consequences, and the specificati
 | [0185](0185-migration-ownership.md) | Separate migration jobs from active project ownership and preserve progress inspection. |
 | [0186](0186-conditional-lands.md) | Resolve conditional copper lands independently of physical drill spans. |
 | [0187](0187-portable-preferences.md) | Stage selected portable settings independently of workstation state. |
+| [0188](0188-shortcut-ownership.md) | Resolve general shortcut ownership within an editor while protecting active tools. |

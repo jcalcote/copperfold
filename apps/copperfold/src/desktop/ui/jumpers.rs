@@ -14,6 +14,11 @@ pub(super) struct Tools {
     search: String,
     n_menu: Option<Pos2>,
 }
+impl Tools {
+    pub(super) fn interacting(&self) -> bool {
+        self.pick.is_some() || self.place.is_some() || self.n_menu.is_some() || self.list
+    }
+}
 struct Draft {
     rev: Option<ProjectRevision>,
     kind: Kind,

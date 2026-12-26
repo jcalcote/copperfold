@@ -1,4 +1,4 @@
-//! v1 exchanges page controls only. Never deserialize an imported profile into the
+//! Portable preferences exchange page controls only. Never deserialize an imported profile into the
 //! live profile or serialize a profile then try to scrub sensitive values.
 use super::*;
 use anyhow::{Result, ensure};
@@ -109,6 +109,8 @@ macro_rules! pages {
  };
 }
 pages!(
+ SchShortcuts=> [] [schematic_shortcuts] [],
+ PcbShortcuts=> [] [pcb_shortcuts] [],
  General=> [reopen_group,manage_missing,manager,migration] [directional_selection,numeric_unit_suffix] [],
  View=> [restore_documents] [panels.autosave,panels.delay,panels.hide_delay,panels.speed,panels.animate,panels.disable_fractal,panels.hide,last_tab,previous_close,middle_close,bar] [],
  Transparency=> [] [panels.fade,panels.near,panels.far,panels.distance,panels.proximity] [],
@@ -149,6 +151,12 @@ impl Preferences {
         }
     }
     fn validate_portable(&self) -> Result<()> {
+        shortcuts::Editor::Sch
+            .validate(self.schematic_shortcuts.clone())
+            .map_err(anyhow::Error::msg)?;
+        shortcuts::Editor::Pcb
+            .validate(self.pcb_shortcuts.clone())
+            .map_err(anyhow::Error::msg)?;
         let p = &self.panels;
         ensure!(
             p.delay <= 2000
@@ -204,7 +212,7 @@ const FORMAT: &str = "Copperfold Preferences";
 pub(super) fn encode(draft: &Preferences, startup: bool) -> Result<Vec<u8>> {
     let file = File {
         format: FORMAT.into(),
-        version: 1,
+        version: if startup { 1 } else { 2 },
         scope: if startup {
             HostScope::Startup
         } else {
@@ -217,18 +225,37 @@ pub(super) fn encode(draft: &Preferences, startup: bool) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-pub(super) fn decode(bytes: &[u8]) -> Result<(Preferences, bool)> {
+pub(super) fn decode(bytes: &[u8]) -> Result<(Preferences, bool, bool)> {
     ensure!(
         bytes.iter().find(|c| !c.is_ascii_whitespace()) == Some(&b'{'),
         "Expected a Copperfold .cfprefs object"
     );
-    let file: File = serde_json::from_slice(bytes)?;
+    let mut file: File = serde_json::from_slice(bytes)?;
     ensure!(
-        file.format == FORMAT && file.version == 1,
-        "Choose Copperfold Preferences version 1"
+        file.format == FORMAT
+            && (file.version == 1 || file.version == 2 && file.scope == HostScope::Project),
+        "Choose Copperfold Preferences version 1 or 2"
     );
     let startup = file.scope == HostScope::Startup;
-    Ok((Preferences::unpack(file.settings, startup)?, startup))
+    let legacy = file.version == 1;
+    if legacy && !startup {
+        for key in ["schematic_shortcuts", "pcb_shortcuts"] {
+            ensure!(
+                file.settings
+                    .insert(
+                        key.into(),
+                        serde_json::value::to_raw_value(&shortcuts::Bindings::default())?
+                    )
+                    .is_none(),
+                "Unexpected shortcut field in version 1"
+            );
+        }
+    }
+    Ok((
+        Preferences::unpack(file.settings, startup)?,
+        startup,
+        legacy,
+    ))
 }
 
 pub(super) fn available(p: PreferencePage, limited: bool) -> bool {
@@ -263,6 +290,16 @@ mod tests {
             reopen_group: true,
             ..Default::default()
         };
+        p.schematic_shortcuts.assign(
+            shortcuts::Editor::Sch,
+            shortcuts::Action::Wire,
+            [None, None],
+        );
+        p.pcb_shortcuts.assign(
+            shortcuts::Editor::Pcb,
+            shortcuts::Action::Route,
+            [None, None],
+        );
         p.extensions
             .insert("custom".into(), json!({"key":"PRIVATE"}));
         p.numeric_unit_suffix = true;
@@ -337,7 +374,7 @@ mod tests {
         for startup in [true, false] {
             let bytes = encode(&fixture(), startup)?;
             assert!(!std::str::from_utf8(&bytes)?.contains("PRIVATE"));
-            let (p, limited) = decode(&bytes)?;
+            let (p, limited, _) = decode(&bytes)?;
             assert_eq!(limited, startup);
             for &page in navigation::PAGES {
                 assert_eq!(
@@ -373,7 +410,7 @@ mod tests {
         let text = String::from_utf8(encode(&fixture(), false)?)?;
         let file: Value = serde_json::from_str(&text)?;
         for (key, val) in [
-            ("version", json!(2)),
+            ("version", json!(3)),
             ("scope", json!("Startup")),
             ("format", json!("DXPPrf")),
             ("other", json!(1)),

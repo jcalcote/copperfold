@@ -58,6 +58,7 @@ fn publish(path: &Path, bytes: &[u8], replace: Option<&Snapshot>) -> Result<()> 
 }
 
 struct Review {
+    legacy: bool,
     source: Preferences,
     startup: bool,
     selected: Vec<PreferencePage>,
@@ -78,7 +79,7 @@ impl Review {
         ui.colored_label(Color32::LIGHT_YELLOW,"OK replaces any pending portable edits on checked pages. Review the draft before Apply.");
         ui.horizontal(|ui| {
             if ui.button("Apply all").clicked() {
-                self.selected = all(limited);
+                self.selected = all(limited, self.legacy);
             }
             if ui.button("Apply none").clicked() {
                 self.selected.clear();
@@ -106,14 +107,17 @@ impl Review {
                         .default_open(true)
                         .show(ui, |ui| {
                             for &p in PAGES.iter().filter(|p| p.info().0 == i) {
-                                let enabled = portable::available(p, limited);
+                                let enabled = offered(p, limited, self.legacy);
                                 let mut selected = self.selected.contains(&p);
                                 ui.horizontal(|ui| {
                                     ui.add_enabled(enabled, egui::Label::new(p.info().1));
                                     if !enabled {
                                         ui.weak(if !p.matches(startup, "") {
                                             "Open a project"
-                                        } else if !p.matches(self.startup, "") {
+                                        } else if !p.matches(self.startup, "")
+                                            || !offered(p, false, self.legacy)
+                                                && portable::available(p, false)
+                                        {
                                             "Outside file scope"
                                         } else {
                                             "Local only"
@@ -147,11 +151,19 @@ impl Review {
     }
 }
 
-fn all(limited: bool) -> Vec<PreferencePage> {
+fn offered(p: PreferencePage, limited: bool, legacy: bool) -> bool {
+    portable::available(p, limited)
+        && !(legacy
+            && matches!(
+                p,
+                PreferencePage::SchShortcuts | PreferencePage::PcbShortcuts
+            ))
+}
+fn all(limited: bool, legacy: bool) -> Vec<PreferencePage> {
     PAGES
         .iter()
         .copied()
-        .filter(|&p| portable::available(p, limited))
+        .filter(|&p| offered(p, limited, legacy))
         .collect()
 }
 
@@ -211,12 +223,13 @@ impl Exchange {
                 let noun = if count == 1 { "page" } else { "pages" };
                 *notice = format!("Loaded {count} {noun} into draft. Review before Apply.");
             } else {
-                let (source, limited) = portable::decode(&file.bytes)?;
+                let (source, limited, legacy) = portable::decode(&file.bytes)?;
                 self.review = Some(Review {
                     file,
                     source,
                     startup: limited,
-                    selected: all(startup || limited),
+                    legacy,
+                    selected: all(startup || limited, legacy),
                 });
                 return Ok(false);
             }
@@ -355,6 +368,56 @@ mod tests {
     use PreferencePage::*;
     use std::fs;
 
+    #[test]
+    fn shortcuts_transfer_per_editor_and_legacy_files_skip_both() -> Result<()> {
+        use shortcuts::{Action, Editor};
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("keys.cfprefs");
+        let mut source = Preferences::default();
+        source.schematic_shortcuts.assign(
+            Editor::Sch,
+            Action::Wire,
+            [Some("Shift+F".into()), None],
+        );
+        source
+            .pcb_shortcuts
+            .assign(Editor::Pcb, Action::Route, [None, None]);
+        let saved = Preferences::default();
+        let mut draft = saved.clone();
+        let mut notice = String::new();
+        let bytes = portable::encode(&source, false)?;
+        fs::write(&path, &bytes)?;
+        for page in [SchShortcuts, PcbShortcuts] {
+            let mut load = Exchange::new(false);
+            load.path = path.to_str().unwrap().into();
+            assert!(!load.submit(false, &mut draft, &saved, &mut notice)?);
+            let review = load.review.as_mut().unwrap();
+            assert!(review.selected.contains(&page));
+            review.selected = vec![page];
+            assert!(load.submit(false, &mut draft, &saved, &mut notice)?);
+            assert_eq!(draft.schematic_shortcuts, source.schematic_shortcuts);
+            assert_eq!(
+                draft.pcb_shortcuts == source.pcb_shortcuts,
+                page == PcbShortcuts
+            );
+        }
+        let mut file: serde_json::Value = serde_json::from_slice(&bytes)?;
+        let fields = file["settings"].as_object_mut().unwrap();
+        fields.remove("schematic_shortcuts");
+        fields.remove("pcb_shortcuts");
+        assert!(portable::decode(&serde_json::to_vec(&file)?).is_err());
+        file["version"] = 1.into();
+        fs::write(&path, serde_json::to_vec(&file)?)?;
+        let mut load = Exchange::new(false);
+        load.path = path.to_str().unwrap().into();
+        assert!(!load.submit(false, &mut draft, &saved, &mut notice)?);
+        let review = load.review.as_ref().unwrap();
+        assert!(!review.selected.contains(&SchShortcuts));
+        assert!(!review.selected.contains(&PcbShortcuts));
+        assert!(load.submit(false, &mut draft, &saved, &mut notice)?);
+        assert_eq!(draft, source);
+        Ok(())
+    }
     #[test]
     fn selective_load_pending_and_cross_host() -> Result<()> {
         let dir = tempfile::tempdir()?;

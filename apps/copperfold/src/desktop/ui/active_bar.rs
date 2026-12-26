@@ -2,7 +2,7 @@ use super::*;
 
 // Original editor glyphs on a 20-unit canvas.
 #[derive(Clone, Copy)]
-enum Icon {
+pub(super) enum Icon {
     Directives,
     String,
     Frame,
@@ -42,6 +42,19 @@ fn icon(ui: &mut egui::Ui, kind: Icon, title: &str, active: bool, group: bool) -
             .rect_filled(rect.shrink(1.), 3., visuals.bg_fill);
     }
     let p = ui.painter();
+    paint_icon(p, rect, kind, visuals.fg_stroke.color);
+    if group {
+        let q = rect.right_bottom() - Vec2::splat(2.);
+        p.add(egui::Shape::convex_polygon(
+            vec![q, q - Vec2::new(5., 0.), q - Vec2::new(0., 5.)],
+            visuals.fg_stroke.color,
+            Stroke::NONE,
+        ));
+    }
+    r.on_hover_text(title)
+}
+
+pub(super) fn paint_icon(p: &egui::Painter, rect: Rect, kind: Icon, foreground: Color32) {
     let origin = rect.center() - Vec2::splat(10.);
     let at = |x: f32, y: f32| origin + Vec2::new(x, y);
     let color = match kind {
@@ -54,7 +67,7 @@ fn icon(ui: &mut egui::Ui, kind: Icon, title: &str, active: bool, group: bool) -
         | Icon::Label
         | Icon::Sheets => Color32::from_rgb(147, 205, 241),
         Icon::Power | Icon::Ground | Icon::Cancel => Color32::from_rgb(240, 144, 147),
-        _ => visuals.fg_stroke.color,
+        _ => foreground,
     };
     let stroke = Stroke::new(1.55, color);
     let line = |pts: &[(f32, f32)]| {
@@ -248,15 +261,6 @@ fn icon(ui: &mut egui::Ui, kind: Icon, title: &str, active: bool, group: bool) -
             ));
         }
     }
-    if group {
-        let q = rect.right_bottom() - Vec2::splat(2.);
-        p.add(egui::Shape::convex_polygon(
-            vec![q, q - Vec2::new(5., 0.), q - Vec2::new(0., 5.)],
-            stroke.color,
-            Stroke::NONE,
-        ));
-    }
-    r.on_hover_text(title)
 }
 
 pub(super) fn power_icon(ui: &mut egui::Ui, name: &str) -> egui::Response {
@@ -325,13 +329,13 @@ impl DesktopApp {
                 && icon(
                     ui,
                     Icon::Part,
-                    "Place Component",
+                    &self.command_tip(EditorAction::Part),
                     self.tool == Tool::Component,
                     false,
                 )
                 .clicked()
             {
-                self.open_parts();
+                self.command_click(ui, EditorAction::Part);
             }
             let sheet = self.tab.is_schematic();
             if sheet {
@@ -373,22 +377,23 @@ impl DesktopApp {
             }
             let tools: &[_] = if sheet {
                 &[
-                    (Tool::Wire, Icon::Wire, "Wire"),
-                    (Tool::Junction, Icon::Junction, "Manual Junction"),
-                    (Tool::Label, Icon::Label, "Net Label"),
+                    (Tool::Wire, EditorAction::Wire),
+                    (Tool::Junction, EditorAction::Junction),
+                    (Tool::Label, EditorAction::NetLabel),
                 ]
             } else {
                 &[
-                    (Tool::Route, Icon::Route, "Interactive Routing"),
-                    (Tool::Unroute, Icon::Remove, "Un-Route Net"),
+                    (Tool::Route, EditorAction::Route),
+                    (Tool::Unroute, EditorAction::Unroute),
                 ]
             };
             let group = usize::from(!sheet);
             let index = self.bar_choice[group];
-            let (tool, glyph, name) = tools[index];
+            let (tool, action) = tools[index];
+            let name = self.command_tip(action);
             let r = icon(
                 ui,
-                glyph,
+                action.definition().icon,
                 &format!("{name}\nHold or right-click for more tools"),
                 self.tool == tool,
                 true,
@@ -410,7 +415,7 @@ impl DesktopApp {
                 egui::Popup::open_id(ui.ctx(), id);
             }
             if r.clicked() && !egui::Popup::is_id_open(ui.ctx(), id) {
-                self.bar_tool(tool);
+                self.command_click(ui, action);
             }
             egui::Popup::from_response(&r)
                 .id(id)
@@ -431,10 +436,19 @@ impl DesktopApp {
                             "Interactive Multi-Routing",
                         );
                     }
-                    for (i, &(tool, _, label)) in tools.iter().enumerate() {
-                        if ui.selectable_label(i == index, label).clicked() {
-                            self.bar_choice[group] = i;
-                            self.bar_tool(tool);
+                    for (i, &(_, action)) in tools.iter().enumerate() {
+                        if ui
+                            .add(
+                                egui::Button::new((action.glyph(), action.definition().title))
+                                    .shortcut_text(self.command_hint(action))
+                                    .selected(i == index),
+                            )
+                            .clicked()
+                        {
+                            if !Self::customize_click(ui) {
+                                self.bar_choice[group] = i;
+                            }
+                            self.command_click(ui, action);
                             ui.close();
                         }
                     }
@@ -549,13 +563,13 @@ impl DesktopApp {
             if icon(
                 ui,
                 Icon::Probe,
-                "Cross Probe pin or pad",
+                &self.command_tip(EditorAction::CrossProbe),
                 self.tool == Tool::Probe,
                 false,
             )
             .clicked()
             {
-                self.bar_tool(Tool::Probe);
+                self.command_click(ui, EditorAction::CrossProbe);
             }
             egui::Popup::menu(&icon(ui, Icon::Filter, "Selection Filter", false, true))
                 .show(|ui| self.type_controls(ui));
@@ -590,6 +604,7 @@ impl DesktopApp {
                     self.bar_tool(Tool::Select);
                 }
             }
+            self.bar_space(ui);
         });
     }
 }

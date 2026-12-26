@@ -50,6 +50,10 @@ impl DesktopApp {
             self.status = format!("Cannot save Cross Select Mode · {e}");
             return;
         }
+        self.status = format!(
+            "Cross Select Mode {}",
+            if prefs.cross_select { "on" } else { "off" }
+        );
         self.preferences = prefs;
     }
     pub(super) fn counterparts_on(&self, tab: Tab) -> Vec<Id> {

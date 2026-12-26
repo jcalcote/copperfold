@@ -3478,3 +3478,12 @@ DC-373–376 retain table editing, generated schedules, controlled templates and
 | --- | --- | --- |
 | DC-001 T1/T3 | Reset View alone, System branch then all. Only all dropped the separate Backup change. Applied reset survived restart. Both copied projects unchanged. | Gear, selected tree row and parent, defaults menu, dirty marks, Apply and Escape exercised. T then P opened Schematic General at narrow width. Full keyboard tree navigation, PCB recall and detached routes unverified in this run. |
 | DC-002 T2/T3 | Exported draft without applying. Restored View only, preserving General. Startup changed only shared document restoration. Concurrent profile and changed file were rejected. | Typed paths through Save and Load. Empty selection disabled OK. Review stayed fixed after the Wayland correction. Local .cfprefs replaces DXPPrf. Browse, physical workstation transfer, Windows and macOS unverified. |
+
+### W11 · Editor shortcuts · 2026-12-26
+
+[Public references and checks K1–5](014-m03.md) · [Desktop replay and review](../verification/014-m03.md) · ENV-004 DC-003. Linux KWin X11 and native Wayland on separate hierarchical Power IO copies.
+
+| Check | Design result | Interaction and recovery |
+| --- | --- | --- |
+| K1–3 | Shift+F taken by Wire, F7 retained independently. PCB Ctrl+W still started routing. | Ctrl+click Place → Wire and Active Bar, listings, menu and View routes, conflict owner, reserved and same-frame input, Cancel and OK. Detached B retested. |
+| K4–5 | Wire placed and undone after restart. Reclaiming Shift+F preserved F7. Project unchanged. | Stage help, Esc, Undo, Restore command, table reset, stale write, profile transfer by test. Native picker, cross-machine migration and Windows/macOS unverified. DC-476/477 track broader coverage. |

@@ -498,6 +498,7 @@ impl Session<'_> {
                 *w.launched.entry(id).or_insert(bounds),
                 |ui, close| {
                     if let Self::Project(a) = self {
+                        a.customization_window(ui);
                         a.stack_decision(ui, w.destination());
                     }
                     if blocked || bar.action.is_some() {
@@ -631,7 +632,15 @@ impl Session<'_> {
         self.files().windows = w;
     }
     fn child_keys(&mut self, ui: &mut egui::Ui, id: ViewportId) {
-        if ui.ctx().text_edit_focused() || egui::Popup::is_any_open(ui.ctx()) {
+        if ui.ctx().text_edit_focused() {
+            return;
+        }
+        if egui::Popup::is_any_open(ui.ctx()) {
+            // B opened a popup on this viewport. Render it on subsequent frames
+            // while keeping unrelated editor and document shortcuts blocked.
+            if let Self::Project(a) = self {
+                a.shortcut_popup(ui);
+            }
             return;
         }
         match self {
@@ -691,6 +700,97 @@ impl Session<'_> {
 mod regressions {
     use super::super::tests::item;
     use super::*;
+    #[test]
+    fn detached_editor_shortcuts_show_toolbar_popup_on_following_frames() {
+        use crate::desktop::ui::Host as ProjectHost;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("detached.edaproj");
+        eda_format::project_io::save_all(&path, &eda_engine::fixture::empty_project("Detached"))
+            .unwrap();
+        let host = ProjectHost::start(&path, SessionMode::Visible).unwrap();
+        let mut app = DesktopApp::new(Client::attach(&path).unwrap(), Some(host));
+        app.tab = Tab::Pcb;
+        let ctx = egui::Context::default();
+        let host = Id::new_v4();
+        let id = viewport(host);
+        let pcb = Document(Tab::Pcb).owned(app.session());
+        app.free.windows.hosts = vec![Host::new(host, pcb)];
+        app.free.windows.active = Some(pcb);
+        let mut button = Pos2::ZERO;
+        for n in 0..6 {
+            let mut input = egui::RawInput {
+                viewport_id: id,
+                ..Default::default()
+            };
+            input.viewports.insert(id, Default::default());
+            if n == 0 {
+                input.events.push(egui::Event::Key {
+                    key: egui::Key::B,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            }
+            if n >= 4 {
+                input.events.push(egui::Event::PointerMoved(button));
+                input.events.push(egui::Event::PointerButton {
+                    pos: button,
+                    button: egui::PointerButton::Primary,
+                    pressed: n == 4,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            }
+            let mut out = ctx.run_ui(input, |ui| Session::Project(&mut app).child_keys(ui, id));
+            out.textures_delta.clear();
+            if n == 3 {
+                button = out
+                    .shapes
+                    .iter()
+                    .find_map(|s| match &s.shape {
+                        egui::Shape::Text(t) if t.galley.text() == "Customize…" => {
+                            Some(t.pos + t.galley.size() * 0.5)
+                        }
+                        _ => None,
+                    })
+                    .expect("detached toolbar popup");
+            }
+        }
+        assert!(app.customization.is_some());
+        let applied = app.preferences.clone();
+        let draw = |app: &mut DesktopApp, viewport_id, events| {
+            let mut input = egui::RawInput {
+                viewport_id,
+                events,
+                ..Default::default()
+            };
+            input.viewports.insert(id, Default::default());
+            let mut out = ctx.run_ui(input, |ui| {
+                assert!(app.customization_window(ui));
+                assert!(!ui.is_enabled());
+            });
+            out.textures_delta.clear();
+            out.shapes.iter().any(|s|matches!(&s.shape,egui::Shape::Text(t) if t.galley.text()=="Customizing PCB Editor"))
+        };
+        for _ in 0..3 {
+            assert!(!draw(&mut app, ViewportId::ROOT, vec![]));
+            draw(&mut app, id, vec![]);
+        }
+        assert!(draw(&mut app, id, vec![]));
+        draw(
+            &mut app,
+            ViewportId::ROOT,
+            vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        assert!(app.customization.is_none());
+        assert_eq!(app.preferences, applied);
+    }
     #[test]
     fn stale_monitor_position_falls_back_inside_primary() {
         for mut b in [[2300., 100., 960., 680.], [-2300., 100., 3100., 1800.]] {

@@ -26,14 +26,22 @@ pub(super) const PAGES: &[PreferencePage] = &[
     Graphical,
     Colors,
     Sheet,
+    SchShortcuts,
     Scene,
     Routing,
+    PcbShortcuts,
     Simulation,
 ];
 
 impl PreferencePage {
     pub(super) fn info(self) -> (usize, &'static str, &'static str) {
         match self {
+            SchShortcuts => (
+                2,
+                "Schematic Shortcuts",
+                "general commands keyboard assignments",
+            ),
+            PcbShortcuts => (3, "PCB Shortcuts", "general commands keyboard assignments"),
             Simulation => (
                 4,
                 "General",

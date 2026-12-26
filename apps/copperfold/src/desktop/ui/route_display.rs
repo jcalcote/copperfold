@@ -269,6 +269,7 @@ impl DesktopApp {
         let paused = self.placement_paused;
         let can_resume = self.can_resume();
         let mut chosen = None;
+        let general = self.general_help();
         surface::tool("Interactive Shortcuts")
             .open(&mut self.command_help)
             .resizable(false)
@@ -363,14 +364,17 @@ impl DesktopApp {
                             ("Tab", "Edit label"),
                             ("Esc", "Cancel"),
                         ],
-                        _ => &[
-                            ("Ctrl+W", "Start wiring or routing"),
-                            ("F11", "Properties"),
-                            ("Ctrl+PgDn", "Fit All Objects"),
-                        ],
+                        _ => &[("F11", "Properties"), ("Ctrl+PgDn", "Fit All Objects")],
                     }
                 };
                 egui::Grid::new("context shortcuts").show(ui, |ui| {
+                    if !routing && !moving && !paused && self.tool == Tool::Select {
+                        for (key, title) in &general {
+                            ui.monospace(key);
+                            ui.label(*title);
+                            ui.end_row();
+                        }
+                    }
                     for &(key, action) in shortcuts {
                         ui.monospace(key);
                         let actionable = match key {

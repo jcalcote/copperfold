@@ -84,6 +84,8 @@ mod wiring;
 mod zoom;
 use selection::{SchematicFilter, Selection};
 mod active_bar;
+mod shortcuts;
+use shortcuts::Action as EditorAction;
 mod batch;
 mod copper;
 mod designators;
@@ -626,6 +628,7 @@ pub struct DesktopApp {
     views: layer_sets::LayerSets,
     preferences: preferences::Preferences,
     preferences_dialog: preferences::PreferencesDialog,
+    customization: Option<shortcuts::Customization>,
     draftsman: Option<publishing::Editor>,
     new_drawing: Option<publishing::NewDocument>,
     publisher: Option<publishing::Editor>,
@@ -953,6 +956,7 @@ impl DesktopApp {
             simulation: Default::default(),
             preferences: loaded_preferences.unwrap_or_default(),
             preferences_dialog: Default::default(),
+            customization: None,
             documents: Default::default(),
             panes: Default::default(),
             bar_choice: [0; 2],
@@ -2290,10 +2294,8 @@ impl DesktopApp {
                         ui.menu_button("Move",|ui|self.move_menu(ui));} self.jump_menu(ui);
                     self.align_menu(ui);
                     ui.menu_button("Deselect",|ui|self.selection_choices(ui,false));
-                    if ui.button("Find Similar Objects…    Shift+F").clicked() {
-                        self.begin_similar();
-                        ui.close();
-                    }
+                    self.command_button(ui,EditorAction::FindSimilar);
+                    self.command_button(ui,EditorAction::ClearFilter);
                     if self.tab != Tab::Pcb {
                         self.increment_part_menu(ui);
                         self.schematic_edit_menu(ui);
@@ -2333,10 +2335,7 @@ impl DesktopApp {
                             self.select_off_grid_pads();
                             ui.close();
                         }
-                        if ui.button("Connected Copper    Ctrl+H").clicked() {
-                            self.begin_copper_selection(Tool::ConnectedCopper);
-                            ui.close();
-                        }
+                        self.command_button(ui,EditorAction::ConnectedCopper);
 
                         if ui
                             .add_enabled(
@@ -2354,23 +2353,15 @@ impl DesktopApp {
             if active && self.tab.is_schematic() {
                 ui.menu_button("Place", |ui| {
                     if ui.button("Reuse Block").clicked(){self.reveal(PanelTab::Reuse);ui.close();}
-                    if ui.button("Part    P, P").clicked() {
-                        self.open_parts();
-                        ui.close();
-                    }
+                    self.command_button(ui,EditorAction::Part);
                     ui.menu_button("Directives", |ui|self.directive_menu(ui));
-                    if ui.button("Wire    Ctrl+W").clicked() {
-                        self.bar_tool(Tool::Wire);
-                        ui.close();
-                    }
+                    self.command_button(ui,EditorAction::Wire);
+                    self.command_button(ui,EditorAction::Junction);
                     self.bus_menu(ui);
                     self.drawing_menu(ui);
                     self.terminal_menu(ui);
                     self.power_menu(ui);
-                    if ui.button("Net Label").clicked() {
-                        self.start_label();
-                        ui.close();
-                    }
+                    self.command_button(ui,EditorAction::NetLabel);
                 });
             }
 if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|{self.jumper_place(ui);self.polygon_place(ui)});}
@@ -2509,14 +2500,7 @@ self.requirement_menu(ui,active);
                             ui.close();
                         }
                         ui.separator();
-                        if ui.button("Net").clicked() {
-                            self.reset_editor_interaction();
-                            self.tool = Tool::Unroute;
-                            self.status =
-                                "Pick copper or a pad · click empty space for net names · Esc to finish"
-                                    .into();
-                            ui.close();
-                        }
+                        self.command_button(ui,EditorAction::Unroute);
                         if ui.button("Connection").clicked() {
                             self.reset_editor_interaction();
                             self.tool=Tool::UnrouteConnection;
@@ -2531,10 +2515,7 @@ self.requirement_menu(ui,active);
                         }
                         if ui.button("Room").clicked(){self.start_pick(room_pick::Stage::Unroute);ui.close();}
                     });
-                    if ui.button("Interactive Routing    Ctrl+W").clicked() {
-                        self.bar_tool(Tool::Route);
-                        ui.close();
-                    }
+                    self.command_button(ui,EditorAction::Route);
                     if ui.button("Review Duplicate Vias…").clicked() {
                         self.review_duplicate_vias = true;
                         ui.close();
@@ -2627,11 +2608,8 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                     });
                 }
                 if active && self.tab.is_design() {
-                    if ui.button("Cross Probe").clicked() {
-                        self.bar_tool(Tool::Probe);
-                        ui.close();
-                    }
-                    if ui.selectable_label(self.preferences.cross_select,"Cross Select Mode    Ctrl+Shift+X").clicked(){self.toggle_cross_select();ui.close();}
+                    self.command_button(ui,EditorAction::CrossProbe);
+                    self.command_button(ui,EditorAction::CrossSelect);
                     if ui.button("Jump to Corresponding Components").clicked() {
                         self.jump_to_counterparts();
                         ui.close();
@@ -2676,6 +2654,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                         }
                     });}
                 }
+                if active&&self.tab.is_design(){ui.menu_button("Toolbars",|ui|self.toolbar_options(ui));}
                 ui.menu_button("Desktop Layouts", |ui| self.free.docks.layouts_menu(ui));
                 if active && self.tab.is_design() {
                     self.zoom_menu(ui);
@@ -2716,6 +2695,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                 }
                 ui.checkbox(&mut self.free.docks.layout.status, "Status Bar");ui.checkbox(&mut self.free.docks.layout.toolbar,"Active Bar");
             }); self.window_documents(ui);
+            self.bar_space(ui);
         });
     }
 
@@ -5961,21 +5941,13 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                     ui.menu_button("Place", |ui| {
                         ui.menu_button("Directives", |ui| self.directive_menu(ui));
                         self.terminal_menu(ui);
-                        if ui.button("Part    P, P").clicked() {
-                            self.open_parts();
-                            ui.close();
-                        }
-                        if ui.button("Wire").clicked() {
-                            self.bar_tool(Tool::Wire);
-                            ui.close();
-                        }
+                        self.command_button(ui, EditorAction::Part);
+                        self.command_button(ui, EditorAction::Wire);
+                        self.command_button(ui, EditorAction::Junction);
                         self.bus_menu(ui);
                         self.drawing_menu(ui);
                         self.power_menu(ui);
-                        if ui.button("Net Label").clicked() {
-                            self.bar_tool(Tool::Label);
-                            ui.close();
-                        }
+                        self.command_button(ui, EditorAction::NetLabel);
                     });
                     if let Some(component) = state
                         .schematic
@@ -8489,7 +8461,7 @@ impl DesktopApp {
                 });
             return;
         }
-        if self.tab.is_design() && self.navigation_keys_active(ui) {
+        if self.tab.is_design() && (self.shortcut_popup(ui) || self.navigation_keys_active(ui)) {
             return;
         }
         if self.tab.is_design()
@@ -8606,6 +8578,9 @@ impl DesktopApp {
         if self.jump.open || self.zoom_open || self.similar.seed.is_some() {
             return;
         }
+        if self.general_keys(ui) {
+            return;
+        }
         let editor_shortcuts = !ui.ctx().egui_wants_keyboard_input() && self.tab.is_design();
         if editor_shortcuts
             && self.tab == Tab::Pcb
@@ -8640,14 +8615,6 @@ impl DesktopApp {
             && !self.block_editor.busy()
             && !egui::Popup::is_any_open(ui.ctx())
         {
-            if ui.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::C)) {
-                self.clear_filter();
-                return;
-            }
-            if ui.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::F)) {
-                self.begin_similar();
-                return;
-            }
             if self.similar.picking
                 && let Some(id) = self.selection.single()
                 && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter))
@@ -8718,28 +8685,6 @@ impl DesktopApp {
         }
         if editor_shortcuts
             && self.tab == Tab::Pcb
-            && ui.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::H))
-        {
-            self.begin_copper_selection(Tool::ConnectedCopper);
-            return;
-        }
-        if editor_shortcuts
-            && ui.input_mut(|i| {
-                i.consume_key(egui::Modifiers::CTRL | egui::Modifiers::SHIFT, egui::Key::X)
-            })
-        {
-            self.toggle_cross_select();
-            self.status = format!(
-                "Cross Select Mode {}",
-                if self.preferences.cross_select {
-                    "on"
-                } else {
-                    "off"
-                }
-            );
-        }
-        if editor_shortcuts
-            && self.tab == Tab::Pcb
             && ui.input_mut(|input| input.consume_key(egui::Modifiers::SHIFT, egui::Key::R))
         {
             if self.tool == Tool::Select
@@ -8768,19 +8713,6 @@ impl DesktopApp {
             && ui.input_mut(|input| input.consume_key(egui::Modifiers::CTRL, egui::Key::Z))
         {
             self.change_history(false);
-        }
-        if editor_shortcuts
-            && ui.input_mut(|input| input.consume_key(egui::Modifiers::CTRL, egui::Key::W))
-        {
-            if self.tab == Tab::Pcb && (self.tool == Tool::Route || self.route_drag.is_some()) {
-                self.clearance_visible = !self.clearance_visible;
-                return;
-            }
-            self.bar_tool(if self.tab == Tab::Pcb {
-                Tool::Route
-            } else {
-                Tool::Wire
-            });
         }
         if self.tab.is_schematic()
             && !ui.ctx().egui_wants_keyboard_input()
@@ -9024,6 +8956,7 @@ impl eframe::App for DesktopApp {
             self.symbol = None;
         }
         self.preferences.palette.install(ui.ctx());
+        let customizing = self.customization_window(ui);
         if self.dimension_prompt.is_some() {
             // Render the pre-edit board without dispatching any raw editor
             // keys, pointer gestures or background commands under the modal.
@@ -9162,6 +9095,11 @@ impl eframe::App for DesktopApp {
                 self.new_project_open = false;
                 self.new_project.error.clear();
             }
+        } else if customizing {
+            if ui.input(|i| i.viewport().close_requested()) {
+                ui.ctx()
+                    .send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            }
         } else if self.component_editor.is_none() && !self.library_busy() {
             self.window_close(ui.ctx());
         } else if ui.ctx().input(|i| i.viewport().close_requested()) {
@@ -9284,6 +9222,7 @@ impl eframe::App for DesktopApp {
                         if preferences::preferences_button(ui).clicked() {
                             self.open_preferences();
                         }
+                        self.bar_space(ui);
                     });
                 });
                 self.menu(ui);

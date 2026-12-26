@@ -48,6 +48,7 @@ impl DesktopApp {
         let Some(state) = self.state.as_ref() else {
             return;
         };
+        let clear_tip = self.command_tip(EditorAction::ClearFilter);
         let pcb = self.tab == Tab::Pcb;
         let domain = usize::from(pcb);
         let editor = &mut self.queries[domain];
@@ -150,7 +151,7 @@ impl DesktopApp {
         ui.horizontal_wrapped(|ui| {
             apply = enter || ui.button("Apply").clicked();
             show_list = ui.button("List Matches").clicked();
-            if ui.button("Clear").clicked() {
+            if ui.button("Clear").on_hover_text(clear_tip).clicked() {
                 clear = true;
             }
         });
@@ -166,7 +167,11 @@ impl DesktopApp {
                 }),
             )
             .clicked();
-        if clear || ((apply || show_list) && expr.is_empty()) {
+        if clear {
+            self.command_click(ui, EditorAction::ClearFilter);
+            return;
+        }
+        if (apply || show_list) && expr.is_empty() {
             self.clear_filter();
             return;
         }

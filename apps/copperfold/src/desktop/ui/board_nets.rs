@@ -57,8 +57,12 @@ impl DesktopApp {
         }
         self.timing_button(ui);
         self.signal_button(ui, signal_tools::Page::Pairs, "Differential Pairs Editor…");
-        if ui.button("Clear").clicked() {
-            self.clear_filter();
+        if ui
+            .button("Clear")
+            .on_hover_text(self.command_tip(EditorAction::ClearFilter))
+            .clicked()
+        {
+            self.command_click(ui, EditorAction::ClearFilter);
         }
         let Some(state) = &self.state else {
             return;
