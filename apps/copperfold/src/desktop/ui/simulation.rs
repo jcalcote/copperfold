@@ -392,55 +392,53 @@ impl Dashboard {
     }
     pub(super) fn menu(&mut self, ui: &mut egui::Ui) -> Option<&'static str> {
         let mut result = None;
-        ui.menu_button("Simulate", |ui| {
-            if ui.button("Place Simulation Generic Component").clicked() {
-                result = Some("");
-                ui.close();
-            }
-            ui.menu_button("Place Models", |ui| {
-                for name in model_place::entries() {
-                    if ui
-                        .button(model_place::title(name))
-                        .on_hover_text(sim::virtual_parts::WARNING)
-                        .clicked()
-                    {
-                        result = Some(name);
-                        ui.close();
-                    }
-                }
-            });
-            if ui.button("Simulation Dashboard").clicked() {
-                self.open = true;
-                self.reveal = true;
-                ui.close();
-            }
-            for (i, label) in ["Place Voltage", "Place Current"].into_iter().enumerate() {
-                if ui.button(label).clicked() {
-                    self.request_source(GENERICS[i]);
+        if ui.button("Place Simulation Generic Component").clicked() {
+            result = Some("");
+            ui.close();
+        }
+        ui.menu_button("Place Models", |ui| {
+            for name in model_place::entries() {
+                if ui
+                    .button(model_place::title(name))
+                    .on_hover_text(sim::virtual_parts::WARNING)
+                    .clicked()
+                {
+                    result = Some(name);
                     ui.close();
                 }
             }
-            ui.menu_button("Place Sources", |ui| self.source_menu(ui));
-            self.probe_menu(ui, "Place Probe");
-            if ui
-                .button(if self.hidden {
-                    "Show Probes"
-                } else {
-                    "Hide Probes"
-                })
-                .clicked()
-            {
-                self.hidden = !self.hidden;
-                self.cancel_probe();
-                ui.close();
-            }
-            if ui.button("Run Simulation    F9").clicked() {
-                self.open = true;
-                self.reveal = true;
-                self.run = true;
-                ui.close();
-            }
         });
+        if shortcuts::access(ui, "Simulation &Dashboard", "") {
+            self.open = true;
+            self.reveal = true;
+            ui.close();
+        }
+        for (i, label) in ["Place Voltage", "Place Current"].into_iter().enumerate() {
+            if ui.button(label).clicked() {
+                self.request_source(GENERICS[i]);
+                ui.close();
+            }
+        }
+        ui.menu_button("Place Sources", |ui| self.source_menu(ui));
+        self.probe_menu(ui, "Place Probe");
+        if ui
+            .button(if self.hidden {
+                "Show Probes"
+            } else {
+                "Hide Probes"
+            })
+            .clicked()
+        {
+            self.hidden = !self.hidden;
+            self.cancel_probe();
+            ui.close();
+        }
+        if ui.button("Run Simulation    F9").clicked() {
+            self.open = true;
+            self.reveal = true;
+            self.run = true;
+            ui.close();
+        }
         result
     }
     fn invalidate(&mut self) {

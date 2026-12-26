@@ -89,7 +89,7 @@ impl DesktopApp {
         self.reset_editor_interaction();
         self.power_axis = None;
         self.tool = Tool::Label;
-        self.status = "Net Label · Tab to set name · click to place · Esc to finish".into();
+        self.set_tool_prompt("Net Label · Tab to set name · click to place · Esc to finish");
     }
 
     /// A completed field edit is one undo item, independent of the two anchor fields.

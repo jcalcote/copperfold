@@ -44,16 +44,32 @@ Open the gear at startup or in a project. In the schematic or PCB editor, **T** 
 
 The Copperfold file omits paths, templates, sheet title text, credentials, saved layouts, object placement defaults and project data. Check local folders before enabling automatic backups or global history. Copperfold reads its earlier local settings automatically. Altium DXPPrf files are unsupported.
 
-## Assign editor shortcuts (current source build)
+## Menus and editor shortcuts (current source build)
+
+On an idle schematic or PCB, press **Alt** plus an underlined heading letter or use its plain popup key. Follow the underlined letters one at a time. Try **P, W** for Wire, **P, T** for Interactive Routing, **V, D** for Fit Document, **V, F** for Fit All Objects or **T, P** for editor Preferences. **S** opens Select and **Alt+S** opens Simulate on a schematic. **X, A** clears the selection. Arrow keys and Enter work in open menus. **Esc** backs out.
+
+On a PCB, **U, U** opens Un-Route. Choose **A** for All, **N** for Net, **C** for Connection, **O** for Component or **R** for Room. All requires confirmation. Check the lock choice before changing a board with locked copper. For a single connection, pick a track, via or pad. Press **Esc** to leave the pick tool.
+
+Use **View → Status Bar** for coordinates, grid, prompts and Panels. **View → Command Status** adds a separate strip for the current operation. **F1** shows local command guidance. During placement, **Shift+F1** lists the shortcuts for that stage. Click an available action or press **Esc** to dismiss the list while keeping the tool active. On the Active Bar, hold the placement group for one second or right-click to choose its face for the next use.
 
 Open a project schematic or PCB. For a quick change, hold **Ctrl** while clicking **Place → Wire**, **Route → Interactive Routing** or another supported menu or Active Bar command. On a grouped tool, right-click to see its other commands. In **Edit Command**, click **Primary** or **Alternative** and press the combination, or open the adjacent list. The small **×** beside each list clears that assignment.
 
 Check **Currently in use by** under both fields. If Wire takes **Shift+F**, **OK** removes that key from Find Similar Objects on schematics and saves immediately. Find Similar keeps its other shortcut. PCB assignments stay separate. **Cancel** or **Esc** discards the current edit. If a save fails, your last applied bindings still work. Resolve the write error and retry, or cancel and reopen Preferences to reload changes from another session.
 
-- **Browse or restore.** Choose **View → Toolbars → Customize**, press **B** on an idle canvas and choose **Customize**, or double-click unused menu or toolbar space. Right-clicking that space also offers **Customize**. Filter **Commands**, select a command and choose **Edit**, or double-click its row here or in the shortcut list below the menu. **Restore command** previews both factory slots and shows any key to reclaim before **OK**. **Toolbars → Restore** resets the entire active editor table after confirmation.
+- **Browse or restore.** Choose **View → Toolbars → Customize**, press **B** on an idle canvas and choose **Customize**, or double-click unused menu or toolbar space. Right-clicking that space also offers **Customize**. Filter **Commands**, select a command and choose **Edit**, or double-click its row here or in the shortcut list below the menu. **Restore command** previews the original caption, description, icon and both factory slots. Check any keys it will reclaim before **OK**. On the **Toolbars** tab select the shortcut table and choose **Restore** to reset all assignments for this editor.
 - **Editable commands.** Both editors offer Find Similar Objects, Clear Filter, Cross Probe and Cross Select Mode. Schematics also offer Part, Wire, Manual Junction and Net Label. PCB adds Interactive Routing, Un-Route Net and Connected Copper. Other commands, including targeted probes, keep their existing controls.
 - **Fixed keys.** Pick from the listed Ctrl, Shift or Ctrl+Shift letter combinations and available function keys (F6–F8, F10, F13–F24). Use the physical Ctrl key. File commands, clipboard, history, alignment, panel and view controls, search keys, Alt and system shortcuts have reservations. Plain letters including **P** then **P** retain their menu sequences. During a tool, press **Shift+F1** for its fixed actions. **Ctrl+W** during PCB routing still controls clearance boundaries.
-- **Transfer.** With a project open, use the preference file steps above. Check **Schematic Shortcuts**, **PCB Shortcuts** or both. Review the tables before applying. Earlier Copperfold preference files without shortcut tables leave your keys unchanged.
+- **Transfer.** With a project open, use the preference file steps above. Check **Schematic Shortcuts**, **PCB Shortcuts** or both. Review the tables before applying. Each selected table includes command definitions, menus, toolbar layouts and visibility for that editor. Earlier files without shortcut tables leave your keys and bars unchanged.
+
+### Arrange commands
+
+1. Right-click empty menu space and choose **Customize**, or press **B** and choose **Customize**. The live rows at the top show the editable parts of the bars. Select a command under **Commands**, then right-click an item to insert before it. Use **+** to append. Click a heading to open its children.
+2. **Insert Link** shares caption, icon, description and shortcuts. **Insert Duplicate** adds an independent command under **Custom** with both shortcuts clear. **New** lets you select a built-in process. Drag from Commands to link. Drag an existing item to move it, hold **Ctrl** to duplicate or **Ctrl+Shift** to link. Press **Esc** to cancel the drag. Right-click **Begin Group** to toggle a separator before an item.
+3. Choose **Insert Drop Down** on the menu row or inside a menu. Type a caption such as `&Inspect` for the letter I or `A && B` for a literal ampersand. A popup key opens that menu directly. It must be free across the editor's menus and commands. Outside Customize, **Ctrl+click** a supported item to change it.
+4. On **Toolbars**, create, rename or duplicate a bar and use **Is Active** to show it. Duplicating a bar copies its arrangement and links its commands. Choose **Bar to use as Main Menu** to switch menus. Even with a blank main menu, **B → Customize** still works. Select a changed factory bar and choose **Restore** to recover just its arrangement and visibility.
+5. Drag an item off its bar or choose **Delete** on the item to remove one occurrence. Deleting a definition from **Custom** removes every occurrence in this editor. Changes save after each accepted edit. Close ends customization.
+
+Fixed menu sections, Quick Access and specialist tools retain their own controls. Use the built-in process and icon lists. External processes, scripts and bitmap files are unavailable.
 
 ## Find a part
 

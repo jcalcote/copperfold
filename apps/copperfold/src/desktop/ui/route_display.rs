@@ -371,7 +371,7 @@ impl DesktopApp {
                     if !routing && !moving && !paused && self.tool == Tool::Select {
                         for (key, title) in &general {
                             ui.monospace(key);
-                            ui.label(*title);
+                            ui.label(title);
                             ui.end_row();
                         }
                     }

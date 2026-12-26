@@ -531,7 +531,15 @@ impl Session<'_> {
                             }
                         })
                     }
-                    if ui.is_enabled() {
+                    let design = focused
+                        && !w.fullscreen.contains(&id)
+                        && matches!(self,Self::Project(a) if a.tab.is_design()&&a.free.active.is_none()&&a.flow.active.is_none());
+                    let menu_input = if let Self::Project(a) = self {
+                        design && a.menu_keys(ui)
+                    } else {
+                        false
+                    };
+                    if ui.is_enabled() && !menu_input {
                         w.keys(ui, id);
                         if focused && ui.input(|i| i.focused) {
                             self.child_keys(ui, viewport(id));
@@ -546,7 +554,12 @@ impl Session<'_> {
                             bar.action = Some(Select(host.active()))
                         }
                     }
-                    if !w.fullscreen.contains(&id) {
+                    if design && let Self::Project(a) = self {
+                        // Full Screen and Window act on this host's live tree.
+                        std::mem::swap(&mut a.free.windows, &mut w);
+                        a.design_bars(ui);
+                        std::mem::swap(&mut a.free.windows, &mut w);
+                    } else if !w.fullscreen.contains(&id) {
                         egui::MenuBar::new().ui(ui, |ui| {
                             ui.menu_button("View", |ui| {
                                 if ui.button("Full Screen    Alt+F5").clicked() {

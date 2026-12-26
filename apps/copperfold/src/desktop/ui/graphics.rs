@@ -533,7 +533,11 @@ impl DesktopApp {
         self.status = "Graphics · Click or Enter at first corner · Esc to cancel".into();
     }
     pub(super) fn graphic_menu(&mut self, ui: &mut egui::Ui) {
-        if ui.button("Graphics…    P, H").clicked() {
+        if shortcuts::access(
+            ui,
+            "Grap&hics…",
+            &self.fixed_hint(shortcuts::Fixed::Place, 'H'),
+        ) {
             self.start_graphic();
             ui.close();
         }
@@ -680,44 +684,6 @@ impl DesktopApp {
                     return true;
                 }
             }
-        }
-        if self.place_accelerator {
-            if key(egui::Key::P) {
-                self.start_primitive(eda_model::primitive::Kind::Pad);
-                return true;
-            }
-            if key(egui::Key::V) {
-                self.start_primitive(eda_model::primitive::Kind::Via);
-                return true;
-            }
-            if key(egui::Key::F) {
-                self.start_fixed(eda_model::pcb::CopperKind::Fill);
-                return true;
-            }
-            if key(egui::Key::R) {
-                self.start_fixed(eda_model::pcb::CopperKind::Region);
-                return true;
-            }
-            if key(egui::Key::H) {
-                self.start_graphic();
-                return true;
-            }
-            if ui.input(|i| {
-                i.events.iter().any(|e| {
-                    matches!(
-                        e,
-                        egui::Event::Key { pressed: true, .. }
-                            | egui::Event::PointerButton { pressed: true, .. }
-                    )
-                })
-            }) {
-                self.place_accelerator = false;
-            }
-        }
-        if key(egui::Key::P) {
-            self.place_accelerator = true;
-            self.status = "Place · P Pad · V Via · F Fill · R Solid Region · H Graphics".into();
-            return true;
         }
         false
     }

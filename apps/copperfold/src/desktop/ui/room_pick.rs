@@ -234,7 +234,12 @@ impl DesktopApp {
                             return true;
                         }
                     }
-                    Err(message) => self.status = message.into(),
+                    Err(message) if confirm => self.status = message.into(),
+                    Err(_) if !self.status.contains("retry") => {
+                        self.status =
+                            "Un-Route Room · pick a room · click or Enter · Esc cancels".into()
+                    }
+                    Err(_) => {}
                 }
             }
             Stage::Move | Stage::Copy(_) => {

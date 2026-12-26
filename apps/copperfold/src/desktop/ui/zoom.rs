@@ -267,7 +267,12 @@ impl DesktopApp {
             if matches!(target, FitTarget::Objects) {
                 button = button.shortcut_text("Ctrl+PgDn");
             }
-            if ui.add_enabled(enabled, button).clicked() {
+            let run = match target {
+                FitTarget::Document => shortcuts::access(ui, "Fit &Document", ""),
+                FitTarget::Objects => shortcuts::access(ui, "&Fit All Objects", "Ctrl+PgDn"),
+                _ => ui.add_enabled(enabled, button).clicked(),
+            };
+            if run {
                 self.fit_view = Some(target);
                 ui.close();
             }

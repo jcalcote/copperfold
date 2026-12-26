@@ -1375,6 +1375,8 @@ impl DesktopApp {
         if ui
             .button(if select { "All    Ctrl+A" } else { "All" })
             .clicked()
+            || (egui::Popup::is_id_open(ui.ctx(), egui::Id::unique("area_selection"))
+                && free::exact_key(ui, egui::Key::A, |m| m.is_none()))
         {
             if !select {
                 self.drawing = Default::default();

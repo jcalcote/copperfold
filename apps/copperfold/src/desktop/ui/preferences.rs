@@ -546,8 +546,6 @@ pub(super) struct PreferencesDialog {
     nav: NavigationState,
     provider: Provider,
     error: Option<Problem>,
-    chord: Option<Tab>,
-    drc_prefix: bool,
     visited: EditorPages,
 }
 #[derive(Default)]
@@ -648,8 +646,6 @@ impl DesktopApp {
         self.preferences_dialog.page = page;
         self.preferences_dialog.nav = Default::default();
         self.preferences_dialog.nav.reveal(page);
-        self.preferences_dialog.chord = None;
-        self.preferences_dialog.drc_prefix = false;
     }
     pub(super) fn open_template_preferences(&mut self) {
         self.open_page(PreferencePage::Templates);
@@ -859,11 +855,12 @@ impl DesktopApp {
                     } else {
                         shortcuts::Editor::Pcb
                     };
-                    for &a in editor.actions() {
+                    for a in editor.table(draft).ids(editor) {
                         let label = editor.table(draft).label(a);
                         ui.horizontal(|ui| {
-                            a.preview(ui);
-                            ui.label(a.definition().title);
+                            let info = editor.table(draft).info(a);
+                            info.image.preview(ui);
+                            ui.label(info.title());
                             if label.is_empty() {
                                 ui.weak("Unbound");
                             } else {
@@ -1558,85 +1555,19 @@ fn scene_steps_survive_restart_and_reject_invalid_input() {
 }
 
 impl DesktopApp {
-    pub(super) fn preference_keys(&mut self, ui: &egui::Ui) -> bool {
-        let chord = self.preferences_dialog.chord.take();
-        let drc = std::mem::take(&mut self.preferences_dialog.drc_prefix);
-        if !self.tab.is_design()
-            || self.tool != Tool::Select
-            || self.dragging
-            || self.place_accelerator
-            || self.placement_paused
-            || self.block_editor.busy()
-            || self.drawing.busy()
-            || self.graphics.busy()
-            || self.fixed_busy()
-            || self.polygon_active()
-            || self.jump.open
-            || self.zoom_open
-            || self.command_help
-            || self.mechanical.active
-            || self.similar.picking
-            || self.simulation.is_placing()
-            || self.documents.hierarchy.gesture()
-            || ui.ctx().egui_wants_keyboard_input()
-            || egui::Popup::is_any_open(ui.ctx())
-            || self.free.docks.has_keyboard_focus()
-        {
-            return false;
-        }
-        let prefix = free::exact_key(ui, egui::Key::T, |m| m.is_none());
-        if prefix || chord == Some(self.tab) || drc && self.tab == Tab::Pcb {
-            let plain = |key| free::exact_key(ui, key, |m| m.is_none());
-            let waiting = self.tab == Tab::Pcb && (drc || plain(egui::Key::D));
-            if waiting && plain(egui::Key::R) {
-                self.check(Operation::DrcRun);
-                return true;
-            }
-            if self.tab == Tab::Pcb && !waiting && plain(egui::Key::M) {
-                self.reset_error_markers();
-                return true;
-            }
-            if !waiting && free::exact_key(ui, egui::Key::P, |m| m.is_none()) {
-                self.open_page(if self.tab == Tab::Pcb {
-                    self.preferences_dialog
-                        .visited
-                        .last_pcb
-                        .unwrap_or(PreferencePage::Scene)
-                } else {
-                    self.preferences_dialog
-                        .visited
-                        .last_schematic
-                        .unwrap_or(PreferencePage::Wiring)
-                });
-                self.status = "Preferences".into();
-                return true;
-            }
-            if !ui.input(|i| {
-                i.events.iter().any(|e| {
-                    matches!(
-                        e,
-                        egui::Event::Key { pressed: true, .. }
-                            | egui::Event::PointerButton { pressed: true, .. }
-                    )
-                })
-            }) {
-                if waiting {
-                    self.preferences_dialog.drc_prefix = true;
-                    self.status = "Tools · Design Rule Check · R Run".into();
-                    return true;
-                }
-                self.preferences_dialog.chord = Some(self.tab);
-                self.status = if self.tab == Tab::Pcb {
-                    "Tools · D Design Rule Check · M Reset Error Markers · P Preferences"
-                } else {
-                    "Tools · P Preferences"
-                }
-                .into();
-            } else if self.status.starts_with("Tools · ") {
-                self.status.clear();
-            }
-        }
-        prefix
+    pub(super) fn editor_preferences(&mut self) {
+        self.open_page(if self.tab == Tab::Pcb {
+            self.preferences_dialog
+                .visited
+                .last_pcb
+                .unwrap_or(PreferencePage::Scene)
+        } else {
+            self.preferences_dialog
+                .visited
+                .last_schematic
+                .unwrap_or(PreferencePage::Wiring)
+        });
+        self.status = "Preferences".into();
     }
 }
 

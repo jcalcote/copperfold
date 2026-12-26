@@ -1735,7 +1735,7 @@ mod tests {
                         }],
                         ..Default::default()
                     },
-                    |ui| app.editor_keys(ui),
+                    |ui| app.editor_frame_with_menus(ui),
                 )
                 .textures_delta
                 .clear();

@@ -3487,3 +3487,13 @@ DC-373–376 retain table editing, generated schedules, controlled templates and
 | --- | --- | --- |
 | K1–3 | Shift+F taken by Wire, F7 retained independently. PCB Ctrl+W still started routing. | Ctrl+click Place → Wire and Active Bar, listings, menu and View routes, conflict owner, reserved and same-frame input, Cancel and OK. Detached B retested. |
 | K4–5 | Wire placed and undone after restart. Reclaiming Shift+F preserved F7. Project unchanged. | Stage help, Esc, Undo, Restore command, table reset, stale write, profile transfer by test. Native picker, cross-machine migration and Windows/macOS unverified. DC-476/477 track broader coverage. |
+
+### W11 · Menu and toolbar commands · 2026-12-26
+
+[Checks B1–7 and references](014-m04.md) · [Independent review and pilot](../verification/014-m04.md) · ENV-003/004, DC-380. Linux KWin X11 and Wayland, disposable routed Power IO.
+
+| Check | Design outcome | Entry and recovery |
+| --- | --- | --- |
+| B1–2 | J1–F1 changed to an airwire, undo restored the track, redo removed it and final undo, save and reopen preserved the fixture. | Pointer, Alt+U and U,U, all five access letters, Down/Enter and Escape. Cancellation kept the project unchanged. Scope access verified separately from lock and room boundary permutations. |
+| B3–6 | Copied Wire assigned F7 independently. The original retained Ctrl+W. Profile-level changes kept engineering files intact. | Double-click unused area, right-click link and duplicate, modifier drags, empty main recovery, restart. Locked to known actions. Fixed sections, supported images and missing specialist popups documented separately. |
+| B7 | Active Bar reused Net Label. Help changed wire mode and removed the pending anchor. No extra edit. | Hold and right-click on group, Shift+F1 choices before and after a point, planning mode then shape handles. Local F1 guidance. Windows and macOS unverified. |

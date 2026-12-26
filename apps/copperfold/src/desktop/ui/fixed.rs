@@ -186,7 +186,15 @@ impl DesktopApp {
     pub(super) fn fixed_menu(&mut self, ui: &mut egui::Ui) {
         self.primitive_menu(ui);
         for kind in [CopperKind::Fill, CopperKind::Region] {
-            if ui.button(name(kind)).clicked() {
+            if shortcuts::access(
+                ui,
+                if kind == CopperKind::Fill {
+                    "&Fill"
+                } else {
+                    "Solid &Region"
+                },
+                "",
+            ) {
                 self.start_fixed(kind);
                 ui.close();
             }

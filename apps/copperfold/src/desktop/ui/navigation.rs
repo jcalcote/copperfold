@@ -493,41 +493,42 @@ impl DesktopApp {
         false
     }
     pub(super) fn window_documents(&mut self, ui: &mut egui::Ui) {
-        ui.menu_button("Window", |ui| {
-            self.window_arrangement(ui);
-            if ui.button("Close Documents").clicked() {
-                self.group.close = Some(group::Scope::Documents(None));
-                ui.close();
-            }
-            if ui.button("Close All").clicked() {
-                self.group.close = Some(group::Scope::All);
-                ui.close();
-            }
-            ui.separator();
-            let views = self.documents.nav.order.clone();
-            let mut list = |ui: &mut egui::Ui, start: usize, end: usize| {
-                for (i, &v) in views.iter().enumerate().take(end).skip(start) {
-                    if ui
-                        .selectable_label(
-                            self.active_view() == Some(v),
-                            format!("{}  {}", i + 1, self.short_group_label(v)),
-                        )
-                        .clicked()
-                    {
-                        self.activate(v);
-                        ui.close();
-                    }
+        ui.menu_button("Window", |ui| self.window_contents(ui));
+    }
+    pub(super) fn window_contents(&mut self, ui: &mut egui::Ui) {
+        self.window_arrangement(ui);
+        if ui.button("Close Documents").clicked() {
+            self.group.close = Some(group::Scope::Documents(None));
+            ui.close();
+        }
+        if ui.button("Close All").clicked() {
+            self.group.close = Some(group::Scope::All);
+            ui.close();
+        }
+        ui.separator();
+        let views = self.documents.nav.order.clone();
+        let mut list = |ui: &mut egui::Ui, start: usize, end: usize| {
+            for (i, &v) in views.iter().enumerate().take(end).skip(start) {
+                if ui
+                    .selectable_label(
+                        self.active_view() == Some(v),
+                        format!("{}  {}", i + 1, self.short_group_label(v)),
+                    )
+                    .clicked()
+                {
+                    self.activate(v);
+                    ui.close();
                 }
-            };
-            list(ui, 0, 9);
-            if views.len() > 9 {
-                ui.menu_button("More Windows…", |ui| {
-                    egui::ScrollArea::vertical()
-                        .max_height(350.)
-                        .show(ui, |ui| list(ui, 9, views.len()))
-                });
             }
-        });
+        };
+        list(ui, 0, 9);
+        if views.len() > 9 {
+            ui.menu_button("More Windows…", |ui| {
+                egui::ScrollArea::vertical()
+                    .max_height(350.)
+                    .show(ui, |ui| list(ui, 9, views.len()))
+            });
+        }
     }
     pub(super) fn activate_row(&mut self, v: EditorView) {
         if self.activate(v) {

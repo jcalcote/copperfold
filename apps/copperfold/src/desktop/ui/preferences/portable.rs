@@ -285,6 +285,32 @@ mod tests {
     use PreferencePage::*;
     use serde_json::json;
 
+    #[test]
+    fn shortcuts_transfer_validates_bars_with_their_editor_before_staging() {
+        let source = Preferences {
+            schematic_shortcuts: shortcuts::Bindings::populated_for_transfer(),
+            ..Default::default()
+        };
+        let encoded = encode(&source, false).unwrap();
+        let (decoded, _, _) = decode(&encoded).unwrap();
+        let mut local = fixture();
+        let original = local.clone();
+        stage(&mut local, &decoded, false, &[SchShortcuts]);
+        assert_eq!(local.schematic_shortcuts, source.schematic_shortcuts);
+        local.schematic_shortcuts = original.schematic_shortcuts.clone();
+        assert_eq!(local, original);
+        for invalid in ["S", "B", "Ctrl+K", "Ctrl+S", "Shift+F"] {
+            let mut file: Value = serde_json::from_slice(&encoded).unwrap();
+            let menu = &mut file["settings"]["schematic_shortcuts"]["resources"]["bars"][3]["items"]
+                [1]["target"]["Menu"];
+            assert_eq!(menu["key"], "F7");
+            menu["key"] = json!(invalid);
+            assert!(decode(&serde_json::to_vec(&file).unwrap()).is_err());
+        }
+        let mut file: Value = serde_json::from_slice(&encoded).unwrap();
+        file["settings"]["schematic_shortcuts"]["resources"]["commands"] = json!([]);
+        assert!(decode(&serde_json::to_vec(&file).unwrap()).is_err());
+    }
     fn fixture() -> Preferences {
         let mut p = Preferences {
             reopen_group: true,

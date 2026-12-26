@@ -214,7 +214,7 @@ impl DesktopApp {
             locked,
             total,
         };
-        if locked > 0 {
+        if locked > 0 || matches!(request.command, Command::UnrouteAll { .. }) {
             self.unroute_pending = Some(request);
         } else {
             self.clear_routing(request, false);
@@ -360,6 +360,18 @@ impl DesktopApp {
                 "Routing objects · {} total · {} locked",
                 request.total, request.locked
             ));
+            if request.locked == 0 {
+                ui.label("Remove all routed tracks, arcs and vias from this board?");
+                ui.horizontal(|ui| {
+                    if ui.button("Cancel").clicked() {
+                        ui.close()
+                    }
+                    if ui.button("Un-Route All").clicked() {
+                        choice = Some(false)
+                    }
+                });
+                return;
+            }
             ui.label(format!(
                 "Keep Locked changes {}.",
                 object_count(request.keep)

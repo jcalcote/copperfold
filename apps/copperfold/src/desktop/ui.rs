@@ -659,7 +659,6 @@ pub struct DesktopApp {
     jumpers: jumpers::Tools,
     jump_marker: Option<(Tab, Point)>,
     focused: Option<(Tab, Point)>,
-    place_accelerator: bool,
     drc_dialog: bool,
     picker: Option<project_picker::Picker>,
     resolve: Option<project_picker::Resolve>,
@@ -885,6 +884,7 @@ pub struct DesktopApp {
     new_project_open: bool,
     new_project: startup::NewProject,
     status: String,
+    tool_prompt: Option<String>,
 }
 
 #[derive(Clone, Copy)]
@@ -1008,7 +1008,6 @@ impl DesktopApp {
             jump: Default::default(),
             jump_marker: None,
             focused: None,
-            place_accelerator: false,
             drc_dialog: false,
             picker: None,
             free: Default::default(),
@@ -1236,6 +1235,7 @@ impl DesktopApp {
             import_wizard: Default::default(),
             new_project_open: false,
             new_project: Default::default(),
+            tool_prompt: None,
             status: preference_error.unwrap_or_else(|| "Ready".into()),
         };
         match layer_sets::LayerSets::load() {
@@ -1701,7 +1701,19 @@ impl DesktopApp {
         }
     }
 
+    fn set_tool_prompt(&mut self, prompt: impl Into<String>) {
+        self.status = prompt.into();
+        self.tool_prompt = Some(self.status.clone());
+    }
+    fn end_tool_prompt(&mut self) {
+        // A tool can report a more recent validation or save failure.
+        // Only expire the prompt that this tool actually published.
+        if self.tool_prompt.take().as_deref() == Some(&self.status) {
+            self.status = "Ready".into();
+        }
+    }
     fn reset_editor_interaction(&mut self) {
+        self.end_tool_prompt();
         self.room_pick = None;
         self.jumpers = Default::default();
         self.sch_nets.interactive = false;
@@ -1731,7 +1743,6 @@ impl DesktopApp {
         self.graphics = Default::default();
         self.simulation.cancel_probe();
         self.polygons = Default::default();
-        self.place_accelerator = false;
         self.focus_label_name = false;
         self.documents.hierarchy.cancel_placement();
         self.next_drag_mode = None;
@@ -2192,69 +2203,198 @@ impl DesktopApp {
 
     fn menu(&mut self, ui: &mut egui::Ui) {
         let active = !self.documents.tabs.is_empty();
+        if active && self.tab.is_design() {
+            self.design_bars(ui);
+            return;
+        }
+        use shortcuts::Fixed;
         egui::MenuBar::new().ui(ui, |ui| {
-            ui.menu_button("File", |ui| {
-                ui.menu_button((surface::gutter(""),"New"), |ui| {
-                    if !self.closing() && ui.button((surface::gutter(""),"Project…")).clicked() {
-                        self.new_project.begin(&mut self.new_project_open,&self.preferences.document_path);
+            ui.menu_button("File", |ui| self.fixed_contents(ui, Fixed::File));
+            if active && self.tab == Tab::Stackup {
+                ui.menu_button("Edit", |ui| {
+                    ui.add_enabled_ui(self.stack_writable(), |ui| self.stack_ui.controls(ui, true));
+                });
+            }
+            if active && self.tab == Tab::OutputJob {
+                ui.menu_button("Edit", |ui| self.output_edit_menu(ui));
+            }
+            if let Some(e) = self.active_drawing() {
+                ui.menu_button("Edit", |ui| e.edit_menu(ui));
+            }
+            ui.menu_button("Project", |ui| self.fixed_contents(ui, Fixed::Project));
+            ui.menu_button("Design", |ui| self.fixed_contents(ui, Fixed::Design));
+            if !active || !self.tab.is_schematic() {
+                ui.menu_button("Simulate", |ui| {
+                    for name in ["Simulation Dashboard", "Run Simulation    F9"] {
+                        ui.add_enabled(false, egui::Button::new(name))
+                            .on_disabled_hover_text("Open a project schematic first");
+                    }
+                    ui.weak("Open a project schematic first");
+                });
+            }
+            if active && self.tab == Tab::Bom {
+                ui.menu_button("Reports", |ui| self.fixed_contents(ui, Fixed::Reports));
+            }
+            if let Some(e) = self.active_drawing() {
+                ui.menu_button("Place", |ui| e.place_menu(ui));
+            }
+            ui.menu_button("Tools", |ui| self.fixed_contents(ui, Fixed::Tools));
+            ui.menu_button("View", |ui| self.fixed_contents(ui, Fixed::View));
+            self.window_documents(ui);
+        });
+    }
+    fn fixed_contents(&mut self, ui: &mut egui::Ui, section: shortcuts::Fixed) {
+        use shortcuts::{Fixed, access};
+        let active = !self.documents.tabs.is_empty();
+        let pcb_update = self
+            .state
+            .as_ref()
+            .and_then(|s| {
+                s.manifest
+                    .documents
+                    .iter()
+                    .find(|d| d.kind == eda_model::DocumentKind::Pcb)
+            })
+            .map_or_else(
+                || "Update PCB Document".into(),
+                |d| format!("Update PCB Document {}", file_name(&d.path)),
+            );
+        match section {
+            Fixed::File => {
+                ui.menu_button((surface::gutter(""), "New"), |ui| {
+                    if !self.closing() && ui.button((surface::gutter(""), "Project…")).clicked() {
+                        self.new_project
+                            .begin(&mut self.new_project_open, &self.preferences.document_path);
                         ui.close();
                     }
                     ui.separator();
                     self.new_documents(ui);
-                    if ui.button((surface::gutter("Library"),"Library…")).clicked(){self.new_symbol=false;self.new_library=true;ui.close();}
-                    if ui.button((surface::gutter("CAM"),"CAM Document")).clicked(){self.cam.get_or_insert_with(Default::default).focus=true;ui.close();}
+                    if ui
+                        .button((surface::gutter("Library"), "Library…"))
+                        .clicked()
+                    {
+                        self.new_symbol = false;
+                        self.new_library = true;
+                        ui.close();
+                    }
+                    if ui
+                        .button((surface::gutter("CAM"), "CAM Document"))
+                        .clicked()
+                    {
+                        self.cam.get_or_insert_with(Default::default).focus = true;
+                        ui.close();
+                    }
 
-                    if ui.button((surface::gutter("Component"),"Component…")).clicked(){
-                        self.footprint_request(footprint_library::Request::Component);ui.close();
+                    if ui
+                        .button((surface::gutter("Component"), "Component…"))
+                        .clicked()
+                    {
+                        self.footprint_request(footprint_library::Request::Component);
+                        ui.close();
                     }
                     ui.separator();
                     self.new_group_button(ui);
                 });
-                if free::menu(ui){self.pick_files();}
-                if ui.button("Open Simulation Data…").clicked(){self.simulation.data.choose();ui.close()}
+                if free::menu(ui) {
+                    self.pick_files();
+                }
+                if ui.button("Open Simulation Data…").clicked() {
+                    self.simulation.data.choose();
+                    ui.close()
+                }
                 ui.separator();
-                if ui.button((surface::gutter("Open Project"),"Open Project…")).clicked() {
+                if access(ui, "&Open Project…", "") {
                     ui.close();
-                    self.picker = Some(project_picker::Picker::recent(Some(&self.client.record.manifest_path)));
+                    self.picker = Some(project_picker::Picker::recent(Some(
+                        &self.client.record.manifest_path,
+                    )));
                 }
-                if let Some(e)=self.active_drawing(){e.dxf_menu(ui);}
-                if active && matches!(self.tab,Tab::Drawing(_)) && ui.button((surface::gutter(""),"Export to PDF…")).clicked(){
-                    if self.flush_drawing() && let Some(e)=self.active_drawing(){e.export();}
+                if let Some(e) = self.active_drawing() {
+                    e.dxf_menu(ui);
+                }
+                if active
+                    && matches!(self.tab, Tab::Drawing(_))
+                    && ui.button((surface::gutter(""), "Export to PDF…")).clicked()
+                {
+                    if self.flush_drawing()
+                        && let Some(e) = self.active_drawing()
+                    {
+                        e.export();
+                    }
                     ui.close();
                 }
-                if active && self.tab==Tab::Pcb {ui.menu_button((surface::gutter(""),"Export"),|ui|{if ui.button("STEP 3D…").clicked(){self.export_step();ui.close();}});}
-                if active && self.tab.library().is_none() && self.tab!=Tab::OutputJob && self.tab!=Tab::Bom && self.tab!=Tab::Stackup && ui.add(egui::Button::new((surface::gutter(""),"Print…")).shortcut_text("Ctrl+P")).clicked(){self.print_active();ui.close();}
-                if active && (self.tab.is_schematic()||self.tab==Tab::Pcb) && ui.button((surface::gutter(""),"Print Preview")).clicked(){self.print_active();ui.close();}
+                if active && self.tab == Tab::Pcb {
+                    ui.menu_button((surface::gutter(""), "Export"), |ui| {
+                        if ui.button("STEP 3D…").clicked() {
+                            self.export_step();
+                            ui.close();
+                        }
+                    });
+                }
+                if active
+                    && self.tab.library().is_none()
+                    && self.tab != Tab::OutputJob
+                    && self.tab != Tab::Bom
+                    && self.tab != Tab::Stackup
+                    && ui
+                        .add(
+                            egui::Button::new((surface::gutter(""), "Print…"))
+                                .shortcut_text("Ctrl+P"),
+                        )
+                        .clicked()
+                {
+                    self.print_active();
+                    ui.close();
+                }
+                if active
+                    && (self.tab.is_schematic() || self.tab == Tab::Pcb)
+                    && ui.button((surface::gutter(""), "Print Preview")).clicked()
+                {
+                    self.print_active();
+                    ui.close();
+                }
                 self.library_file_menu(ui);
                 self.import_wizard.menu(ui);
                 self.saved_menu(ui);
                 if ui
                     .add_enabled(
                         !self.documents.tabs.is_empty(),
-                        egui::Button::new((surface::gutter("Save"),if self.tab==Tab::Stackup{"Save to PCB    Ctrl+S"}else{"Save    Ctrl+S"})),
+                        egui::Button::new((
+                            surface::gutter("Save"),
+                            if self.tab == Tab::Stackup {
+                                "Save to PCB    Ctrl+S"
+                            } else {
+                                "Save    Ctrl+S"
+                            },
+                        )),
                     )
                     .clicked()
                 {
                     self.save_tab(self.tab);
                     ui.close();
                 }
-                if active && self.tab!=Tab::Stackup { self.snapshot_menu(ui,self.tab); }
-                self.copy_button(ui,false);
+                if active && self.tab != Tab::Stackup {
+                    self.snapshot_menu(ui, self.tab);
+                }
+                self.copy_button(ui, false);
                 if ui
                     .add_enabled(
                         !self.documents.tabs.is_empty(),
-                        egui::Button::new((surface::gutter(""),"Close Document    Ctrl+F4")),
+                        egui::Button::new((surface::gutter(""), "Close Document    Ctrl+F4")),
                     )
                     .clicked()
                 {
                     self.start_close(ui.ctx(), self.tab);
                     ui.close();
                 }
-                if ui.button((surface::gutter(""),"Close Project")).clicked() {
-                    self.group.close=Some(group::Scope::Project(self.session()));
+                if ui.button((surface::gutter(""), "Close Project")).clicked() {
+                    self.group.close = Some(group::Scope::Project(self.session()));
                     ui.close();
                 }
-                if ui.button((surface::gutter("Save All"),"Save All")).clicked() {
+                if ui
+                    .button((surface::gutter("Save All"), "Save All"))
+                    .clicked()
+                {
                     self.request(Operation::SaveAll);
                     ui.close();
                 }
@@ -2264,118 +2404,136 @@ impl DesktopApp {
                         ("Fabrication Outputs", Stage::Fabrication),
                         ("Assembly Outputs", Stage::Assembly),
                     ] {
-                        ui.menu_button((surface::gutter(""),label), |ui| {
-                            if matches!(stage,Stage::Fabrication){self.direct_menu(ui);}
-                            else if ui.button("Generates pick and place files…").clicked(){self.open_report(eda_model::outputs::Generator::PickPlace,true);ui.close();}
+                        ui.menu_button((surface::gutter(""), label), |ui| {
+                            if matches!(stage, Stage::Fabrication) {
+                                self.direct_menu(ui);
+                            } else if ui.button("Generates pick and place files…").clicked() {
+                                self.open_report(eda_model::outputs::Generator::PickPlace, true);
+                                ui.close();
+                            }
                             if ui.button("Test Point Report…").clicked() {
-                                self.open_probe_report(stage,false);
+                                self.open_probe_report(stage, false);
                                 ui.close();
                             }
                         });
                     }
                 }
-                if self.run_button(ui,(surface::gutter(""),"Generate Outputs")) {
+                if self.run_button(ui, (surface::gutter(""), "Generate Outputs")) {
                     self.generate_outputs();
                     ui.close();
                 }
-            });
-            if active && self.tab==Tab::Stackup {ui.menu_button("Edit",|ui| {ui.add_enabled_ui(self.stack_writable(),|ui|self.stack_ui.controls(ui,true));});}
-            if active && self.tab==Tab::OutputJob{ui.menu_button("Edit",|ui|self.output_edit_menu(ui));}
-            if let Some(e)=self.active_drawing(){ui.menu_button("Edit",|ui|e.edit_menu(ui));}
-            if active && self.tab.is_design() {
-                ui.menu_button("Edit", |ui| {
-                    self.history_controls(ui,false);
-                    ui.separator();
-                    if self.tab==Tab::Pcb{
-                        ui.menu_button("Origin",|ui|{
-                            if ui.button("Set").clicked(){self.reset_editor_interaction();self.pcb_ui.setting_origin=true;self.status="Click to set relative origin".into();ui.close();}
-                            if ui.button("Reset").clicked(){self.pcb_ui.origin=Point::default();ui.close();}
-                        });
-                        ui.menu_button("Move",|ui|self.move_menu(ui));} self.jump_menu(ui);
-                    self.align_menu(ui);
-                    ui.menu_button("Deselect",|ui|self.selection_choices(ui,false));
-                    self.command_button(ui,EditorAction::FindSimilar);
-                    self.command_button(ui,EditorAction::ClearFilter);
-                    if self.tab != Tab::Pcb {
-                        self.increment_part_menu(ui);
-                        self.schematic_edit_menu(ui);
-                        self.refactor_menu(ui);
-                        ui.menu_button("Select", |ui| {
-                            self.selection_choices(ui,true);
-                            if ui.button("PCB Components").clicked(){self.jump_to_counterparts();ui.close();}
-                        });
-                        if ui.button("Break Wire").clicked() {
+            }
+            Fixed::Edit => {
+                self.history_controls(ui, false);
+                ui.separator();
+                if self.tab == Tab::Pcb {
+                    ui.menu_button("Origin", |ui| {
+                        if ui.button("Set").clicked() {
                             self.reset_editor_interaction();
-                            self.tool = Tool::BreakWire;
-                            self.status =
-                                "Break Wire · click to cut two snap steps · Esc to finish".into();
+                            self.pcb_ui.setting_origin = true;
+                            self.status = "Click to set relative origin".into();
                             ui.close();
                         }
-                        return;
-                    }
-                    ui.menu_button("Select", |ui| {
-                        self.selection_choices(ui,true);
-                        if ui.button("All Locked").clicked(){
-                            self.select_locked();ui.close();
-                        }
-                        for (label, tool) in [
-                            ("Net", Tool::SelectNet),
-                            ("Component Nets", Tool::SelectComponentNets),
-                            ("Physical Connection", Tool::SelectPhysical),
-                            ("Physical Connection Single Layer", Tool::SelectPhysicalLayer),
-                            ("Component Connections", Tool::SelectComponentConnections),
-                        ] {
-                            if ui.button(label).clicked() {
-                                self.begin_copper_selection(tool);
-                                ui.close();
-                            }
-                        }
-                        if ui.button("Off Grid Pads").clicked() {
-                            self.reset_editor_interaction();
-                            self.select_off_grid_pads();
-                            ui.close();
-                        }
-                        self.command_button(ui,EditorAction::ConnectedCopper);
-
-                        if ui
-                            .add_enabled(
-                                !self.pcb_ui.popup_enabled,
-                                egui::Button::new("Select overlapped    Shift+Tab"),
-                            )
-                            .clicked()
-                        {
-                            self.pcb_ui.cycle = true;
+                        if ui.button("Reset").clicked() {
+                            self.pcb_ui.origin = Point::default();
                             ui.close();
                         }
                     });
+                    ui.menu_button("Move", |ui| self.move_menu(ui));
+                }
+                self.jump_menu(ui);
+                self.align_menu(ui);
+                ui.menu_button("Deselect", |ui| self.selection_choices(ui, false));
+                if self.tab != Tab::Pcb {
+                    self.increment_part_menu(ui);
+                    self.schematic_edit_menu(ui);
+                    self.refactor_menu(ui);
+                    ui.menu_button("Select", |ui| {
+                        self.selection_choices(ui, true);
+                        if ui.button("PCB Components").clicked() {
+                            self.jump_to_counterparts();
+                            ui.close();
+                        }
+                    });
+                    if ui.button("Break Wire").clicked() {
+                        self.reset_editor_interaction();
+                        self.tool = Tool::BreakWire;
+                        self.status =
+                            "Break Wire · click to cut two snap steps · Esc to finish".into();
+                        ui.close();
+                    }
+                    return;
+                }
+                ui.menu_button("Select", |ui| {
+                    self.selection_choices(ui, true);
+                    if ui.button("All Locked").clicked() {
+                        self.select_locked();
+                        ui.close();
+                    }
+                    for (label, tool) in [
+                        ("Net", Tool::SelectNet),
+                        ("Component Nets", Tool::SelectComponentNets),
+                        ("Physical Connection", Tool::SelectPhysical),
+                        (
+                            "Physical Connection Single Layer",
+                            Tool::SelectPhysicalLayer,
+                        ),
+                        ("Component Connections", Tool::SelectComponentConnections),
+                    ] {
+                        if ui.button(label).clicked() {
+                            self.begin_copper_selection(tool);
+                            ui.close();
+                        }
+                    }
+                    if ui.button("Off Grid Pads").clicked() {
+                        self.reset_editor_interaction();
+                        self.select_off_grid_pads();
+                        ui.close();
+                    }
+                    self.command_button(ui, EditorAction::ConnectedCopper);
+
+                    if ui
+                        .add_enabled(
+                            !self.pcb_ui.popup_enabled,
+                            egui::Button::new("Select overlapped    Shift+Tab"),
+                        )
+                        .clicked()
+                    {
+                        self.pcb_ui.cycle = true;
+                        ui.close();
+                    }
                 });
             }
-            if active && self.tab.is_schematic() {
-                ui.menu_button("Place", |ui| {
-                    if ui.button("Reuse Block").clicked(){self.reveal(PanelTab::Reuse);ui.close();}
-                    self.command_button(ui,EditorAction::Part);
-                    ui.menu_button("Directives", |ui|self.directive_menu(ui));
-                    self.command_button(ui,EditorAction::Wire);
-                    self.command_button(ui,EditorAction::Junction);
-                    self.bus_menu(ui);
-                    self.drawing_menu(ui);
-                    self.terminal_menu(ui);
-                    self.power_menu(ui);
-                    self.command_button(ui,EditorAction::NetLabel);
-                });
+            Fixed::Place if self.tab.is_schematic() => {
+                if ui.button("Reuse Block").clicked() {
+                    self.reveal(PanelTab::Reuse);
+                    ui.close();
+                }
+                ui.menu_button("Directives", |ui| self.directive_menu(ui));
+                self.bus_menu(ui);
+                self.drawing_menu(ui);
+                self.terminal_menu(ui);
+                self.power_menu(ui);
             }
-if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|{self.jumper_place(ui);self.polygon_place(ui)});}
-            let pcb_update = self.state.as_ref().and_then(|s| s.manifest.documents.iter().find(|d| d.kind == eda_model::DocumentKind::Pcb))
-                .map_or_else(|| "Update PCB Document".into(), |d| format!("Update PCB Document {}", file_name(&d.path)));
-            ui.menu_button("Project", |ui| {
+            Fixed::Place => {
+                self.place_route(ui);
+                self.jumper_place(ui);
+                self.polygon_place(ui);
+            }
+            Fixed::Project => {
                 self.project_documents_button(ui);
                 self.membership_buttons(ui);
                 self.close_project_documents_button(ui);
-                ui.menu_button("Add New to Project",|ui|self.new_documents(ui));
-                if active && self.tab.is_design(){ self.release_button(ui); }
+                ui.menu_button("Add New to Project", |ui| self.new_documents(ui));
+                if active && self.tab.is_design() {
+                    self.release_button(ui);
+                }
                 self.add_child_button(ui);
-                if self.state.is_some() && ui.button("ActiveBOM…").clicked(){self.open_bom();ui.close();}
-                if ui.add(egui::Button::new("Variants…").shortcut_text("C, V")).clicked(){
+                if self.state.is_some() && ui.button("ActiveBOM…").clicked() {
+                    self.open_bom();
+                    ui.close();
+                }
+                if access(ui, "&Variants…", &self.fixed_hint(Fixed::Project, 'V')) {
                     self.variants.open_all();
                     ui.close();
                 }
@@ -2385,18 +2543,21 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|{self.jumper_place(ui);
                 if !self.documents.project_closed {
                     ui.menu_button("History & Version Control", |ui| {
                         self.git.menu(ui);
-                        if let Some(legacy)=history::entries(ui) {
+                        if let Some(legacy) = history::entries(ui) {
                             self.open_local_history(legacy);
                             ui.close();
                         }
                     });
                 }
                 if ui.button("Close Project").clicked() {
-                    self.group.close=Some(group::Scope::Project(self.session()));
+                    self.group.close = Some(group::Scope::Project(self.session()));
                     ui.close();
                 }
                 let project_name = self.state.as_ref().map_or("", |s| s.manifest.name.as_str());
-                if ui.button(format!("Validate PCB Project {project_name}")).clicked() {
+                if ui
+                    .button(format!("Validate PCB Project {project_name}"))
+                    .clicked()
+                {
                     self.check(Operation::ErcRun);
                     ui.close();
                 }
@@ -2404,8 +2565,8 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|{self.jumper_place(ui);
                     self.show_project_options = true;
                     ui.close();
                 }
-                if active && self.tab==Tab::Pcb && ui.button("Component Links…").clicked(){
-                    self.eco=None;
+                if active && self.tab == Tab::Pcb && ui.button("Component Links…").clicked() {
+                    self.eco = None;
                     self.component_links(false);
                     ui.close();
                 }
@@ -2413,32 +2574,80 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|{self.jumper_place(ui);
                     self.propose();
                     ui.close();
                 }
-            });
-            ui.menu_button("Design", |ui| {
-                if active && self.tab==Tab::Pcb && ui.button("Classes…").clicked(){self.open_physical_tab(1);ui.close();}
-                if active&&self.drawing_target().is_some(){self.template_menu(ui);}
- if active&&self.tab==Tab::Pcb{self.timing_button(ui);self.signal_button(ui,signal_tools::Page::Pairs,"Differential Pairs Editor…");self.layout_button(ui,layout_tools::Mode::Lands,"Pad Stacks…",None);}
- if active && self.tab==Tab::Pcb {ui.menu_button("Rooms",|ui|{
- if ui.button("Create Rectangular Room from selected components").clicked(){self.create_room();ui.close();}
- self.layout_button(ui,layout_tools::Mode::Rooms,"Define Rooms…",None);
- if ui.button("Move Room").clicked(){self.start_pick(room_pick::Stage::Move);ui.close();}
- self.layout_button(ui,layout_tools::Mode::Move,"Move Room or Selection…",None);
- if ui.button("Copy Room Formats…").clicked(){self.start_pick(room_pick::Stage::Copy(None));ui.close();}});}
+            }
+            Fixed::Design => {
+                if active && self.tab == Tab::Pcb && ui.button("Classes…").clicked() {
+                    self.open_physical_tab(1);
+                    ui.close();
+                }
+                if active && self.drawing_target().is_some() {
+                    self.template_menu(ui);
+                }
+                if active && self.tab == Tab::Pcb {
+                    self.timing_button(ui);
+                    self.signal_button(ui, signal_tools::Page::Pairs, "Differential Pairs Editor…");
+                    self.layout_button(ui, layout_tools::Mode::Lands, "Pad Stacks…", None);
+                }
+                if active && self.tab == Tab::Pcb {
+                    ui.menu_button("Rooms", |ui| {
+                        if ui
+                            .button("Create Rectangular Room from selected components")
+                            .clicked()
+                        {
+                            self.create_room();
+                            ui.close();
+                        }
+                        self.layout_button(ui, layout_tools::Mode::Rooms, "Define Rooms…", None);
+                        if ui.button("Move Room").clicked() {
+                            self.start_pick(room_pick::Stage::Move);
+                            ui.close();
+                        }
+                        self.layout_button(
+                            ui,
+                            layout_tools::Mode::Move,
+                            "Move Room or Selection…",
+                            None,
+                        );
+                        if ui.button("Copy Room Formats…").clicked() {
+                            self.start_pick(room_pick::Stage::Copy(None));
+                            ui.close();
+                        }
+                    });
+                }
                 self.hierarchy_menu(ui);
                 if active && self.tab.is_schematic() && ui.button(&pcb_update).clicked() {
                     self.propose();
                     ui.close();
                 }
-                if active && self.tab==Tab::Pcb && ui.button(format!("Import Changes from {}",self.client.record.manifest_path.file_name().unwrap_or_default().to_string_lossy())).clicked(){
-                    self.propose();ui.close();
+                if active
+                    && self.tab == Tab::Pcb
+                    && ui
+                        .button(format!(
+                            "Import Changes from {}",
+                            self.client
+                                .record
+                                .manifest_path
+                                .file_name()
+                                .unwrap_or_default()
+                                .to_string_lossy()
+                        ))
+                        .clicked()
+                {
+                    self.propose();
+                    ui.close();
                 }
                 if active && self.tab == Tab::Pcb && ui.button("Update Schematics…").clicked() {
                     self.review_back_annotation = true;
                     ui.close();
                 }
-                if active && self.tab==Tab::Pcb && ui.button("Layer Stack Manager").clicked(){self.open_stack();ui.close();}
-                if active && self.tab==Tab::Pcb{ui.menu_button("Board Shape",|ui|self.cutout_menu(ui));}
-                if active && self.tab == Tab::Pcb && ui.button("Edit Board Shape").clicked() {
+                if active && self.tab == Tab::Pcb && ui.button("Layer Stack Manager").clicked() {
+                    self.open_stack();
+                    ui.close();
+                }
+                if active && self.tab == Tab::Pcb {
+                    ui.menu_button("Board Shape", |ui| self.cutout_menu(ui));
+                }
+                if active && self.tab == Tab::Pcb && access(ui, "&Edit Board Shape", "") {
                     self.reset_editor_interaction();
                     self.tool = Tool::EditOutline;
                     self.status = "Drag edge or vertex · Shift+Space changes handle mode · Ctrl-click insert or remove · Shift suppresses guides".into();
@@ -2449,22 +2658,30 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|{self.jumper_place(ui);
                     self.status="Click vertices · Shift+Space mode · Space bend · 1 single/paired · Backspace · right-click/Esc closes · arcs unavailable".into();
                     ui.close();
                 }
-                if active && self.tab==Tab::Pcb && ui.button("Modify Board Shape").clicked(){self.begin_outline_tool(Tool::RedefineOutline);self.pcb_ui.outline.modify=true;self.status="Start on an edge and rejoin the perimeter · Esc cancels".into();ui.close();}
-                if active && self.tab == Tab::Pcb && ui.button("Move Board Shape").clicked(){
-                    self.begin_outline_tool(Tool::MoveOutline);
-                    self.status="Place the lower-left corner of the board bounds · Esc to cancel".into();
+                if active && self.tab == Tab::Pcb && ui.button("Modify Board Shape").clicked() {
+                    self.begin_outline_tool(Tool::RedefineOutline);
+                    self.pcb_ui.outline.modify = true;
+                    self.status = "Start on an edge and rejoin the perimeter · Esc cancels".into();
                     ui.close();
                 }
-                if active && self.tab == Tab::Pcb && ui.button("Move Board").clicked(){
+                if active && self.tab == Tab::Pcb && ui.button("Move Board Shape").clicked() {
+                    self.begin_outline_tool(Tool::MoveOutline);
+                    self.status =
+                        "Place the lower-left corner of the board bounds · Esc to cancel".into();
+                    ui.close();
+                }
+                if active && self.tab == Tab::Pcb && ui.button("Move Board").clicked() {
                     self.begin_outline_tool(Tool::MoveBoard);
-                    self.status="Place the board and its contents by the lower-left corner · Esc to cancel".into();
+                    self.status =
+                        "Place the board and its contents by the lower-left corner · Esc to cancel"
+                            .into();
                     ui.close();
                 }
                 if active && self.tab == Tab::Pcb && ui.button("Mounting Holes…").clicked() {
                     self.holes = holes::HoleEditor::new();
                     ui.close();
                 }
-                if active && self.tab==Tab::Pcb {
+                if active && self.tab == Tab::Pcb {
                     ui.menu_button("Netlist",|ui|{
                         if ui.button("Clean Single Nets").clicked(){
                             self.reset_editor_interaction();
@@ -2479,94 +2696,149 @@ if active&&self.tab==Tab::Pcb{ui.menu_button("Place",|ui|{self.jumper_place(ui);
                         }
                     });
                 }
-self.requirement_menu(ui,active);
-            });
-            if active && self.tab == Tab::Pcb {
-                ui.menu_button("Route", |ui| {
- self.setup_button(ui);
- if ui.button("ActiveRoute    Shift+A").clicked(){ui.close();self.open_guided(true)}
- self.tune_buttons(ui,None);self.signal_button(ui,signal_tools::Page::PairRoute,"Interactive Differential Pair Routing");
- self.signal_button(ui,signal_tools::Page::Bus,"Interactive Multi-Routing");
- ui.menu_button("Fanout",|ui|{
- if ui.button("Component").clicked(){self.start_pick(room_pick::Stage::Fanout(false));ui.close();}
- if ui.button("Selected Components").clicked(){self.selected_fanout();ui.close();}
- if ui.button("Pad").clicked(){self.start_pick(room_pick::Stage::Fanout(true));ui.close();}
- });
- self.layout_button(ui,layout_tools::Mode::Thermal,"Thermal Via Array…",None);
-                    ui.menu_button("Un-Route", |ui| {
-                        if ui.button("All").clicked(){
-                            self.reset_editor_interaction();
-                            self.request_unroute(None);
-                            ui.close();
-                        }
-                        ui.separator();
-                        self.command_button(ui,EditorAction::Unroute);
-                        if ui.button("Connection").clicked() {
-                            self.reset_editor_interaction();
-                            self.tool=Tool::UnrouteConnection;
-                            self.status="Pick a track, via or pad to un-route one connection · Esc to finish".into();
-                            ui.close();
-                        }
-                        if ui.button("Component").clicked(){
-                            self.reset_editor_interaction();
-                            self.tool=Tool::UnrouteComponent;
-                            self.status="Pick a component or click empty space for designators · Esc to finish".into();
-                            ui.close();
-                        }
-                        if ui.button("Room").clicked(){self.start_pick(room_pick::Stage::Unroute);ui.close();}
-                    });
-                    self.command_button(ui,EditorAction::Route);
-                    if ui.button("Review Duplicate Vias…").clicked() {
-                        self.review_duplicate_vias = true;
+                self.requirement_menu(ui, active);
+            }
+            Fixed::Route => {
+                self.setup_button(ui);
+
+                self.tune_buttons(ui, None);
+                self.signal_button(
+                    ui,
+                    signal_tools::Page::PairRoute,
+                    "Interactive Differential Pair Routing",
+                );
+                self.signal_button(ui, signal_tools::Page::Bus, "Interactive Multi-Routing");
+                ui.menu_button("Fanout", |ui| {
+                    if ui.button("Component").clicked() {
+                        self.start_pick(room_pick::Stage::Fanout(false));
                         ui.close();
                     }
-                    self.route_actions(ui,None);
-                    if ui.button("Gloss All Tracks").clicked() {
-                        self.execute(Command::GlossTracks);
+                    if ui.button("Selected Components").clicked() {
+                        self.selected_fanout();
+                        ui.close();
+                    }
+                    if ui.button("Pad").clicked() {
+                        self.start_pick(room_pick::Stage::Fanout(true));
                         ui.close();
                     }
                 });
+                self.layout_button(ui, layout_tools::Mode::Thermal, "Thermal Via Array…", None);
+                if ui.button("Review Duplicate Vias…").clicked() {
+                    self.review_duplicate_vias = true;
+                    ui.close();
+                }
+                self.route_actions(ui, None);
+                if ui.button("Gloss All Tracks").clicked() {
+                    self.execute(Command::GlossTracks);
+                    ui.close();
+                }
             }
-            if !active || !self.tab.is_schematic(){
-                ui.menu_button("Simulate",|ui|{
-                    for name in ["Simulation Dashboard","Run Simulation    F9"]{
-                        ui.add_enabled(false,egui::Button::new(name)).on_disabled_hover_text("Open a project schematic first");
+            Fixed::Unroute => {
+                if access(ui, "&Connection", "") {
+                    self.reset_editor_interaction();
+                    self.tool = Tool::UnrouteConnection;
+                    self.set_tool_prompt(
+                        "Pick a track, via or pad to un-route one connection · Esc to finish",
+                    );
+                    ui.close();
+                }
+                if access(ui, "C&omponent", "") {
+                    self.reset_editor_interaction();
+                    self.tool = Tool::UnrouteComponent;
+                    self.set_tool_prompt(
+                        "Pick a component or click empty space for designators · Esc to finish",
+                    );
+                    ui.close();
+                }
+                if access(ui, "&Room", "") {
+                    self.start_pick(room_pick::Stage::Unroute);
+                    ui.close();
+                }
+            }
+            Fixed::Simulate => {
+                if active
+                    && self.tab.is_schematic()
+                    && let Some(name) = self.simulation.menu(ui)
+                {
+                    if name.is_empty() {
+                        self.component_search.clear();
+                        self.component_source = 3;
+                        self.reveal(PanelTab::Components);
+                    } else {
+                        match eda_engine::simulation::virtual_parts::generic(name) {
+                            Ok((s, v)) => self.begin_virtual(s, v, None, None),
+                            Err(e) => self.open_feedback(format!("{e:#}")),
+                        }
                     }
-                    ui.weak("Open a project schematic first");
-                });
+                }
             }
-            if active && self.tab.is_schematic() && let Some(name)=self.simulation.menu(ui){
-                    if name.is_empty(){self.component_search.clear();self.component_source=3;self.reveal(PanelTab::Components);}
-                    else{match eda_engine::simulation::virtual_parts::generic(name){
-                        Ok((s,v))=>self.begin_virtual(s,v,None,None),Err(e)=>self.open_feedback(format!("{e:#}"))
-                    }}
-            }
-            if active && matches!(self.tab,Tab::Pcb|Tab::Bom) {
-                ui.menu_button("Reports", |ui| {
-                    if ui.button("Bill of Materials…").clicked(){self.open_report(eda_model::outputs::Generator::Bom,true);ui.close();}
-                    if self.tab==Tab::Bom{return;}
-                    if ui.button("Board Information…").clicked(){self.show_board_report=true;ui.close();}
-                    if ui.button("Netlist Status…").clicked(){self.report_mils=self.pcb_grid_mils;self.generate_net_status();self.net_status_open=true;ui.close();}
-                    if self.mechanical.active{
-                        if ui.button("Measure 3D Objects").clicked(){self.measure_3d();ui.close();}
-                        return;
-                    }
-                    if ui.add_enabled(!self.selection.ids.is_empty(),egui::Button::new("Measure Selected Objects")).clicked(){self.report_mils=self.pcb_grid_mils;self.measure_selection=true;ui.close();}
-                    if ui.button("Measure Primitives").clicked(){self.reset_editor_interaction();self.tool=Tool::MeasurePrimitives;self.status="Click two copper primitives to measure their edge clearance".into();ui.close();}
-                    if ui.button("Measure Distance    Ctrl+M").clicked() {
-                        self.start_measurement();
+            Fixed::Reports => {
+                if ui.button("Bill of Materials…").clicked() {
+                    self.open_report(eda_model::outputs::Generator::Bom, true);
+                    ui.close();
+                }
+                if self.tab == Tab::Bom {
+                    return;
+                }
+                if ui.button("Board Information…").clicked() {
+                    self.show_board_report = true;
+                    ui.close();
+                }
+                if ui.button("Netlist Status…").clicked() {
+                    self.report_mils = self.pcb_grid_mils;
+                    self.generate_net_status();
+                    self.net_status_open = true;
+                    ui.close();
+                }
+                if self.mechanical.active {
+                    if ui.button("Measure 3D Objects").clicked() {
+                        self.measure_3d();
                         ui.close();
                     }
-                });
+                    return;
+                }
+                if ui
+                    .add_enabled(
+                        !self.selection.ids.is_empty(),
+                        egui::Button::new("Measure Selected Objects"),
+                    )
+                    .clicked()
+                {
+                    self.report_mils = self.pcb_grid_mils;
+                    self.measure_selection = true;
+                    ui.close();
+                }
+                if ui.button("Measure Primitives").clicked() {
+                    self.reset_editor_interaction();
+                    self.tool = Tool::MeasurePrimitives;
+                    self.status =
+                        "Click two copper primitives to measure their edge clearance".into();
+                    ui.close();
+                }
+                if ui.button("Measure Distance    Ctrl+M").clicked() {
+                    self.start_measurement();
+                    ui.close();
+                }
             }
-            if let Some(e)=self.active_drawing(){ ui.menu_button("Place",|ui| e.place_menu(ui)); }
-            ui.menu_button("Tools", |ui| {
-                if active && self.tab==Tab::Pcb {ui.menu_button("Convert",|ui|self.explode_menu(ui));}
-                if active && (self.tab.is_schematic() || matches!(self.tab, Tab::Pcb|Tab::Footprints|Tab::Symbols)) && ui.button("Footprint Manager…").clicked(){
+            Fixed::Tools => {
+                if active && self.tab == Tab::Pcb {
+                    ui.menu_button("Convert", |ui| self.explode_menu(ui));
+                }
+                if active
+                    && (self.tab.is_schematic()
+                        || matches!(self.tab, Tab::Pcb | Tab::Footprints | Tab::Symbols))
+                    && ui.button("Footprint Manager…").clicked()
+                {
                     self.open_manager();
                     ui.close();
                 }
-                if active && (self.tab==Tab::Symbols||self.tab.is_schematic())&&ui.button("XSpice Model Wizard…").clicked(){self.open_wizard(None);ui.close();}
+                if active
+                    && (self.tab == Tab::Symbols || self.tab.is_schematic())
+                    && ui.button("XSpice Model Wizard…").clicked()
+                {
+                    self.open_wizard(None);
+                    ui.close();
+                }
                 if active && self.tab.is_schematic() {
                     ui.menu_button("Convert", |ui| self.snippet_create_button(ui));
                     if ui.button("Up/Down Hierarchy").clicked() {
@@ -2574,100 +2846,311 @@ self.requirement_menu(ui,active);
                         ui.close();
                     }
                 }
-                if active&&self.tab==Tab::Pcb&&self.mechanical.active {ui.menu_button("3D Body Placement",|ui|{if ui.button("Measure Distances").clicked(){self.vertex_3d();ui.close();}});}
-                if active&&self.tab==Tab::Stackup{ui.add_enabled_ui(self.stack_writable(),|ui|self.stack_ui.tools(ui,self.state.as_ref()));return;}
- if active && self.tab==Tab::OutputJob {self.output_tools(ui);}
-                if let Some(e)=self.active_drawing(){ e.tools(ui);ui.separator(); }
- if active && self.tab.is_schematic() && self.documents.hierarchy.compiled.is_none() {
- if ui.button("Item Manager…").clicked(){self.item_manager();ui.close();}
- if ui.button("Update From Libraries…").clicked(){self.open_updates(None);ui.close();}
- if ui.add_enabled(!self.update_selection().is_empty(),egui::Button::new("Update Selected From Libraries…")).clicked(){self.start_updates(None,true);ui.close();}
- }
- if active && self.component_editor.is_none() && ui.button("Footprints Batch Generator…").clicked(){self.footprint_batch=Some(Default::default());ui.close();}
- if active && self.component_editor.is_none() && ui.button("Footprint Wizard…").clicked(){self.footprint_request(footprint_library::Request::Wizard);ui.close();}
- if active&&(self.tab==Tab::Pcb||self.tab.is_schematic()){
-    if self.tab.is_schematic(){
-        if ui.button("Configure Pin Swapping…").clicked(){self.swap_setup(false);ui.close();}
-    }else{self.signal_button(ui,signal_tools::Page::Swap,"Configure Pin Swapping…");}
-    ui.menu_button("Pin/Part Swapping",|ui|{
-        if ui.button("Configure…").clicked(){self.swap_setup(false);ui.close();}
-        if self.tab==Tab::Pcb && ui.button("Automatic Pin/Net Optimizer…").clicked(){self.swap_setup(true);ui.close();}
-        if self.tab==Tab::Pcb {self.interactive_swaps(ui);}
-        if self.tab==Tab::Pcb&&ui.button("Interactive Part Swapping").clicked(){self.begin_manual_swap();ui.close();}
-    });
- }
- if active&&self.tab==Tab::Pcb{self.layout_button(ui,layout_tools::Mode::Lands,"Remove Unused Pad Shapes…",None);ui.menu_button("Via Stitching / Shielding",|ui|{
-self.copper_button(ui,copper::Mode::Stitch,"Add Stitching to Net…",None);
-self.copper_button(ui,copper::Mode::Shield,"Add Shielding to Net…",None);
-self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
- if active && self.tab.is_schematic() && self.documents.hierarchy.compiled.is_none(){if ui.button("Normalize Symbol Fills…").clicked(){self.edit_styles(None);ui.close();} self.recover_menu(ui);}
-                if active&&self.tab==Tab::Pcb{self.teardrop_menu(ui);ui.menu_button("Split Planes",|ui|self.split_menu(ui));ui.menu_button("Polygon Pours",|ui|self.polygon_tools(ui));}
+                if active && self.tab == Tab::Pcb && self.mechanical.active {
+                    ui.menu_button("3D Body Placement", |ui| {
+                        if ui.button("Measure Distances").clicked() {
+                            self.vertex_3d();
+                            ui.close();
+                        }
+                    });
+                }
+                if active && self.tab == Tab::Stackup {
+                    ui.add_enabled_ui(self.stack_writable(), |ui| {
+                        self.stack_ui.tools(ui, self.state.as_ref())
+                    });
+                    return;
+                }
+                if active && self.tab == Tab::OutputJob {
+                    self.output_tools(ui);
+                }
+                if let Some(e) = self.active_drawing() {
+                    e.tools(ui);
+                    ui.separator();
+                }
+                if active && self.tab.is_schematic() && self.documents.hierarchy.compiled.is_none()
+                {
+                    if ui.button("Item Manager…").clicked() {
+                        self.item_manager();
+                        ui.close();
+                    }
+                    if ui.button("Update From Libraries…").clicked() {
+                        self.open_updates(None);
+                        ui.close();
+                    }
+                    if ui
+                        .add_enabled(
+                            !self.update_selection().is_empty(),
+                            egui::Button::new("Update Selected From Libraries…"),
+                        )
+                        .clicked()
+                    {
+                        self.start_updates(None, true);
+                        ui.close();
+                    }
+                }
+                if active
+                    && self.component_editor.is_none()
+                    && ui.button("Footprints Batch Generator…").clicked()
+                {
+                    self.footprint_batch = Some(Default::default());
+                    ui.close();
+                }
+                if active
+                    && self.component_editor.is_none()
+                    && ui.button("Footprint Wizard…").clicked()
+                {
+                    self.footprint_request(footprint_library::Request::Wizard);
+                    ui.close();
+                }
+                if active && (self.tab == Tab::Pcb || self.tab.is_schematic()) {
+                    if self.tab.is_schematic() {
+                        if ui.button("Configure Pin Swapping…").clicked() {
+                            self.swap_setup(false);
+                            ui.close();
+                        }
+                    } else {
+                        self.signal_button(ui, signal_tools::Page::Swap, "Configure Pin Swapping…");
+                    }
+                    ui.menu_button("Pin/Part Swapping", |ui| {
+                        if ui.button("Configure…").clicked() {
+                            self.swap_setup(false);
+                            ui.close();
+                        }
+                        if self.tab == Tab::Pcb
+                            && ui.button("Automatic Pin/Net Optimizer…").clicked()
+                        {
+                            self.swap_setup(true);
+                            ui.close();
+                        }
+                        if self.tab == Tab::Pcb {
+                            self.interactive_swaps(ui);
+                        }
+                        if self.tab == Tab::Pcb && ui.button("Interactive Part Swapping").clicked()
+                        {
+                            self.begin_manual_swap();
+                            ui.close();
+                        }
+                    });
+                }
+                if active && self.tab == Tab::Pcb {
+                    self.layout_button(
+                        ui,
+                        layout_tools::Mode::Lands,
+                        "Remove Unused Pad Shapes…",
+                        None,
+                    );
+                    ui.menu_button("Via Stitching / Shielding", |ui| {
+                        self.copper_button(ui, copper::Mode::Stitch, "Add Stitching to Net…", None);
+                        self.copper_button(ui, copper::Mode::Shield, "Add Shielding to Net…", None);
+                        self.layout_button(ui, layout_tools::Mode::Shield, "Shield Segment…", None);
+                    });
+                }
+                if active && self.tab.is_schematic() && self.documents.hierarchy.compiled.is_none()
+                {
+                    if ui.button("Normalize Symbol Fills…").clicked() {
+                        self.edit_styles(None);
+                        ui.close();
+                    }
+                    self.recover_menu(ui);
+                }
+                if active && self.tab == Tab::Pcb {
+                    self.teardrop_menu(ui);
+                    ui.menu_button("Split Planes", |ui| self.split_menu(ui));
+                    ui.menu_button("Polygon Pours", |ui| self.polygon_tools(ui));
+                }
                 if self.tab.is_schematic() && active {
                     ui.menu_button("Annotation", |ui| {
                         self.annotation_menu(ui);
                     });
                 }
-                if active && self.tab.is_design() {
-                    self.command_button(ui,EditorAction::CrossProbe);
-                    self.command_button(ui,EditorAction::CrossSelect);
-                    if ui.button("Jump to Corresponding Components").clicked() {
-                        self.jump_to_counterparts();
-                        ui.close();
-                    }
+                if active
+                    && self.tab.is_design()
+                    && ui.button("Jump to Corresponding Components").clicked()
+                {
+                    self.jump_to_counterparts();
+                    ui.close();
                 }
-                if active && self.tab==Tab::Pcb && ui.button("Testpoint Manager…").clicked(){self.testpoints.open=true;ui.close();}
-                if ui.button("Preferences…").clicked() {
-                    self.open_preferences();
+                if active && self.tab == Tab::Pcb && ui.button("Testpoint Manager…").clicked() {
+                    self.testpoints.open = true;
+                    ui.close();
+                }
+                if access(ui, "&Preferences…", "") {
+                    if active && self.tab.is_design() {
+                        self.editor_preferences();
+                    } else {
+                        self.open_preferences();
+                    }
                     ui.close();
                 }
                 if ui.button("Design Rule Check").clicked() {
                     self.drc_dialog = true;
                     ui.close();
                 }
-                if active && self.tab==Tab::Pcb && !self.mechanical.active {
-                    if ui.add_enabled(self.tool==Tool::Select,egui::Button::new("Browse Violations    Shift+V")).clicked(){self.browse_violations();ui.close();}
-                    if ui.button("Reset Error Markers    T, M").clicked(){self.reset_error_markers();ui.close();}
+                if active && self.tab == Tab::Pcb && !self.mechanical.active {
+                    if ui
+                        .add_enabled(
+                            self.tool == Tool::Select,
+                            egui::Button::new("Browse Violations    Shift+V"),
+                        )
+                        .clicked()
+                    {
+                        self.browse_violations();
+                        ui.close();
+                    }
+                    if access(
+                        ui,
+                        "Reset Error &Markers",
+                        &self.fixed_hint(Fixed::Tools, 'M'),
+                    ) {
+                        self.reset_error_markers();
+                        ui.close();
+                    }
                 }
-            });
-            ui.menu_button("View", |ui| {self.full_button(ui);if active&&self.tab==Tab::Pcb{ui.menu_button("Jumpers",|ui|self.jumper_menu(ui,false));}
-                if let Some(e)=self.active_drawing(){e.view_menu(ui);}
-                if active && !self.viewing_3d() && (self.tab.is_schematic()||self.tab==Tab::Pcb){self.net_color_menu(ui);ui.separator();}
-                if active && self.tab==Tab::Pcb {if ui.button("Board Planning Mode    1").clicked(){self.mode(false);self.pcb_ui.outline.planning=true;ui.close();}for (label,on) in [("2D Layout Mode    2",false),("3D Layout Mode    3",true)]{if ui.selectable_label(self.mechanical.active==on,label).clicked(){self.mode(on);ui.close();}}}
-                if active && self.tab==Tab::Pcb{
-                    if self.mechanical.active{ui.menu_button("3D View Control",|ui|self.mechanical.orientations(ui));}
-                    else {ui.menu_button("Connections",|ui|{
-                        for (label,show,part) in [("Show Net",true,false),("Hide Net",false,false),("Show Component",true,true),("Hide Component",false,true)]{
-                            if ui.button(label).clicked(){self.reset_editor_interaction();self.pcb_ui.pickup.connection=Some((show,part));self.status="Click target or empty space to choose · right-click ends".into();ui.close();}
-                        }
-                        ui.checkbox(&mut self.pcb_ui.pickup.all_lines,"All Connections in Single Layer Mode");
-                        if ui.button("Show All").clicked(){self.view_connections=true;self.hidden_connections.clear();ui.close();}
-                        if ui.button("Hide All").clicked(){
-                            if let Some(s)=&self.state{self.hidden_connections=s.pcb.nets.iter().map(|n|n.id).collect();}
+            }
+            Fixed::Check => {
+                if access(
+                    ui,
+                    "&Run Design Rule Check",
+                    &self.fixed_hint(Fixed::Check, 'R'),
+                ) {
+                    self.check(Operation::DrcRun);
+                    ui.close();
+                }
+                if ui.button("Design Rule Check…").clicked() {
+                    self.drc_dialog = true;
+                    ui.close();
+                }
+            }
+            Fixed::View => {
+                self.full_button(ui);
+                if active && self.tab == Tab::Pcb {
+                    ui.menu_button("Jumpers", |ui| self.jumper_menu(ui, false));
+                }
+                if let Some(e) = self.active_drawing() {
+                    e.view_menu(ui);
+                }
+                if active && !self.viewing_3d() && (self.tab.is_schematic() || self.tab == Tab::Pcb)
+                {
+                    self.net_color_menu(ui);
+                    ui.separator();
+                }
+                if active && self.tab == Tab::Pcb {
+                    if ui.button("Board Planning Mode    1").clicked() {
+                        self.mode(false);
+                        self.pcb_ui.outline.planning = true;
+                        ui.close();
+                    }
+                    for (label, on) in [
+                        ("2D Layout Mode    2", false),
+                        ("3D Layout Mode    3", true),
+                    ] {
+                        if ui
+                            .selectable_label(self.mechanical.active == on, label)
+                            .clicked()
+                        {
+                            self.mode(on);
                             ui.close();
                         }
-                        let ids=self.state.as_ref().map(|s|s.pcb.pads.iter().filter(|p|self.selection.contains(p.component_id)||self.selection.contains(p.id)).filter_map(|p|p.net_id).collect::<HashSet<_>>()).unwrap_or_default();
-                        for (label,show) in [("Show Component Nets",true),("Hide Component Nets",false)]{
-                            if ui.add_enabled(!ids.is_empty(),egui::Button::new(label)).clicked(){
-                                if show{self.view_connections=true;self.hidden_connections.retain(|id|!ids.contains(id));}else{self.hidden_connections.extend(&ids);}
+                    }
+                }
+                if active && self.tab == Tab::Pcb {
+                    if self.mechanical.active {
+                        ui.menu_button("3D View Control", |ui| self.mechanical.orientations(ui));
+                    } else {
+                        ui.menu_button("Connections", |ui| {
+                            for (label, show, part) in [
+                                ("Show Net", true, false),
+                                ("Hide Net", false, false),
+                                ("Show Component", true, true),
+                                ("Hide Component", false, true),
+                            ] {
+                                if ui.button(label).clicked() {
+                                    self.reset_editor_interaction();
+                                    self.pcb_ui.pickup.connection = Some((show, part));
+                                    self.status =
+                                        "Click target or empty space to choose · right-click ends"
+                                            .into();
+                                    ui.close();
+                                }
+                            }
+                            ui.checkbox(
+                                &mut self.pcb_ui.pickup.all_lines,
+                                "All Connections in Single Layer Mode",
+                            );
+                            if ui.button("Show All").clicked() {
+                                self.view_connections = true;
+                                self.hidden_connections.clear();
                                 ui.close();
                             }
-                        }
-                    });}
+                            if ui.button("Hide All").clicked() {
+                                if let Some(s) = &self.state {
+                                    self.hidden_connections =
+                                        s.pcb.nets.iter().map(|n| n.id).collect();
+                                }
+                                ui.close();
+                            }
+                            let ids = self
+                                .state
+                                .as_ref()
+                                .map(|s| {
+                                    s.pcb
+                                        .pads
+                                        .iter()
+                                        .filter(|p| {
+                                            self.selection.contains(p.component_id)
+                                                || self.selection.contains(p.id)
+                                        })
+                                        .filter_map(|p| p.net_id)
+                                        .collect::<HashSet<_>>()
+                                })
+                                .unwrap_or_default();
+                            for (label, show) in [
+                                ("Show Component Nets", true),
+                                ("Hide Component Nets", false),
+                            ] {
+                                if ui
+                                    .add_enabled(!ids.is_empty(), egui::Button::new(label))
+                                    .clicked()
+                                {
+                                    if show {
+                                        self.view_connections = true;
+                                        self.hidden_connections.retain(|id| !ids.contains(id));
+                                    } else {
+                                        self.hidden_connections.extend(&ids);
+                                    }
+                                    ui.close();
+                                }
+                            }
+                        });
+                    }
                 }
-                if active&&self.tab.is_design(){ui.menu_button("Toolbars",|ui|self.toolbar_options(ui));}
+                if active && self.tab.is_design() {
+                    shortcuts::submenu(ui, "&Toolbars", None, |ui| self.toolbar_options(ui));
+                }
                 ui.menu_button("Desktop Layouts", |ui| self.free.docks.layouts_menu(ui));
                 if active && self.tab.is_design() {
                     self.zoom_menu(ui);
                 }
-                if active && self.tab.is_design() && !self.viewing_3d() && ui.button("Jump…    J").clicked() {
+                if active
+                    && self.tab.is_design()
+                    && !self.viewing_3d()
+                    && ui.button("Jump…    J").clicked()
+                {
                     self.open_jump();
                     ui.close();
                 }
                 ui.menu_button("Panels", |ui| self.panel_menu(ui));
                 if active && self.tab.is_schematic() {
-                    if ui.button("Toggle Units").clicked(){let mut w=self.preferences.wiring.clone();w.mils = !w.mils;self.save_wiring(w);ui.close();}
+                    if ui.button("Toggle Units").clicked() {
+                        let mut w = self.preferences.wiring.clone();
+                        w.mils = !w.mils;
+                        self.save_wiring(w);
+                        ui.close();
+                    }
                     ui.menu_button("Grids", |ui| {
-                        let mut w=self.preferences.wiring.clone();w.grids(ui);self.save_wiring(w);
+                        let mut w = self.preferences.wiring.clone();
+                        w.grids(ui);
+                        self.save_wiring(w);
                         let mut changed = ui
                             .checkbox(
                                 &mut self.show_schematic_grid,
@@ -2675,11 +3158,26 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                             )
                             .changed();
                         ui.horizontal(|ui| {
-                            let factor=if self.preferences.wiring.mils {MM_PER_MIL}else{1.};
-                            let mut value=self.grid/factor;
-                            ui.label(if self.preferences.wiring.mils{"Snap Grid mil"}else{"Snap Grid mm"});
-                            if ui.add(egui::DragValue::new(&mut value).range(0.05/factor..=10./factor)).changed(){
-                                self.grid=value*factor;changed=true;
+                            let factor = if self.preferences.wiring.mils {
+                                MM_PER_MIL
+                            } else {
+                                1.
+                            };
+                            let mut value = self.grid / factor;
+                            ui.label(if self.preferences.wiring.mils {
+                                "Snap Grid mil"
+                            } else {
+                                "Snap Grid mm"
+                            });
+                            if ui
+                                .add(
+                                    egui::DragValue::new(&mut value)
+                                        .range(0.05 / factor..=10. / factor),
+                                )
+                                .changed()
+                            {
+                                self.grid = value * factor;
+                                changed = true;
                             }
                         });
                         if changed {
@@ -2693,10 +3191,20 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                     self.reveal(PanelTab::View);
                     ui.close();
                 }
-                ui.checkbox(&mut self.free.docks.layout.status, "Status Bar");ui.checkbox(&mut self.free.docks.layout.toolbar,"Active Bar");
-            }); self.window_documents(ui);
-            self.bar_space(ui);
-        });
+
+                ui.checkbox(&mut self.free.docks.layout.status, "Status Bar");
+                if active && self.tab.is_design() {
+                    self.status_options(ui);
+                }
+            }
+            Fixed::Window => self.window_contents(ui),
+            Fixed::Help => {
+                if access(ui, "&Help for Current Command", "F1") {
+                    self.command_help = true;
+                    ui.close();
+                }
+            }
+        }
     }
 
     fn panel_menu(&mut self, ui: &mut egui::Ui) {
@@ -2964,6 +3472,19 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                         (p.y - o.y) as f64 * f
                     ));
                 }
+                if self.tab.is_schematic() {
+                    let p = self.pause_position;
+                    let f = if self.preferences.wiring.mils {
+                        MM_PER_MIL
+                    } else {
+                        1.
+                    };
+                    ui.monospace(format!(
+                        "X {:.2}  Y {:.2}",
+                        p.x as f32 * 0.00000254 / f,
+                        p.y as f32 * 0.00000254 / f
+                    ));
+                }
                 if matches!(self.tab, Tab::Drawing(_)) {
                     if let Some(editor) = self.active_drawing() {
                         ui.label(format!("Grid: {} mm", editor.drawing_grid()));
@@ -2986,7 +3507,14 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                     }
                     if !self.online_status(ui) {
                         // Label shows the full message on hover when elided.
-                        ui.add(egui::Label::new(&self.status).truncate());
+                        let message = if self.tool == Tool::Wire
+                            && self.tool_prompt.as_deref() == Some(&self.status)
+                        {
+                            self.wire_status()
+                        } else {
+                            self.status.clone()
+                        };
+                        ui.add(egui::Label::new(message).truncate());
                     }
                 });
             });
@@ -8072,6 +8600,7 @@ self.layout_button(ui,layout_tools::Mode::Shield,"Shield Segment…",None);});}
                 }
                 if self.tool != Tool::Select {
                     self.reset_mode_choice();
+                    self.end_tool_prompt();
                     self.tool = Tool::Select;
                     self.placement_paused = false;
                     self.clear_draft();
@@ -8375,7 +8904,7 @@ impl DesktopApp {
         if !self.polygon_active() && self.mechanical_keys(ui) {
             return;
         }
-        if self.preference_keys(ui) || self.graphic_keys(ui) {
+        if self.graphic_keys(ui) {
             return;
         }
         if self.drc_dialog || self.net_status_open {
@@ -8386,7 +8915,6 @@ impl DesktopApp {
             && self.tab.is_schematic()
             && self.tool == Tool::Select
             && !self.dragging
-            && !self.place_accelerator
             && !self.jump.open
             && !self.zoom_open
             && self.similar.seed.is_none()
@@ -8533,7 +9061,6 @@ impl DesktopApp {
             self.panes.probe = None;
             self.focused = None;
             self.similar.picking = false;
-            self.place_accelerator = false;
             if !ui.ctx().text_edit_focused() && self.finish_connection_stage() {
                 return;
             }
@@ -8572,6 +9099,7 @@ impl DesktopApp {
             self.wire_segment_drag = None;
             self.route_drag = None;
             self.reset_mode_choice();
+            self.end_tool_prompt();
             self.tool = Tool::Select;
             self.placement_paused = false;
         }
@@ -8644,36 +9172,6 @@ impl DesktopApp {
             self.toggle_net_colors();
         }
         if editor_shortcuts && self.tab.is_schematic() && !egui::Popup::is_any_open(ui.ctx()) {
-            if self.place_accelerator {
-                self.place_accelerator = false;
-                if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::P)) {
-                    self.open_parts();
-                    return;
-                }
-                if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::W)) {
-                    self.bar_tool(Tool::Wire);
-                    return;
-                }
-                if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::N)) {
-                    self.bar_tool(Tool::Label);
-                    return;
-                }
-                self.place_accelerator = !ui.input(|i| {
-                    i.events.iter().any(|e| {
-                        matches!(
-                            e,
-                            egui::Event::Key { pressed: true, .. }
-                                | egui::Event::PointerButton { pressed: true, .. }
-                        )
-                    })
-                });
-            } else if self.tool == Tool::Select
-                && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::P))
-            {
-                self.place_accelerator = true;
-                self.status = "Place · P Part · W Wire · N Net Label".into();
-                return;
-            }
             self.block_keys(ui);
         }
         if editor_shortcuts
@@ -9113,7 +9611,11 @@ impl eframe::App for DesktopApp {
         self.free
             .docks
             .load_layouts(self.preferences.panels.autosave);
-        if self.label_drag.is_none()
+        let menu_input = self.free.windows.main_editor_input(ui)
+            && !self.free.windows.main_full()
+            && self.menu_keys(ui);
+        if !menu_input
+            && self.label_drag.is_none()
             && !self.closing()
             && self.preferences_dialog.draft.is_none()
             && self.component_editor.is_none()
@@ -9123,7 +9625,8 @@ impl eframe::App for DesktopApp {
             self.window_keys(ui);
             self.free.docks.keys(ui, self.panel_editor());
         }
-        if self.label_drag.is_none()
+        if !menu_input
+            && self.label_drag.is_none()
             && self.component_editor.is_none()
             && !self.free.docks.projects_floating()
         {
@@ -9139,7 +9642,8 @@ impl eframe::App for DesktopApp {
             if self.free.windows.main_editor_input(ui) {
                 self.editor_keys(ui);
             }
-        } else if self.component_editor.is_none()
+        } else if !menu_input
+            && self.component_editor.is_none()
             && !self.library_busy()
             && self.styles.is_none()
             && !self.closing()
@@ -9242,6 +9746,9 @@ impl eframe::App for DesktopApp {
                 if dismiss {
                     self.open_notice = None;
                 }
+            }
+            if self.command_status_visible() {
+                egui::Panel::bottom("command_status").show(ui, |ui| self.command_status(ui));
             }
             if self.free.docks.layout.status {
                 egui::Panel::bottom("status_bar").show(ui, |ui| self.status_bar(ui));

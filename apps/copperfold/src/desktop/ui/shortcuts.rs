@@ -5,6 +5,11 @@ use active_bar::Icon;
 use egui::{Key, Modifiers};
 use preferences::Preferences;
 use serde::{Deserialize, Serialize};
+mod bars;
+mod menus;
+pub(super) use bars::Fixed;
+use bars::*;
+pub(super) use menus::{access, submenu};
 mod customize;
 pub(super) use customize::Customization;
 
@@ -21,6 +26,7 @@ pub(super) enum Action {
     Route,
     Unroute,
     ConnectedCopper,
+    Custom(u32),
 }
 use Action::*;
 
@@ -35,6 +41,7 @@ pub(super) struct Definition {
 impl Action {
     pub fn definition(self) -> Definition {
         let (category, title, description, icon, default) = match self {
+            Custom(_) => ("Custom", "Custom", "", Icon::Pointer, None),
             FindSimilar => (
                 "Edit",
                 "Find Similar Objects",
@@ -244,29 +251,28 @@ impl Editor {
         .flat_map(move |m| Key::ALL.iter().filter_map(move |&k| self.chord(k, m).ok()))
     }
     fn owner(self, t: &Bindings, chord: &str) -> Option<Action> {
-        self.actions()
-            .iter()
-            .copied()
+        t.ids(self)
             .find(|&a| t.slots(a).iter().flatten().any(|s| s == chord))
     }
     pub fn validate(self, t: Bindings) -> Result<Bindings, String> {
         let mut seen = HashSet::new();
         let mut used = HashSet::new();
-        for row in &t.0 {
-            if !self.actions().contains(&row.action) || !seen.insert(row.action) {
+        for row in &t.rows {
+            if !t.ids(self).any(|a| a == row.action) || !seen.insert(row.action) {
                 return Err(format!(
                     "Unexpected or repeated shortcut command {:?}",
                     row.action
                 ));
             }
         }
-        for &a in self.actions() {
+        for a in t.ids(self) {
             for key in t.slots(a).into_iter().flatten() {
                 if !self.choices().any(|c| c == key) || !used.insert(key.clone()) {
                     return Err(format!("Reserved or duplicate shortcut {key}"));
                 }
             }
         }
+        t.validate_resources(self, &mut used)?;
         Ok(t)
     }
 }
@@ -280,10 +286,46 @@ struct Binding {
 }
 
 #[derive(Default, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(super) struct Bindings(Vec<Binding>);
+#[serde(from = "Stored", into = "Stored")]
+pub(super) struct Bindings {
+    rows: Vec<Binding>,
+    resources: Resources,
+}
+#[derive(Serialize, Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+enum Stored {
+    Legacy(Vec<Binding>),
+    Current {
+        rows: Vec<Binding>,
+        resources: Resources,
+    },
+}
+impl From<Stored> for Bindings {
+    fn from(value: Stored) -> Self {
+        match value {
+            Stored::Legacy(rows) => Self {
+                rows,
+                ..Default::default()
+            },
+            Stored::Current { rows, resources } => Self { rows, resources },
+        }
+    }
+}
+impl From<Bindings> for Stored {
+    fn from(t: Bindings) -> Self {
+        if t.resources == Resources::default() {
+            Self::Legacy(t.rows)
+        } else {
+            Self::Current {
+                rows: t.rows,
+                resources: t.resources,
+            }
+        }
+    }
+}
 impl Bindings {
     fn slots(&self, a: Action) -> Slots {
-        self.0
+        self.rows
             .iter()
             .find(|r| r.action == a)
             .map_or_else(|| a.defaults(), |r| r.slots.clone())
@@ -299,7 +341,7 @@ impl Bindings {
     // entirely blank. Dropping a cleared row would revive the factory key.
     pub fn assign(&mut self, editor: Editor, action: Action, slots: Slots) {
         let mut overrides = Vec::new();
-        for &a in editor.actions() {
+        for a in self.ids(editor) {
             let mut next = self.slots(a);
             if action == a {
                 next.clone_from(&slots);
@@ -317,7 +359,7 @@ impl Bindings {
                 });
             }
         }
-        self.0 = overrides;
+        self.rows = overrides;
     }
 }
 pub(super) fn read_sch<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Bindings, D::Error> {
@@ -341,37 +383,34 @@ impl DesktopApp {
     }
     pub(super) fn command_hint(&self, a: Action) -> String {
         let mut label = self.shortcut_editor().table(&self.preferences).label(a);
-        if a == Part {
+        if a == Part
+            && let Some(sequence) = self.menu_sequence(|item| item.target == Target::Command(a))
+        {
             if !label.is_empty() {
                 label.push_str(" · ");
             }
-            label.push_str("P, P");
+            label.push_str(&sequence);
         }
         label
     }
     pub(super) fn command_tip(&self, a: Action) -> String {
         let hint = self.command_hint(a);
-        let title = a.definition().title;
+        let title = self.command_info(a).title();
         if hint.is_empty() {
-            title.into()
+            title
         } else {
             format!("{title}    {hint}")
         }
     }
+    pub(super) fn command_info(&self, a: Action) -> CommandInfo {
+        self.shortcut_editor().table(&self.preferences).info(a)
+    }
     pub(super) fn command_button(&mut self, ui: &mut egui::Ui, a: Action) {
-        let title = if a == Unroute {
-            "Net"
-        } else {
-            a.definition().title
-        };
-        let button = egui::Button::new((a.glyph(), title))
+        let info = self.command_info(a);
+        let button = egui::Button::new((info.image.glyph(), info.title()))
             .selected(a == CrossSelect && self.preferences.cross_select)
             .shortcut_text(self.command_hint(a));
-        if ui
-            .add(button)
-            .on_hover_text(a.definition().description)
-            .clicked()
-        {
+        if ui.add(button).on_hover_text(info.description).clicked() {
             self.command_click(ui, a);
             ui.close();
         }
@@ -402,6 +441,7 @@ impl DesktopApp {
         }
     }
     fn invoke(&mut self, a: Action) {
+        let a = self.command_info(a).process;
         if !self.shortcut_editor().actions().contains(&a) || !self.tab.is_design() {
             return;
         }
@@ -419,6 +459,7 @@ impl DesktopApp {
             return;
         }
         match a {
+            Custom(_) => unreachable!(),
             FindSimilar => self.begin_similar(),
             ClearFilter => self.clear_filter(),
             CrossProbe => self.bar_tool(Tool::Probe),
@@ -430,8 +471,9 @@ impl DesktopApp {
             Route => self.bar_tool(Tool::Route),
             Unroute => {
                 self.bar_tool(Tool::Unroute);
-                self.status =
-                    "Pick copper or a pad · click empty space for net names · Esc to finish".into();
+                self.set_tool_prompt(
+                    "Pick copper or a pad · click empty space for net names · Esc to finish",
+                );
             }
             ConnectedCopper => self.begin_copper_selection(Tool::ConnectedCopper),
         }
@@ -443,7 +485,6 @@ impl DesktopApp {
         self.tab.is_design()
             && self.tool == Tool::Select
             && !self.dragging
-            && !self.place_accelerator
             && !self.placement_paused
             && !self.block_editor.busy()
             && !self.drawing.busy()
@@ -476,6 +517,8 @@ impl DesktopApp {
                 .data(|d| d.get_temp::<Pos2>(menu))
                 .unwrap_or_default();
             egui::Popup::new(menu, ui.ctx().clone(), at, ui.layer_id())
+                .kind(egui::PopupKind::Menu)
+                .layout(egui::Layout::top_down_justified(egui::Align::Min))
                 .open_memory(None)
                 .show(|ui| self.toolbar_options(ui));
             return true;

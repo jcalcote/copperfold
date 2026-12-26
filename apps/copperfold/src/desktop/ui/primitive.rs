@@ -1062,7 +1062,11 @@ impl DesktopApp {
             Kind::Mask,
             Kind::Paste,
         ] {
-            if ui.button(label(k)).clicked() {
+            if match k {
+                Kind::Pad => shortcuts::access(ui, "&Pad", ""),
+                Kind::Via => shortcuts::access(ui, "&Via", ""),
+                _ => ui.button(label(k)).clicked(),
+            } {
                 self.start_primitive(k);
                 ui.close();
             }

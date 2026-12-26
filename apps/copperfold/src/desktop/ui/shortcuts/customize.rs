@@ -1,12 +1,16 @@
 use super::*;
+mod arrange;
+use arrange::*;
 use egui::{Button, Popup, ScrollArea, Ui, vec2};
 
 pub(in crate::desktop::ui) struct Customization {
     owner: egui::ViewportId,
+    target: egui::ViewportId,
+    tab: Tab,
     editor: Editor,
     browser: Option<Browser>,
     edit: Option<Edit>,
-    restore: bool,
+    dialog: Option<Dialog>,
     failure: String,
 }
 #[derive(Default)]
@@ -15,9 +19,20 @@ struct Browser {
     category: Option<&'static str>,
     query: String,
     selected: Option<Action>,
+    selected_bar: Option<usize>,
+    default_bar: usize,
+    selected_path: Option<Path>,
+    drag: Option<Source>,
+    open: Option<Path>,
+    pending: Option<Dialog>,
+    change: Option<Result<Bindings, String>>,
+    target: Option<Path>,
+    live: bool,
+    active_visible: bool,
 }
 struct Edit {
     action: Action,
+    info: CommandInfo,
     slots: Slots,
     recording: Option<usize>,
     invalid: Option<&'static str>,
@@ -26,6 +41,7 @@ impl Edit {
     fn new(action: Action, t: &Bindings) -> Self {
         Self {
             action,
+            info: t.info(action),
             slots: t.slots(action),
             recording: None,
             invalid: None,
@@ -34,15 +50,15 @@ impl Edit {
 }
 
 impl DesktopApp {
-    pub(in crate::desktop::ui) fn general_help(&self) -> Vec<(String, &'static str)> {
+    pub(in crate::desktop::ui) fn general_help(&self) -> Vec<(String, String)> {
         self.shortcut_editor()
-            .actions()
-            .iter()
-            .map(|&a| {
+            .table(&self.preferences)
+            .ids(self.shortcut_editor())
+            .map(|a| {
                 let key = self.command_hint(a);
                 (
                     if key.is_empty() { "—".into() } else { key },
-                    a.definition().title,
+                    self.command_info(a).title(),
                 )
             })
             .collect()
@@ -57,10 +73,18 @@ impl DesktopApp {
         let editor = self.shortcut_editor();
         self.customization = Some(Customization {
             owner: ui.ctx().viewport_id(),
+            // The shell can address a document in a separate design window.
+            // Inside Session::show the window tree is checked out of the app.
+            target: if ui.ctx().viewport_id() == egui::ViewportId::ROOT {
+                self.free.windows.destination()
+            } else {
+                ui.ctx().viewport_id()
+            },
+            tab: self.tab,
             editor,
             browser: action.is_none().then(Browser::default),
             edit: action.map(|a| Edit::new(a, editor.table(&self.preferences))),
-            restore: false,
+            dialog: None,
             failure: String::new(),
         });
         Popup::close_all(ui.ctx());
@@ -69,7 +93,7 @@ impl DesktopApp {
         ui.ctx().request_repaint_of(egui::ViewportId::ROOT);
     }
     pub(in crate::desktop::ui) fn toolbar_options(&mut self, ui: &mut Ui) {
-        ui.checkbox(&mut self.free.docks.layout.toolbar, "Active Bar");
+        menus::menu_scroll(ui, 145., |ui| self.bar_toggles(ui));
         ui.separator();
         if ui.button("Customize…").clicked() {
             self.start_customization(ui, None);
@@ -80,14 +104,30 @@ impl DesktopApp {
         if !self.tab.is_design() || self.documents.tabs.is_empty() || ui.available_width() < 5. {
             return;
         }
-        let (_, r) = ui.allocate_exact_size(
-            vec2(ui.available_width(), ui.spacing().interact_size.y),
-            Sense::click(),
-        );
+        self.unused_bar_space(ui, ui.available_width());
+    }
+    pub(in crate::desktop::ui) fn unused_bar_space(&mut self, ui: &mut Ui, width: f32) {
+        let (_, r) =
+            ui.allocate_exact_size(vec2(width, ui.spacing().interact_size.y), Sense::click());
         if r.double_clicked() {
             self.start_customization(ui, None);
         }
         r.context_menu(|ui| self.toolbar_options(ui));
+    }
+    pub(super) fn edit_dropdown(&mut self, ui: &Ui, path: Path) {
+        let e = self.shortcut_editor();
+        let bars = e.table(&self.preferences).bars(e);
+        if let Some(Item {
+            target: Target::Menu(m),
+            ..
+        }) = path.item(&bars)
+        {
+            self.start_customization(ui, None);
+            if let Some(state) = &mut self.customization {
+                state.browser = None;
+                state.dialog = Some(Dialog::dropdown(path, m.clone(), false));
+            }
+        }
     }
     pub(in crate::desktop::ui) fn customization_window(&mut self, ui: &mut Ui) -> bool {
         let Some(mut state) = self.customization.take() else {
@@ -95,94 +135,139 @@ impl DesktopApp {
         };
         let ctx = ui.ctx();
         let current = ctx.viewport_id();
-        // Design windows share one session, but modal layers and keyboard events
-        // belong to the initiating viewport. If that window disappears, recover
-        // the pending edit in the shell without applying it to a different tab.
-        if current == egui::ViewportId::ROOT && state.owner != self.free.windows.destination() {
-            state.owner = egui::ViewportId::ROOT;
-        }
         let owner = state.owner == current;
         let close = ui.input(|i| i.viewport().close_requested())
             || free::exact_key(ui, Key::F4, |m| m.alt && !m.ctrl && !m.shift);
         let escape = ui.input(|i| i.focused)
             && !Popup::is_any_open(ctx)
             && press(ui, |k, _| k == Key::Escape);
-        let table = state.editor.table(&self.preferences);
+        let e = state.editor;
+        let t = e.table(&self.preferences);
         let mut cancel = escape || close;
         let mut apply = None;
-        if !owner {
-            // A disabled sibling can regain native focus. Esc still dismisses
-            // one level, and no project action can consume the same press.
-            if cancel && state.edit.is_none() && !state.restore {
-                state.browser = None;
+        let mut selected = None;
+        let mut reset_active = false;
+        let child = state.edit.is_some() || state.dialog.is_some();
+        let stale = self.tab != state.tab
+            || e != self.shortcut_editor()
+            || !self.tab.is_design()
+            || self.documents.tabs.is_empty()
+            || current == egui::ViewportId::ROOT && state.target != self.free.windows.destination();
+        if stale {
+            cancel = true;
+            state.browser = None;
+        } else if !owner {
+            if cancel && !child {
+                state.browser = None
             }
         } else if let Some(edit) = &mut state.edit {
             surface::dialog(ctx, "shortcut-command").show(ctx, |ui| {
                 cancel |= title(ui, "Edit Command", 445.);
-                if edit.show(ui, state.editor, table, &state.failure, &mut cancel) {
-                    let mut next = table.clone();
-                    next.assign(state.editor, edit.action, edit.slots.clone());
-                    apply = Some(next);
+                if edit.show(ui, e, t, &state.failure, &mut cancel) {
+                    let mut next = t.clone();
+                    next.set_info(edit.info.clone());
+                    next.assign(e, edit.action, edit.slots.clone());
+                    selected = Some(edit.action);
+                    apply = Some(Ok(next));
                 }
             });
-        } else if state.restore {
-            surface::dialog(ctx,"shortcut-restore").show(ctx,|ui|{
-                cancel|=title(ui,"Restore Shortcuts",410.);
-                ui.label(format!("Restore {} to factory defaults? All custom assignments in this table will be removed.",state.editor.name()));
-                if !state.failure.is_empty(){ui.colored_label(Color32::LIGHT_RED,&state.failure);}
-                if footer(ui,&mut cancel,true){apply=Some(Bindings::default());}
+        } else if let Some(dialog) = &mut state.dialog {
+            surface::dialog(ctx, "bar-dialog").show(ctx, |ui| {
+                let mut next = t.clone();
+                if next.resources.bars.is_empty() {
+                    next.resources.bars = e.factory();
+                    next.resources.bars[ACTIVE].visible = self.active_visible();
+                }
+                reset_active = matches!(dialog, Dialog::Restore(Some(ACTIVE)));
+                if dialog.show(ui, e, &mut next, &state.failure, &mut cancel) {
+                    apply = Some(Ok(next))
+                }
             });
-        } else if let Some(browser) = &mut state.browser {
+        } else if let Some(b) = &mut state.browser {
+            if cancel && (b.drag.take().is_some() || b.open.take().is_some()) {
+                cancel = false
+            }
+            b.active_visible = self.active_visible();
+            b.live = true;
+            let area = egui::Area::new(egui::Id::unique("shortcut-browser"))
+                .order(egui::Order::Foreground)
+                .anchor(egui::Align2::CENTER_CENTER, vec2(0., 54.))
+                .sense(Sense::hover());
             surface::dialog(ctx, "shortcut-browser")
+                .area(area)
                 .backdrop_color(Color32::from_black_alpha(45))
                 .show(ctx, |ui| {
-                    let name = match state.editor {
-                        Editor::Sch => "Customizing Sch Editor",
-                        Editor::Pcb => "Customizing PCB Editor",
-                    };
-                    cancel |= title(ui, name, 576.);
-                    let (edit, restore) = browser.show(ui, state.editor, table, &mut cancel);
+                    cancel |= title(
+                        ui,
+                        match e {
+                            Editor::Sch => "Customizing Sch Editor",
+                            Editor::Pcb => "Customizing PCB Editor",
+                        },
+                        576.,
+                    );
+                    let (edit, restore) = b.show(ui, e, t, &mut cancel);
+                    if !state.failure.is_empty() {
+                        ui.colored_label(Color32::LIGHT_RED, &state.failure);
+                    }
                     if let Some(a) = edit {
-                        state.edit = Some(Edit::new(a, table));
+                        state.edit = Some(Edit::new(a, t));
+                    }
+                    if restore {
+                        b.pending = Some(Dialog::Restore(b.selected_bar));
+                    }
+                    if let Some(Dialog::Command(d)) =
+                        b.pending.take_if(|d| matches!(d, Dialog::Command(_)))
+                    {
+                        state.edit = Some(d)
+                    }
+                    state.dialog = b.pending.take();
+                    if state.edit.is_some() || state.dialog.is_some() {
                         Popup::close_all(ctx);
                         ui.memory_mut(|m| m.stop_text_input());
-                    }
-                    state.restore = restore;
-                    if restore || edit.is_some() {
+                        state.failure.clear();
                         ctx.request_repaint();
                     }
+                    apply = b.change.take();
                 });
             if cancel {
                 state.browser = None;
             }
         }
-        if !cancel && let Some(next) = apply {
-            let mut prefs = self.preferences.clone();
-            *state.editor.table_mut(&mut prefs) = next;
-            match prefs.save_checked(&self.preferences) {
+        if !cancel && let Some(result) = apply {
+            match result.and_then(|t| self.save_table(e, t)) {
                 Ok(()) => {
-                    self.preferences = prefs;
+                    if reset_active {
+                        self.bar_choice[usize::from(e == Editor::Pcb)] = 0
+                    }
+                    if let Some(b) = &mut state.browser {
+                        b.selected_path = None;
+                        b.open = None;
+                        b.drag = None;
+                        b.selected = selected
+                            .or(b.selected)
+                            .filter(|a| e.table(&self.preferences).ids(e).any(|id| id == *a));
+                        if selected.is_some_and(|a| matches!(a, Custom(_))) {
+                            b.category = Some("Custom");
+                            b.query.clear();
+                        }
+                    }
                     cancel = true;
                 }
-                Err(e) => {
-                    state.failure =
-                        format!("Not saved · {e}. Retry or cancel and reload preferences.")
-                }
+                Err(msg) => state.failure = msg,
             }
         }
         if cancel {
             Popup::close_all(ctx);
             ui.memory_mut(|m| m.stop_text_input());
             state.edit = None;
-            state.restore = false;
+            state.dialog = None;
             state.failure.clear();
             ctx.request_repaint_of(state.owner);
             ctx.request_repaint_of(egui::ViewportId::ROOT);
         }
-        if state.browser.is_some() || state.edit.is_some() {
-            self.customization = Some(state);
+        if state.browser.is_some() || state.edit.is_some() || state.dialog.is_some() {
+            self.customization = Some(state)
         }
-        // Several gesture handlers consume raw events, independently of widget focus.
         ui.disable();
         ui.input_mut(|i| i.events.clear());
         true
@@ -267,8 +352,7 @@ impl Edit {
         failure: &str,
         cancel: &mut bool,
     ) -> bool {
-        let d = self.action.definition();
-        if !ui.input(|i| i.focused) {
+        if !ui.input(|i| i.focused) || ui.ctx().text_edit_focused() {
             self.recording = None;
         }
         if let Some(slot) = self.recording
@@ -320,17 +404,29 @@ impl Edit {
         let h = (ui.ctx().content_rect().height() - 118. - feedback).max(90.);
         ScrollArea::vertical().max_height(h).show(ui, |ui| {
             band(ui, "Action");
-            field(ui, "Process", &format!("{editor:?}:{:?}", self.action));
-            field(ui, "Parameters", "Built-in command");
+            if matches!(self.action, Custom(_)) {
+                let mut a = self.info.process;
+                choose_action(ui, editor, "Process", &mut a);
+                if self.info.process != a {
+                    self.info = CommandInfo::factory(a);
+                    self.info.id = self.action;
+                    self.info.caption = self.info.title().replace('&', "&&");
+                }
+                field(ui, "Parameters", self.info.process.definition().description);
+            } else {
+                field(ui, "Process", &format!("{editor:?}:{:?}", self.action));
+                field(ui, "Parameters", "Built-in command");
+            }
             band(ui, "Caption");
-            field(ui, "Caption", d.title);
-            field(ui, "Description", d.description);
+            text_field(ui, "Caption", &mut self.info.caption);
+            text_field(ui, "Description", &mut self.info.description);
             band(ui, "Image");
-            field(ui, "Image source", "Active Bar");
+            choose_action(ui, editor, "Icon", &mut self.info.image);
             ui.horizontal(|ui| {
                 ui.add_space(6.);
                 ui.add_sized([82., 24.], egui::Label::new("Preview"));
-                self.action.preview(ui);
+                self.info.image.preview(ui);
+                ui.weak(self.info.title());
             });
             band(ui, "Shortcuts");
             let mut conflict = false;
@@ -346,22 +442,36 @@ impl Edit {
                 }
             }
             ui.add_space(5.);
-            if ui
-                .button("Restore command")
-                .on_hover_text("Preview the factory assignments. OK reclaims any occupied keys.")
-                .clicked()
+            if !matches!(self.action, Custom(_))
+                && ui
+                    .button("Restore command")
+                    .on_hover_text(
+                        "Preview the factory assignments. OK reclaims any occupied keys.",
+                    )
+                    .clicked()
             {
+                self.info = CommandInfo::factory(self.action);
                 self.slots = self.action.defaults();
                 self.invalid = None;
                 self.recording = None;
             }
             let duplicate = self.slots[0].is_some() && self.slots[0] == self.slots[1];
-            valid = self.invalid.is_none() && !duplicate;
+            let popup = self
+                .slots
+                .iter()
+                .flatten()
+                .find_map(|s| table.popup_owner(s));
+            valid = self.invalid.is_none() && !duplicate && popup.is_none();
             if let Some(msg) = self
                 .invalid
                 .or(duplicate.then_some("Choose two different shortcuts."))
             {
                 ui.colored_label(Color32::LIGHT_RED, msg);
+            } else if let Some(name) = popup {
+                ui.colored_label(
+                    Color32::LIGHT_RED,
+                    format!("Popup key in use by {name}. Change the menu first."),
+                );
             } else if conflict {
                 ui.colored_label(
                     Color32::LIGHT_YELLOW,
@@ -425,6 +535,7 @@ impl Edit {
         ui.add_space(5.);
         ui.label("Currently in use by");
         let owner = self.slots[i].as_ref().and_then(|s| editor.owner(table, s));
+        let popup = self.slots[i].as_ref().and_then(|s| table.popup_owner(s));
         let conflict = owner.is_some_and(|a| a != self.action);
         egui::Frame::new()
             .fill(ui.visuals().extreme_bg_color)
@@ -432,7 +543,10 @@ impl Edit {
             .corner_radius(2)
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                let name = owner.map_or("—", |a| a.definition().title);
+                let name = owner.map_or_else(
+                    || popup.unwrap_or_else(|| "—".to_owned()),
+                    |a| table.info(a).title(),
+                );
                 if conflict {
                     ui.colored_label(Color32::LIGHT_YELLOW, name);
                 } else {
@@ -480,7 +594,8 @@ fn row(ui: &mut Ui, a: Action, t: &Bindings, selected: bool) -> egui::Response {
     let hint = t.label(a);
     let width = ui.available_width();
     ui.add(
-        Button::new((a.glyph(), a.definition().title))
+        Button::new((t.info(a).image.glyph(), t.info(a).title()))
+            .sense(Sense::click_and_drag())
             .shortcut_text(if hint.is_empty() {
                 "—".to_owned()
             } else {
@@ -490,14 +605,17 @@ fn row(ui: &mut Ui, a: Action, t: &Bindings, selected: bool) -> egui::Response {
             .frame(false)
             .selected(selected),
     )
-    .on_hover_text(a.definition().description)
+    .on_hover_text(t.info(a).description)
 }
 
 impl Browser {
     fn listings(&mut self, ui: &mut Ui, e: Editor, t: &Bindings) -> Option<Action> {
         // Belongs to the modal layer, anchored below the application's menu bar.
         let screen = ui.ctx().content_rect();
-        let rect = Rect::from_min_size(screen.min + vec2(5., 50.), vec2(screen.width() - 10., 24.));
+        let rect = Rect::from_min_size(
+            screen.min + vec2(5., if self.live { 3. } else { 50. }),
+            vec2(screen.width() - 10., 24.),
+        );
         let mut top = ui.new_child(
             egui::UiBuilder::new()
                 .max_rect(rect)
@@ -514,7 +632,7 @@ impl Browser {
                 ScrollArea::vertical()
                     .max_height((screen.height() - 104.).max(80.))
                     .show(ui, |ui| {
-                        for &a in e.actions() {
+                        for a in t.ids(e) {
                             let r = row(ui, a, t, self.selected == Some(a));
                             if r.clicked() {
                                 self.selected = Some(a);
@@ -568,35 +686,15 @@ impl Browser {
             ui.selectable_value(&mut self.toolbars, true, "Toolbars");
         });
         ui.add_space(5.);
-        let h = (ui.ctx().content_rect().height() - 150.).clamp(85., 283.);
+        let h = (ui.ctx().content_rect().height() - if self.live { 265. } else { 150. })
+            .clamp(85., 283.);
         ScrollArea::vertical()
             .max_height(h)
             .min_scrolled_height(h)
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 if self.toolbars {
-                    ui.label("Bars");
-                    egui::Grid::new("shortcut tables")
-                        .striped(true)
-                        .spacing([28., 6.])
-                        .show(ui, |ui| {
-                            ui.strong("Name");
-                            ui.strong("Bar Type");
-                            ui.strong("Is Active");
-                            ui.end_row();
-                            ui.selectable_label(true, e.name())
-                                .on_hover_text("Restore the general table below");
-                            ui.label("Shortcut Table");
-                            ui.label("Yes");
-                            ui.end_row();
-                            ui.label("Interactive Shortcuts");
-                            ui.label("Fixed");
-                            ui.label("Yes");
-                            ui.end_row();
-                        });
-                    ui.add_space(12.);
-                    restore = ui.button("Restore").clicked();
-                    ui.label(format!("Restore all {} assignments to defaults.", e.name()));
+                    restore = self.toolbars(ui, e, t, h);
                 } else {
                     let mut selected_visible = false;
                     let list_h = (h - 90.).max(108.);
@@ -608,7 +706,26 @@ impl Browser {
                             |ui| {
                                 ui.strong("Categories");
                                 egui::Frame::group(ui.style()).show(ui, |ui| {
+                                    ui.selectable_value(
+                                        &mut self.category,
+                                        Some("Default Bars"),
+                                        "Default Bars",
+                                    );
+                                    if self.category == Some("Default Bars") {
+                                        for (i, b) in e.factory().iter().enumerate() {
+                                            ui.selectable_value(
+                                                &mut self.default_bar,
+                                                i,
+                                                format!("  {}", b.name),
+                                            );
+                                        }
+                                    }
                                     ui.selectable_value(&mut self.category, None, "[All]");
+                                    ui.selectable_value(
+                                        &mut self.category,
+                                        Some("Custom"),
+                                        "Custom",
+                                    );
                                     for cat in ["Edit", "Place", "Route", "Tools"] {
                                         if e.actions()
                                             .iter()
@@ -630,12 +747,12 @@ impl Browser {
                                     .auto_shrink([false, false])
                                     .show(ui, |ui| {
                                         let mut any = false;
-                                        for &a in e.actions() {
-                                            let d = a.definition();
-                                            if self.category.is_some_and(|c| c != d.category)
+                                        for a in t.ids(e) {
+                                            let d = t.info(a);
+                                            if !self.in_category(e, a)
                                                 || !format!(
                                                     "{} {} {}",
-                                                    d.title,
+                                                    d.title(),
                                                     d.description,
                                                     t.label(a)
                                                 )
@@ -646,7 +763,11 @@ impl Browser {
                                             }
                                             any = true;
                                             let r = row(ui, a, t, self.selected == Some(a));
+                                            if r.drag_started() {
+                                                self.drag = Some(Source::Command(a));
+                                            }
                                             if r.clicked() {
+                                                self.selected_path = None;
                                                 self.selected = Some(a);
                                             }
                                             if r.double_clicked() {
@@ -666,22 +787,46 @@ impl Browser {
                             );
                         });
                     });
-                    if ui
-                        .add_enabled(
-                            selected_visible,
-                            Button::new("Edit…").min_size(vec2(74., 22.)),
-                        )
-                        .clicked()
-                    {
-                        edit = self.selected;
-                    }
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.button("New…").clicked() {
+                            self.new_command(t, self.selected.unwrap_or(e.actions()[0]), false);
+                        }
+                        if ui
+                            .add_enabled(selected_visible, Button::new("Edit…"))
+                            .clicked()
+                        {
+                            edit = self.selected;
+                        }
+                        if ui
+                            .add_enabled(selected_visible, Button::new("Duplicate"))
+                            .clicked()
+                            && let Some(a) = self.selected
+                        {
+                            self.new_command(t, a, true)
+                        }
+                        if ui
+                            .add_enabled(
+                                selected_visible && matches!(self.selected, Some(Custom(_))),
+                                Button::new("Delete"),
+                            )
+                            .clicked()
+                            && let Some(a) = self.selected
+                        {
+                            self.pending = Some(Dialog::Delete(a))
+                        }
+                    });
                 }
-                ui.weak("General commands only. File, clipboard and interactive keys stay fixed.");
+                ui.weak(
+                    "Right-click + to append. File, clipboard and interactive keys stay fixed.",
+                );
             });
         ui.separator();
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             *cancel |= ui.add_sized([76., 25.], Button::new("Close")).clicked();
         });
+        if self.live {
+            self.arrange(ui, e, t);
+        }
         (edit, restore)
     }
 }

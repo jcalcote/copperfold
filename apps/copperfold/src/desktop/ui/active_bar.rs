@@ -7,7 +7,6 @@ pub(super) enum Icon {
     String,
     Frame,
     Figures,
-    Save,
     Selection,
     Connection,
     Sheets,
@@ -19,6 +18,8 @@ pub(super) enum Icon {
     Region,
     Pointer,
     Part,
+    Pad,
+    Via,
     Wire,
     Junction,
     Label,
@@ -31,7 +32,13 @@ pub(super) enum Icon {
     Resume,
 }
 
-fn icon(ui: &mut egui::Ui, kind: Icon, title: &str, active: bool, group: bool) -> egui::Response {
+pub(super) fn icon(
+    ui: &mut egui::Ui,
+    kind: Icon,
+    title: &str,
+    active: bool,
+    group: bool,
+) -> egui::Response {
     let (rect, r) = ui.allocate_exact_size(Vec2::new(29., 27.), Sense::click());
     r.widget_info(|| {
         egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), active, title)
@@ -47,7 +54,7 @@ fn icon(ui: &mut egui::Ui, kind: Icon, title: &str, active: bool, group: bool) -
         let q = rect.right_bottom() - Vec2::splat(2.);
         p.add(egui::Shape::convex_polygon(
             vec![q, q - Vec2::new(5., 0.), q - Vec2::new(0., 5.)],
-            visuals.fg_stroke.color,
+            Color32::WHITE,
             Stroke::NONE,
         ));
     }
@@ -58,7 +65,7 @@ pub(super) fn paint_icon(p: &egui::Painter, rect: Rect, kind: Icon, foreground: 
     let origin = rect.center() - Vec2::splat(10.);
     let at = |x: f32, y: f32| origin + Vec2::new(x, y);
     let color = match kind {
-        Icon::Part => Color32::from_rgb(248, 212, 120),
+        Icon::Part | Icon::Route => Color32::from_rgb(248, 212, 120),
         Icon::String
         | Icon::Frame
         | Icon::Figures
@@ -104,7 +111,6 @@ pub(super) fn paint_icon(p: &egui::Painter, rect: Rect, kind: Icon, foreground: 
                 stroke,
             ));
         }
-        Icon::Save => surface::document_icon(p, rect.center(), "Save", color),
         Icon::Connection => {
             line(&[(4., 14.), (10., 14.), (10., 5.), (16., 5.)]);
             for (x, y) in [(4., 14.), (16., 5.)] {
@@ -194,6 +200,18 @@ pub(super) fn paint_icon(p: &egui::Painter, rect: Rect, kind: Icon, foreground: 
                 (3., 17.),
                 (3., 2.),
             ]);
+        }
+        Icon::Pad => {
+            p.rect_filled(
+                Rect::from_two_pos(at(3., 5.), at(17., 15.)),
+                2.,
+                Color32::from_rgb(239, 184, 86),
+            );
+            p.circle_filled(at(10., 10.), 2., Color32::DARK_GRAY);
+        }
+        Icon::Via => {
+            p.circle_filled(at(10., 10.), 6., Color32::from_rgb(113, 194, 221));
+            p.circle_filled(at(10., 10.), 3., Color32::DARK_GRAY);
         }
         Icon::Part => {
             p.rect_stroke(
@@ -286,7 +304,7 @@ impl DesktopApp {
         self.reset_editor_interaction();
         if let Some(ids) = prior {
             self.selection.ids = ids;
-            self.status = "Cross Probe · click or Enter · Ctrl jumps · Esc finishes".into();
+            self.set_tool_prompt("Cross Probe · click or Enter · Ctrl jumps · Esc finishes");
         }
         self.tool = tool;
         match tool {
@@ -297,23 +315,22 @@ impl DesktopApp {
             }
             Tool::Component => self.reveal(PanelTab::Components),
             Tool::Label => self.start_label(),
+            Tool::Wire => self.set_tool_prompt(self.wire_status()),
+            Tool::Route => self.set_tool_prompt(
+                "Interactive Routing · pick copper or a connection line · Esc to finish",
+            ),
+            Tool::Junction => {
+                self.set_tool_prompt("Manual Junction · click to place · Esc to finish")
+            }
             _ => {}
         }
     }
     pub(super) fn tool_bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 1.;
-            if icon(
-                ui,
-                Icon::Save,
-                "Save active document (Ctrl+S)",
-                false,
-                false,
-            )
-            .clicked()
-            {
-                self.save_tab(self.tab);
-            }
+            egui::Popup::menu(&icon(ui, Icon::Filter, "Selection Filter", false, true))
+                .show(|ui| self.type_controls(ui));
+            ui.separator();
             if icon(
                 ui,
                 Icon::Pointer,
@@ -324,18 +341,6 @@ impl DesktopApp {
             .clicked()
             {
                 self.bar_tool(Tool::Select);
-            }
-            if self.tab.is_schematic()
-                && icon(
-                    ui,
-                    Icon::Part,
-                    &self.command_tip(EditorAction::Part),
-                    self.tool == Tool::Component,
-                    false,
-                )
-                .clicked()
-            {
-                self.command_click(ui, EditorAction::Part);
             }
             let sheet = self.tab.is_schematic();
             if sheet {
@@ -375,84 +380,9 @@ impl DesktopApp {
                     self.block_move_menu(ui);
                 });
             }
-            let tools: &[_] = if sheet {
-                &[
-                    (Tool::Wire, EditorAction::Wire),
-                    (Tool::Junction, EditorAction::Junction),
-                    (Tool::Label, EditorAction::NetLabel),
-                ]
-            } else {
-                &[
-                    (Tool::Route, EditorAction::Route),
-                    (Tool::Unroute, EditorAction::Unroute),
-                ]
-            };
-            let group = usize::from(!sheet);
-            let index = self.bar_choice[group];
-            let (tool, action) = tools[index];
-            let name = self.command_tip(action);
-            let r = icon(
-                ui,
-                action.definition().icon,
-                &format!("{name}\nHold or right-click for more tools"),
-                self.tool == tool,
-                true,
-            );
-            let id = r.id.with("group menu");
-            let held = r.contains_pointer()
-                && ui.input(|i| {
-                    i.pointer.primary_down()
-                        && i.pointer.press_origin().is_some_and(|p| r.rect.contains(p))
-                        && i.pointer
-                            .press_start_time()
-                            .is_some_and(|t| i.time - t >= 1.)
-                });
-            if r.is_pointer_button_down_on() && !held {
-                ui.ctx()
-                    .request_repaint_after(std::time::Duration::from_millis(25));
-            }
-            if held || r.secondary_clicked() {
-                egui::Popup::open_id(ui.ctx(), id);
-            }
-            if r.clicked() && !egui::Popup::is_id_open(ui.ctx(), id) {
-                self.command_click(ui, action);
-            }
-            egui::Popup::from_response(&r)
-                .id(id)
-                .open_memory(None)
-                .show(|ui| {
-                    if sheet {
-                        self.bus_menu(ui);
-                    } else if self.tab == Tab::Pcb {
-                        self.tune_buttons(ui, None);
-                        self.signal_button(
-                            ui,
-                            signal_tools::Page::PairRoute,
-                            "Interactive Differential Pair Routing",
-                        );
-                        self.signal_button(
-                            ui,
-                            signal_tools::Page::Bus,
-                            "Interactive Multi-Routing",
-                        );
-                    }
-                    for (i, &(_, action)) in tools.iter().enumerate() {
-                        if ui
-                            .add(
-                                egui::Button::new((action.glyph(), action.definition().title))
-                                    .shortcut_text(self.command_hint(action))
-                                    .selected(i == index),
-                            )
-                            .clicked()
-                        {
-                            if !Self::customize_click(ui) {
-                                self.bar_choice[group] = i;
-                            }
-                            self.command_click(ui, action);
-                            ui.close();
-                        }
-                    }
-                });
+            ui.separator();
+            self.active_items(ui);
+            ui.separator();
             if sheet && self.drawing_target().is_some() {
                 let label = match self.last_directive {
                     Some(Tool::ParameterSet) => "Parameter Set",
@@ -525,15 +455,24 @@ impl DesktopApp {
                 .show(|ui| self.figure_menu(ui));
             }
             if self.tab == Tab::Pcb {
-                if ui.small_button("ActiveRoute").clicked() {
+                if icon(ui, Icon::Connection, "ActiveRoute    Shift+A", false, false).clicked() {
                     self.open_guided(true)
                 }
-                ui.menu_button("Move", |ui| self.move_menu(ui));
+                egui::Popup::menu(&icon(ui, Icon::Move, "Move", false, true))
+                    .show(|ui| self.move_menu(ui));
                 for (name, k) in [
                     ("Pad", eda_model::primitive::Kind::Pad),
                     ("Via", eda_model::primitive::Kind::Via),
                 ] {
-                    if ui.small_button(name).clicked() {
+                    if icon(
+                        ui,
+                        if name == "Pad" { Icon::Pad } else { Icon::Via },
+                        name,
+                        false,
+                        false,
+                    )
+                    .clicked()
+                    {
                         self.start_primitive(k);
                     }
                 }
@@ -560,19 +499,6 @@ impl DesktopApp {
                     self.start_fixed(eda_model::pcb::CopperKind::Region);
                 }
             }
-            if icon(
-                ui,
-                Icon::Probe,
-                &self.command_tip(EditorAction::CrossProbe),
-                self.tool == Tool::Probe,
-                false,
-            )
-            .clicked()
-            {
-                self.command_click(ui, EditorAction::CrossProbe);
-            }
-            egui::Popup::menu(&icon(ui, Icon::Filter, "Selection Filter", false, true))
-                .show(|ui| self.type_controls(ui));
             if self.tool == Tool::Route
                 && !self.placement_paused
                 && icon(ui, Icon::Layer, "Change routing layer", false, false).clicked()
@@ -604,7 +530,87 @@ impl DesktopApp {
                     self.bar_tool(Tool::Select);
                 }
             }
-            self.bar_space(ui);
+            self.unused_bar_space(ui, 26.);
         });
+    }
+    pub(super) fn placement_group(&mut self, ui: &mut egui::Ui) {
+        let sheet = self.tab.is_schematic();
+        let tools: &[_] = if sheet {
+            &[
+                (Tool::Wire, EditorAction::Wire),
+                (Tool::Junction, EditorAction::Junction),
+                (Tool::Label, EditorAction::NetLabel),
+            ]
+        } else {
+            &[
+                (Tool::Route, EditorAction::Route),
+                (Tool::Unroute, EditorAction::Unroute),
+            ]
+        };
+        let group = usize::from(!sheet);
+        let index = self.bar_choice[group];
+        let (tool, action) = tools[index];
+        let name = self.command_tip(action);
+        let r = icon(
+            ui,
+            self.command_info(action).image.definition().icon,
+            &format!("{name}\nHold or right-click for more tools"),
+            self.tool == tool,
+            true,
+        );
+        let id = r.id.with("group menu");
+        let held = r.contains_pointer()
+            && ui.input(|i| {
+                i.pointer.primary_down()
+                    && i.pointer.press_origin().is_some_and(|p| r.rect.contains(p))
+                    && i.pointer
+                        .press_start_time()
+                        .is_some_and(|t| i.time - t >= 1.)
+            });
+        if r.is_pointer_button_down_on() && !held {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(25));
+        }
+        if held || r.secondary_clicked() {
+            egui::Popup::open_id(ui.ctx(), id);
+        }
+        if r.clicked() && !egui::Popup::is_id_open(ui.ctx(), id) {
+            self.command_click(ui, action);
+        }
+        egui::Popup::from_response(&r)
+            .id(id)
+            .open_memory(None)
+            .show(|ui| {
+                if sheet {
+                    self.bus_menu(ui);
+                } else if self.tab == Tab::Pcb {
+                    self.tune_buttons(ui, None);
+                    self.signal_button(
+                        ui,
+                        signal_tools::Page::PairRoute,
+                        "Interactive Differential Pair Routing",
+                    );
+                    self.signal_button(ui, signal_tools::Page::Bus, "Interactive Multi-Routing");
+                }
+                for (i, &(_, action)) in tools.iter().enumerate() {
+                    if ui
+                        .add(
+                            egui::Button::new((
+                                self.command_info(action).image.glyph(),
+                                self.command_info(action).title(),
+                            ))
+                            .shortcut_text(self.command_hint(action))
+                            .selected(i == index),
+                        )
+                        .clicked()
+                    {
+                        if !Self::customize_click(ui) {
+                            self.bar_choice[group] = i;
+                        }
+                        self.command_click(ui, action);
+                        ui.close();
+                    }
+                }
+            });
     }
 }
