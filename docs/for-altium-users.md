@@ -8,7 +8,7 @@ This guide focuses on where Copperfold differs, how to complete common tasks and
 
 ## Open a design
 
-In 0.11.0, new projects use `.cfproj`, schematics use `.cfsch` and boards use `.cfpcb`. Earlier downloads use `.edaproj`, `.edasch` and `.edapcb`. Open those files directly. Saving keeps the existing names. Keep the whole directory together because the manifest references exact filenames. If you automate file discovery, accept both sets of extensions.
+Since 0.11.0, new projects use `.cfproj`, schematics use `.cfsch` and boards use `.cfpcb`. Earlier downloads use `.edaproj`, `.edasch` and `.edapcb`. Open those files directly. Saving keeps the existing names. Keep the whole directory together because the manifest references exact filenames. If you automate file discovery, accept both sets of extensions.
 
 Open **Power IO/power_io.cfproj** from a writable copy of the extracted download. In **Projects**, double-click **power_io.cfpcb** to open the board alongside the schematic tab. Right-click the schematic tab and choose **Split Vertical**. Activate the schematic, choose **Tools → Cross Probe** and click pin 1 of **J3**. The board centers on the corresponding +5V pad. Press **Esc** to finish.
 
@@ -104,7 +104,7 @@ On **Bus Demo**, choose **Route → Auto Route → All…**. If the preflight re
 
 For manual routing use **Ctrl+W**. If a via refuses to move during Push or HugNPush, check **Allow Via Pushing** in Properties. It starts off. When no legal route is available the editor may retain the last valid preview. Try a different waypoint or layer.
 
-From 0.11.0, choose **Route → Un-Route → Room** and click the room or press **Enter** over it. **No** removes connections entirely inside it. **Yes** includes crossing routes as far as the next destination pads. Review locked routing separately. **Esc** cancels picking. Inspect junctions and arcs if the operation declines a path.
+Choose **Route → Un-Route → Room** and click the room or press **Enter** over it. **No** removes connections entirely inside it. **Yes** includes crossing routes as far as the next destination pads. Review locked routing separately. **Esc** cancels picking. Inspect junctions and arcs if the operation declines a path.
 
 Check pads and vias that fall between hatch lines after a repour. Copperfold adds no automatic links across those gaps, even on the same net. Inspect the plotted copper and run DRC. Route any missing connection and recheck before release. The stack supports up to 64 copper layers including planes.
 
@@ -140,7 +140,7 @@ Both screenshots show an edited copy. To reproduce the values, return to **Physi
 
 For a reversible test on a fresh copy, set only the Top Layer **IO_IN** minimum to **360 µm**, click **Apply PCB Rules** and close the manager. Run **Tools → Design Rule Check → Run Design Rule Check** and review disabled or unavailable rules. Filter Messages by `width` and double-click either IO_IN violation. Expand the panel or scroll for details. Both tracks measure 0.25 mm against a 0.36 mm minimum. **Edit Rule** opens the constraints. On this test copy, remove the new override with **Remove Rule**, apply and rerun to verify inheritance. After edits rerun DRC to refresh stale results. **Waive Violation** records a reason against that finding. **Hide waived** changes visibility only. Use **Saved waivers** to revoke one.
 
-From 0.11.0, enable **Online DRC** in **Tools → Design Rule Check** and check **Manufacturing → Net Antennae** in the Online column. Choose **OK**. Wait for the live check to finish after each edit. Double-click a finding in Messages to inspect the open tip. Live settings apply to this session.
+Enable **Online DRC** in **Tools → Design Rule Check** and check **Manufacturing → Net Antennae** in the Online column. Choose **OK**. Wait for the live check to finish after each edit. Double-click a finding in Messages to inspect the open tip. Live settings apply to this session.
 
 For a separate batch check of marginal copper, open **Electrical → Un-Routed Net** in the PCB rules editor or Constraint Manager. Enable **Check for incomplete connections**, apply the rule and save the board. Run **Design Rule Check** with Un-Routed Net enabled in Batch. A report can identify a physically connected joint whose center misses the contact. Inspect its geometry before rerouting and confirm the new width. Run the check again after repairs.
 

@@ -4,7 +4,7 @@
 
 **IO · Baseline review 2026-12-18. Scope limited to the tasks below.** Migration review completed 2026-12-26. See the [qualification report](../verification/013-m12.md).
 
-[M10 independent import repeat](../verification/0.10.0-m10.md) · IO-001 · 2026-12-20. CM5 IO full archive blocked by STEP topology. Electrical-only baseline reproduced. Investigate in 0.13.0.
+[M10 independent import repeat](../verification/0.10.0-m10.md) · IO-001 · 2026-12-20. The original full CM5 IO archive was blocked by STEP topology. [M8](../verification/013-m08.md) addressed surface rendering and [M12](../verification/013-m12.md) verified full project import and offline reopen.
 
 [M1 audit](../verification/013-migration-audit.md) · [Acceptance](../specs/workflow-matrix.md#m1-migration-baseline) · 2026-12-24. IO-001–006 retain their status. DC-412–415 track preflight, conversion controls and two-net clearance. The later CM5 run supersedes the earlier import blocker. M8 still needs the full assembly comparison.
 

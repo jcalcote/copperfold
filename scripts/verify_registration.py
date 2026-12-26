@@ -190,12 +190,20 @@ def verify(root):
         "top_paste", "bottom_paste", "top_silkscreen", "bottom_silkscreen"])
 
 
+REGISTRATION_SETS = {
+    f"{layers}-{grid}-{zeros}"
+    for layers in (2, 4)
+    for grid in ("Inch23", "Inch24", "Inch25", "Mm42", "Mm43", "Mm44", "Mm46")
+    for zeros in ("Keep", "SuppressLeading", "SuppressTrailing")
+}
+
+
 def main():
     with tempfile.TemporaryDirectory() as tmp:
         subprocess.run(["cargo", "run", "--locked", "-p", "eda-engine", "--example",
                         "registration_reference", "--", tmp], check=True)
         folders = list(Path(tmp).iterdir())
-        assert len(folders) == 36
+        assert {folder.name for folder in folders} == REGISTRATION_SETS
         for folder in folders:
             verify(folder)
         folder = Path(tmp) / "4-Inch23-SuppressLeading"
@@ -219,7 +227,7 @@ def main():
             else:
                 raise AssertionError(f"Undetected change in {file}: {before}")
             path.write_text(clean)
-        print("36 decoded board/format/zero combinations and 10 negative controls passed")
+        print(f"{len(REGISTRATION_SETS)} decoded board/format/zero combinations and 10 negative controls passed")
 
 
 if __name__ == "__main__":

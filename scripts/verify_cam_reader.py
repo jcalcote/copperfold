@@ -9,6 +9,8 @@ from gerbonara import ExcellonFile, GerberFile
 from gerbonara.graphic_objects import Flash, Line, Region
 from gerbonara.utils import MM
 
+from verify_registration import REGISTRATION_SETS
+
 BIN = Path("target/debug/copperfold").resolve()
 
 
@@ -67,14 +69,14 @@ def main(tmp):
     reg.mkdir()
     subprocess.run(["cargo", "run", "--locked", "-p", "eda-engine", "--example",
                     "registration_reference", "--", reg], check=True)
-    assert len(list(reg.iterdir())) == 36
+    assert {folder.name for folder in reg.iterdir()} == REGISTRATION_SETS
     count = sum(check(folder) for folder in reg.iterdir())
     classic = tmp / "classic"
     classic.mkdir()
     for path in (reg / "4-Inch23-SuppressLeading").iterdir():
         if path.suffix in (".drl", ".gbr"):
             (classic / path.name).write_bytes(b"".join(
-                line for line in path.read_bytes().splitlines(True) if not line.startswith(b"%TF")))
+                line for line in path.read_bytes().splitlines(True) if not line.startswith((b"%TF", b"%TA", b"%TO", b"%TD"))))
     count += check(classic, unresolved=True)
     source = shutil.copytree("fixtures/kicad_rules", tmp / "ki")
     native = tmp / "native"
@@ -96,7 +98,7 @@ def main(tmp):
     foil = films / "top_copper.gbr"
     foil.write_bytes(foil.read_bytes().rsplit(b"M02*", 1)[0])
     assert subprocess.run([BIN, "cam", films], capture_output=True).returncode
-    print(f"Gerbonara comparison passed for {count} files in 39 sets and 3 negative controls")
+    print(f"Gerbonara comparison passed for {count} files in {len(REGISTRATION_SETS) + 3} sets and 3 negative controls")
 
 
 if __name__ == "__main__":

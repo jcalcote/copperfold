@@ -58,7 +58,9 @@ def check_drawings(folder, native, absent):
             assert g.attrib["data-fitted"] == str(not omitted).lower()
             assert (g.find(f"{SVG}path") is not None) == omitted
             pads = footprints[part["footprint_id"]]["pads"]
-            assert len(g.findall(f"{SVG}rect[@data-pad]")) == len(pads)
+            # The current SVG nests rotated lands inside local transform groups.
+            lands = g.findall(f".//{SVG}rect[@data-pad]")
+            assert sorted(r.attrib["data-pad"] for r in lands) == sorted(p["number"] for p in pads)
             assert len(g.findall(f"{SVG}circle[@class='bore']")) == sum(bool(p["drill"]) for p in pads)
             assert len(g.findall(f"{SVG}circle[@class='pin-one']")) == sum(p["number"] == "1" for p in pads)
 

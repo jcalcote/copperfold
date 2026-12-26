@@ -412,6 +412,10 @@ def main(root):
                 assert (
                     film.read_bytes() != (root / "base" / film.name).read_bytes()
                 ) == (name == "alt" and film.name == "top_paste.gbr")
+    # Shift the first pad by a millimetre in its local frame. Its unrotated
+    # left edge depends on how the drawing represents the pad orientation.
+    pad = ET.parse(folder / "assembly-bottom.svg").find(".//{*}rect[@data-pad]")
+    left = pad.attrib["x"]
     for file, old, new in [
         ("bill-of-materials.csv", b"0,D2,", b"1,D2,"),
         ("pick-place.csv", b"90,Bottom", b"180,Bottom"),
@@ -419,7 +423,7 @@ def main(root):
         ("assembly-top.svg", "assembly · alt".encode(), "assembly · full".encode()),
         ("assembly-bottom.svg", "assembly · alt".encode(), "assembly · full".encode()),
         ("bottom_paste.gbr", b"X0029000", b"X0029100"),
-        ("assembly-bottom.svg", b"20.549998", b"21.549998"),
+        ("assembly-bottom.svg", f' x="{left}"'.encode(), f' x="{float(left) + 1:.6f}"'.encode()),
     ]:
         corrupt(folder, file, old, new, lambda: assembly(folder, state, True, True))
     sets = [
