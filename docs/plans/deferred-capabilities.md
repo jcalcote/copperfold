@@ -544,3 +544,13 @@ Earlier review notes also include resolved findings and untested environments. N
 | DC-468 | Open | [T7/8](../specs/013-m08t.md) | An IBIS source and its qualifiers are useful offline but do not provide native IBIS simulation. | M19 · Simulation models | Select buffer, pin, model and corner, inspect waveform options and compare response against a public reference after relocation. |
 | DC-469 | Verified | [M8U Minima](../verification/013-m08u.md) | Paired and loose Minima GND continuity restored on D401–403 and D502. Independent registered film probes and negative controls. | [M9 retest 82f16dd0](../verification/013-m09.md) | Refill the original Minima board, inspect D402.3 through 8 and the via on physical copper. Require no new disconnected groups. Include blocked, single-sided and unlike-net controls. |
 | DC-470 | Open | [M8U narrow layout](../verification/013-m08u.md#focused-corrections-and-rechecks) | The Properties flyout can cover the end of a paired tuning hint. | M07 · Interactive routing depth | Keep sleeve instructions legible near each edge with docked and auto-hidden panels at 900 × 600 and 1280 × 800 on both Linux backends. |
+
+## Discovered during 0.14.0
+
+| ID | State | Capability and evidence | User impact | Owner | Closure check |
+| --- | --- | --- | --- | --- | --- |
+| DC-471 | Open | [System – General, A2a](../verification/014-desktop-audit.md) | Users cannot set reload policy for externally changed documents. | M31 · Project recovery | Reconcile the figure with current text. Change clean and dirty documents externally, test prompt, refusal and recovery without overwriting edits. |
+| DC-472 | Open | [System – General, A2a](../verification/014-desktop-audit.md) | No localized resource controls for menus, dialogs or hints. | M22 · Desktop localization | Switch each resource class, restart and check untranslated fallbacks, search and shortcut labels. |
+| DC-473 | Open | [System tree, A2a](../verification/014-desktop-audit.md) | No File Types page to manage native associations. | M22 · Portable installation | Compare clean and installed profiles, inspect associations, opt in and revert without taking unrelated extensions. |
+| DC-474 | Open | [System – General, A2a](../verification/014-desktop-audit.md) | Home and loading screen visibility cannot be configured separately from reopening a group. | M22 · Startup choices | Toggle both independently and restart with and without a saved group. Keep loading failures visible. |
+| DC-475 | Open | [System – General, A2a](../verification/014-desktop-audit.md) | No application-only clipboard monitoring choice. | M23 · Clipboard scope | Compare internal, external and incompatible payloads with both settings, including pasted text in a focused field. |

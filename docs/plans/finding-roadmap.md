@@ -2,6 +2,10 @@
 
 The [retrospective register](deferred-capabilities.md) supplies the user impact, evidence, owner and closure check for each DC number. This is the working queue for the [release roadmap](road-to-1.0.md). A milestone groups related tasks around one demonstrable result. It can span several releases. Numbering suggests work order within a topic. Pull a later topic forward when its release comes up, subject to prerequisites. Owners retain their original review assignments.
 
+## 0.14.0 desktop scope
+
+[Sequence](0.14.0.md) · [Desktop audit](../verification/014-desktop-audit.md). At 2732b7a2 the live assignments include 12 workspace and input findings and 15 navigation and editing findings. Five are required for 1.0. Reconcile DC-003 with ENV-004 and keep the historical baseline below intact. M13 separately revisits editor-specific feedback. DC-471–475 are later discoveries, distinct from this baseline.
+
 ## 0.13.0 migration scope
 
 [Sequence](0.13.0.md) · [Qualification](../verification/013-m12.md). All eight original M21 assignments reviewed. Across the register, 17 prior findings and 48 new ones reached Verified. Eleven new follow-ups concern editing, physical output, simulation and narrow layouts (DC-436, 447, 448, 450, 458–461, 467, 468, 470). The open count fell from 358 to 352. See the individual rows for the remaining acceptance checks.
@@ -287,6 +291,9 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-407 | Simulation chart printing | Simulation | Advanced | Post-1.0 | Medium | M20 · Simulation studies | - |
 | DC-408 | Monte Carlo histograms | Simulation | Advanced | Post-1.0 | Medium | M20 · Simulation studies | - |
 | DC-175 | Translate custom power symbols | Schematic | Specialized | Post-1.0 | Large | M21 · Migration | - |
+| DC-472 | Select localized resources | Desktop | Usability | Undecided | Large | M22 · Workspace and input | - |
+| DC-473 | Configure file associations | Desktop | Usability | Desirable | Medium | M22 · Workspace and input | - |
+| DC-474 | Configure startup screens | Desktop | Usability | Desirable | Small | M22 · Workspace and input | - |
 | DC-410 | Verify secondary project first Save As ownership | Desktop | Verification | Required | Medium | M22 · Workspace and input | - |
 | DC-378 | Diagnose virtual Wayland replacement startup | Desktop | Verification | Undecided | Medium | M22 · Workspace and input | - |
 | DC-380 | Review Route menu access keys | Desktop | Usability | Desirable | Medium | M22 · Workspace and input | - |
@@ -312,6 +319,7 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-035 | Extend filter expressions | Desktop | Advanced | Desirable | Large | M23 · Navigation and editing | - |
 | DC-036 | Cross-select pin groups | Desktop | Usability | Desirable | Large | M23 · Navigation and editing | - |
 | DC-037 | Reposition from cross-selection | Desktop | Usability | Desirable | Medium | M23 · Navigation and editing | - |
+| DC-475 | Configure clipboard monitoring | Desktop | Usability | Undecided | Medium | M23 · Navigation and editing | - |
 | DC-045 | Convert pasted content | Desktop | Advanced | Desirable | Medium | M23 · Navigation and editing | - |
 | DC-046 | Copy annotations as text | Desktop | Usability | Desirable | Medium | M23 · Navigation and editing | - |
 | DC-128 | Review clipped silkscreen | Manufacturing | Fundamental | Required | Medium | M24 · Board artwork and fabrication | - |
@@ -433,6 +441,7 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-038 | Publish managed libraries | Library | Specialized | Post-1.0 | Architectural | M35 · Managed collaboration | - |
 | DC-105 | Release to a managed workspace | Project | Specialized | Post-1.0 | Architectural | M35 · Managed collaboration | - |
 | DC-110 | Review hosted revisions | Project | Specialized | Post-1.0 | Large | M35 · Managed collaboration | - |
+| DC-471 | Review external reload policy | Desktop | Verification | Undecided | Large | M31 · Automation and version history | - |
 | DC-152 | Manage shared designs | Project | Specialized | Post-1.0 | Architectural | M35 · Managed collaboration | - |
 | DC-158 | Apply managed part templates | Library | Specialized | Post-1.0 | Large | M35 · Managed collaboration | - |
 | DC-191 | Reuse managed symbol templates | Library | Specialized | Post-1.0 | Large | M35 · Managed collaboration | - |
