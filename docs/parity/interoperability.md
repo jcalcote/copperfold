@@ -100,6 +100,8 @@
 
 [M8U tuning patterns](../verification/013-m08u.md) · [Acceptance](../specs/workflow-matrix.md#m8u-tuning-patterns) · 2026-12-25. IO-001/002/004/005. Reopen, revise and remove imported patterns with actual routed members. See LAY-006 for native editing. M9 retains the paired Minima and thermal checks.
 
+[M9 migration evidence](../verification/013-m09.md) · [Acceptance](../specs/workflow-matrix.md#m9-migration-evidence) · 2026-12-26. IO-001/002. Compare source groups and physical sites before publication. Import history and live diagnostics remain distinct. Exact contact membership does not imply identical CAM or rule results.
+
 ## Tasks
 
 | ID and user task | Altium source and date | Required for 1.0 | Status | Counterpart | Design evidence | Interaction evidence | Gap, next release or deferral reason |

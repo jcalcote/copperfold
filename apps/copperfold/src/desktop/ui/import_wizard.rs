@@ -16,6 +16,7 @@ use std::{
 
 mod mapping;
 mod pcb;
+pub(super) mod record;
 mod schematic;
 
 const LOG: &str = "KiCad import.txt";
@@ -62,7 +63,7 @@ pub(crate) fn publish_overlay(folder: &Path, state: &ProjectState) -> Result<Pat
 }
 
 pub(crate) fn publish(folder: &Path, state: &ProjectState, report: &Conversion) -> Result<()> {
-    stage_import(folder, state, report, None).map(drop)
+    stage_import(folder, state, report, None, &Default::default()).map(drop)
 }
 
 fn stage_import(
@@ -70,6 +71,7 @@ fn stage_import(
     state: &ProjectState,
     report: &Conversion,
     repair: Option<&str>,
+    options: &record::Options,
 ) -> Result<Destination> {
     report.verify_sources()?;
     destination(folder)?;
@@ -81,6 +83,8 @@ fn stage_import(
         .canonicalize()?
         .join(folder.file_name().context("Missing project directory")?)
         .join(&filename);
+    let mut output = state.clone();
+    let log = record::attach(&mut output, report, options, repair)?;
     let mut file = None;
     super::startup::stage_files(
         &path,
@@ -93,17 +97,44 @@ fn stage_import(
                     std::fs::Permissions::from_mode(0o700),
                 )?;
             }
-            let mut files = eda_format::project_io::render_starter(manifest, state)?;
-            let log = format!(
-                "KiCad import · {}\n{}\n{}\n",
-                filename,
-                summary(report, repair),
-                messages(report)
-            );
-            files.push((manifest.with_file_name(LOG), log.into_bytes()));
+            let mut files = eda_format::project_io::render_starter(manifest, &output)?;
+            files.push((
+                manifest
+                    .parent()
+                    .context("Missing staging folder")?
+                    .join(&options.name),
+                log,
+            ));
             Ok(files)
         },
         |manifest| {
+            let reopened = eda_format::project_io::load_project(manifest)?;
+            record::read(manifest, &reopened.manifest)?;
+            if report.board_summary.is_some() {
+                ensure!(
+                    reopened.pcb == output.pcb,
+                    "PCB changed during native serialization. Check the source and retry."
+                );
+                report.check_geometry(&reopened, repair.and_then(|_| output.pcb.tracks.last()))?;
+            }
+            if report.schematic.is_some() {
+                // Multi-sheet documents can be loaded in a different order.
+                let bindings = |p: &ProjectState| {
+                    let mut v = p.schematic.bindings.clone();
+                    v.sort_by_key(|b| b.id);
+                    v
+                };
+                let unresolved = |p: &ProjectState| {
+                    let mut v = eda_engine::eco::unplaced_terminals(p);
+                    v.sort();
+                    v
+                };
+                ensure!(
+                    bindings(&reopened) == bindings(&output)
+                        && unresolved(&reopened) == unresolved(&output),
+                    "Pin bindings changed during native serialization"
+                );
+            }
             report.verify_sources()?;
             let handle = same_file::Handle::from_path(manifest)?;
             // An open child prevents Windows from publishing the directory.
@@ -163,8 +194,24 @@ fn summary(r: &Conversion, repair: Option<&str>) -> String {
             r.matching_groups, r.schematic_groups, r.pcb_groups
         ));
     }
+    if r.comparison_available {
+        lines.push("Compared linked multi-contact groups. Singletons, unlinked sites and proven missing pads are listed separately.".into());
+        if !r.disagreements.is_empty() {
+            lines.push(r.disagreements.clone());
+        }
+    } else {
+        lines.push("Schematic to PCB comparison unavailable".into());
+    }
+    lines.extend(r.geometry.iter().cloned());
     if let Some(board) = &r.board_summary {
-        lines.push(format!("Before optional repair · {board}"));
+        lines.push(format!(
+            "{} · {board}",
+            if repair.is_some() {
+                "After repair"
+            } else {
+                "Before optional repair"
+            }
+        ));
         lines.push(format!(
             "Copper, top to bottom · {}",
             r.copper_mapping.join(" · ")
@@ -184,7 +231,7 @@ fn summary(r: &Conversion, repair: Option<&str>) -> String {
     lines.join("\n")
 }
 
-fn messages(r: &Conversion) -> String {
+fn context_lines(r: &Conversion) -> Vec<String> {
     let mut lines = vec!["Source files".to_owned()];
     lines.extend(r.library_summary.iter().cloned());
     for (file, description) in &r.inputs {
@@ -211,6 +258,10 @@ fn messages(r: &Conversion) -> String {
         lines.extend(r.pcb_effects.iter().cloned());
     }
     mapping::append_log(&mut lines, &r.layers);
+    lines
+}
+fn messages(r: &Conversion) -> String {
+    let mut lines = context_lines(r);
     // Default conservatively to review. Never demote a new loss notice by omission.
     let advisory = |n: &str| {
         n.starts_with("Check source grid origin")
@@ -232,7 +283,7 @@ fn messages(r: &Conversion) -> String {
                         .join(", ")
                 },
             );
-            lines.push(format!("{source} · {note}"));
+            lines.push(format!("{source} · {}", record::classified(r, note)));
         }
     }
     lines.join("\n")
@@ -262,14 +313,26 @@ impl Preview {
             link,
         })
     }
+    #[cfg(test)]
     fn save(&self, folder: &Path, repair: bool) -> Result<Destination> {
+        self.save_with(folder, repair, &Default::default())
+    }
+    fn save_with(
+        &self,
+        folder: &Path,
+        repair: bool,
+        options: &record::Options,
+    ) -> Result<Destination> {
         if repair && let Some((label, track)) = &self.link {
             let mut output = self.state.clone();
             output.pcb.tracks.push(track.clone());
             output.pcb.revision += 1;
-            stage_import(folder, &output, &self.report, Some(label))
+            let mut report = self.report.clone();
+            report.refresh_geometry(&output, Some(track))?;
+
+            stage_import(folder, &output, &report, Some(label), options)
         } else {
-            stage_import(folder, &self.state, &self.report, None)
+            stage_import(folder, &self.state, &self.report, None, options)
         }
     }
 }
@@ -279,6 +342,7 @@ enum Page {
     #[default]
     Source,
     Libraries,
+    General,
     Analysis,
     Output,
     Schematic,
@@ -294,6 +358,7 @@ impl Page {
         match self {
             Self::Source => "Importing KiCad Designs",
             Self::Libraries => "KiCad Library Files",
+            Self::General => "General Options",
             Self::Analysis => "Log of Analyzing",
             Self::Output => "General Import Options",
             Self::Schematic => "Schematic Import Options",
@@ -328,6 +393,7 @@ impl SourcePreview {
 #[derive(Default)]
 pub(super) struct ImportWizard {
     pub open: bool,
+    options: record::Options,
     page: Page,
     session: uuid::Uuid,
     focused: bool,
@@ -367,9 +433,24 @@ fn result<T>(job: JoinHandle<Result<T>>) -> Result<T> {
     })
 }
 
-fn log(ui: &mut egui::Ui, report: &Conversion) {
+fn log(ui: &mut egui::Ui, p: &Preview, options: &record::Options) {
+    let report = &p.report;
     ui.strong("Messages");
     ui.separator();
+
+    record::optional(ui, report, options);
+    if !report.membership.terminals.is_empty() || !report.membership.sites.is_empty() {
+        egui::CollapsingHeader::new("Logical terminals and physical sites").show(ui, |ui| {
+            for line in report
+                .membership
+                .terminals
+                .iter()
+                .chain(&report.membership.sites)
+            {
+                ui.label(line);
+            }
+        });
+    }
     for line in messages(report).lines() {
         if line.starts_with("Manual review") {
             ui.colored_label(ui.visuals().warn_fg_color, line);
@@ -430,7 +511,17 @@ impl ImportWizard {
                         self.choice = None;
                         self.scroll_to_top = true;
                     } else {
-                        self.error = format!("Cannot convert · {e:#}");
+                        self.error = format!(
+                            "Error · {} · Cannot convert · {e:#}. Repair the source and retry. For a project, try Schematics only or choose the standalone root sheet. No output written.",
+                            self.source
+                        );
+                        if self.options.errors {
+                            self.error.push_str(&format!(
+                                "\nDiagnostic detail · {} causes · {}",
+                                e.chain().count(),
+                                e.root_cause()
+                            ));
+                        }
                     }
                 }
             }
@@ -469,6 +560,13 @@ impl ImportWizard {
                 if !self.library_path.trim().is_empty() && !self.add_typed() {
                     return;
                 }
+                if self.source.trim().is_empty() && self.libraries.is_empty() {
+                    return;
+                }
+                self.focused = false;
+                self.page = Page::General;
+            }
+            Page::General => {
                 let design =
                     (!self.source.trim().is_empty()).then(|| PathBuf::from(self.source.trim()));
                 if design.is_none() && self.libraries.is_empty() {
@@ -534,7 +632,10 @@ impl ImportWizard {
                 let preview = self.preview.clone().unwrap();
                 let folder = PathBuf::from(self.destination.trim());
                 let repair = self.repair;
-                self.saving = Some(std::thread::spawn(move || preview.save(&folder, repair)));
+                let options = self.options.clone();
+                self.saving = Some(std::thread::spawn(move || {
+                    preview.save_with(&folder, repair, &options)
+                }));
                 self.page = Page::Publishing;
             }
             _ => (),
@@ -585,6 +686,10 @@ impl ImportWizard {
                 // Dropping the handle detaches a read-only worker. Only this
                 // wizard's current handle can ever supply a review snapshot.
                 self.pending = None;
+                Page::General
+            }
+            Page::General => {
+                self.focused = false;
                 Page::Libraries
             }
             Page::Libraries => {
@@ -658,7 +763,12 @@ impl ImportWizard {
                 .fill(
                     if matches!(
                         page,
-                        Page::Source | Page::Libraries | Page::Output | Page::Schematic | Page::Pcb
+                        Page::Source
+                            | Page::Libraries
+                            | Page::General
+                            | Page::Output
+                            | Page::Schematic
+                            | Page::Pcb
                     ) {
                         ui.visuals().panel_fill
                     } else {
@@ -732,6 +842,23 @@ impl ImportWizard {
         match self.page {
             Page::Source => self.source_page(ui),
             Page::Libraries => self.library_page(ui),
+            Page::General => {
+                ui.strong("General Settings");
+                ui.separator();
+                ui.indent("logging", |ui| {
+                    let first = ui.checkbox(&mut self.options.errors, "Log All Errors");
+                    if !self.focused {
+                        first.request_focus();
+                        self.focused = true;
+                    }
+                    ui.checkbox(&mut self.options.warnings, "Log All Warnings");
+                    ui.checkbox(&mut self.options.events, "Log All Events");
+                });
+                ui.add_space(8.);
+                ui.label("Optional detail only. Errors add dependency and validation details, warnings add context for affected objects, events show file progress.");
+                ui.label("Blockers, losses, source differences and partial checks are always reported. These choices never change rules or the conversion.");
+                true
+            }
             Page::Analysis if self.pending.is_some() => {
                 ui.horizontal(|ui| {
                     ui.spinner();
@@ -753,7 +880,8 @@ impl ImportWizard {
                             return false;
                         }
                     }
-                    log(ui, &p.report);
+                    ui.label(summary(&p.report, None));
+                    log(ui, p, &self.options);
                     true
                 } else {
                     if let Some(review) = &self.prior {
@@ -766,7 +894,7 @@ impl ImportWizard {
                             .add_enabled(self.choice.is_some(), egui::Button::new("Reanalyze"))
                             .clicked()
                         {
-                            self.page = Page::Libraries;
+                            self.page = Page::General;
                             self.next();
                         }
                     } else {
@@ -1161,6 +1289,18 @@ impl ImportWizard {
             }
         };
         ui.separator();
+        ui.label("Report name (project relative)");
+        ui.text_edit_singleline(&mut self.options.name);
+        let valid = match record::check_name(&self.options.name, &p.state.manifest) {
+            Ok(()) => {
+                ui.label(folder.join(&self.options.name).display().to_string());
+                valid
+            }
+            Err(e) => {
+                ui.colored_label(ui.visuals().error_fg_color, e.to_string());
+                false
+            }
+        };
         ui.strong("Proposed project structure");
         ui.label(self.destination.trim());
         egui::CollapsingHeader::new(format!(
@@ -1188,7 +1328,7 @@ impl ImportWizard {
                         }
                     }
                 });
-            ui.label(format!("Report · {LOG}"));
+            ui.label(format!("Report · {}", self.options.name));
         });
         valid
     }
@@ -1198,7 +1338,7 @@ impl ImportWizard {
         let mut enabled = true;
         if let Some(path) = &self.saved {
             ui.strong(format!("Saved {}", path.path.display()));
-            ui.label(format!("Finish opens this project. If opening fails or is cancelled, the files and {LOG} remain saved."));
+            ui.label(format!("Finish opens this project. If opening fails or is cancelled, the files and {} remain saved.",self.options.name));
         } else {
             if let Some(issue) = &self.review_issue {
                 ui.colored_label(ui.visuals().error_fg_color, issue);
@@ -1208,7 +1348,7 @@ impl ImportWizard {
                 "Next saves the reviewed snapshot in {}",
                 self.destination.trim()
             ));
-            ui.label("Legacy input changes block saving. Return to KiCad Library Files to rescan after changes.");
+            ui.label("Legacy input changes block saving. Return to General Options to rescan changed files. Local package evidence is rechecked at save.");
             if let Some((label, _)) = &p.link {
                 ui.checkbox(&mut self.repair, label);
             }
@@ -1263,7 +1403,7 @@ impl ImportWizard {
             });
         }
         ui.separator();
-        log(ui, &p.report);
+        log(ui, p, &self.options);
         enabled
     }
 }
@@ -1324,6 +1464,9 @@ mod tests {
             ..Default::default()
         };
         let run = |wizard: &mut ImportWizard| {
+            if wizard.page == Page::Libraries {
+                wizard.next();
+            }
             wizard.next();
             while !wizard.pending.as_ref().unwrap().is_finished() {
                 std::thread::yield_now()
@@ -1390,6 +1533,9 @@ mod tests {
         w.library_path = footprints.display().to_string();
         let ctx = egui::Context::default();
         let scan = |w: &mut ImportWizard| {
+            if w.page == Page::Libraries {
+                w.next();
+            }
             w.next();
             while !w.pending.as_ref().unwrap().is_finished() {
                 std::thread::yield_now();
@@ -1448,6 +1594,9 @@ mod tests {
         for (ext, kind) in [("kicad_sch", Input::Schematic), ("kicad_pcb", Input::Board)] {
             wizard.source = project.with_extension(ext).display().to_string();
             wizard.next();
+            if wizard.page == Page::Libraries {
+                wizard.next();
+            }
             wizard.next();
             while !wizard.pending.as_ref().unwrap().is_finished() {
                 std::thread::yield_now();
@@ -1492,6 +1641,8 @@ mod tests {
         wizard.next();
         assert_eq!(wizard.page, Page::Libraries);
         wizard.next();
+        assert_eq!(wizard.page, Page::General);
+        wizard.next();
         while !wizard.pending.as_ref().unwrap().is_finished() {
             std::thread::yield_now();
         }
@@ -1519,6 +1670,8 @@ mod tests {
         assert_eq!(wizard.destination, edited.display().to_string());
         assert!(!edited.exists());
         wizard.back();
+        wizard.back();
+        assert_eq!(wizard.page, Page::General);
         wizard.back();
         assert_eq!(wizard.page, Page::Libraries);
         wizard.back();

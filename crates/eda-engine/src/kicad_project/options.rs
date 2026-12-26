@@ -340,5 +340,9 @@ pub fn configure_schematic(
         "These settings would change connections. Check differently cased supply names or retain power recognition"
     );
     eda_format::project_io::validate_project(&state)?;
+    report.membership.terminals.clear();
+    report
+        .membership
+        .terminals(&crate::channels::expanded(&state));
     Ok((state, report))
 }

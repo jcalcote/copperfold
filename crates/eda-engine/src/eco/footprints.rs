@@ -51,6 +51,14 @@ impl Owner {
                     .filter(|p| ids.contains(&p.id))
                     .map(|p| p.number.as_str())
                     .collect::<Vec<_>>();
+                if numbers.is_empty()
+                    && model.is_some_and(|m| m.details.unplaced_terminals.contains(&p.number))
+                {
+                    self.issues.push(format!(
+                        "{} pin {} missing. Correct the model and revalidate before manufacture.",
+                        self.reference, p.number
+                    ));
+                }
                 mapping.push(format!(
                     "{} : {}",
                     p.number,

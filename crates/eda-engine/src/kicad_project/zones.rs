@@ -135,7 +135,7 @@ pub(super) struct Objects {
 }
 /// Compare metal, not vertex counts. Saved paths can contain doubled-back
 /// bridges encoding holes, so normalize winding and union them first.
-pub(super) fn compare(s: &eda_model::ProjectState, cache: Saved, notes: &mut BTreeSet<String>) {
+pub(super) fn compare(s: &eda_model::ProjectState, cache: &Saved, notes: &mut BTreeSet<String>) {
     use i_overlay::{
         core::{fill_rule::FillRule, overlay_rule::OverlayRule},
         float::single::SingleFloatOverlay,
@@ -151,12 +151,12 @@ pub(super) fn compare(s: &eda_model::ProjectState, cache: Saved, notes: &mut BTr
             .pours
             .polygons
             .iter()
-            .find(|p| p.id == id)
+            .find(|p| p.id == *id)
             .unwrap();
         let label = format!("{} · {:?} · priority {}", z.name, z.layer, z.priority);
         let live: Vec<_> = filled
             .iter()
-            .filter(|i| i.polygon == id)
+            .filter(|i| i.polygon == *id)
             .map(|i| i.contours.clone())
             .collect();
         if paths.is_empty() {

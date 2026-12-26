@@ -3238,7 +3238,7 @@ pub(crate) fn bind_library_pins(
     for pin in &symbol.pins {
         for number in pin.pad_numbers() {
             let mut matching = fp.pads.iter().filter(|p| &p.number == number).peekable();
-            if matching.peek().is_none() {
+            if matching.peek().is_none() && !fp.details.unplaced_terminals.contains(number) {
                 return Err(EngineError::MissingLibraryObject);
             }
             for pad in matching {

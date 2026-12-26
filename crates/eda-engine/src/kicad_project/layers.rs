@@ -876,5 +876,6 @@ pub fn remap_layers(
     describe(&mapped, &mut report);
     layout::summarize_board(&mapped, &mut report, &findings);
     report.notices.insert(format!("Inner artwork exchanged. Physical foils and drill spans unchanged. {} copper groups unchanged · {} preexisting DRC findings · no new findings. Review impedance, current capacity and return paths.",groups.len(),findings.len()));
+    report.refresh_geometry(&mapped, None)?;
     Ok((mapped, report))
 }

@@ -687,6 +687,22 @@ pub(crate) fn compile_islands(state: &ProjectState, join_labels: bool) -> Vec<Co
         }
     }
     let mut local = HashMap::<usize, HashMap<Id, Vec<String>>>::new();
+    // Each physical child instance has its own parent after channel expansion.
+    let parents: HashMap<_, _> = state
+        .schematic
+        .sheets
+        .iter()
+        .flat_map(|page| page.symbols.iter().map(move |link| (link.child, page.id)))
+        .collect();
+    let depth = |mut sheet| {
+        for d in 0..parents.len() {
+            let Some(parent) = parents.get(&sheet) else {
+                return d;
+            };
+            sheet = *parent;
+        }
+        parents.len()
+    };
     for (node, sheet, name, id) in labels {
         let root = groups.root(node);
         let net = by_root.entry(root).or_default();
@@ -698,7 +714,8 @@ pub(crate) fn compile_islands(state: &ProjectState, join_labels: bool) -> Vec<Co
         } else {
             preferred.remove(&id).unwrap_or(name)
         };
-        if (repeated.contains_key(&sheet) || global_roots.contains(&root)) && !globals.contains(&id)
+        if (migrated || repeated.contains_key(&sheet) || global_roots.contains(&root))
+            && !globals.contains(&id)
         {
             let aliases = local.entry(root).or_default().entry(sheet).or_default();
             if !aliases.iter().any(|n| {
@@ -721,8 +738,12 @@ pub(crate) fn compile_islands(state: &ProjectState, join_labels: bool) -> Vec<Co
         if !conflicts && !net.names.is_empty() {
             continue;
         }
+        // A higher-level local label has priority over a child alias.
+        // Equal-priority conflicting labels still require resolution.
+        let nearest = sheets.keys().map(|s| depth(*s)).min();
         let mut aliases: Vec<_> = sheets
             .into_iter()
+            .filter(|(sheet, _)| conflicts || !migrated || Some(depth(*sheet)) == nearest)
             .flat_map(|(sheet, names)| {
                 let suffix = repeated.get(&sheet).copied().flatten();
                 names.into_iter().map(move |name| match suffix {
@@ -731,7 +752,7 @@ pub(crate) fn compile_islands(state: &ProjectState, join_labels: bool) -> Vec<Co
                 })
             })
             .collect();
-        if !conflicts {
+        if !conflicts && !migrated {
             aliases.sort();
             aliases.truncate(1);
         }

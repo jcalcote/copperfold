@@ -502,15 +502,7 @@ pub(super) fn read(
     let settings = &project["net_settings"];
     let minima = &project["board"]["design_settings"]["rules"];
     let previous = notes.clone();
-    for exclusion in project["board"]["design_settings"]["drc_exclusions"]
-        .as_array()
-        .into_iter()
-        .flatten()
-    {
-        notes.insert(format!(
-            "KiCad DRC exclusion retained for review only (no native suppression): {exclusion}"
-        ));
-    }
+    // Source exclusion evidence is captured once by the project reader.
     let mut p = Policy::default();
     // A partial translation of overlapping scopes would silently change priority.
     let angle_rules: Vec<_> = doc

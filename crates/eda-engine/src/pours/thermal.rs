@@ -30,7 +30,7 @@ pub(super) fn land_contact(shape: geometry::Shape, custom: Option<&[P]>, center:
 #[derive(Default)]
 pub(super) struct Reliefs {
     masks: Area,
-    arms: Vec<(P, Ring)>,
+    arms: Vec<(P, P, Ring)>,
 }
 
 impl Reliefs {
@@ -59,7 +59,7 @@ impl Reliefs {
                     (dy.abs() + back) * 0.5,
                 )
             };
-            self.arms.push((end, arm));
+            self.arms.push((center, end, arm));
         }
     }
 
@@ -68,7 +68,9 @@ impl Reliefs {
             return body;
         }
         // Require the far end to reach the surrounding pour before adding
-        // any arms. Two facing spokes cannot supply each other's return.
+        // arms. A second return path exists when two opposing arms of
+        // this zone each reach into the other's interior. Test both tip
+        // centers, not just an overlap of the lateral edges.
         let plane = body.overlay(&self.masks, Difference, FillRule::NonZero);
         let contours: Vec<Vec<Vec<P>>> = plane
             .iter()
@@ -78,18 +80,30 @@ impl Reliefs {
                     .collect()
             })
             .collect();
+        let contains = |ring: &Ring, p: P| {
+            let [a, _, b, _] = ring.as_slice() else {
+                return false;
+            };
+            p.x > a[0].min(b[0])
+                && p.x < a[0].max(b[0])
+                && p.y > a[1].min(b[1])
+                && p.y < a[1].max(b[1])
+        };
         let arms: Area = self
             .arms
-            .into_iter()
-            .filter_map(|(end, arm)| {
-                contours
-                    .iter()
-                    .any(|area| {
-                        geometry::inside_polygon(end, &area[0])
-                            && !area[1..].iter().any(|r| geometry::inside_polygon(end, r))
-                    })
-                    .then_some(arm)
+            .iter()
+            .filter(|(center, end, arm)| {
+                contours.iter().any(|area| {
+                    geometry::inside_polygon(*end, &area[0])
+                        && !area[1..].iter().any(|r| geometry::inside_polygon(*end, r))
+                }) || self.arms.iter().any(|(other, tip, candidate)| {
+                    (end.x - center.x) * (tip.x - other.x) + (end.y - center.y) * (tip.y - other.y)
+                        < 0.
+                        && contains(candidate, *end)
+                        && contains(arm, *tip)
+                })
             })
+            .map(|(_, _, arm)| arm.clone())
             .collect();
         // Remove only relief gaps. All other cuts and the board boundary
         // have already been applied to body and cannot be overwritten.

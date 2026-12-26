@@ -169,6 +169,11 @@ impl LibraryPart {
                 for pin in &unit.pins {
                     for number in pin.pad_numbers() {
                         ensure!(!number.is_empty(), "symbol pin has no pad number");
+                        if !numbers.contains(number)
+                            && fp.details.unplaced_terminals.iter().any(|n| n == number)
+                        {
+                            continue;
+                        }
                         ensure!(
                             numbers.contains(number),
                             "unmatched symbol pin {number}: no electrical pad with that number in {}. Check the source symbol and pad numbers, correct the mapping and retry.",

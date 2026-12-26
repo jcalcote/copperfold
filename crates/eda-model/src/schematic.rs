@@ -1807,6 +1807,10 @@ pub struct FootprintUnit {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FootprintDetails {
+    /// Imported symbol terminals absent from both the local package and board.
+    /// No electrical binding. Live diagnostics must be recomputed from the map.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unplaced_terminals: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub dimensions: Vec<crate::primitive::Primitive>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -1872,7 +1876,8 @@ impl FootprintDetails {
     }
 
     pub fn is_empty(&self) -> bool {
-        !self.allow_soldermask_bridges
+        self.unplaced_terminals.is_empty()
+            && !self.allow_soldermask_bridges
             && !self.exclude_from_bom
             && self.zone_connect.is_none()
             && self.units.is_none()

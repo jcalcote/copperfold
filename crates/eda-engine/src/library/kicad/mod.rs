@@ -501,6 +501,16 @@ impl LibrarySource for Package {
                 notices.push(format!("Footprint pad {} has no source symbol pin. ECO retains the pad without a schematic net unless internally connected.", pad.number));
             }
         }
+        // The project resolver requires independent package evidence before
+        // returning any such part. Standalone library imports stay strict.
+        if self.placement.is_some() {
+            footprint.details.unplaced_terminals = pin_numbers
+                .iter()
+                .filter(|n| !footprint.pads.iter().any(|pad| pad.number == **n))
+                .map(|n| n.to_string())
+                .collect();
+            footprint.details.unplaced_terminals.sort();
+        }
         let step_model = self.model(fp, mp, &mut notices)?;
         let spice_models = match self.candidates(key, &mut notices, review) {
             Ok(v) => v,
@@ -1181,6 +1191,10 @@ fn hardware_defaults(body: &Node, mp: &str) -> Result<eda_model::schematic::Hard
         on_board: flag("on_board")?,
         exclude_from_sim: flag("exclude_from_sim")?,
     })
+}
+
+pub(crate) fn local_package(doc: &Node) -> Result<eda_model::Footprint> {
+    footprint::footprint(doc, "corroboration", &mut vec![], false, None)
 }
 
 #[cfg(test)]

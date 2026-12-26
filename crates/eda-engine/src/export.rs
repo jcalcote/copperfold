@@ -744,7 +744,7 @@ fn round_pour_jogs(cam: Cam, raw: &[[f64; 2]], grid: &mut [eda_model::Point]) ->
         if outer == 0. || turn(adjacent, q[i], q[if i == 0 { 1 } else { 2 }]) != outer {
             continue;
         }
-        if (0..6).any(|j| !occupied.insert((b + n - 1 + j) % n)) {
+        if ids.into_iter().any(|j| !occupied.insert(j)) {
             return false;
         }
         proposals.push((
@@ -752,10 +752,26 @@ fn round_pour_jogs(cam: Cam, raw: &[[f64; 2]], grid: &mut [eda_model::Point]) ->
             eda_model::Point::new(q[i][0] as i64, q[i][1] as i64),
         ));
     }
-    for &(index, point) in &proposals {
-        grid[index] = point;
+    if proposals.is_empty() {
+        return false;
     }
-    !proposals.is_empty()
+    // Separate jogs may be adjacent on the same long edge. Validate
+    // both ends of such edges against the simultaneous proposed positions
+    // before accepting either change. Shared jog vertices still fail above.
+    let mut adjusted = grid.to_vec();
+    for &(index, point) in &proposals {
+        adjusted[index] = point;
+    }
+    for &index in &occupied {
+        let ids = [(index + n - 1) % n, index, (index + 1) % n];
+        let [a, b, c] = ids.map(in_nm);
+        let [x, y, z] = ids.map(|i| [adjusted[i].x as f64, adjusted[i].y as f64]);
+        if turn(a, b, c) != turn(x, y, z) {
+            return false;
+        }
+    }
+    grid.copy_from_slice(&adjusted);
+    true
 }
 
 /// Shared film contour in output ticks for contact checks and Gerber.
@@ -2349,4 +2365,38 @@ fn interruption_after_manifest_preserves_empty_destination_and_allows_retry() {
     assert_eq!(root.path().read_dir().unwrap().count(), 1);
     assert_eq!(dest.read_dir().unwrap().count(), 0);
     generate(&s, rev, &dest).unwrap();
+}
+
+#[test]
+fn adjacent_distinct_jogs_keep_their_common_edge() {
+    let cam = Cam(Some(Registration {
+        format: eda_model::outputs::Grid::Mm46,
+        ..Default::default()
+    }));
+    let mut nm = vec![[-1000., -1000.]];
+    for offset in [0., 2000.] {
+        for [x, y] in [
+            [-0.14, -0.35],
+            [-185.39, 184.91],
+            [-184.92, 185.54],
+            [0.497, 0.122],
+        ] {
+            nm.push([x + offset, y + offset]);
+        }
+    }
+    nm.extend([[3000., 3000.], [-1000., 3000.]]);
+    let mut raw = nm
+        .into_iter()
+        .map(|p| p.map(|x| x / 2.54))
+        .collect::<Vec<_>>();
+    for _ in 0..2 {
+        for _ in 0..raw.len() {
+            let (grid, changed) = pour_contour(cam, &raw).unwrap();
+            assert!(changed && grid.len() == raw.len() && crate::board_shape::valid_outline(&grid));
+            let nearest = raw.iter().map(|&[x, y]| cam.point(P { x, y }).unwrap());
+            assert_eq!(nearest.zip(grid).filter(|(a, b)| a != b).count(), 2);
+            raw.rotate_left(1);
+        }
+        raw.reverse();
+    }
 }

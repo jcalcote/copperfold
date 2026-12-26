@@ -53,6 +53,9 @@ pub(crate) struct Snapshot {
     watched: BTreeSet<PathBuf>,
 }
 impl Snapshot {
+    pub(super) fn paths(&self) -> impl Iterator<Item = &PathBuf> {
+        self.files.keys()
+    }
     // Use the same M8P path policy and byte limits as the model reader.
     // Embedded assets are already covered by the board digest.
     pub(super) fn capture_models(&mut self, doc: &Node, root: &Path) -> Result<()> {

@@ -1,4 +1,5 @@
 //! Materialize the schematic ECO before associating source artwork with native nets.
+pub(crate) mod evidence;
 mod subgrid;
 mod tuning;
 use super::*;
@@ -326,6 +327,9 @@ pub(crate) fn convert_design_selection(
         }
         legacy::review(&doc, &mut report.notices)?;
     }
+    if loose {
+        report.membership.board(&super::board(&doc)?);
+    }
     layers::analyze(&doc, &mut state.pcb.board, &mut report)
         .with_context(|| format!("Check layer mapping in {}", board_path.display()))?;
     let (origin, outline, profiles, spans) = edges::outline(&doc)?;
@@ -333,7 +337,8 @@ pub(crate) fn convert_design_selection(
     ensure!(
         report.matching_groups == report.schematic_groups
             && report.matching_groups == report.pcb_groups,
-        "PCB and schematic pad groups differ. {} exact matches, {} schematic and {} PCB groups unmatched. {} Resolve split, merged or disconnected nets in the source and retry",
+        "{} · PCB and schematic pad groups differ. {} exact matches, {} schematic and {} PCB groups unmatched. {} Resolve split, merged or disconnected nets in the source and retry",
+        board_path.display(),
         report.matching_groups,
         report.schematic_groups - report.matching_groups,
         report.pcb_groups - report.matching_groups,
@@ -349,6 +354,21 @@ pub(crate) fn convert_design_selection(
     );
     let mut residuals = BTreeMap::new();
     let separate = separate_nc(&doc, &table)?;
+    // A declared singleton NC can still carry a routed stub. Keep the
+    // physical net without projecting a new schematic assignment.
+    let routed: BTreeSet<_> = ["segment", "via", "arc", "zone"]
+        .into_iter()
+        .flat_map(|tag| doc.children(tag))
+        .filter_map(|n| n.scalar("net").ok())
+        .collect();
+    let mut uses = BTreeMap::new();
+    for k in doc
+        .children("footprint")
+        .flat_map(|f| f.children("pad"))
+        .filter_map(pad_key)
+    {
+        *uses.entry(k).or_insert(0usize) += 1;
+    }
     let mut isolated = BTreeSet::new();
     let world = |n: &Node| -> Result<Point> {
         let p = xy(n)?;
@@ -778,7 +798,18 @@ pub(crate) fn convert_design_selection(
             let part = residual(at)?;
             let delta = Point::new(part.x + local.x, part.y + local.y);
             residuals.insert(p.id, [delta; 2]);
-            if let Some(key) = key.filter(|k| separate.contains(&(*k, number))) {
+            if let Some(key) = key.filter(|k| {
+                separate.contains(&(*k, number))
+                    || !loose
+                        && routed.contains(k)
+                        && uses.get(k) == Some(&1)
+                        && report
+                            .explicit_nc
+                            .contains(&(name.to_owned(), number.to_owned()))
+                        && pad
+                            .scalar("pintype")
+                            .is_ok_and(|t| t.split('+').any(|v| v == "no_connect"))
+            }) {
                 let source = table.get(key).copied().unwrap_or(key);
                 p.source_nc = true;
                 if !loose {
@@ -797,7 +828,7 @@ pub(crate) fn convert_design_selection(
                     });
                 }
                 report.notices.insert(format!(
-                    "{name}.{number} · independent PCB no-connect {source}. No internal bridge."
+                    "{name}.{number} · independent PCB no-connect {source}. No internal bridge. Review any associated source routing."
                 ));
             }
             if let Some(id) = p.net_id {
@@ -1300,7 +1331,13 @@ pub(crate) fn convert_design_selection(
             .or_default()
             .insert(board_path.clone());
     }
-    let (_, saved) = read_pours(&mut state, path, &doc, Some((&names, &mut report)))?;
+    let (_, saved) =
+        read_pours(&mut state, path, &doc, Some((&names, &mut report))).map_err(|e| {
+            anyhow::anyhow!(
+                "{} · {e:#}. Review source board settings and retry.",
+                board_path.display()
+            )
+        })?;
     if let Some(source) = state
         .pcb
         .board
@@ -1415,16 +1452,11 @@ pub(crate) fn convert_design_selection(
     );
     // Compare the same geometry as DRC after installing residuals,
     // mask rules and process settings. Reuse the final fill cache.
-    let mut notes = BTreeSet::new();
-    zones::compare(&state, saved, &mut notes);
-    for note in notes {
-        report
-            .notice_sources
-            .entry(note.clone())
-            .or_default()
-            .insert(board_path.clone());
-        report.notices.insert(note);
-    }
+    report.board_path = Some(board_path);
+    report.physical = Some(std::sync::Arc::new(evidence::SourceGeometry::new(
+        doc, origin, &state, saved,
+    )));
+    report.refresh_geometry(&state, None)?;
     summarize_board(&state, &mut report, &findings);
     crate::mechanical::check_placements(&state)?;
     state.manifest.set_workflow(false);
@@ -1437,14 +1469,44 @@ pub(super) fn summarize_board(
     findings: &[eda_model::rules::Finding],
 ) {
     let b = &state.pcb;
+    for old in std::mem::take(&mut report.validation_rows).into_keys() {
+        report.notices.remove(&old);
+        report.notice_sources.remove(&old);
+    }
+    report.validation = findings.to_vec();
     report.drc_count = findings.len();
-    for f in findings {
+    for (i, f) in findings.iter().enumerate() {
         if f.rule_id == "DRC_CLEARANCE" && f.measured.is_some_and(|m| m <= 0) {
             report.notices.insert("DRC_CLEARANCE · different-net copper overlaps or touches. Check for a possible short before fabrication.".into());
         }
-        report
-            .notices
-            .insert(format!("{} · {}", f.rule_id, f.explanation));
+        let position = f
+            .position
+            .map(|p| format!("({}, {}) native units", p.x, p.y))
+            .unwrap_or_else(|| "location unavailable".into());
+        let objects = f
+            .object_ids
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join(", ");
+        let line = format!(
+            "{} · {} · finding {} of {} · {} · objects [{}] · Review in DRC.",
+            f.rule_id,
+            f.explanation,
+            i + 1,
+            findings.len(),
+            position,
+            objects
+        );
+        report.validation_rows.insert(line.clone(), i);
+        if let Some(board) = &report.board_path {
+            report
+                .notice_sources
+                .entry(line.clone())
+                .or_default()
+                .insert(board.clone());
+        }
+        report.notices.insert(line);
     }
     report.board_summary = Some(format!(
         "Tracks {} · Vias {} · Polygons {} · Holes {} · Arcs {} · Keepouts {}\nClasses {} · Rules {} · Profiles {} · DRC findings {}",

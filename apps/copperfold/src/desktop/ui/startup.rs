@@ -992,6 +992,14 @@ impl Startup {
                     next.adopt(std::mem::take(&mut self.files));
                     self.editor = Some(next);
                 }
+                if loading
+                    .expected
+                    .as_ref()
+                    .is_some_and(|d| d.imported.is_some())
+                    && let Some(app) = &mut self.editor
+                {
+                    app.show_import_results();
+                }
                 self.continue_open();
                 ui.ctx().request_repaint();
                 return;

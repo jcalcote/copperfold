@@ -320,6 +320,7 @@ impl DesktopApp {
             if run {
                 self.drc_batch(None);
             } else if ok && b.show_online {
+                self.diagnostics.history.active = false;
                 self.diagnostics.active = Check::Drc;
                 self.diagnostics.eco_active = false;
                 self.reveal(PanelTab::Messages);
@@ -668,6 +669,7 @@ impl DesktopApp {
         });
         if messages {
             self.select_tab(Tab::Pcb);
+            self.diagnostics.history.active = false;
             self.diagnostics.active = Check::Drc;
             self.diagnostics.eco_active = false;
             self.reveal(PanelTab::Messages);

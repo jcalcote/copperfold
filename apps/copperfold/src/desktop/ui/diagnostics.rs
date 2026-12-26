@@ -31,6 +31,7 @@ impl Check {
 }
 
 mod drc;
+mod history;
 use drc::*;
 #[derive(Clone)]
 
@@ -45,6 +46,7 @@ struct Report {
 
 #[derive(Default)]
 pub(super) struct Diagnostics {
+    history: history::History,
     page: u8,
     sort: usize,
     group: bool,
@@ -311,6 +313,7 @@ impl DesktopApp {
                     findings,
                     selected: None,
                 });
+                self.diagnostics.history.active = false;
                 self.diagnostics.eco_active = false;
                 self.diagnostics.active = check;
                 self.diagnostics.marker = None;
@@ -325,6 +328,10 @@ impl DesktopApp {
     }
 
     pub(super) fn messages_panel(&mut self, ui: &mut egui::Ui) {
+        if self.diagnostics.history.active {
+            self.import_history(ui);
+            return;
+        }
         self.simulation.model_messages(ui);
         self.jump_messages(ui);
         for &(a, b) in &self.measurement.readings {
@@ -369,6 +376,22 @@ impl DesktopApp {
             {
                 self.diagnostics.eco_active = true;
                 self.diagnostics.marker = None;
+            }
+            if self.state.as_ref().is_some_and(|s| {
+                s.manifest
+                    .extensions
+                    .contains_key(import_wizard::record::SECTION)
+                    || self
+                        .client
+                        .record
+                        .manifest_path
+                        .with_file_name("KiCad import.txt")
+                        .symlink_metadata()
+                        .is_ok()
+            }) && ui.selectable_label(false, "Import").clicked()
+            {
+                self.diagnostics.history.active = true;
+                self.diagnostics.history.loaded = false;
             }
             let check = self.diagnostics.active;
             if !self.diagnostics.eco_active && ui.button(format!("Run {}", check.name())).clicked()
@@ -1475,6 +1498,10 @@ impl DesktopApp {
     pub(super) fn step_message(&mut self, step: MessageStep) {
         let check = self.diagnostics.active;
         self.reveal(PanelTab::Messages);
+        if self.diagnostics.history.active {
+            self.diagnostics.history.step(step);
+            return;
+        }
         if self.diagnostics.eco_active {
             return;
         }

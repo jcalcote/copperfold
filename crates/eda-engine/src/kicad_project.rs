@@ -80,6 +80,8 @@ pub struct PlacedFootprint {
 
 #[derive(Serialize)]
 pub struct Pad {
+    pub kind: String,
+    pub no_connect: bool,
     pub number: String,
     pub net: Option<String>,
 }
@@ -549,6 +551,10 @@ fn board(pcb: &Node) -> Result<Board> {
                 None
             };
             pads.push(Pad {
+                kind: pad.atom(2)?.into(),
+                no_connect: pad
+                    .scalar("pintype")
+                    .is_ok_and(|s| s.split('+').any(|x| x == "no_connect")),
                 number: pad.atom(1)?.into(),
                 net,
             });
@@ -605,16 +611,22 @@ mod standalone;
 pub use kicad::selection::{convert_selection, convert_selection_with_prior, library_kind};
 pub use standalone::Input;
 
+mod analysis;
+pub use analysis::{inspect_analysis, refusal};
 pub fn inspect(project: &Path) -> Result<Inspection> {
     inspect_with_prior(project, Prior::Automatic)
 }
 pub fn inspect_with_prior(project: &Path, prior: Prior<'_>) -> Result<Inspection> {
     let kind = Input::detect(project)?;
-    let mut source = Source::open_with_prior(project, prior)?;
+    let mut source = raw_inspection(project, prior)?;
     if kind != Input::Project {
         let (_, conversion) = convert_project_with_prior(project, prior)?;
         source.report.diagnostics = conversion.notices.into_iter().collect();
     }
+    Ok(source.report)
+}
+fn raw_inspection(project: &Path, prior: Prior<'_>) -> Result<Source> {
+    let mut source = Source::open_with_prior(project, prior)?;
     for entry in source.search("")? {
         let status = match source.resolve(&entry.key) {
             Ok(part) => PartCheck::Readable {
@@ -624,10 +636,13 @@ pub fn inspect_with_prior(project: &Path, prior: Prior<'_>) -> Result<Inspection
         };
         source.report.part_check.insert(entry.key.parse()?, status);
     }
-    Ok(source.report)
+    Ok(source)
 }
 
+mod contacts;
+pub use contacts::{Membership, portable_notice};
 pub(crate) struct Source {
+    packages: std::cell::RefCell<legacy::Snapshot>,
     files: legacy::Files,
     max_error_nm: Option<u32>,
     kind: Input,
@@ -719,6 +734,15 @@ impl Source {
         } else {
             None
         };
+        if kind == Input::Project && !legacy {
+            for note in contacts::exclusions(&settings::read(&project)?, pcb_node.as_ref())? {
+                report
+                    .annotation_notices
+                    .entry(note)
+                    .or_default()
+                    .insert(PathBuf::from(project.file_name().unwrap()));
+            }
+        }
         let mut pcb = pcb_node.as_ref().map(board).transpose()?;
         if let (Some(root), Some(board)) = (report.sheets.first(), pcb.as_mut()) {
             for fp in &mut board.footprints {
@@ -889,6 +913,7 @@ impl Source {
             .collect::<Result<_>>()?;
         Ok(Self {
             files: reader.files,
+            packages: Default::default(),
             max_error_nm,
             kind,
             root: reader.root.to_owned(),
@@ -1027,6 +1052,13 @@ impl LibrarySource for Source {
         let model = kicad::local_models(placed, Some(&self.embedded), &self.root)?;
         let mut part = kicad::placed_part(definition, placed, key, model)
             .with_context(|| format!("{} · PCB model {}", fp.reference, fp.library_id))?;
+        let missing = &part.footprint.details.unplaced_terminals;
+        if !missing.is_empty() {
+            self.confirm_package(symbol,placed, &part.footprint).with_context(||format!("{} · unmatched symbol pin {}: no electrical pad with that number in {}. Check the source symbol and pad numbers, correct the mapping and retry or open the standalone schematic.",fp.reference,missing.join(", "),fp.library_id))?;
+            for number in missing {
+                part.notices.push(format!("{}.{number} · Unmapped terminal in {}. Both local package and PCB omit the pad. Correct the footprint or pin mapping and revalidate before manufacture.",fp.reference,fp.library_id));
+            }
+        }
         if let Some(error) = self.max_error_nm {
             for p in part
                 .footprint
@@ -1291,6 +1323,9 @@ fn read_pours(
         ..Default::default()
     };
     let mut zone_notes = BTreeSet::new();
+    if loose && !inline && pcb.children("zone").next().is_some() {
+        zone_notes.insert("Standalone PCB · Partial rules. Explicit positive zone clearance controls refill where no project clearance is supplied. Native DRC still checks its fallback. Import the project to verify clearance classes.".into());
+    }
     let mut existing = BTreeMap::new();
     if source.is_none() {
         existing.extend(state.pcb.nets.iter().map(|n| (n.name.clone(), n.id)));
@@ -1407,6 +1442,15 @@ fn read_pours(
                 &mut rule_notes,
             )?;
         }
+        // Native policy review and conversion history share the same
+        // source evidence. Never add a second warning for a policy copy.
+        state.pcb.board.routing.import_notes.extend(
+            report
+                .notices
+                .iter()
+                .filter(|note| note.starts_with("Source DRC exclusion "))
+                .cloned(),
+        );
         let filename = Path::new(path.file_name().context("Missing project name")?);
         for (extension, notes) in [
             ("kicad_pcb", std::mem::take(&mut zone_notes)),

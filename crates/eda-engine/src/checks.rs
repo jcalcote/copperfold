@@ -252,7 +252,7 @@ pub fn erc(state: &ProjectState) -> Vec<Finding> {
                             document_id,
                             vec![component.id, pin.id],
                             format!(
-                                "{} pin {} has no matching pad",
+                                "{} pin {} has no matching pad. Correct the footprint or pin mapping and revalidate before manufacture.",
                                 component.designator, pin.number
                             ),
                         ),

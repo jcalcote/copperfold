@@ -3433,3 +3433,10 @@ DC-373–376 retain table editing, generated schedules, controlled templates and
 
 - Result. Offline native reopen and actual edits of four CM5 IO and fifteen Minima PCB patterns, including sub-grid identity, lane ownership, removal, explosion and history. Direct USB measurements and saved paired Trombone output. Original Minima whole-project conversion still needs the separate J701 comparison and corrected ground refill in M9.
 - Interaction. Linux X11 and native Wayland Wizard and Route menus, Tab, Escape, pattern choices, pickup, gauge, resizing, Shift slide, Ctrl movement, refusal, save, reopen, Delete and Undo. Partial coverage of Active Bar, alternative context paths, filtering, pivoting, arbitrary bends and shared edits. No claim of complete shortcut or visual equivalence.
+
+## M9 migration evidence
+
+2026-12-26 · IO-001/002 · [Contract and public sources](013-m09.md) · [Independent checks](../verification/013-m09.md) · [ADR 0184](../adr/0184-import-evidence.md)
+
+- Result. Verify equal-count pin changes and duplicate zone refusal before publication. Reopen offline and compare exact groups, bindings, geometry and physical films. PIC, CM5 IO and Minima imported. Preserve the J701 mismatch as a live finding even after losing the report. Regenerated pours differ locally, and native DRC findings remain. No CAM or manufacturing equivalence claim.
+- Interaction. X11 and native Wayland startup wizard, General Options, pointer and keyboard toggles, Back, Escape, warning-only Finish, Messages restore, filter, sort, source detail, linked object navigation, live repeated channel, clear, restore and export. Public documentation and derived scenarios. Native Windows and macOS gestures and live Altium comparison unverified.

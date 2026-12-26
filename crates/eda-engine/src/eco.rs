@@ -15,6 +15,9 @@ use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EcoProposal {
+    /// Unresolved terminal mappings remain visible independently of ECO rows.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unplaced_terminals: Vec<String>,
     /// Explicit manual pairs of otherwise unrelated removal/addition row IDs.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub net_matches: Vec<(Id, Id)>,
@@ -344,6 +347,10 @@ fn propose_with_id(state: &ProjectState, revision: ProjectRevision, id: Id) -> E
         Id::from_bytes(h.finalize()[..16].try_into().unwrap())
     };
     let mut proposal = EcoProposal {
+        unplaced_terminals: unplaced_terminals(state)
+            .into_iter()
+            .map(|(_, reason)| reason)
+            .collect(),
         net_matches: vec![],
         unavailable: state
             .manifest
@@ -842,7 +849,20 @@ fn propose_with_id(state: &ProjectState, revision: ProjectRevision, id: Id) -> E
                 invalid = true;
                 continue;
             };
-            invalid |= lands.is_empty();
+            invalid |= lands.is_empty()
+                && !state
+                    .schematic
+                    .components
+                    .iter()
+                    .find(|c| c.id == pin.component_id)
+                    .and_then(|c| {
+                        state
+                            .footprints
+                            .footprints
+                            .iter()
+                            .find(|f| Some(f.id) == c.footprint_id)
+                    })
+                    .is_some_and(|f| f.details.unplaced_terminals.contains(&pin.number));
             for land in lands {
                 if let Some(pad_id) = pad_lookup.get(&(*pcb_component_id, land)) {
                     member_ids.push(*pad_id);
@@ -858,6 +878,9 @@ fn propose_with_id(state: &ProjectState, revision: ProjectRevision, id: Id) -> E
         }
         member_ids.sort();
         member_ids.dedup();
+        if member_ids.is_empty() && !invalid {
+            continue;
+        }
         let name = net.names.first().cloned().unwrap_or_default();
         if name.is_empty() && !member_ids.iter().any(|p| assigned_pads.contains(p)) {
             continue;
@@ -1777,4 +1800,66 @@ pub fn affected(before: &eda_model::Pcb, after: &eda_model::Pcb) -> Vec<Id> {
     }
     ids.sort();
     ids
+}
+
+/// Return live, unsuppressible evidence independently of saved reports and ERC filters.
+pub fn unplaced_terminals(state: &ProjectState) -> Vec<(Id, String)> {
+    let physical = crate::channels::expanded(state);
+    let state = physical.as_ref();
+    let mut issues = vec![];
+    for c in state
+        .schematic
+        .components
+        .iter()
+        .filter(|c| c.part_options.on_board())
+    {
+        let model = |id| {
+            state
+                .footprints
+                .footprints
+                .iter()
+                .find(|f| Some(f.id) == id)
+        };
+        let current = model(c.footprint_id);
+        let installed = state
+            .pcb
+            .components
+            .iter()
+            .find(|b| b.source_component_id == c.physical_id())
+            .and_then(|b| model(Some(b.footprint_id)));
+        let Some(symbol) = state.symbols.symbols.iter().find(|s| s.id == c.symbol_id) else {
+            continue;
+        };
+        let origin = symbol
+            .import
+            .as_ref()
+            .and_then(|o| model(Some(o.footprint_id)));
+
+        if ![current, installed, origin]
+            .into_iter()
+            .flatten()
+            .any(|f| !f.details.unplaced_terminals.is_empty())
+        {
+            continue;
+        }
+        for p in &symbol.pins {
+            if let Some(f) = [current, installed, origin]
+                .into_iter()
+                .flatten()
+                .find(|f| f.details.unplaced_terminals.contains(&p.number))
+            {
+                if mapped_footprint_pads(state, c.id, p.id, &p.number).is_empty() {
+                    issues.push((c.id,format!("{}.{} · {} · unmapped terminal on {}. Correct the footprint or pin mapping and revalidate before manufacture.",c.designator,p.number,p.name,f.name)));
+                } else if let Some(old) = installed.filter(|m| {
+                    Some(m.id) != c.footprint_id && m.details.unplaced_terminals.contains(&p.number)
+                }) {
+                    issues.push((c.id,format!("{}.{} · {} · installed {} still lacks this terminal. Update PCB Document and revalidate before manufacture.",c.designator,p.number,p.name,old.name)));
+                }
+            }
+        }
+    }
+    issues
+}
+pub fn terminal_blocker(state: &ProjectState) -> Option<String> {
+    unplaced_terminals(state).into_iter().next().map(|(_, s)| s)
 }

@@ -12,6 +12,8 @@ pub struct Conversion {
     #[serde(skip)]
     pub(crate) snapshot: legacy::Snapshot,
     #[serde(skip)]
+    pub(crate) packages: legacy::Snapshot,
+    #[serde(skip)]
     pub(crate) board_path: Option<PathBuf>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub pcb_effects: Vec<String>,
@@ -28,10 +30,19 @@ pub struct Conversion {
     pub notice_sources: BTreeMap<String, BTreeSet<PathBuf>>,
     pub copper_mapping: Vec<String>,
     pub drc_count: usize,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub validation: Vec<eda_model::Finding>,
+    #[serde(skip)]
+    pub validation_rows: BTreeMap<String, usize>,
     pub microvias: usize,
     pub board_summary: Option<String>,
+    pub disagreements: String,
+    pub membership: Membership,
+    pub geometry: Vec<String>,
     #[serde(skip)]
-    pub(crate) disagreements: String,
+    pub(crate) physical: Option<std::sync::Arc<layout::evidence::SourceGeometry>>,
+    #[serde(skip)]
+    pub(crate) fill_notes: BTreeSet<String>,
     pub matching_groups: usize,
     pub schematic_groups: usize,
     pub pcb_groups: usize,
@@ -41,12 +52,15 @@ pub struct Conversion {
     pub board_components: usize,
     pub nets: Vec<Vec<(String, String)>>,
     #[serde(skip)]
+    pub(crate) explicit_nc: BTreeSet<(String, String)>,
+    #[serde(skip)]
     pub(crate) singletons: BTreeMap<(String, String), String>,
     pub notices: BTreeSet<String>,
 }
 
 impl Conversion {
     pub fn verify_sources(&self) -> Result<()> {
+        self.packages.check()?;
         self.snapshot.check()
     }
 }
@@ -1762,7 +1776,11 @@ pub(crate) fn convert_sheet_selection(
     };
     let mut source_ids = BTreeMap::<Id, BTreeMap<Id, Id>>::new();
     let mut populate =
-        |state: &mut ProjectState, sheet: &SheetInstance, id, notices: &mut BTreeSet<String>| {
+        |state: &mut ProjectState,
+         sheet: &SheetInstance,
+         id,
+         notices: &mut BTreeSet<String>,
+         notice_sources: &mut BTreeMap<String, BTreeSet<PathBuf>>| {
             let mut local = BTreeSet::new();
             let parts = source
                 .populate(
@@ -1783,7 +1801,7 @@ pub(crate) fn convert_sheet_selection(
             }
             Ok::<_, anyhow::Error>(parts)
         };
-    populate(&mut state, root, parent, &mut notices)?;
+    populate(&mut state, root, parent, &mut notices, &mut notice_sources)?;
     let mut sources = BTreeMap::<PathBuf, (Id, BTreeMap<Id, Id>)>::new();
     // Reader produces deterministic parent-first order. A link is drawn
     // once in its logical parent. Further visits below a repeated parent
@@ -1876,7 +1894,7 @@ pub(crate) fn convert_sheet_selection(
                     position,
                     filename,
                 )?;
-                let packages = populate(&mut state, sheet, id, &mut notices)?;
+                let packages = populate(&mut state, sheet, id, &mut notices, &mut notice_sources)?;
                 sources.insert(sheet.file.clone(), (id, packages));
             }
             let symbol = state
@@ -1922,7 +1940,18 @@ pub(crate) fn convert_sheet_selection(
                     sheet.file.display(),
                     occurrence.reference
                 );
-                check_repeated_footprint(&source,&mut state,package,scope,&key,&mut notices).with_context(||format!("Reading repeated {} at {key}",occurrence.reference))?;
+                let mut local = BTreeSet::new();
+                check_repeated_footprint(&source, &mut state, package, scope, &key, &mut local)
+                    .with_context(|| {
+                        format!("Reading repeated {} at {key}", occurrence.reference)
+                    })?;
+                for note in local {
+                    notice_sources
+                        .entry(note.clone())
+                        .or_default()
+                        .insert(sheet.file.clone());
+                    notices.insert(note);
+                }
                 let id = if parent_scope.is_some() {
                     crate::channels::scoped(scope, package)
                 } else {
@@ -2127,6 +2156,7 @@ pub(crate) fn convert_sheet_selection(
         .map(|c| c.id)
         .collect();
     let mut groups = BTreeSet::new();
+    let mut omitted = BTreeSet::new();
     // Only project extra footprint lands reached by a real symbol pin.
     // No new logical pin, no fabricated wire and no repair of two
     // independently mapped schematic contacts.
@@ -2140,6 +2170,9 @@ pub(crate) fn convert_sheet_selection(
         else {
             continue;
         };
+        for number in &f.details.unplaced_terminals {
+            omitted.insert((c.id, number.clone()));
+        }
         for group in f
             .details
             .connections()
@@ -2167,7 +2200,10 @@ pub(crate) fn convert_sheet_selection(
         let contacts: Vec<_> = net
             .pins
             .iter()
-            .filter(|p| board_ids.contains(&p.component_id))
+            .filter(|p| {
+                board_ids.contains(&p.component_id)
+                    && !omitted.contains(&(p.component_id, p.number.clone()))
+            })
             .collect();
         let mut projected: BTreeSet<_> = contacts
             .iter()
@@ -2212,6 +2248,7 @@ pub(crate) fn convert_sheet_selection(
     // Active hidden NC pins have no hotspot in the compiler. Account for
     // each physical terminal once, including common pins on multiple units.
     let mut hidden_nc = BTreeSet::new();
+    let mut explicit_nc = BTreeSet::new();
     for c in &physical.schematic.components {
         if let Some(symbol) = physical
             .symbols
@@ -2219,6 +2256,14 @@ pub(crate) fn convert_sheet_selection(
             .iter()
             .find(|s| s.id == c.symbol_id)
         {
+            for pin in &symbol.pins {
+                if symbol.effective_type(pin, &c.part_options)
+                    == eda_model::ElectricalType::NoConnect
+                    || marked.contains(&(c.id, &pin.number))
+                {
+                    explicit_nc.insert((c.designator.clone(), pin.number.clone()));
+                }
+            }
             for pin in symbol.pins.iter().filter(|p| {
                 p.hidden
                     && symbol.effective_type(p, &c.part_options)
@@ -2281,8 +2326,26 @@ pub(crate) fn convert_sheet_selection(
             describe(pcb.difference(&groups).collect())
         )
     };
+    let mut membership = Membership::default();
+    membership.terminals(&physical);
+    if let Some(board) = &report.board {
+        membership.board(board);
+        membership.schematic_only = groups.difference(&pcb).cloned().collect();
+        membership.pcb_only = pcb.difference(&groups).cloned().collect();
+    }
+    for path in source.packages.borrow().paths() {
+        inputs.insert(
+            path.strip_prefix(&source.root)?.to_owned(),
+            "Local package corroboration".into(),
+        );
+    }
     let result = Conversion {
+        membership,
+        geometry: vec![],
+        physical: None,
+        fill_notes: Default::default(),
         snapshot: source.files.snapshot,
+        packages: source.packages.into_inner(),
         board_path: Some(board_path),
         disagreements,
         pcb_effects: vec![],
@@ -2303,6 +2366,8 @@ pub(crate) fn convert_sheet_selection(
         microvias: 0,
         board_summary: None,
         drc_count: 0,
+        validation: vec![],
+        validation_rows: BTreeMap::new(),
         matching_groups,
         schematic_groups: groups.len(),
         pcb_groups: pcb.len(),
@@ -2319,6 +2384,7 @@ pub(crate) fn convert_sheet_selection(
             .len(),
         nets,
         singletons,
+        explicit_nc,
         notices,
     };
     crate::connections::check_pin_conflict(&state)?;

@@ -373,6 +373,16 @@ impl DockState {
         self.visible(i)
             .is_some_and(|mut n| matches!(n.stack_mut(t),Tree::Tabs{active,..}if *active==t))
     }
+    pub fn reveal_import(&mut self) {
+        // Only enlarge an untouched bottom host once at Finish. A
+        // resized or relocated Messages group retains its chosen geometry.
+        let index = self.layout.index(Messages);
+        let h = &mut self.layout.hosts[index];
+        if index == 3 && h.size == Layout::default().hosts[index].size {
+            h.size = 254.;
+        }
+        self.reveal(Messages);
+    }
     pub fn reveal(&mut self, t: PanelTab) {
         self.layout.set_open(t, true);
         let i = self.layout.index(t);
@@ -745,6 +755,18 @@ impl DesktopApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn import_opens_several_rows_and_respects_resize() {
+        let mut dock = DockState {
+            editor: Editor::Project(Some(Tab::Schematic)),
+            ..Default::default()
+        };
+        dock.reveal_import();
+        assert!(dock.showing(Messages) && dock.layout.hosts[3].size > 235.);
+        dock.layout.hosts[3].size = 150.;
+        dock.reveal_import();
+        assert_eq!(dock.layout.hosts[3].size, 150.);
+    }
     #[test]
     fn direct_pad_jump_centers_only_when_an_overlay_covers_the_target() {
         let dir = tempfile::tempdir().unwrap();

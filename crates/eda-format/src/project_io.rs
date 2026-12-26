@@ -1018,12 +1018,23 @@ pub fn validate_project(state: &ProjectState) -> Result<(), FormatError> {
                 })?;
                 let pin_numbers: HashSet<_> =
                     symbol.pins.iter().flat_map(|p| p.pad_numbers()).collect();
-                let electrical: HashSet<_> = footprint
+                let mut electrical: HashSet<_> = footprint
                     .pads
                     .iter()
                     .filter(|p| !p.footprint_only)
                     .map(|p| &p.number)
                     .collect();
+                let missing = &footprint.details.unplaced_terminals;
+                if !missing.is_empty()
+                    && (origin.provider != "kicad"
+                        || electrical.is_empty()
+                        || footprint.details.kicad_id.is_none()
+                        || !missing.iter().all(|n| electrical.insert(n)))
+                {
+                    return Err(FormatError::Invalid(
+                        "invalid pending KiCad terminal inventory".into(),
+                    ));
+                }
                 if !pin_numbers.is_subset(&electrical)
                     || symbol
                         .unit

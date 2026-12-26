@@ -1686,3 +1686,80 @@ fn j4_only_overflowing_generated_names_shrink_with_a_floor() {
     assert_eq!(letter_height("SENSE"), 500_000);
     assert_eq!(letter_height("A VERY LONG PIN ALIAS"), 350_000);
 }
+
+#[test]
+fn root_alias_wins_over_repeated_child_and_same_sheet_conflicts_survive() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let temp = dir.path();
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/kicad_names");
+    for name in [
+        "Dual.kicad_pcb",
+        "Dual.kicad_sch",
+        "Branch.kicad_sch",
+        "Channel.kicad_sch",
+    ] {
+        let text = fs::read_to_string(source.join(name))?;
+        fs::write(
+            temp.join(name),
+            text.replace(
+                "(hierarchical_label \"IN\" (shape input) (at 10 40 180))",
+                "(hierarchical_label \"IN\" (shape input) (at 10 40 180))(label CHILD(at 10 40 0))",
+            ),
+        )?;
+    }
+    settings(temp, "Dual", "/Data")?;
+    let project = temp.join("Dual.kicad_pro");
+    let (s, r) = convert_project(&project)?;
+    assert_eq!(r.matching_groups, 3);
+    assert!(s.schematic.labels.iter().any(|l| l.name == "CHILD"));
+    let board = verify_board(&s, "Data", &["D1.A", "D2.A"]);
+    let mut e = Engine::new(reopen(&s)?);
+    let label_id = e
+        .snapshot()
+        .schematic
+        .labels
+        .iter()
+        .find(|l| l.name == "Data")
+        .unwrap()
+        .id;
+    e.execute(
+        e.revision(),
+        Command::SetNetLabel {
+            label_id,
+            name: Some("VPP/MCLR".into()),
+            position: None,
+        },
+    )?;
+    let proposal = eco::propose(e.snapshot(), e.revision());
+    assert_eq!(proposal.rows.len(), 1);
+    let enabled_row_ids = proposal.rows.iter().map(|r| r.id).collect();
+    e.execute(
+        e.revision(),
+        Command::ApplyEco {
+            proposal,
+            enabled_row_ids,
+        },
+    )?;
+    assert_eq!(
+        verify_board(&reopen(e.snapshot())?, "VPP/MCLR", &["D1.A", "D2.A"]),
+        board
+    );
+    let mut remove = e.snapshot().clone();
+    remove.schematic.labels.retain(|l| l.id != label_id);
+    assert!(
+        connectivity::compile(&remove)
+            .iter()
+            .any(|n| n.names.iter().any(|name| name.starts_with("CHILD")))
+    );
+    let root = project.with_extension("kicad_sch");
+    fs::write(
+        &root,
+        fs::read_to_string(&root)?.replace(
+            "(label \"Data\"",
+            "(label OTHER(at 10 15 0))(label \"Data\"",
+        ),
+    )?;
+    let err = convert_project(&project).err().unwrap();
+    assert!(format!("{err:#}").contains("conflicting schematic net names"));
+    Ok(())
+}

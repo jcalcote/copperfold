@@ -90,7 +90,7 @@ pub(crate) fn mapping_issue(state: &ProjectState, source: &eda_model::Component)
                 .iter()
                 .filter(|b| b.component_id == part.id && b.symbol_pin_id == pin.id)
                 .count();
-            if pads.is_empty()
+            if (pads.is_empty() && !fp.details.unplaced_terminals.contains(&pin.number))
                 || pads.len() < bindings
                 || pads.iter().any(|id| {
                     used.insert(*id, &pin.number)

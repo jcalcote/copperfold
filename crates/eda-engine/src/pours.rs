@@ -726,26 +726,32 @@ fn build_pass(
         use eda_model::pcb::SameNet;
         let avoid = matches!(z.same_net, Some(SameNet::None | SameNet::PolygonsOnly));
         use crate::checks::physical as phys;
+        // A modern loose PCB carries no project clearance rule. Its explicit
+        // positive zone clearance controls repour until a native rule is set.
+        // Keep DRC independent: it still checks the full native fallback.
+        let floor = if z.kicad.is_some()
+            && z.clearance > 0
+            && pcb.board.pours.imported_rules.is_none()
+            && pcb.board.routing.profile().is_none()
+            && !pcb
+                .applied_constraints
+                .iter()
+                .any(|c| c.rule_id == "DRC_CLEARANCE")
+        {
+            z.clearance
+        } else {
+            rules.copper_clearance
+        };
         let raises_floor = |other, distance: f64, base: i64| {
-            let (floor, owner) = phys::gap(
-                pcb,
-                Some(net),
-                other,
-                bit,
-                base.max(z.clearance).max(rules.copper_clearance),
-            );
+            let (floor, owner) =
+                phys::gap(pcb, Some(net), other, bit, base.max(z.clearance).max(floor));
             distance > floor as f64
                 || owner.is_some_and(|i| pcb.board.routing.rules[i].opposing_net.is_some())
         };
         let spacing = |other, kind| {
-            let limit = phys::exact_gap(
-                pcb,
-                Some(net),
-                other,
-                bit,
-                rules.copper_clearance.max(z.clearance),
-                || [phys::POLYGON, kind],
-            );
+            let limit = phys::exact_gap(pcb, Some(net), other, bit, floor.max(z.clearance), || {
+                [phys::POLYGON, kind]
+            });
             // Offset in physical units. Reserve one coordinate tick for
             // contour quantization on fractional-micrometre clearances.
             phys::gap_ticks(pcb, limit)
@@ -755,14 +761,7 @@ fn build_pass(
                     1.
                 }
         };
-        let clearance = phys::gap(
-            pcb,
-            Some(net),
-            None,
-            bit,
-            rules.copper_clearance.max(z.clearance),
-        )
-        .0 as f64;
+        let clearance = phys::gap(pcb, Some(net), None, bit, floor.max(z.clearance)).0 as f64;
         let windows = z.pattern.hatch_windows(z.kicad.is_some());
         let solid = z.pattern.mode == eda_model::pcb::PourMode::Solid || windows;
         let mut body = if solid {
@@ -823,7 +822,7 @@ fn build_pass(
             if z.kicad.is_some() && k.source_keepout {
                 cuts.extend(areas);
             } else {
-                cuts.extend(offset(&areas, clearance.max(rules.copper_clearance as f64)));
+                cuts.extend(offset(&areas, clearance.max(floor as f64)));
             }
         }
         for k in crate::keepout::placed(s) {

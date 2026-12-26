@@ -235,28 +235,32 @@ async fn run() -> anyhow::Result<()> {
             if command == "project"
                 && matches!(action.as_str(), "import-kicad-schematic" | "import-kicad") =>
         {
-            let (state, report) = if action == "import-kicad" {
-                eda_engine::kicad_project::convert_project_with_prior(
-                    project.as_ref(),
-                    prior(options)?,
-                )?
+            use eda_engine::kicad_project as migration;
+            let path = std::path::Path::new(project);
+            let selection = prior(options)?;
+            let result = if action == "import-kicad" {
+                migration::convert_project_with_prior(path, selection)
             } else {
-                eda_engine::kicad_project::convert_schematic_with_prior(
-                    project.as_ref(),
-                    prior(options)?,
-                )?
+                migration::convert_schematic_with_prior(path, selection)
             };
-            desktop::ui::import_wizard::publish(directory.as_ref(), &state, &report)?;
-            let mut output = serde_json::to_value(&report)?;
-            if !report.comparison_available {
-                output["matching_groups"] = serde_json::Value::Null;
-                if report.board_summary.is_none() {
-                    output["pcb_groups"] = serde_json::Value::Null;
-                    output["drc_count"] = serde_json::Value::Null;
-                } else {
-                    output["schematic_groups"] = serde_json::Value::Null;
+            let (state, report) = result.map_err(|error| {
+                let mut failure = migration::refusal(path, &error);
+                if action == "import-kicad"
+                    && migration::Input::detect(path).ok() == Some(migration::Input::Project)
+                    && let Ok((_, partial)) =
+                        migration::convert_schematic_with_prior(path, selection)
+                {
+                    failure["schematic_only"] = partial.evidence().unwrap_or_default();
                 }
-            }
+                println!("{failure}");
+                anyhow::anyhow!("{} · {error:#}. {}", project, failure["recovery"])
+            })?;
+            desktop::ui::import_wizard::publish(directory.as_ref(), &state, &report).map_err(|e|{
+                println!("{}",serde_json::json!({"publication":"failed","reason":format!("{e:#}"),"recovery":"Check sources and choose a new writable folder."}));
+                e
+            })?;
+            let mut output = report.evidence()?;
+            output["conversion"] = "published".into();
             output["manifest"] = imported_manifest_filename(&state.manifest.name)?.into();
             output["log"] = "KiCad import.txt".into();
             println!("{}", serde_json::to_string_pretty(&output)?);
@@ -264,11 +268,21 @@ async fn run() -> anyhow::Result<()> {
         [command, action, project, options @ ..]
             if command == "project" && action == "inspect-kicad" =>
         {
-            let report = eda_engine::kicad_project::inspect_with_prior(
-                std::path::Path::new(project),
-                prior(options)?,
-            )?;
+            use eda_engine::kicad_project as migration;
+            let path = std::path::Path::new(project);
+            let report =
+                migration::inspect_analysis(path, prior(options)?).inspect_err(|error| {
+                    println!("{}", migration::refusal(path, error));
+                })?;
             println!("{}", serde_json::to_string_pretty(&report)?);
+            if report["conversion"] == "refused" && report["input"] != "Project" {
+                anyhow::bail!(
+                    "{} · {}. {}",
+                    project,
+                    report["blocker"]["reason"],
+                    report["blocker"]["recovery"]
+                );
+            }
         }
         [project, create, folder, name, options @ ..]
             if project == "project" && create == "create" =>

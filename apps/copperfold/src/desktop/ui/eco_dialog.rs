@@ -500,6 +500,9 @@ impl DesktopApp {
     }
 
     fn eco_summary(&self, ui: &mut egui::Ui, proposal: &EcoProposal, stale: bool) {
+        for issue in &proposal.unplaced_terminals {
+            ui.colored_label(ui.visuals().error_fg_color, issue);
+        }
         let skipped = proposal.rows.len() - self.enabled.len();
         if let Some(done) = &self.eco_done {
             let pending = done.pending_eco_row_ids.len().saturating_sub(skipped);
