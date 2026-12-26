@@ -43,6 +43,10 @@ pub(super) struct HierarchyUi {
     property: Option<(SheetTerminal, String, PortDirection, PortFacing)>,
 }
 impl HierarchyUi {
+    pub(super) fn panning(&self) -> bool {
+        !self.placement.paused && self.gesture()
+    }
+
     pub(super) fn gesture(&self) -> bool {
         self.placement.symbol
             || self.transfer.is_some()

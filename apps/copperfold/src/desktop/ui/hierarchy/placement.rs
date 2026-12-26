@@ -9,7 +9,7 @@ pub(super) struct Placement {
     name: String,
     filename: String,
     io: PortDirection,
-    paused: bool,
+    pub(super) paused: bool,
     turns: u16,
     flip: [bool; 2],
     revision: Option<ProjectRevision>,
@@ -133,7 +133,7 @@ impl DesktopApp {
             p.paused = true;
             return;
         }
-        let Some(cursor) = response.hover_pos() else {
+        let Some(cursor) = self.navigation.hover(response) else {
             return;
         };
         ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);

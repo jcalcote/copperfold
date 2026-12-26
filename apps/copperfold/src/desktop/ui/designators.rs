@@ -162,11 +162,13 @@ impl DesktopApp {
         let pointer = r.ctx.input(|i| i.pointer.press_origin()).or(r.hover_pos());
         if self.pcb_ui.legend.is_none()
             && self.pcb_ui.filter.other
+            && self.pcb_ui.filter.components
             && let Some(pos) = pointer
             && let Some(&(id, rect)) = labels
                 .iter()
                 .rev()
                 .find(|(id, b)| b.expand(2.).contains(pos) && self.allows(*id))
+            && self.admit("Component", r.drag_started() && self.selection.contains(id))
             && let Some(c) = s.pcb.components.iter().find(|c| c.id == id)
             && self.pick_layer(if c.bottom {
                 Layer::BottomCopper

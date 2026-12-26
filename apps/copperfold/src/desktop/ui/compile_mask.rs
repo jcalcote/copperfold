@@ -10,6 +10,15 @@ pub(super) struct Editor {
     resize: Option<(Mask, usize)>,
     draft: Option<Draft>,
 }
+impl Editor {
+    pub(super) fn resizing(&self) -> bool {
+        self.resize.is_some()
+    }
+
+    pub(super) fn cancel_drag(&mut self) {
+        self.resize = None;
+    }
+}
 struct Draft {
     originals: Vec<Mask>,
     mask: Mask,
@@ -483,7 +492,7 @@ impl DesktopApp {
         {
             for m in page.masks.iter().rev().filter(|m| self.allows(m.id)) {
                 let rect = bounds(v, m);
-                if !started && toggle(rect).contains(at) {
+                if !started && toggle(rect).contains(at) && self.admit_id(s, m.id, false) {
                     response
                         .clone()
                         .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -527,9 +536,10 @@ impl DesktopApp {
                 }
                 if started
                     && rect.contains(at)
+                    && self.admit_id(s, m.id, true)
                     && self.selection.ids.len() <= 1
                     && (self.selection.contains(m.id)
-                        || self.context_candidates(s, v, at).len() <= 1)
+                        || self.primary_candidates(s, v, at).len() <= 1)
                 {
                     if m.locked {
                         self.status = "Unlock Compile Mask in Properties".into();
@@ -541,7 +551,7 @@ impl DesktopApp {
             }
         }
         if let Some((mut m, k)) = self.compile_mask.resize {
-            let Some(at) = ui.input(|i| i.pointer.interact_pos()) else {
+            let Some(at) = pointer.or_else(|| ui.input(|i| i.pointer.interact_pos())) else {
                 self.compile_mask.resize = None;
                 return true;
             };
@@ -571,6 +581,9 @@ impl DesktopApp {
             render(&p, v, &m, true);
             if !ui.input(|i| i.pointer.primary_down()) {
                 self.compile_mask.resize = None;
+                if !response.drag_stopped_by(egui::PointerButton::Primary) {
+                    return true;
+                }
                 if m.valid() {
                     self.execute(Command::SetCompileMasks { masks: vec![m] });
                 } else {

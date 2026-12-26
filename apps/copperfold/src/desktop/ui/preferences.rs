@@ -54,6 +54,8 @@ pub(super) struct Preferences {
     pub pin_swapping: bool,
     pub components_cut_wires: bool,
     pub directional_selection: bool,
+    pub sheet_mouse: gestures::Options,
+    pub pcb_mouse: gestures::Options,
     pub wheel: WheelBindings,
     pub rotation_step: String,
     pub scene_steps: [String; 2],
@@ -130,6 +132,8 @@ impl Default for Preferences {
             pin_swapping: true,
             components_cut_wires: true,
             directional_selection: true,
+            sheet_mouse: gestures::Options::new(false),
+            pcb_mouse: gestures::Options::new(true),
             wheel: Default::default(),
             rotation_step: "90".into(),
             scene_steps: ["30".into(), "500".into()],
@@ -274,6 +278,8 @@ impl Preferences {
                 anyhow::ensure!(
                     batch::valid_profiles(&p)
                         && p.new_sheet.valid()
+                        && p.sheet_mouse.valid(false)
+                        && p.pcb_mouse.valid(true)
                         && p.wheel.valid()
                         && p.scene_steps().is_some(),
                     "Invalid preferences"
@@ -297,6 +303,10 @@ impl Preferences {
             .open(parent.join("preferences.lock"))?;
         lock.try_lock()
             .map_err(|_| anyhow::anyhow!("Preferences busy. Try again."))?;
+        anyhow::ensure!(
+            self.sheet_mouse.valid(false) && self.pcb_mouse.valid(true),
+            "Invalid graphical editing preferences"
+        );
         anyhow::ensure!(
             batch::valid_profiles(self),
             "Invalid routing strategy preferences"
@@ -323,9 +333,77 @@ impl Preferences {
     }
 }
 
-mod navigation;
+pub(super) mod navigation;
 use navigation::{NavigationState, band};
 impl Preferences {
+    fn graphical_controls(
+        &mut self,
+        ui: &mut egui::Ui,
+        pcb: bool,
+        primitives: &mut Option<gestures::PrimitiveList>,
+    ) {
+        ui.columns(2, |cols| {
+            let options = if pcb {
+                &mut self.pcb_mouse
+            } else {
+                &mut self.sheet_mouse
+            };
+            options.pan(&mut cols[1], pcb);
+            let ui = &mut cols[0];
+            if pcb {
+                band(ui, "Editing Options");
+                ui.checkbox(&mut self.routing.protect_locked, "Protect Locked Objects")
+                    .on_hover_text(
+                        "Ignore locked tracks and vias during graphical selection. \
+                        Use All Locked to inspect or unlock them.",
+                    );
+                options.selection(ui, true, primitives);
+                band(ui, "Other");
+                ui.spacing_mut().text_edit_width = 142.;
+                ui.label("Rotation Step (°)");
+                ui.text_edit_singleline(&mut self.rotation_step);
+                for (value, label) in self
+                    .scene_steps
+                    .iter_mut()
+                    .zip(["3D Scene Rotation (°)", "3D Scene Panning (mil)"])
+                {
+                    ui.label(label);
+                    ui.text_edit_singleline(value);
+                }
+                if self.scene_steps().is_none() {
+                    ui.colored_label(
+                        Color32::LIGHT_RED,
+                        "Enter positive steps up to 360° and 100000000 mil.",
+                    );
+                }
+            } else {
+                band(ui, "Options");
+                ui.checkbox(&mut self.clipboard_reference, "Clipboard Reference");
+                ui.checkbox(&mut self.always_drag, "Always Drag");
+                options.selection(ui, false, primitives);
+                ui.checkbox(&mut self.drag_orthogonal, "Drag Orthogonal");
+                ui.checkbox(
+                    &mut self.center_pickup,
+                    "Always pick up component at center",
+                );
+                ui.checkbox(
+                    &mut self.reset_designators_on_paste,
+                    "Reset Parts Designators on Paste",
+                );
+                let mut show = !self.hide_sheet_colors;
+                if ui.checkbox(&mut show, "Show Net Color Override").changed() {
+                    self.hide_sheet_colors = !show;
+                }
+                band(ui, "Generic symbol mode");
+                ui.radio_value(&mut self.iec_symbols, false, "ANSI · zigzag resistors");
+                ui.radio_value(&mut self.iec_symbols, true, "IEC · rectangular resistors");
+                ui.weak(
+                    "Applies across schematics. Override individual generics in \
+                    Properties under Mode. Imported and custom artwork keep their library style.",
+                );
+            }
+        });
+    }
     fn validate_location(&self) -> anyhow::Result<()> {
         let path = std::path::Path::new(&self.document_path);
         if self.document_path.is_empty() {
@@ -547,6 +625,7 @@ pub(super) struct PreferencesDialog {
     provider: Provider,
     error: Option<Problem>,
     visited: EditorPages,
+    primitives: Option<gestures::PrimitiveList>,
 }
 #[derive(Default)]
 struct EditorPages {
@@ -581,7 +660,15 @@ enum PreferencePage {
 impl Preferences {
     fn problem(&self, saved: &Self) -> Option<Problem> {
         use PreferencePage::*;
-        if self.scene_steps().is_none() {
+        if !self.sheet_mouse.valid(false) {
+            Some((Graphical, "Enter positive pan steps in mil or mm.".into()))
+        } else if !self.pcb_mouse.valid(true) {
+            Some((
+                Scene,
+                "Use positive speed and steps in mil or mm. Shift Step Size must be at least Step Size."
+                    .into(),
+            ))
+        } else if self.scene_steps().is_none() {
             Some((
                 Scene,
                 "Enter positive rotation up to 360° and panning up to 100000000 mil.".into(),
@@ -803,49 +890,8 @@ impl DesktopApp {
                         edit_sheet = true;
                     }
                 }
-                Graphical => {
-                    band(ui, "Graphical Editing");
-                    let mut show = !draft.hide_sheet_colors;
-                    if ui.checkbox(&mut show, "Show Net Color Override").changed() {
-                        draft.hide_sheet_colors = !show;
-                    }
-                    ui.label("Generic symbol mode");
-                    ui.horizontal(|ui| {
-                        ui.radio_value(&mut draft.iec_symbols, false, "ANSI · zigzag resistors");
-                        ui.radio_value(&mut draft.iec_symbols, true, "IEC · rectangular resistors");
-                    });
-                    ui.weak("Applies across schematics. Override individual generics in Properties → Mode. Imported and custom artwork keep their library style.");
-                    ui.checkbox(&mut draft.always_drag, "Always Drag");
-                    ui.checkbox(&mut draft.drag_orthogonal, "Drag Orthogonal");
-                    ui.checkbox(
-                        &mut draft.center_pickup,
-                        "Always pick up component at center",
-                    );
-                    ui.checkbox(&mut draft.clipboard_reference, "Clipboard Reference");
-                    ui.checkbox(
-                        &mut draft.reset_designators_on_paste,
-                        "Reset Parts Designators on Paste",
-                    );
-                }
-                Scene => {
-                    band(ui, "PCB Editor · General");
-                    ui.label("Rotation Step (°)");
-                    ui.text_edit_singleline(&mut draft.rotation_step);
-                    ui.checkbox(&mut draft.routing.protect_locked,"Protect Locked Objects").on_hover_text("Ignore locked tracks and vias during graphical selection. Use All Locked to inspect or unlock them.");
-                    for (value, label) in draft
-                        .scene_steps
-                        .iter_mut()
-                        .zip(["3D Scene Rotation (°)", "3D Scene Panning (mil)"])
-                    {
-                        ui.label(label);
-                        ui.text_edit_singleline(value);
-                    }
-                    if draft.scene_steps().is_none() {
-                        ui.colored_label(
-                            Color32::LIGHT_RED,
-                            "Enter positive steps up to 360° and 100000000 mil.",
-                        );
-                    }
+                Graphical | Scene => {
+                    draft.graphical_controls(ui, page == Scene, &mut dialog.primitives)
                 }
                 SchShortcuts | PcbShortcuts => {
                     band(ui, "General shortcuts");
@@ -918,6 +964,12 @@ impl DesktopApp {
                 controls,
             )
         });
+        if let Some(list) = &mut dialog.primitives {
+            if list.show(ctx, draft) {
+                dialog.primitives = None;
+            }
+            return;
+        }
         if dialog.nav.exchange(ctx, false, draft, &self.preferences) {
             return;
         }

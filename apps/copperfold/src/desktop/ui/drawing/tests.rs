@@ -890,3 +890,149 @@ fn image_frame_selection_transform_copy_and_cancel() -> anyhow::Result<()> {
     assert!(!app.drawing.busy());
     Ok(())
 }
+
+#[test]
+fn guarded_mask_body_cannot_move_but_selected_handle_pans_and_recenters() {
+    let (_dir, mut app, ctx) = setup();
+    let a = Pos2::new(410., 340.);
+    let b = a + Vec2::new(156., 84.);
+    let mid = a.lerp(b, 0.5);
+    app.preferences.sheet_mouse.shift = true;
+    app.preferences.sheet_mouse.guarded = ["Compile Mask".to_string()].into();
+    app.bar_tool(Tool::CompileMask);
+    frame(&ctx, &mut app, vec![Event::PointerMoved(a), key(K::Enter)]);
+    frame(&ctx, &mut app, vec![Event::PointerMoved(b), key(K::Enter)]);
+    frame(&ctx, &mut app, vec![key(K::Escape)]);
+    let mask = app.page().unwrap().masks[0];
+    let revision = app.revision;
+    frame(
+        &ctx,
+        &mut app,
+        vec![
+            Event::PointerMoved(mid),
+            button(mid, true),
+            button(mid, false),
+        ],
+    );
+    assert!(app.selection.ids.is_empty());
+    let dest = mid + Vec2::new(2., 120.);
+    frame(&ctx, &mut app, vec![button(mid, true)]);
+    frame(&ctx, &mut app, vec![Event::PointerMoved(dest)]);
+    frame(&ctx, &mut app, vec![button(dest, false)]);
+    assert_eq!(app.page().unwrap().masks, [mask]);
+    assert_eq!(app.revision, revision);
+    assert!(app.selection.ids.is_empty());
+    let mut events = vec![
+        Event::PointerMoved(mid),
+        button(mid, true),
+        button(mid, false),
+    ];
+    for event in &mut events {
+        if let Event::PointerButton { modifiers, .. } = event {
+            modifiers.shift = true;
+        }
+    }
+    frame(&ctx, &mut app, events);
+    assert_eq!(app.selection.single(), Some(mask.id));
+    let camera = app.schematic_camera.unwrap();
+    let edge = Pos2::new(998., b.y);
+    frame(
+        &ctx,
+        &mut app,
+        vec![Event::PointerMoved(b), button(b, true)],
+    );
+    frame(&ctx, &mut app, vec![Event::PointerMoved(edge)]);
+    assert!(app.compile_mask.resizing());
+    for _ in 0..16 {
+        frame(&ctx, &mut app, vec![]);
+    }
+    assert!(app.schematic_camera.unwrap().center.x > camera.center.x);
+    frame(&ctx, &mut app, vec![key(K::Escape)]);
+    frame(&ctx, &mut app, vec![button(edge, false)]);
+    assert_eq!(app.page().unwrap().masks, [mask]);
+    assert_eq!(app.selection.single(), Some(mask.id));
+    app.schematic_camera = Some(camera);
+    app.preferences.sheet_mouse.style = gestures::Style::Center;
+    frame(
+        &ctx,
+        &mut app,
+        vec![Event::PointerMoved(b), button(b, true)],
+    );
+    frame(&ctx, &mut app, vec![Event::PointerMoved(edge)]);
+    frame(&ctx, &mut app, vec![]);
+    assert!(app.navigation.logical_cursor().is_some());
+    let center = app.schematic_camera.unwrap().center;
+    frame(&ctx, &mut app, vec![button(edge, false)]);
+    let resized = app.page().unwrap().masks[0];
+    assert_ne!(resized, mask);
+    assert!((resized.end.x as f32 / NATIVE_PER_MM - center.x).abs() < app.grid);
+    assert!((resized.end.y as f32 / NATIVE_PER_MM - center.y).abs() < app.grid);
+    app.change_history(false);
+    assert_eq!(app.page().unwrap().masks, [mask]);
+}
+
+#[test]
+fn drawing_auto_pan_stops_while_paused() {
+    let (_dir, mut app, ctx) = setup();
+    let initial = app.schematic_camera.unwrap();
+    app.place_string();
+    frame(
+        &ctx,
+        &mut app,
+        vec![Event::PointerMoved(Pos2::new(998., 424.))],
+    );
+    for _ in 0..16 {
+        frame(&ctx, &mut app, vec![]);
+    }
+    assert!(app.schematic_camera.unwrap().center.x > initial.center.x);
+    frame(&ctx, &mut app, vec![key(K::Tab)]);
+    assert!(app.drawing.paused);
+    let paused = app.schematic_camera.unwrap();
+    for _ in 0..16 {
+        frame(&ctx, &mut app, vec![]);
+    }
+    assert_eq!(app.schematic_camera.unwrap().center, paused.center);
+}
+
+#[test]
+fn guarded_mask_does_not_cover_eligible_component_and_vice_versa() {
+    for (guard, pick_component) in [("Compile Mask", true), ("Component", false)] {
+        let (_dir, mut app, ctx) = setup();
+        let c = app
+            .state
+            .as_ref()
+            .unwrap()
+            .schematic
+            .components
+            .iter()
+            .find(|c| c.designator == "R1")
+            .unwrap();
+        let id = c.id;
+        app.schematic_camera.as_mut().unwrap().center_on(c.position);
+        let mid = Pos2::new(500., 416.);
+        let extent = Vec2::new(110., 120.);
+        app.bar_tool(Tool::CompileMask);
+        for p in [mid - extent, mid + extent] {
+            frame(&ctx, &mut app, vec![Event::PointerMoved(p), key(K::Enter)]);
+        }
+        frame(&ctx, &mut app, vec![key(K::Escape)]);
+        app.preferences.sheet_mouse.shift = true;
+        app.preferences.sheet_mouse.guarded = [guard.to_owned()].into();
+        let mask = app.page().unwrap().masks[0];
+        frame(
+            &ctx,
+            &mut app,
+            vec![
+                Event::PointerMoved(mid),
+                button(mid, true),
+                button(mid, false),
+            ],
+        );
+        assert_eq!(
+            app.selection.single(),
+            Some(if pick_component { id } else { mask.id }),
+            "{guard}: {}",
+            app.status
+        );
+    }
+}

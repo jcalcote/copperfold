@@ -297,7 +297,7 @@ impl DesktopApp {
             return false;
         }
         let primary = egui::PointerButton::Primary;
-        let hit = |p| self.caption_hit(hits, p);
+        let hit = |p| self.caption_target(hits, p, response.drag_started());
         if self.caption_drag.is_none() {
             if response.drag_started_by(primary)
                 && let Some(here) = ui.input(|i| i.pointer.press_origin())
@@ -329,15 +329,21 @@ impl DesktopApp {
             } else if let Some(h) = response.hover_pos().and_then(hit) {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
                 if response.clicked_by(primary) {
-                    let shift = ui.input(|i| i.modifiers.shift);
-                    if !shift || !self.selection.ids.is_empty() || response.double_clicked() {
+                    let shift = self.navigation.primary.shift;
+                    if self.selection.single_caption() == Some(h.key())
+                        && !self.navigation.primary.double
+                    {
+                        self.selection.replace(None);
+                        return true;
+                    }
+                    if !shift || !self.selection.ids.is_empty() || self.navigation.primary.double {
                         self.selection.replace(None);
                     }
                     if !self.selection.captions.remove(&h.key()) {
                         self.selection.captions.insert(h.key());
                     }
                     self.status = self.caption_title(h.key()).unwrap_or_default();
-                    if response.double_clicked() {
+                    if self.navigation.primary.double {
                         self.reveal(PanelTab::Properties);
                     }
                     return true;
@@ -345,6 +351,14 @@ impl DesktopApp {
             }
         }
         let Some(drag) = &self.caption_drag else {
+            if response.clicked()
+                && self.navigation.primary.blocked.get()
+                && let Some(key) = self.selection.single_caption()
+                && let Some(pos) = response.hover_pos()
+                && hits.iter().any(|h| h.key() == key && h.rect.contains(pos))
+            {
+                self.selection.replace(None);
+            }
             return false;
         };
         ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
@@ -370,6 +384,7 @@ impl DesktopApp {
                     })
                 })
                 .filter(|p| response.rect.contains(*p))
+                .map(|p| self.navigation.logical_cursor().unwrap_or(p))
             {
                 let placements = drag
                     .positions(ui, view, pos, self.grid)
@@ -765,9 +780,25 @@ impl DesktopApp {
         true
     }
     pub(super) fn caption_hit<'a>(&self, hits: &'a [Hit], p: Pos2) -> Option<&'a Hit> {
+        self.caption_target(hits, p, false)
+    }
+    fn caption_target<'a>(&self, hits: &'a [Hit], p: Pos2, drag: bool) -> Option<&'a Hit> {
         hits.iter()
             .rev()
-            .find(|h| h.rect.contains(p) && self.sch_filter.admits(h.field) && self.allows(h.id))
+            .find(|h| {
+                h.rect.contains(p)
+                    && self.sch_filter.admits(h.field)
+                    && self.allows(h.id)
+                    && self.admit(
+                        match h.field {
+                            CaptionField::Parameter(_) => "Parameter",
+                            CaptionField::Designator => "Designator",
+                            CaptionField::Power => "Power Port",
+                            CaptionField::Value => "Value",
+                        },
+                        drag && self.selection.captions.contains(&h.key()),
+                    )
+            })
             .filter(|_| self.sch_filter.text.active() || !self.selection.circuit_hit(p))
     }
 }

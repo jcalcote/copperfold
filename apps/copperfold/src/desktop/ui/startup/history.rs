@@ -738,6 +738,9 @@ fn control_down() -> bool {
 }
 
 impl eframe::App for Startup {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        crate::desktop::ui::gestures::ordered_input(ctx, input);
+    }
     fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
         [0.; 4]
     }

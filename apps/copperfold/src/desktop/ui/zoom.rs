@@ -1,4 +1,5 @@
 use super::*;
+mod edge;
 use crate::desktop::surface;
 use egui::{Key, PointerButton};
 
@@ -49,6 +50,8 @@ fn fine_step(depth: i32, up: bool) -> (f32, i32) {
 #[derive(Default)]
 pub(super) struct Navigation {
     pub(super) pcb_rect: Option<Rect>,
+    edge: edge::Edge,
+    pub(super) primary: gestures::Primary,
     pages: Vec<PageZoom>,
     home: bool,
     absolute: Option<f32>,
@@ -85,6 +88,12 @@ impl Region {
 }
 
 impl Navigation {
+    pub(super) fn hover(&self, r: &egui::Response) -> Option<Pos2> {
+        self.logical_cursor().or_else(|| r.hover_pos())
+    }
+    pub(super) fn logical_cursor(&self) -> Option<Pos2> {
+        self.edge.cursor
+    }
     pub(super) fn preview(&self, painter: &egui::Painter, response: &egui::Response) {
         if let Some(r) = &self.region {
             response.ctx.set_cursor_icon(egui::CursorIcon::Crosshair);
@@ -448,6 +457,7 @@ impl DesktopApp {
     ) -> (View, i32, bool) {
         let rect = r.rect;
         let pcb = self.tab == Tab::Pcb;
+
         let slot = if pcb {
             &mut self.pcb_camera
         } else {
@@ -604,35 +614,78 @@ impl DesktopApp {
         {
             history.pointer(rect, p);
             layers = ui.input(|i| self.preferences.wheel.navigate(camera, rect, p, &i.events));
-            if !self.placement_paused
-                && self.jump_marker.is_none()
-                && !ui.ctx().text_edit_focused()
-                && ui.input(|i| i.focused)
-                && (matches!(
-                    self.tool,
-                    Tool::Component
-                        | Tool::Wire
-                        | Tool::Label
-                        | Tool::Route
-                        | Tool::Junction
-                        | Tool::Measure
-                ) || self.dragging
-                    || self.block_editor.busy())
-            {
-                let edge = rect.shrink(14.);
-                if edge.is_positive() && !edge.contains(p) {
-                    camera.pan(
-                        (edge.clamp(p) - p)
-                            * ui.input(|i| {
-                                i.stable_dt.min(0.05)
-                                    * if !pcb && i.modifiers.shift { 4. } else { 1. }
-                            })
-                            * 24.,
-                    );
-                    ui.ctx().request_repaint();
-                }
-            }
         }
+        let options = if pcb {
+            &self.preferences.pcb_mouse
+        } else {
+            &self.preferences.sheet_mouse
+        };
+        let editing = matches!(
+            self.tool,
+            Tool::Component
+                | Tool::Wire
+                | Tool::Label
+                | Tool::Route
+                | Tool::Junction
+                | Tool::Measure
+                | Tool::ParameterSet
+                | Tool::Blanket
+                | Tool::CompileMask
+                | Tool::MoveOutline
+                | Tool::MoveBoard
+                | Tool::RedefineOutline
+        ) || self.dragging
+            || self.board_edge.is_some()
+            || self.compile_mask.resizing()
+            || self.drawing.panning()
+            || self.directive.dragging()
+            || self
+                .room_pick
+                .as_ref()
+                .is_some_and(room_pick::Pick::carrying)
+            || self.polygons.panning()
+            || self.block_editor.busy()
+            || self.caption_drag.is_some()
+            || self.label_drag.is_some()
+            || self.primitive.panning()
+            || self.fixed.panning()
+            || self.graphics.panning()
+            || self.pcb_ui.legend.is_some()
+            || self.documents.hierarchy.panning();
+        let pan = options.enabled
+            && options.style != gestures::Style::Off
+            && editing
+            && !self.directive.choosing()
+            && active
+            && !region
+            && !dragging
+            && !restoring
+            && continuous
+            && old == *camera
+            && nav.pages.iter().all(|a| matches!(a, PageZoom::Pointer(_)))
+            && !self.placement_paused
+            && !self.via_list
+            && self.size_picker.is_none()
+            && self.jump_marker.is_none()
+            && !ui.ctx().text_edit_focused()
+            && !self.free.docks.has_keyboard_focus()
+            && ui.input(|i| i.focused && !i.pointer.secondary_down());
+        let edge_delta = if let Some(p) = pointer.filter(|p| pan && !self.free.docks.covers(*p)) {
+            nav.edge.update(
+                ui,
+                View {
+                    rect,
+                    camera: *camera,
+                    pcb_origin: pcb.then_some(self.pcb_ui.origin),
+                },
+                p,
+                options,
+                state,
+            )
+        } else {
+            nav.edge = Default::default();
+            Vec2::ZERO
+        };
         let anchor = rect.center() + history.anchor.unwrap_or_default() * rect.size();
         if std::mem::take(&mut nav.home) {
             camera.center = View {
@@ -657,6 +710,7 @@ impl DesktopApp {
             history.reset_fine();
         }
 
+        nav.edge.apply(camera, history, edge_delta);
         // A frame may contain several presses, even opposing steps at a clamp.
         // Treat each as a separate navigation command, including for Zoom Last.
         let mut document_fit = None;
@@ -1651,5 +1705,296 @@ mod tests {
         }
         app.mode(false);
         assert!(app.zoom_request.is_none() && app.fit_view.is_none());
+    }
+
+    fn burst(ctx: &egui::Context, app: &mut DesktopApp, events: Vec<egui::Event>) {
+        let mut raw = egui::RawInput {
+            events,
+            ..Default::default()
+        };
+        for _ in 0..10 {
+            gestures::ordered_input(ctx, &mut raw);
+            if raw.events.is_empty() {
+                return;
+            }
+            canvas_frame(ctx, app, std::mem::take(&mut raw.events));
+        }
+        panic!("queued motion did not drain");
+    }
+
+    #[test]
+    fn mouse_burst_encloses_the_same_four_after_zoom_and_cancel() {
+        use egui::Event::PointerMoved;
+        let (_dir, mut app) = routed();
+        app.select_tab(Tab::Schematic);
+        let ctx = egui::Context::default();
+        canvas_frame(&ctx, &mut app, vec![]);
+        let sch = app.client.snapshot().unwrap().schematic;
+        let part = |name: &str| {
+            sch.components
+                .iter()
+                .find(|c| c.designator == name)
+                .unwrap()
+        };
+        let r1 = part("R1");
+        let d2 = part("D2");
+        let label = sch.labels.iter().find(|l| l.name == "LED_A").unwrap();
+        let wire = sch
+            .wires
+            .iter()
+            .find(|w| {
+                w.vertices
+                    .iter()
+                    .all(|p| p.x == label.position.x && p.y > r1.position.y && p.y < d2.position.y)
+            })
+            .unwrap();
+        let mut expected = vec![r1.id, d2.id, label.id, wire.id];
+        expected.sort_unstable();
+        let camera = app.schematic_camera.as_mut().unwrap();
+        camera.center_on(label.position);
+        camera.scale = 4.;
+        let c = Pos2::new(500., 400.);
+        let at = c - Vec2::new(0., 44.);
+        let start = c - Vec2::new(84., 132.);
+        let end = c + Vec2::new(107., 249.);
+        burst(
+            &ctx,
+            &mut app,
+            vec![
+                PointerMoved(at),
+                key(Key::PageUp),
+                key(Key::PageUp),
+                PointerMoved(start),
+                button(start, true),
+                PointerMoved(end),
+                button(end, false),
+            ],
+        );
+        assert_eq!(app.selection.ids, expected, "{}", app.status);
+        let revision = app.revision;
+        for cancel in [
+            key(Key::Escape),
+            egui::Event::PointerButton {
+                pos: end,
+                button: PointerButton::Secondary,
+                pressed: true,
+                modifiers: Modifiers::NONE,
+            },
+        ] {
+            app.selection.replace(Some(r1.id));
+            burst(
+                &ctx,
+                &mut app,
+                vec![PointerMoved(start), button(start, true), PointerMoved(end)],
+            );
+            assert!(app.selection.origin.is_some());
+            let mut release = vec![cancel, button(end, false)];
+            if matches!(release[0], egui::Event::PointerButton { .. }) {
+                release.push(egui::Event::PointerButton {
+                    pos: end,
+                    button: PointerButton::Secondary,
+                    pressed: false,
+                    modifiers: Modifiers::NONE,
+                });
+            }
+            burst(&ctx, &mut app, release);
+            assert_eq!(app.selection.single(), Some(r1.id));
+            assert!(app.selection.origin.is_none());
+            burst(
+                &ctx,
+                &mut app,
+                vec![
+                    PointerMoved(start),
+                    button(start, true),
+                    PointerMoved(end),
+                    button(end, false),
+                ],
+            );
+            assert_eq!(app.selection.ids, expected);
+        }
+        assert_eq!(app.revision, revision);
+    }
+    #[test]
+    fn mouse_guard_preserves_on_blank_blocks_drag_and_keeps_shift_toggle() {
+        use egui::Event::*;
+        let (_dir, mut app) = routed();
+        app.select_tab(Tab::Schematic);
+        let ctx = egui::Context::default();
+        canvas_frame(&ctx, &mut app, vec![]);
+        let sch = app.client.snapshot().unwrap().schematic;
+        let u = sch
+            .components
+            .iter()
+            .find(|c| c.designator == "U1")
+            .unwrap();
+        let other = sch
+            .components
+            .iter()
+            .find(|c| c.designator == "R1")
+            .unwrap();
+        let camera = app.schematic_camera.as_mut().unwrap();
+        camera.center_on(u.position);
+        camera.scale = 15.;
+        let at = Pos2::new(500., 400.);
+        let blank = Pos2::new(20., 40.);
+        app.selection.replace(Some(other.id));
+        app.preferences.sheet_mouse.clear = false;
+        app.preferences.sheet_mouse.shift = true;
+        let revision = app.revision;
+        let click = |p| vec![PointerMoved(p), button(p, true), button(p, false)];
+        for p in [blank, at, at] {
+            burst(&ctx, &mut app, click(p));
+            assert_eq!(app.selection.single(), Some(other.id));
+        }
+        burst(
+            &ctx,
+            &mut app,
+            vec![
+                PointerMoved(at),
+                button(at, true),
+                PointerMoved(blank),
+                button(blank, false),
+            ],
+        );
+        assert_eq!(app.revision, revision);
+        assert_eq!(app.selection.single(), Some(other.id));
+        let mut shift = click(at);
+        for e in &mut shift {
+            if let PointerButton { modifiers, .. } = e {
+                *modifiers = Modifiers::SHIFT;
+            }
+        }
+        burst(&ctx, &mut app, shift.clone());
+        assert!(app.selection.contains(other.id) && app.selection.contains(u.id));
+        burst(&ctx, &mut app, shift);
+        assert_eq!(app.selection.single(), Some(other.id));
+        app.selection.replace(Some(u.id));
+        burst(&ctx, &mut app, click(at));
+        assert!(app.selection.ids.is_empty());
+    }
+
+    #[test]
+    fn mouse_text_focus_order_keeps_first_replacement_character() {
+        let (_dir, mut app) = routed();
+        let ctx = egui::Context::default();
+        let mut name = "original".to_string();
+        let p = Pos2::new(20., 10.);
+        let mut a = key(Key::A);
+        let ctrl = Modifiers::CTRL | Modifiers::COMMAND;
+        if let egui::Event::Key { modifiers, .. } = &mut a {
+            *modifiers = ctrl;
+        }
+        let change = vec![
+            egui::Event::ModifiersChanged(ctrl),
+            a,
+            egui::Event::ModifiersChanged(Modifiers::NONE),
+            key(Key::Z),
+            egui::Event::Text("z".into()),
+        ];
+        let mut rapid = vec![
+            egui::Event::PointerMoved(p),
+            button(p, true),
+            button(p, false),
+        ];
+        rapid.extend(change.clone());
+        let revision = app.revision;
+        for (index, events) in [vec![], rapid, vec![], change].into_iter().enumerate() {
+            let mut raw = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            gestures::ordered_input(&ctx, &mut raw);
+            ctx.run_ui(raw, |ui| {
+                if !app.menu_keys(ui) {
+                    app.editor_keys(ui);
+                }
+                ui.text_edit_singleline(&mut name);
+            })
+            .textures_delta
+            .clear();
+            if index >= 2 {
+                assert_eq!(name, "z");
+            }
+        }
+        assert_eq!(app.revision, revision);
+    }
+
+    #[test]
+    fn mouse_guard_track_body_vertex_and_shift_filter() {
+        use egui::Event::PointerMoved;
+        let (_dir, mut app) = routed();
+        app.select_tab(Tab::Pcb);
+        let ctx = egui::Context::default();
+        canvas_frame(&ctx, &mut app, vec![]);
+        let s = app.client.snapshot().unwrap();
+        let track = s
+            .pcb
+            .tracks
+            .iter()
+            .filter(|t| !t.locked && t.layer == Layer::TopCopper)
+            .max_by_key(|t| {
+                let a = t.vertices[0];
+                let b = t.vertices[1];
+                (a.x - b.x).abs() + (a.y - b.y).abs()
+            })
+            .unwrap();
+        let a = track.vertices[0];
+        let b = track.vertices[1];
+        let body = Point::new((a.x + b.x) / 2, (a.y + b.y) / 2);
+        let at = Pos2::new(500., 400.);
+        let end = at + Vec2::new(0., 50.);
+        app.preferences.pcb_mouse.shift = true;
+        app.preferences.pcb_mouse.guarded = ["Track".to_string()].into();
+        app.pcb_ui.filter.components = false;
+        app.pcb_ui.filter.vias = false;
+        app.pcb_ui.filter.pads = false;
+        let revision = app.revision;
+        let previous = s
+            .pcb
+            .tracks
+            .iter()
+            .find(|other| {
+                other.net_id != track.net_id && other.layer == track.layer && !other.locked
+            })
+            .unwrap()
+            .id;
+        app.selection.replace(Some(previous));
+        for q in [a, body] {
+            let camera = app.pcb_camera.as_mut().unwrap();
+            camera.center_on(q);
+            camera.scale = 65.;
+            burst(
+                &ctx,
+                &mut app,
+                vec![PointerMoved(at), button(at, true), button(at, false)],
+            );
+            assert_eq!(app.selection.single(), Some(previous));
+            burst(
+                &ctx,
+                &mut app,
+                vec![
+                    PointerMoved(at),
+                    button(at, true),
+                    PointerMoved(end),
+                    button(end, false),
+                ],
+            );
+            assert!(!app.dragging && app.route_drag.is_none());
+            assert_eq!(app.revision, revision);
+            assert_eq!(app.selection.single(), Some(previous));
+        }
+        app.selection.replace(None);
+        let mut shift = vec![PointerMoved(at), button(at, true), button(at, false)];
+        for e in &mut shift {
+            if let egui::Event::PointerButton { modifiers, .. } = e {
+                *modifiers = Modifiers::SHIFT;
+            }
+        }
+        app.pcb_ui.filter.tracks = false;
+        burst(&ctx, &mut app, shift.clone());
+        assert!(app.selection.ids.is_empty());
+        app.pcb_ui.filter.tracks = true;
+        burst(&ctx, &mut app, shift);
+        assert_eq!(app.selection.single(), Some(track.id));
     }
 }

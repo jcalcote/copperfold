@@ -20,6 +20,17 @@ pub(super) struct Selection {
     draft: Option<PropertyDraft>,
 }
 impl Selection {
+    pub(super) fn membership(&self) -> Self {
+        Self {
+            ids: self.ids.clone(),
+            segments: self.segments.clone(),
+            captions: self.captions.clone(),
+            all_captions: self.all_captions,
+            narrowed: self.narrowed.clone(),
+            antenna: self.antenna,
+            ..Default::default()
+        }
+    }
     pub(super) fn pending_edit(&self) -> bool {
         self.draft.as_ref().is_some_and(|d| d.text != d.baseline)
     }
@@ -709,6 +720,8 @@ impl DesktopApp {
             self.selection.pads_only = self.tab == Tab::Pcb && ui.input(|i| i.modifiers.ctrl);
             if self.selection.pads_only || self.selection.rectangle.is_some() {
                 self.selection.origin = Some(origin);
+            } else if hits.is_empty() && self.navigation.primary.blocked.get() {
+                return true;
             } else if self.selection.ids.len() > 1
                 && hits.iter().any(|id| self.selection.ids.contains(id))
             {
@@ -726,6 +739,12 @@ impl DesktopApp {
             return false;
         };
         if let Some(end) = ui.input(|i| i.pointer.interact_pos()) {
+            let origin = self.navigation.primary.anchor.map_or(origin, |world| {
+                view.rect.center()
+                    + (world - view.camera.center)
+                        * Vec2::new(1., view.camera.vertical)
+                        * view.camera.scale
+            });
             let rect = Rect::from_two_pos(origin, end);
             let crossing = self.preferences.directional_selection && end.x < origin.x;
             let color = if crossing {

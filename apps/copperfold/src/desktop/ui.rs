@@ -27,6 +27,7 @@ mod footprint_layers;
 mod footprint_library;
 mod footprint_manager;
 mod free;
+mod gestures;
 mod graphical;
 mod graphics;
 mod group;
@@ -1638,6 +1639,7 @@ impl DesktopApp {
             self.mechanical.navigation.reset();
         }
         if self.tab != tab || self.documents.tabs.is_empty() {
+            self.restore_primary();
             self.release_trace(tab.is_schematic());
             if self.tab.is_schematic() && self.selection.discard_partial() {
                 self.status = "Partial selection cleared · sheet changed".into();
@@ -6191,7 +6193,8 @@ impl DesktopApp {
             self.release_trace(false);
         }
         let (view, step_layer, navigating) = self.navigate_canvas(ui, &response, &state);
-        if navigating {
+        let cancelled = self.primary_event(ui, &response, &view);
+        if navigating || cancelled {
             // A dialog or zoom gesture may consume the pickup release. Never
             // let a later drag finish the original move.
             if self.dragging && !self.pcb_ui.click_to_place {
@@ -6251,6 +6254,20 @@ impl DesktopApp {
         if self.tab.is_schematic() && ui.input(|i| i.pointer.secondary_pressed()) {
             self.repeat_move = false;
             self.next_drag_mode = None;
+        }
+        if let Some(p) = self.navigation.logical_cursor() {
+            virtual_cursor = Some(p);
+            let overlay = ui.ctx().layer_painter(egui::LayerId::new(
+                egui::Order::Foreground,
+                response.id.with("center cursor"),
+            ));
+            overlay.circle_stroke(p, 9., Stroke::new(2., Color32::from_rgb(228, 116, 35)));
+            for axis in [Vec2::X, Vec2::Y] {
+                overlay.line_segment(
+                    [p - axis * 14., p + axis * 14.],
+                    Stroke::new(1., Color32::from_rgb(228, 116, 35)),
+                );
+            }
         }
         if let Some(p) = virtual_cursor
             && response.interact_pointer_pos().is_some()
@@ -6353,8 +6370,15 @@ impl DesktopApp {
                             .on_hover_ui(|ui| self.net_tooltip(ui, &state, id));
                     }
                     if self.tool == Tool::Select && response.clicked() {
-                        self.selection
-                            .replace(schematic_component_at(&state, &view, pos, 8.));
+                        let hit = schematic_component_at(&state, &view, pos, 8.).filter(|id| {
+                            self.sch_filter.components
+                                && self.allows(*id)
+                                && self.admit_id(&state, *id, false)
+                        });
+                        if hit.is_some() || !self.keep_blank() {
+                            self.selection
+                                .canvas_pick(hit, self.navigation.primary.shift);
+                        }
                         self.refresh_selection();
                     }
                 }
@@ -6415,6 +6439,7 @@ impl DesktopApp {
                         && self.sch_filter.components
                         && self.allows(id)
                         && !self.selection.contains(id)
+                        && self.admit_id(&state, id, false)
                     {
                         self.selection.replace(Some(id));
                     }
@@ -6543,12 +6568,24 @@ impl DesktopApp {
             && ui.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::Tab))
         {
             ui.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
-            self.choose_object(&state, &view, pos, true, false);
+            self.choose_object(
+                &state,
+                &view,
+                pos,
+                true,
+                self.pick_candidates(&state, &view, pos),
+            );
         }
         if self.pcb_ui.cycle {
             self.pcb_ui.cycle = false;
             if let Some(pos) = self.pcb_ui.last_pick.map(|p| view.screen(p)) {
-                self.choose_object(&state, &view, pos, true, false);
+                self.choose_object(
+                    &state,
+                    &view,
+                    pos,
+                    true,
+                    self.pick_candidates(&state, &view, pos),
+                );
             }
         }
         let library_drag = response.dnd_hover_payload::<ComponentDrop>().is_some();
@@ -7726,7 +7763,8 @@ impl DesktopApp {
         }
         if self.tab.is_schematic()
             && self.tool == Tool::Select
-            && response.double_clicked()
+            && self.navigation.primary.double
+            && response.clicked()
             && let Some(sheet) = state.schematic.sheets.first()
             && let Some(pos) = response.interact_pointer_pos()
             && sheet_page::on_border(&view, sheet, pos)
@@ -7881,7 +7919,7 @@ impl DesktopApp {
             return;
         }
         if self.tab.is_schematic() && self.tool == Tool::Select && self.sch_filter.text.active() {
-            if response.clicked() {
+            if response.clicked() && !self.keep_blank() {
                 self.selection.replace(None);
             }
             return;
@@ -7942,7 +7980,9 @@ impl DesktopApp {
                     .input(|input| input.pointer.press_origin())
                     .unwrap_or(pointer);
                 let body = if self.tab == Tab::Pcb {
-                    self.component_hits(&state, &view, origin).first().copied()
+                    self.component_hits(&state, &view, origin)
+                        .into_iter()
+                        .find(|c| self.admit("Component", self.selection.contains(c.id)))
                 } else {
                     None
                 };
@@ -8002,13 +8042,13 @@ impl DesktopApp {
                         self.pick_layer(Layer::BottomCopper),
                         PcbPick {
                             active: self.layer,
-                            filter: self.pcb_ui.filter,
+                            filter: self.drag_filter(&state),
                             protect_locked: self.preferences.routing.protect_locked,
                             selected: self.selection.single(),
                         },
                     )
                 {
-                    if !self.allows(handle.id()) {
+                    if !self.allows(handle.id()) || !self.admit_id(&state, handle.id(), true) {
                         return;
                     }
                     self.middle = if let RouteHandle::Segment(id, index, ..) = handle
@@ -8045,10 +8085,13 @@ impl DesktopApp {
                 } else {
                     let hit = if self.tab.is_schematic() && self.sch_filter.components {
                         schematic_component_at(&state, &view, origin, 8.)
-                            .filter(|id| self.allows(*id))
+                            .filter(|id| self.allows(*id) && self.admit_id(&state, *id, true))
                     } else {
                         body.map(|c| c.id)
                     };
+                    if hit.is_none() {
+                        return;
+                    }
                     self.selection.replace(hit);
                 }
                 let component = match self.tab {
@@ -8342,13 +8385,27 @@ impl DesktopApp {
                                     .then(|| wire_at(&state, &view, pointer))
                                     .flatten()
                             });
-                        let shift = ui.input(|i| i.modifiers.shift);
-                        let mut candidates = self.context_candidates(&state, &view, pointer);
+                        let shift = self.navigation.primary.shift;
+                        let mut candidates = self.primary_candidates(&state, &view, pointer);
                         let hit = hit
-                            .filter(|id| self.allows(*id))
+                            .filter(|id| self.allows(*id) && self.admit_id(&state, *id, false))
                             .or_else(|| candidates.first().map(|r| r.0));
+                        if hit.is_none() {
+                            if self.navigation.primary.blocked.get()
+                                && self.selection.single().is_some_and(|id| {
+                                    self.context_candidates(&state, &view, pointer)
+                                        .iter()
+                                        .any(|r| r.0 == id)
+                                })
+                            {
+                                self.selection.replace(None);
+                            }
+                            if self.keep_blank() || shift {
+                                return;
+                            }
+                        }
                         if candidates.len() > 1
-                            && !response.double_clicked()
+                            && !self.navigation.primary.double
                             && !hit.is_some_and(|id| {
                                 self.selection.contains(id)
                                     && vertices::span_at(&state, &view, pointer, id).is_some()
@@ -8356,16 +8413,18 @@ impl DesktopApp {
                         {
                             if let Some(rev) = self.revision {
                                 self.object_list.update(&state, rev, self.tab);
-                                candidates = self.context_candidates(&state, &view, pointer);
+                                candidates = self.primary_candidates(&state, &view, pointer);
                             }
                             self.pcb_ui.picker_toggle = shift;
                             self.pcb_ui.picker = Some((pointer, candidates));
                             return;
                         }
-                        if response.double_clicked() {
+                        if self.navigation.primary.double {
                             self.selection.replace(hit);
                         } else if let Some(id) = hit
                             && self.selection.contains(id)
+                            // Shift toggles owners until a plain click enters span editing.
+                            && (!shift || !self.selection.segments.is_empty())
                             && let Some(span) = vertices::span_at(&state, &view, pointer, id)
                         {
                             if !shift {
@@ -8387,20 +8446,26 @@ impl DesktopApp {
                             self.selection.segments.retain(|s| ids.contains(&s.wire));
                         }
                         if hit.is_some()
-                            && (response.double_clicked() || self.selection.single() == hit)
+                            && (self.navigation.primary.double || self.selection.single() == hit)
                         {
                             self.reveal(PanelTab::Properties);
                         }
                     }
                     (Tab::Pcb, Tool::Select) => {
-                        if (response.double_clicked()
-                            || self.pick_candidates(&state, &view, pointer).is_empty())
+                        let mut candidates = self.pick_candidates(&state, &view, pointer);
+                        let selected_hit = self
+                            .selection
+                            .single()
+                            .is_some_and(|id| candidates.iter().any(|r| r.0 == id));
+                        candidates.retain(|r| self.admit_id(&state, r.0, false));
+                        if (self.navigation.primary.double || candidates.is_empty())
                             && self.layer_shown(self.layer)
                             && let Some(net) = eda_engine::pours::plane_at(
                                 &state,
                                 self.layer,
                                 view.native(pointer, 0.),
                             )
+                            && self.admit("Split Plane", false)
                             && let Some(revision) = self.revision
                         {
                             self.pcb_ui.picker = None;
@@ -8410,27 +8475,31 @@ impl DesktopApp {
                             )));
                             self.status =
                                 "Parent plane selected · Double-click to assign net".into();
-                            if response.double_clicked() {
+                            if self.navigation.primary.double {
                                 self.pcb_ui.plane = Some((self.layer, net, revision));
                             }
                             return;
                         }
-                        self.choose_object(
-                            &state,
-                            &view,
-                            pointer,
-                            false,
-                            ui.input(|i| i.modifiers.shift),
-                        );
-                        if response.double_clicked() {
+                        if candidates.is_empty() {
+                            if selected_hit {
+                                self.selection.replace(None);
+                            }
+                            if self.keep_blank() || self.navigation.primary.shift {
+                                return;
+                            }
+                        }
+                        if !candidates.is_empty() {
+                            self.fixed = Default::default();
+                            self.primitive = Default::default();
+                            self.graphics = Default::default();
+                        }
+                        let first = candidates.first().map(|r| r.0);
+                        self.choose_object(&state, &view, pointer, false, candidates);
+                        if self.navigation.primary.double {
                             if self.pcb_ui.picker.is_none()
                                 && self.selected_patterns(&state).is_none()
                             {
-                                self.selection.replace(
-                                    self.pick_candidates(&state, &view, pointer)
-                                        .first()
-                                        .map(|r| r.0),
-                                );
+                                self.selection.replace(first);
                             }
                             self.reveal(PanelTab::Properties);
                         }
@@ -8762,6 +8831,9 @@ impl DesktopApp {
     }
 
     fn editor_keys(&mut self, ui: &mut egui::Ui) {
+        if self.interrupt_primary(ui) {
+            return;
+        }
         if self.jumper_keys(ui) {
             return;
         }
@@ -9431,6 +9503,9 @@ impl DesktopApp {
 }
 
 impl eframe::App for DesktopApp {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        crate::desktop::ui::gestures::ordered_input(ctx, input);
+    }
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         if self.production_dialog(ui.ctx()) {
             return;

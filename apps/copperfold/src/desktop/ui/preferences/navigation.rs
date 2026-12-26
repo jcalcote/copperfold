@@ -103,7 +103,7 @@ impl PreferencePage {
             Graphical => (
                 2,
                 "Graphical Editing",
-                "net color override generic symbol mode ansi iec resistors always drag orthogonal center clipboard reference reset parts designators on paste",
+                "click clears selection shift click to select primitives enable auto pan fixed jump recenter speed step size net color override generic symbol mode ansi iec resistors always drag orthogonal center clipboard reference reset parts designators on paste",
             ),
             Colors => (2, "Colors", "palette wire pin junction bus symbol"),
             Sheet => (
@@ -114,7 +114,7 @@ impl PreferencePage {
             Scene => (
                 3,
                 "General",
-                "protect locked objects 3d scene rotation panning",
+                "click clears selection shift click to select primitives enable auto pan autopan fixed size jump re-center shift accelerate decelerate ballistic adaptive pixels mils speed step size protect locked objects 3d scene rotation panning",
             ),
             Routing => (
                 3,
@@ -282,7 +282,7 @@ fn dropdown(ui: &mut egui::Ui, text: &str, contents: impl FnOnce(&mut egui::Ui))
     ));
 }
 
-pub(super) fn band(ui: &mut egui::Ui, label: &str) {
+pub(in super::super) fn band(ui: &mut egui::Ui, label: &str) {
     ui.add_space(4.);
     egui::Frame::new()
         .fill(ui.visuals().window_fill().gamma_multiply(1.25))

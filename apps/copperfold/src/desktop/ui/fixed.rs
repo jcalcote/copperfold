@@ -18,6 +18,13 @@ pub(super) struct Editor {
     properties: Option<(FixedCopper, FixedCopper)>,
 }
 impl Editor {
+    pub(super) fn cancel_drag(&mut self) {
+        self.drag = None;
+        self.held_vertex = None;
+    }
+    pub(super) fn panning(&self) -> bool {
+        self.placement.is_some() || self.drag.is_some()
+    }
     pub(super) fn pending_edit(&self) -> bool {
         self.placement.is_some()
             || self.drag.is_some()
@@ -64,6 +71,13 @@ struct Drag {
     degrees: f64,
     flip_x: bool,
     flip_y: bool,
+}
+pub(super) fn guarded_kind(kind: CopperKind) -> &'static str {
+    if kind == CopperKind::Region {
+        "Region"
+    } else {
+        name(kind)
+    }
 }
 fn name(kind: CopperKind) -> &'static str {
     match kind {
@@ -636,7 +650,7 @@ impl DesktopApp {
         {
             return;
         }
-        let cursor = r.hover_pos().map(|pos| v.native(pos, self.grid));
+        let cursor = self.navigation.hover(r).map(|pos| v.native(pos, self.grid));
         if cursor.is_some() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
         }
@@ -899,13 +913,22 @@ impl DesktopApp {
                 .iter()
                 .enumerate()
                 .rev()
-                .filter(|(_, f)| self.hits_fixed(f, v, pos))
+                .filter(|(_, f)| {
+                    self.hits_fixed(f, v, pos)
+                        && self.admit(
+                            guarded_kind(f.kind),
+                            drag && self.fixed.selected == Some(f.id),
+                        )
+                })
                 .collect();
             let picked = active
-                .filter(|f| handle.is_some() || self.hits_fixed(f, v, pos))
+                .filter(|f| {
+                    handle.is_some()
+                        || self.hits_fixed(f, v, pos) && self.admit(guarded_kind(f.kind), drag)
+                })
                 .or_else(|| hits.first().map(|&(_, f)| f));
             if !drag && !hits.is_empty() && handle.is_none() && self.pcb_ui.popup_enabled {
-                let mut candidates = self.pick_candidates(s, v, pos);
+                let mut candidates = self.primary_candidates(s, v, pos);
                 candidates.extend(hits.iter().map(|(i, f)| {
                     (
                         f.id,
@@ -950,13 +973,17 @@ impl DesktopApp {
                 if !drag || f.locked {
                     return true;
                 }
-            } else {
+            } else if !self.keep_blank() {
                 self.fixed = Default::default();
             }
         }
         if let Some(motion) = &self.fixed.drag {
             let end = r.drag_stopped_by(egui::PointerButton::Primary);
-            if let Some(pos) = ui.input(|i| i.pointer.latest_pos()) {
+            if let Some(pos) = self
+                .navigation
+                .logical_cursor()
+                .or_else(|| ui.input(|i| i.pointer.latest_pos()))
+            {
                 let preview = motion.preview(v.native(
                     pos,
                     if matches!(motion.handle, Handle::Rotate) {

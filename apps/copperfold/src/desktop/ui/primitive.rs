@@ -48,6 +48,13 @@ pub(super) struct Editor {
     drag: Option<(Point, bool, Option<usize>)>,
 }
 impl Editor {
+    pub(super) fn cancel_drag(&mut self) {
+        self.drag = None;
+        self.group_drag = None;
+    }
+    pub(super) fn panning(&self) -> bool {
+        self.placing || self.drag.is_some() || self.group_drag.is_some()
+    }
     pub(super) fn drawing(&mut self, id: Id) {
         if self.placing
             && let Some(o) = &mut self.draft
@@ -95,6 +102,19 @@ fn face(l: Layer) -> Face {
         Face::Bottom
     } else {
         Face::Top
+    }
+}
+fn guarded_kind(k: Kind) -> &'static str {
+    match k {
+        Kind::Cutout => "Cutout",
+        Kind::Slot => "Slot",
+        Kind::Mask => "Mask",
+        Kind::Paste => "Paste",
+        Kind::Dimension => "Dimension",
+        Kind::Arc | Kind::KeepoutArc => "Arc",
+        Kind::KeepoutRegion => "Region",
+        Kind::Line => "Track",
+        _ => label(k),
     }
 }
 fn label(k: Kind) -> &'static str {
@@ -1569,7 +1589,7 @@ impl DesktopApp {
             }
             return true;
         }
-        let cursor = r.hover_pos().map(|q| v.native(q, self.grid));
+        let cursor = self.navigation.hover(r).map(|q| v.native(q, self.grid));
         if (self.primitive.drag.is_some() || self.primitive.detached) && r.secondary_clicked() {
             self.reset_editor_interaction();
             return true;
@@ -1884,6 +1904,7 @@ impl DesktopApp {
                             && visible(o)
                             && s.pcb.pattern(o.id).is_none()
                             && hit(o, v, q)
+                            && self.admit(guarded_kind(o.kind), false)
                     })
                     .map(|(i, o)| {
                         (
@@ -1910,14 +1931,17 @@ impl DesktopApp {
                     })
                     .collect::<Vec<_>>();
                 if !choices.is_empty() {
-                    choices.extend(self.pick_candidates(s, v, q));
+                    choices.extend(self.primary_candidates(s, v, q));
                     choices.extend(
                         s.pcb
                             .board
                             .fixed_copper
                             .iter()
                             .enumerate()
-                            .filter(|(_, f)| self.hits_fixed(f, v, q))
+                            .filter(|(_, f)| {
+                                self.hits_fixed(f, v, q)
+                                    && self.admit(fixed::guarded_kind(f.kind), false)
+                            })
                             .map(|(i, f)| {
                                 (
                                     f.id,
@@ -1961,10 +1985,15 @@ impl DesktopApp {
                                 && visible(o)
                                 && s.pcb.pattern(o.id).is_none()
                                 && hit(o, v, q)
+                                && (self.primitive.detached
+                                    || self.admit(guarded_kind(o.kind), false))
                         })
                     })
             });
             let picked = picked.cloned();
+            if picked.is_none() && self.keep_blank() && !self.primitive.detached {
+                return false;
+            }
             let editing_owner = self.primitive.editing_owner;
             let detached = self.primitive.detached;
             if detached && picked.is_none() {

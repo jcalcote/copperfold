@@ -127,12 +127,12 @@ pages!(
  wiring.snap,wiring.electrical,wiring.radius,wiring.grid_style,wiring.visible_um,wiring.mils,wiring.metric,wiring.imperial,
  wiring.dots,wiring.split,wiring.crossover,wiring.in_place,wiring.mark_manual,wiring.increment,wiring.mode,wiring.multiple,
  wiring.length_um,wiring.box_display,wiring.ends] [],
- Graphical=> [] [reset_designators_on_paste,clipboard_reference,center_pickup,drag_orthogonal,always_drag,iec_symbols,hide_sheet_colors] [],
+ Graphical=> [] [sheet_mouse,reset_designators_on_paste,clipboard_reference,center_pickup,drag_orthogonal,always_drag,iec_symbols,hide_sheet_colors] [],
  Colors=> [] [palette] [],
  Sheet=> [] [new_sheet.width,new_sheet.height,new_sheet.style.appearance,new_sheet.style.columns,new_sheet.style.rows,
  new_sheet.style.origin,new_sheet.style.margins,new_sheet.style.show_zones,new_sheet.style.title_block]
  [new_sheet.style.title,new_sheet.style.document_number,new_sheet.style.revision,new_sheet.style.drawn_by],
- Scene=> [] [rotation_step,scene_steps,routing.protect_locked] [],
+ Scene=> [] [pcb_mouse,rotation_step,scene_steps,routing.protect_locked] [],
  Routing=> [] [pin_swapping,routing.pickup,routing.terminate] [],
  Simulation=> [] [libraries.show,generate_symbol] [libraries.folder,libraries.installed],
 );
@@ -212,7 +212,7 @@ const FORMAT: &str = "Copperfold Preferences";
 pub(super) fn encode(draft: &Preferences, startup: bool) -> Result<Vec<u8>> {
     let file = File {
         format: FORMAT.into(),
-        version: if startup { 1 } else { 2 },
+        version: if startup { 1 } else { 3 },
         scope: if startup {
             HostScope::Startup
         } else {
@@ -225,7 +225,7 @@ pub(super) fn encode(draft: &Preferences, startup: bool) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-pub(super) fn decode(bytes: &[u8]) -> Result<(Preferences, bool, bool)> {
+pub(super) fn decode(bytes: &[u8]) -> Result<(Preferences, bool, u32)> {
     ensure!(
         bytes.iter().find(|c| !c.is_ascii_whitespace()) == Some(&b'{'),
         "Expected a Copperfold .cfprefs object"
@@ -233,11 +233,25 @@ pub(super) fn decode(bytes: &[u8]) -> Result<(Preferences, bool, bool)> {
     let mut file: File = serde_json::from_slice(bytes)?;
     ensure!(
         file.format == FORMAT
-            && (file.version == 1 || file.version == 2 && file.scope == HostScope::Project),
-        "Choose Copperfold Preferences version 1 or 2"
+            && (file.version == 1
+                || matches!(file.version, 2 | 3) && file.scope == HostScope::Project),
+        "Choose Copperfold Preferences version 1, 2 or 3"
     );
     let startup = file.scope == HostScope::Startup;
     let legacy = file.version == 1;
+    if file.version < 3 && !startup {
+        for (name, pcb) in [("sheet_mouse", false), ("pcb_mouse", true)] {
+            ensure!(
+                file.settings
+                    .insert(
+                        name.into(),
+                        serde_json::value::to_raw_value(&gestures::Options::new(pcb))?
+                    )
+                    .is_none(),
+                "Unexpected mouse settings before version 3"
+            );
+        }
+    }
     if legacy && !startup {
         for key in ["schematic_shortcuts", "pcb_shortcuts"] {
             ensure!(
@@ -254,7 +268,7 @@ pub(super) fn decode(bytes: &[u8]) -> Result<(Preferences, bool, bool)> {
     Ok((
         Preferences::unpack(file.settings, startup)?,
         startup,
-        legacy,
+        file.version,
     ))
 }
 
@@ -436,7 +450,7 @@ mod tests {
         let text = String::from_utf8(encode(&fixture(), false)?)?;
         let file: Value = serde_json::from_str(&text)?;
         for (key, val) in [
-            ("version", json!(3)),
+            ("version", json!(4)),
             ("scope", json!("Startup")),
             ("format", json!("DXPPrf")),
             ("other", json!(1)),
@@ -475,4 +489,47 @@ mod tests {
         assert!(decode(&serde_json::to_vec(&missing)?).is_err());
         Ok(())
     }
+}
+
+#[test]
+fn mouse_page_transfer_legacy_and_validation() -> Result<()> {
+    use PreferencePage::*;
+    let mut p = Preferences::default();
+    p.sheet_mouse.shift = true;
+    p.sheet_mouse.guarded = ["Wire".to_string()].into();
+    p.pcb_mouse.clear = false;
+    p.pcb_mouse.style = gestures::Style::Accelerate;
+    p.pcb_mouse.steps = ["1 mm".into(), "300 mil".into()];
+    let bytes = encode(&p, false)?;
+    let (mut loaded, _, _) = decode(&bytes)?;
+    assert_eq!(p, loaded);
+    assert!(Scene.matches(false, "ballistic shift step"));
+    assert!(Graphical.matches(false, "shift click primitives"));
+    loaded.restore(Reset::Page(Graphical), false);
+    assert_eq!(loaded.sheet_mouse, gestures::Options::new(false));
+    assert_eq!(loaded.pcb_mouse, p.pcb_mouse);
+    loaded.restore(Reset::Branch(Scene.info().0), false);
+    assert_eq!(loaded, Preferences::default());
+    let mut old: Value = serde_json::from_slice(&bytes)?;
+    old["version"] = 2.into();
+    for key in ["sheet_mouse", "pcb_mouse"] {
+        old["settings"].as_object_mut().unwrap().remove(key);
+    }
+    assert_eq!(
+        decode(&serde_json::to_vec(&old)?)?.0,
+        Preferences::default()
+    );
+    for (field, value) in [
+        ("steps", serde_json::json!(["20", "10"])),
+        ("steps", serde_json::json!(["-1mil", "2mm"])),
+        ("style", "Off".into()),
+        ("guarded", serde_json::json!(["Wire"])),
+        ("speed", "NaN".into()),
+        ("speed", "0".into()),
+    ] {
+        let mut invalid: Value = serde_json::from_slice(&bytes)?;
+        invalid["settings"]["pcb_mouse"][field] = value;
+        assert!(decode(&serde_json::to_vec(&invalid)?).is_err());
+    }
+    Ok(())
 }

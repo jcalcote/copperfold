@@ -120,7 +120,17 @@ impl DesktopApp {
             let Some((id, position, corner)) = hit else {
                 return false;
             };
-            if !self.allows(id) || self.selection.rectangle.is_some() {
+            if !self.allows(id)
+                || self.selection.rectangle.is_some()
+                || !self.sch_filter.interfaces && !self.documents.hierarchy.navigate
+            {
+                return false;
+            }
+            if self.next_drag_mode.is_none()
+                && !self.documents.hierarchy.navigate
+                && !(response.clicked() && ui.input(|i| i.modifiers.ctrl))
+                && !self.admit_id(state, id, response.drag_started())
+            {
                 return false;
             }
             if response.hovered()

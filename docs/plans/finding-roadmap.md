@@ -301,9 +301,7 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-478 | Navigate specialist popup families | Desktop | Usability | Desirable | Large | M22 · Workspace and input | - |
 | DC-479 | Search the command surface | Desktop | Usability | Desirable | Medium | M22 · Workspace and input | - |
 | DC-480 | Assign personal command bitmaps | Desktop | Specialized | Post-1.0 | Medium | M22 · Workspace and input | - |
-| DC-027 | Tune edge panning | Desktop | Usability | Desirable | Small | M22 · Workspace and input | - |
 | DC-028 | Check X11 drop sequencing | Desktop | Verification | Undecided | Medium | M22 · Workspace and input | - |
-| DC-030 | Customize selection gestures | Desktop | Usability | Desirable | Small | M22 · Workspace and input | - |
 | DC-255 | Verify chooser ownership | Desktop | Verification | Required | Medium | M22 · Workspace and input | - |
 | DC-263 | Verify Wayland file drops | Desktop | Verification | Undecided | Medium | M22 · Workspace and input | - |
 | DC-315 | Reproduce rapid Wayland selection | Desktop | Verification | Required | Medium | M22 · Workspace and input | - |

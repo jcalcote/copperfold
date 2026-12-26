@@ -12,6 +12,11 @@ pub(super) struct Pick {
     revision: Option<eda_model::ProjectRevision>,
     stage: Stage,
 }
+impl Pick {
+    pub(super) fn carrying(&self) -> bool {
+        matches!(self.stage, Stage::Carry { .. })
+    }
+}
 #[derive(Clone, Copy)]
 pub(super) enum Stage {
     Move,
@@ -137,7 +142,10 @@ impl DesktopApp {
         let key = |k| ui.input(|i| i.key_pressed(k));
         let mods = ui.input(|i| i.modifiers);
         let drag = r.drag_started_by(egui::PointerButton::Primary);
-        let cursor = r.hover_pos().or_else(|| r.interact_pointer_pos());
+        let cursor = self
+            .navigation
+            .hover(r)
+            .or_else(|| r.interact_pointer_pos());
         if self.room_pick.is_none() {
             if rooms.is_empty()
                 || self.dragging
@@ -156,7 +164,9 @@ impl DesktopApp {
             let Some((index, handle)) = hit(rooms, v, at) else {
                 return false;
             };
-            if matches!(handle, Handle::Body) && !self.pick_candidates(s, v, at).is_empty() {
+            if !self.admit("Room", false)
+                || matches!(handle, Handle::Body) && !self.primary_candidates(s, v, at).is_empty()
+            {
                 return false;
             }
             let room = &rooms[index];

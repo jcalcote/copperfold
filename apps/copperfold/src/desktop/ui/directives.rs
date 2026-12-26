@@ -230,6 +230,14 @@ fn constrained(a: Point, p: Point, mode: u8) -> Point {
     }
 }
 impl Editor {
+    pub(super) fn dragging(&self) -> bool {
+        self.drag.is_some()
+    }
+
+    pub(super) fn choosing(&self) -> bool {
+        self.choose.is_some()
+    }
+
     pub(super) fn reset_interaction(&mut self) {
         if self.pending() {
             self.placement = None;
@@ -401,8 +409,13 @@ impl DesktopApp {
                 !ui.ctx().text_edit_focused() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             // Space rotates even after Tab gave the canvas keyboard focus.
             let clicked = response.clicked_by(egui::PointerButton::Primary);
-            let pos = drawing::release_position(ui, response, egui::PointerButton::Primary)
-                .filter(|p| clicked && v.rect.contains(*p))
+            let pos = self
+                .navigation
+                .logical_cursor()
+                .or_else(|| {
+                    drawing::release_position(ui, response, egui::PointerButton::Primary)
+                        .filter(|p| clicked && v.rect.contains(*p))
+                })
                 .or(pointer)
                 .or_else(|| response.hover_pos());
             let Some(pos) = pos.or_else(|| (escape || entering).then_some(v.rect.center())) else {
@@ -540,7 +553,10 @@ impl DesktopApp {
                 }
                 let mut h = None;
                 if let Kind::Blanket(b) = &d.kind {
-                    if toggle(b, v).contains(pos) && response.clicked() {
+                    if toggle(b, v).contains(pos)
+                        && response.clicked()
+                        && self.admit_id(s, d.id, false)
+                    {
                         if d.locked {
                             self.status = "Unlock in Properties first".into()
                         } else {
@@ -580,7 +596,10 @@ impl DesktopApp {
                     h = Some(Handle::Move)
                 }
                 let Some(h) = h else { continue };
-                if !self.selection.contains(d.id) && self.context_candidates(s, v, pos).len() > 1 {
+                if !self.admit_id(s, d.id, started) {
+                    continue;
+                }
+                if !self.selection.contains(d.id) && self.primary_candidates(s, v, pos).len() > 1 {
                     continue;
                 }
                 if started && self.selection.ids.len() <= 1 {
@@ -600,7 +619,10 @@ impl DesktopApp {
                 self.directive.drag = None;
                 return true;
             }
-            let Some(pos) = drawing::release_position(ui, response, egui::PointerButton::Primary)
+            let Some(pos) = self
+                .navigation
+                .logical_cursor()
+                .or_else(|| drawing::release_position(ui, response, egui::PointerButton::Primary))
                 .or_else(|| ui.input(|i| i.pointer.interact_pos()))
             else {
                 self.directive.drag = None;

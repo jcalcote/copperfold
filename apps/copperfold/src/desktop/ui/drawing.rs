@@ -90,6 +90,18 @@ enum Mode {
     },
 }
 impl Editor {
+    pub(super) fn panning(&self) -> bool {
+        self.gesture.is_some() && !self.paused
+    }
+
+    pub(super) fn cancel_drag(&mut self) {
+        if matches!(
+            self.gesture.as_ref().map(|g| &g.mode),
+            Some(Mode::Move { held: true, .. })
+        ) {
+            self.gesture = None;
+        }
+    }
     pub(super) fn busy(&self) -> bool {
         self.gesture.is_some() || self.inline.is_some()
     }

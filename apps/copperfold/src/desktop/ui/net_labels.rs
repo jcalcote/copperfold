@@ -745,10 +745,9 @@ impl DesktopApp {
         if !planting
             && response.drag_started_by(egui::PointerButton::Primary)
             && let Some(origin) = ui.input(|i| i.pointer.press_origin())
-            && let Some((id, _)) = bounds
-                .iter()
-                .rev()
-                .find(|(id, rect)| self.allows(*id) && rect.contains(origin))
+            && let Some((id, _)) = bounds.iter().rev().find(|(id, rect)| {
+                self.allows(*id) && rect.contains(origin) && self.admit_id(state, *id, true)
+            })
             && let Some(label) = state.schematic.labels.iter().find(|label| label.id == *id)
         {
             self.selection.replace(Some(*id));
@@ -1451,6 +1450,7 @@ impl DesktopApp {
                             !self.sch_filter.text.active()
                                 && self.allows(*id)
                                 && r.contains(pointer)
+                                && self.admit_id(state, *id, false)
                         })
                         .map(|x| x.0)
                 })

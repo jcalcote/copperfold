@@ -223,7 +223,13 @@ impl Exchange {
                 let noun = if count == 1 { "page" } else { "pages" };
                 *notice = format!("Loaded {count} {noun} into draft. Review before Apply.");
             } else {
-                let (source, limited, legacy) = portable::decode(&file.bytes)?;
+                let (mut source, limited, version) = portable::decode(&file.bytes)?;
+                let legacy = version == 1;
+                // The two existing pages in older files carried no gestures.
+                if version < 3 {
+                    source.sheet_mouse.clone_from(&draft.sheet_mouse);
+                    source.pcb_mouse.clone_from(&draft.pcb_mouse);
+                }
                 self.review = Some(Review {
                     file,
                     source,
@@ -405,6 +411,8 @@ mod tests {
         let fields = file["settings"].as_object_mut().unwrap();
         fields.remove("schematic_shortcuts");
         fields.remove("pcb_shortcuts");
+        fields.remove("sheet_mouse");
+        fields.remove("pcb_mouse");
         assert!(portable::decode(&serde_json::to_vec(&file)?).is_err());
         file["version"] = 1.into();
         fs::write(&path, serde_json::to_vec(&file)?)?;

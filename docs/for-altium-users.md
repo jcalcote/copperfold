@@ -44,6 +44,21 @@ Open the gear at startup or in a project. In the schematic or PCB editor, **T** 
 
 The Copperfold file omits paths, templates, sheet title text, credentials, saved layouts, object placement defaults and project data. Check local folders before enabling automatic backups or global history. Copperfold reads its earlier local settings automatically. Altium DXPPrf files are unsupported.
 
+## Configure selection and edge panning (current source build)
+
+Open **Preferences → Schematic → Graphical Editing** or **PCB Editor → General**. The settings apply separately to each editor across projects. Older local profiles start with both editors clearing on blank clicks and no Shift requirement. Project preferences files now use version 3. Loading a version 1 or 2 file keeps your current mouse options.
+
+- Turn off **Click Clears Selection** to keep the selection when you click empty space. A plain pick still replaces the previous selection. Shift-click adds or removes one member. Click the sole selected object again to deselect it.
+- Turn on **Shift Click To Select**, choose **Primitives…**, then **All Off**. Check **Wire** on the schematic or **Track** on the PCB. Click **OK**, then **Apply**. Clicking a protected object or dragging it accidentally leaves it in place. Shift-click to select it first. You can still drag a selected member or its handles. Window selection, explicit commands and panel selections keep their own scope. Shift does not bypass a selection filter or unlock copper.
+- The lists follow Copperfold's editable objects. **Graphic** groups sheet drawing shapes and images. **Text** includes sheet notes, frames and tables. **Parameter** includes custom component fields. Harness objects use their underlying bus or interface type. Pins belong to their component. On the PCB, component legends belong to **Component**, mounting holes to **Pad** and tuning patterns to **Track**. Keepouts follow their shape. Footprint artwork, individual board outline edges and other features without independent selection have no separate checkbox. Specialized property editors and caption groups retain their own selection rules.
+
+During placement or movement, hold the pointer within 14 logical points of a canvas edge to pan. Move inward to stop. Use **Enable Auto Pan** to turn this off. Wheel bindings stay in **System → Mouse Wheel Configuration**. Step sizes accept mil or mm, with mil assumed for bare numbers. A jump covers at most 40% of the shorter view dimension, and a slow frame contributes at most 50 ms of motion.
+
+- **Fixed Jump** uses Step Size, or Shift Step Size while Shift is held. Sheet speed ranges from 2 to 12 jumps per second. **Auto Pan ReCenter** makes one step and centers the logical cursor.
+- PCB jumps run at 8 per second. **Shift Accelerate** ramps from the lower to the upper step over one second. **Shift Decelerate** starts at the upper step and ramps down. Release Shift to return to the starting speed. **Ballistic** varies with distance into the edge band. Shift gives the upper step.
+- **Adaptive** defaults to 1200 physical pixels per second. Choose **Mils/Sec** to set a board distance per second. Copperfold estimates vacant space with a 96-point square at the pointer. If it misses component and via centers, track segment bounds and outline segment bounds, motion slows to one quarter.
+- PCB **Re-Center** brings the board location under the pointer to the middle of the view. Both centering modes show an orange target without moving the operating system pointer. Check the preview before placing. Bring the pointer back inside the edge band’s inner boundary to resume ordinary movement.
+
 ## Menus and editor shortcuts (current source build)
 
 On an idle schematic or PCB, press **Alt** plus an underlined heading letter or use its plain popup key. Follow the underlined letters one at a time. Try **P, W** for Wire, **P, T** for Interactive Routing, **V, D** for Fit Document, **V, F** for Fit All Objects or **T, P** for editor Preferences. **S** opens Select and **Alt+S** opens Simulate on a schematic. **X, A** clears the selection. Arrow keys and Enter work in open menus. **Esc** backs out.

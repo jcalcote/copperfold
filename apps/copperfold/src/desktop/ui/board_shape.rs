@@ -382,7 +382,7 @@ impl DesktopApp {
             if opt.single { "Single" } else { "Paired" }
         );
         let mut points = self.path.clone();
-        if let Some(pos) = r.hover_pos() {
+        if let Some(pos) = self.navigation.hover(r) {
             let border = opt
                 .modify
                 .then(|| edge_at(&self.original_outline, view, pos, self.grid))
@@ -453,7 +453,7 @@ impl DesktopApp {
             self.reset_editor_interaction();
             return;
         }
-        let Some(cursor) = r.hover_pos() else {
+        let Some(cursor) = self.navigation.hover(r) else {
             return;
         };
         let at = view.native(cursor, self.grid);

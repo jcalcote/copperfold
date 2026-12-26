@@ -693,7 +693,10 @@ impl DesktopApp {
         s: &mut ProjectState,
     ) -> bool {
         self.block_editor.duplicate_cursor = None;
-        self.block_editor.cursor = response.hover_pos().map(|p| view.native(p, self.grid));
+        self.block_editor.cursor = self
+            .navigation
+            .hover(response)
+            .map(|p| view.native(p, self.grid));
         if let Some((rev, ids, cut)) = &self.block_editor.reference {
             if self.revision != *rev || self.selection.ids != *ids || response.secondary_clicked() {
                 self.status = "Clipboard operation canceled".into();
@@ -742,16 +745,20 @@ impl DesktopApp {
                 })
                 .or_else(|| wire_at(s, view, at))
             && self.allows(id)
+            && (explicit || self.admit_id(s, id, true))
             && self.selection.rectangle.is_none()
             && (explicit
                 || !self.selection.contains(id)
                 || (self.selection.single() == Some(id) && buses::lines(s).any(|b| b.id == id)))
-            && schematic_component_at(s, view, at, 8.).is_none()
-            && !s
-                .schematic
-                .labels
-                .iter()
-                .any(|l| view.screen(l.position).distance(at) < 10.)
+            && schematic_component_at(s, view, at, 8.).is_none_or(|id| {
+                !self.sch_filter.components || !self.allows(id) || !self.admit_id(s, id, true)
+            })
+            && !s.schematic.labels.iter().any(|l| {
+                view.screen(l.position).distance(at) < 10.
+                    && self.sch_filter.labels
+                    && self.allows(l.id)
+                    && self.admit_id(s, l.id, true)
+            })
         {
             let anchor = buses::lines(s)
                 .find(|b| b.entry && b.id == id)
@@ -844,7 +851,7 @@ impl DesktopApp {
                     .map(|(_, p)| view.screen(p))
             })
             .or_else(|| response.interact_pointer_pos())
-            .or_else(|| response.hover_pos());
+            .or_else(|| self.navigation.hover(response));
         let Some(pointer) = pointer else {
             if g.mouse_drag && !ui.input(|i| i.pointer.primary_down()) {
                 self.block_editor.cancel();

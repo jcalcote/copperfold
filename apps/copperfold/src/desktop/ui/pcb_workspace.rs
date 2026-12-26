@@ -598,16 +598,25 @@ impl DesktopApp {
         }
     }
 
+    pub(super) fn drag_filter(&self, s: &ProjectState) -> SelectionFilter {
+        let mut f = self.pcb_ui.filter;
+        let id = self.selection.single();
+        f.tracks &= !self.guards("Track") || s.pcb.tracks.iter().any(|t| Some(t.id) == id);
+        f.vias &= !self.guards("Via") || s.pcb.vias.iter().any(|v| Some(v.id) == id);
+        f.components &=
+            !self.guards("Component") || s.pcb.components.iter().any(|c| Some(c.id) == id);
+        f
+    }
     pub(super) fn choose_object(
         &mut self,
         state: &ProjectState,
         view: &View,
         pos: Pos2,
         cycle: bool,
-        toggle: bool,
+        mut candidates: Vec<(Id, String)>,
     ) {
+        let toggle = !cycle && self.navigation.primary.shift;
         self.pcb_ui.last_pick = Some(view.native(pos, 0.));
-        let mut candidates = self.pick_candidates(state, view, pos);
         if toggle
             && !cycle
             && candidates

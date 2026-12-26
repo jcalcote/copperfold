@@ -3497,3 +3497,13 @@ DC-373–376 retain table editing, generated schedules, controlled templates and
 | B1–2 | J1–F1 changed to an airwire, undo restored the track, redo removed it and final undo, save and reopen preserved the fixture. | Pointer, Alt+U and U,U, all five access letters, Down/Enter and Escape. Cancellation kept the project unchanged. Scope access verified separately from lock and room boundary permutations. |
 | B3–6 | Copied Wire assigned F7 independently. The original retained Ctrl+W. Profile-level changes kept engineering files intact. | Double-click unused area, right-click link and duplicate, modifier drags, empty main recovery, restart. Locked to known actions. Fixed sections, supported images and missing specialist popups documented separately. |
 | B7 | Active Bar reused Net Label. Help changed wire mode and removed the pending anchor. No extra edit. | Hold and right-click on group, Shift+F1 choices before and after a point, planning mode then shape handles. Local F1 guidance. Windows and macOS unverified. |
+
+### W11/W14 · Graphical editing and navigation · 2026-12-26
+
+[Controls and sources G1–6](014-m05.md) · [Review, measurements and limits](../verification/014-m05.md) · ENV-003 · DC-027/030/315. Power IO copies, nested KWin X11 and native Wayland.
+
+| Check | Design outcome | Entry and recovery |
+| --- | --- | --- |
+| G1–3 | Independent guarded Wire and Track, other kinds still available. Selection alone left fixtures unchanged. | Gear or T,P, search, Primitives, All Off, wheel, individual ticks, OK. Plain skipped, Shift picked, blank retained and re-click cleared. Both lists and narrow page inspected. |
+| G4–5 | TP4 lead finished at pin, undo, save and reopen restored original. No component movement after cancellation. | P,W, edge, Tab pause, resume, Shift+F1 and Esc. P,T edge motion, measured speed and unit changes. Selected R1 to edge, cancel before release, Z → Zoom Last and D2 selection. Logical center indicator substitutes for pointer warp. |
+| G6 | Burst enclosure and paced enclosure selected the same four items. Zoom during enclosure retained its starting corner. | Two Page Ups, drag across R1/D2. Ctrl+A and replacement text passed ordered input test. A late Wayland modifier can still insert a literal character. Physical comparison, Windows and macOS remain unverified. |

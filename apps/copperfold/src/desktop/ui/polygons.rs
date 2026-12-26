@@ -23,6 +23,18 @@ pub(super) struct Manager {
     copper_context: Option<Id>,
     component_context: Option<Id>,
 }
+impl Manager {
+    pub(super) fn panning(&self) -> bool {
+        !self.paused
+            && (self.drawing || self.editing && (self.vertex.is_some() || self.anchor.is_some()))
+    }
+
+    pub(super) fn cancel_drag(&mut self) {
+        if self.editing {
+            *self = Default::default();
+        }
+    }
+}
 fn length(ui: &mut egui::Ui, n: &mut i64, name: &str) {
     let mut v = *n as f64 / NATIVE_PER_MM as f64;
     ui.label(name);
@@ -556,7 +568,9 @@ impl DesktopApp {
         let Some(z) = self.polygon_at(s, v, pos) else {
             return false;
         };
-        if !self.pick_candidates(s, v, pos).is_empty() {
+        if !self.admit("Polygon", drag && self.selection.contains(z.id))
+            || !self.primary_candidates(s, v, pos).is_empty()
+        {
             return false;
         }
         let selected = self.selection.single() == Some(z.id);
@@ -1337,7 +1351,7 @@ impl DesktopApp {
             self.status = "Polygon edit cancelled".into();
             return true;
         }
-        let cursor = r.hover_pos().map(|pos| v.native(pos, self.grid));
+        let cursor = self.navigation.hover(r).map(|pos| v.native(pos, self.grid));
         let mut finish = r.secondary_clicked() || esc;
         let mut preview = vec![];
         let mut ghost = None;
@@ -1421,7 +1435,7 @@ impl DesktopApp {
                 m.anchor = None;
             }
         } else {
-            if let Some(pos) = r.hover_pos() {
+            if let Some(pos) = self.navigation.hover(r) {
                 let n = z.outline.len();
                 let corner = z
                     .outline

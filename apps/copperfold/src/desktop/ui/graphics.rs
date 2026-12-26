@@ -15,6 +15,14 @@ pub(super) struct Graphics {
     drag: Option<(Point, BoardGraphic)>,
 }
 impl Graphics {
+    pub(super) fn cancel_drag(&mut self) {
+        self.drag = None;
+    }
+    pub(super) fn panning(&self) -> bool {
+        self.placing
+            || self.drag.is_some()
+            || matches!(self.resize, Some(Resize::Handles { drag: Some(_), .. }))
+    }
     pub(super) fn busy(&self) -> bool {
         self.placing || self.resize.is_some() || self.dialog.is_some() || self.drag.is_some()
     }
@@ -701,7 +709,9 @@ impl DesktopApp {
         if self.tool != Tool::Select || self.dragging || self.polygon_active() {
             return false;
         }
-        let pointer = r.interact_pointer_pos().or_else(|| r.hover_pos());
+        let pointer = r
+            .interact_pointer_pos()
+            .or_else(|| self.navigation.hover(r));
         if self.graphics.resize.is_some() {
             self.resize_canvas(ui, r, p, v, s);
             return true;
@@ -774,8 +784,11 @@ impl DesktopApp {
             };
             if let Some(pos) = pos
                 && let Some(g) = self.graphic_hit(s, v, pos)
+                && self.admit("Graphic", drag && self.graphics.selected == Some(g.id))
             {
                 self.selection.replace(None);
+                self.primitive = Default::default();
+                self.fixed = Default::default();
                 self.graphics.selected = Some(g.id);
                 self.status =
                     "Graphic selected • Drag to move • Enter to edit • Delete to remove".into();
@@ -791,7 +804,9 @@ impl DesktopApp {
                 }
                 return true;
             }
-            self.graphics.selected = None;
+            if !self.keep_blank() {
+                self.graphics.selected = None;
+            }
         }
         if let Some((start, old)) = &self.graphics.drag {
             if let Some(cursor) = pointer.or_else(|| ui.input(|i| i.pointer.latest_pos())) {
@@ -947,7 +962,11 @@ impl DesktopApp {
         }
         let mut preview = None;
         if let Some((i, from)) = *drag {
-            if let Some(pos) = ui.input(|i| i.pointer.latest_pos()) {
+            if let Some(pos) = self
+                .navigation
+                .logical_cursor()
+                .or_else(|| ui.input(|i| i.pointer.latest_pos()))
+            {
                 let to = v.native(pos, self.grid);
                 preview = resized(original, i, Point::new(to.x - from.x, to.y - from.y));
             }

@@ -84,7 +84,7 @@ impl DesktopApp {
         };
         let s = &state.schematic.sheets[0];
         let p = ui.painter_at(v.rect);
-        let ks = matching(
+        let mut ks = matching(
             s,
             self.sch_filter,
             &p,
@@ -93,6 +93,16 @@ impl DesktopApp {
             true,
         );
         let e = &self.drawing;
+        ks.retain(|k| {
+            self.admit(
+                if matches!(k, Key::Text(_)) {
+                    "Text"
+                } else {
+                    "Graphic"
+                },
+                drag && e.selected.contains(k),
+            )
+        });
         let mut handle = None;
         if let [Key::Figure(i)] = e.selected.as_slice() {
             handle = handles(v, &s.graphics[*i])
@@ -125,12 +135,16 @@ impl DesktopApp {
                 .min_by(|a, b| a.0.distance(pos).total_cmp(&b.0.distance(pos)))
                 .map(|(_, h)| h);
         }
-        let shift = ui.input(|i| i.modifiers.shift);
+        let shift = self.navigation.primary.shift;
         let circuit = self.selection.circuit_hit(pos)
             || self.sch_filter.wires && wire_at(state, v, pos).is_some()
             || self.sch_filter.components && schematic_component_at(state, v, pos, 4.).is_some();
         if ks.is_empty() && (!drag || handle.is_none()) {
-            if !shift && !drag {
+            if !shift
+                && !drag
+                && (!self.keep_blank()
+                    || circuit && !self.primary_candidates(state, v, pos).is_empty())
+            {
                 self.drawing = Editor::default();
             }
             if shift && self.drawing.selected() && circuit {
@@ -413,7 +427,10 @@ impl DesktopApp {
             self.status = format!("{} · last point removed", kind_name(f.kind));
             return true;
         }
-        let pos = release_position(ui, r, egui::PointerButton::Primary)
+        let pos = self
+            .navigation
+            .logical_cursor()
+            .or_else(|| release_position(ui, r, egui::PointerButton::Primary))
             .or_else(|| r.hover_pos())
             .or_else(|| r.interact_pointer_pos())
             .filter(|p| v.rect.contains(*p));
