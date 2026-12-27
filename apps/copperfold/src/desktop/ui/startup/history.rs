@@ -497,6 +497,56 @@ impl Startup {
             true,
         )
     }
+    pub(super) fn reopen_after_update(&mut self) -> Result<()> {
+        let path = Preferences::path()?.with_file_name("last-desktop.json");
+        let mut layout: Layout = serde_json::from_slice(&fs::read(path)?)?;
+        let mut warnings = Vec::new();
+        if layout.group.is_none() {
+            for path in &layout.projects {
+                let open = || -> Result<Box<DesktopApp>> {
+                    ensure!(
+                        layout
+                            .manifests
+                            .iter()
+                            .any(|(p, id)| p == path && identity(p) == Some(*id)),
+                        "Project missing or replaced"
+                    );
+                    let (client, host) = crate::desktop::open_visible(path, |_, _| None)?
+                        .context("Project needs recovery")?;
+                    let mut next = Box::new(DesktopApp::new(client, host));
+                    ensure!(next.state.is_some(), "Project unavailable");
+                    next.reserve_members()?;
+                    next.group.template = layout.templates.contains(path);
+                    if let Some(host) = &next._host {
+                        host.activate()
+                    }
+                    Ok(next)
+                };
+                match open() {
+                    Ok(next) => {
+                        if let Some(a) = &mut self.editor {
+                            a.add_owner(next)
+                        } else {
+                            self.editor = Some(next)
+                        }
+                    }
+                    Err(e) => warnings.push(format!("{} · {e:#}", path.display())),
+                }
+            }
+            layout.tabs.retain(|t| {
+                t.owner.as_ref().is_none_or(|(path, ..)| {
+                    self.editor.as_ref().is_some_and(|a| {
+                        a.editors().any(|a| a.client.record.manifest_path == *path)
+                    })
+                })
+            });
+        }
+        if let Err(e) = self.restore_layout(layout, true, true, true) {
+            warnings.push(format!("{e:#}"));
+        }
+        ensure!(warnings.is_empty(), "{}", warnings.join("\n"));
+        Ok(())
+    }
     fn restore_layout(
         &mut self,
         layout: Layout,
@@ -751,6 +801,9 @@ impl eframe::App for Startup {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
             return;
         }
+        if self.update_frame(ui) {
+            return;
+        }
         if !self.initialized {
             self.initialized = true;
             if self.opening.is_none()
@@ -843,13 +896,29 @@ impl eframe::App for Startup {
                 self.feedback(error)
             }
         }
-        if let Some(saved) = exit
-            && let Err(e) = saved.write()
+        if let Some(saved) = exit {
+            match saved.write() {
+                Ok(()) => {
+                    if let Some(restart) = self.restart.take() {
+                        restart.confirm()
+                    }
+                }
+                Err(e) => {
+                    rfd::MessageDialog::new()
+                        .set_title("Cannot save desktop layout")
+                        .set_description(e.to_string())
+                        .show();
+                }
+            }
+        } else if self.restart.is_some()
+            && self.files.review.is_none()
+            && self
+                .editor
+                .as_ref()
+                .is_none_or(|a| a.group.review.is_none())
         {
-            rfd::MessageDialog::new()
-                .set_title("Cannot save desktop layout")
-                .set_description(e.to_string())
-                .show();
+            // Ordinary review was cancelled or another editor blocked exit.
+            self.restart = None;
         }
         if !self.files().requests.is_empty() {
             ui.ctx().request_repaint();

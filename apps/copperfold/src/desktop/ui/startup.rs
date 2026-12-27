@@ -8,6 +8,7 @@ mod backup;
 mod history;
 #[cfg(target_os = "linux")]
 mod linux_drop;
+pub(super) mod updates;
 use super::project_picker::{self, Picker};
 use super::{DesktopApp, preferences::Preferences, sheet_page::PageFormat};
 use crate::desktop::surface;
@@ -58,7 +59,7 @@ impl Default for NewProject {
     }
 }
 
-pub(super) fn publish(staging: &Path, folder: &Path) -> Result<()> {
+pub(crate) fn publish(staging: &Path, folder: &Path) -> Result<()> {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         use rustix::fs::{CWD, RenameFlags, renameat_with};
@@ -692,6 +693,9 @@ pub(crate) struct Startup {
     drops: linux_drop::Drops,
     backup: backup::Timer,
     initialized: bool,
+    updates: updates::Controller,
+    restart: Option<crate::update::Restart>,
+    bound: bool,
     exited: bool,
     was_free: bool,
     dialog: history::Dialog,
@@ -822,6 +826,7 @@ impl Startup {
         let (_, recovery) = std::sync::mpsc::channel();
         let worker = std::thread::spawn(move || Ok(Some((client, host))));
         Self {
+            bound: true,
             opening: Some(Opening {
                 expected: None,
                 template: false,
@@ -1518,6 +1523,10 @@ impl Startup {
                     )
                     .on_disabled_hover_text("Open a project first.");
                 });
+                updates::help(ui);
+                if self.updates.portable && ui.button("Install Copperfold…").clicked() {
+                    updates::install(ui);
+                }
             });
         });
         if self

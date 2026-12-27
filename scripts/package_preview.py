@@ -3,8 +3,10 @@
 import argparse
 import hashlib
 import json
+import mmap
 from pathlib import Path
 import plistlib
+import re
 import shutil
 import subprocess
 import sys
@@ -126,6 +128,7 @@ def main():
     parser.add_argument("--candidate", help="optional prerelease suffix, for example rc2")
     parser.add_argument("--mingw-licenses", type=Path, help="MinGW-w64 runtime license directory for a GNU Windows cross-build")
     parser.add_argument("--smoke", action="store_true", help="run the packaged executable on this host")
+    parser.add_argument("--fixture-version", help=argparse.SUPPRESS)
     parser.add_argument("--output", type=Path, default=ROOT / "dist")
     args = parser.parse_args()
     host = next(line.split()[1] for line in output("rustc", "-vV").splitlines()
@@ -139,8 +142,15 @@ def main():
         parser.error(f"{error}. Run scripts/build_ngspice.sh for the target platform.")
     version = tomllib.loads((ROOT / "Cargo.toml").read_text())["workspace"]["package"]["version"]
     label = f"{version}-{args.candidate}" if args.candidate else version
+    if args.fixture_version:
+        if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", args.fixture_version) or args.output.resolve().is_relative_to(ROOT):
+            parser.error("Use an isolated directory and a stable fixture version")
+        label = args.fixture_version
     name = "copperfold.exe" if platform == "windows" else "copperfold"
     exe = args.executable or ROOT / "target" / (target if args.target else "") / "release" / name
+    with exe.open("rb") as handle, mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ) as binary:
+        if (binary.find(b"COPPERFOLD-DISPOSABLE-FIXTURE") >= 0) != bool(args.fixture_version):
+            parser.error("Cannot mix disposable and production builds")
     directory = args.output / label
     directory.mkdir(parents=True, exist_ok=True)
     suffix = ".zip" if platform == "windows" else ".tar.gz"
@@ -151,6 +161,11 @@ def main():
             shutil.copyfile(ROOT / license_name, stage / license_name)
         shutil.copyfile(ROOT / "fixtures/libraries/LibrePCB_Base.lplib/LICENSE.txt", stage / "LibrePCB-CC0.txt")
         shutil.copyfile(ROOT / "docs/for-altium-users.md", stage / "Copperfold for Altium users.md")
+        filters = (ROOT / "docs/filter-expressions.md").read_text(encoding="utf-8")
+        for link in ("specs/014-m09.md", "../crates/eda-engine/src/filter.rs"):
+            filters = filters.replace(f"({link})", f"(https://github.com/jcalcote/copperfold/blob/main/docs/{link})")
+        filters = filters.replace("for-altium-users.md#", "Copperfold%20for%20Altium%20users.md#")
+        (stage / "filter-expressions.md").write_text(filters, encoding="utf-8")
         screenshots = stage / "images/desktop"
         screenshots.mkdir(parents=True)
         for image in ("constraint-grid.png", "applicable-rules.png", "spi-harness.png", "channel-demo.png"):
@@ -158,12 +173,24 @@ def main():
         shutil.copyfile(ROOT / f"docs/releases/{version}.md", stage / "Release notes.md")
         subprocess.run([sys.executable, ROOT / "scripts/generic_catalog.py",
                         stage / "Generic Components.html"], check=True)
+        if args.fixture_version:
+            atlas = stage / "Generic Components.html"
+            atlas.write_text(atlas.read_text(encoding="utf-8").replace(
+                f"COPPERFOLD / {version}<", f"COPPERFOLD / {label}<"), encoding="utf-8")
+            (stage / "Release notes.md").write_text(
+                f"# Copperfold {label} · Disposable upgrade rehearsal\n\n"
+                "Test installation, release verification, rollback and safe cleanup on a disposable profile.\n",
+                encoding="utf-8")
         notices = stage / "Third-party notices.txt"
         write_notices(notices, target)
         write_toolchain_notices(notices, target, args.mingw_licenses)
+        trust = (ROOT / "apps/copperfold/update-key.hex").read_text().strip()
+        if args.fixture_version:
+            trust = "disposable-fixture"
         (stage / "BUILD.txt").write_text(
             f"Copperfold {label}\nTarget {target}\nCommit {output('git', 'rev-parse', 'HEAD').strip()}\n"
-            f"Executable SHA256 {hashlib.sha256(exe.read_bytes()).hexdigest()}\n", encoding="utf-8")
+            f"Executable SHA256 {hashlib.sha256(exe.read_bytes()).hexdigest()}\n"
+            f"Update trust {trust or 'unprovisioned'}\n", encoding="utf-8")
         solver = "ngspice.exe" if platform == "windows" else "ngspice"
         runtime = stage / ("Copperfold.app/Contents/MacOS" if platform == "macos" else "") / "simulation"
         runtime.mkdir(parents=True)
@@ -174,10 +201,8 @@ def main():
         (runtime / solver).chmod(0o755)
         if platform == "windows":
             package_windows(exe, archive, report=False)
-            with zipfile.ZipFile(archive, "a", zipfile.ZIP_DEFLATED) as bundle:
-                for item in sorted(stage.rglob("*")):
-                    if item.is_file():
-                        bundle.write(item, item.relative_to(stage))
+            with zipfile.ZipFile(archive) as bundle:
+                bundle.extractall(stage)
         else:
             install = stage / name
             if platform == "macos":
@@ -195,7 +220,36 @@ def main():
                 target_file = stage / filename
                 target_file.parent.mkdir(parents=True, exist_ok=True)
                 target_file.write_bytes(content)
-            with tarfile.open(archive, "w:gz", compresslevel=6) as bundle:
+        if platform == "macos":
+            resources = contents / "Resources"
+            resources.mkdir()
+            for item in list(stage.iterdir()):
+                if item != contents.parent:
+                    if item.is_dir():
+                        shutil.copytree(item, resources / item.name)
+                    else:
+                        shutil.copy(item, resources)
+            png = (ROOT / "apps/copperfold/assets/icons/copperfold-256.png").read_bytes()
+            (resources / "Copperfold.icns").write_bytes(
+                b"icns" + (len(png) + 16).to_bytes(4, "big") + b"ic08" + (len(png) + 8).to_bytes(4, "big") + png)
+            with (contents / "Info.plist").open("rb") as f:
+                info = plistlib.load(f)
+            info.update(CFBundleIconFile="Copperfold.icns", CFBundleVersion=label, CFBundleShortVersionString=label)
+            with (contents / "Info.plist").open("wb") as f:
+                plistlib.dump(info, f)
+        inventory = {item.relative_to(stage).as_posix(): hashlib.sha256(item.read_bytes()).hexdigest()
+                     for item in sorted(stage.rglob("*")) if item.is_file()
+                     and (platform != "macos" or item.is_relative_to(contents))}
+        index = resources if platform == "macos" else stage
+        (index / "COPPERFOLD.json").write_text(json.dumps(dict(version=label, target=target, files=inventory)),
+                                               encoding="utf-8")
+        if platform == "windows":
+            with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as bundle:
+                for item in sorted(stage.rglob("*")):
+                    if item.is_file():
+                        bundle.write(item, item.relative_to(stage))
+        else:
+            with tarfile.open(archive, "w:gz", compresslevel=6, format=tarfile.USTAR_FORMAT) as bundle:
                 for item in sorted(stage.iterdir()):
                     bundle.add(item, item.name)
     checksum = f"{hashlib.sha256(archive.read_bytes()).hexdigest()}  {archive.name}\n"

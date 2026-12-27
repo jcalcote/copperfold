@@ -3,6 +3,7 @@
 mod cli;
 mod desktop;
 mod mcp;
+mod update;
 
 const USAGE: &str = "\
 Usage: copperfold [project.cfproj|group.cfgroup]
@@ -71,11 +72,15 @@ fn save_import(
 }
 
 fn main() -> anyhow::Result<()> {
+    if update::dispatch()? {
+        return Ok(());
+    }
     // A cancelled stdio read can remain blocked on stdin until process exit.
     let runtime = tokio::runtime::Runtime::new()?;
     let result = runtime.block_on(run());
     runtime.shutdown_background();
-    result
+    result?;
+    update::finish()
 }
 
 fn prior(options: &[String]) -> anyhow::Result<eda_engine::kicad_project::Prior<'_>> {
@@ -96,6 +101,7 @@ async fn run() -> anyhow::Result<()> {
         })
         .collect::<anyhow::Result<Vec<_>>>()?;
     let desktop_result = match arguments.as_slice() {
+        [mode, _] if mode == "--installation-start" => Some(desktop::choose_and_open()),
         [] => Some(desktop::choose_and_open()),
         [mode] if mode == "desktop" => Some(desktop::choose_and_open()),
         [mode, project] if mode == "desktop" => Some(desktop::run(std::path::Path::new(project))),

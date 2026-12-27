@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise the real stdio MCP adapter against an isolated native project."""
 
+import argparse
 import json
 import pathlib
 import os
@@ -15,6 +16,10 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--executable", type=pathlib.Path,
+                        default=ROOT / "target" / "debug" / ("copperfold.exe" if os.name == "nt" else "copperfold"))
+    binary = parser.parse_args().executable.resolve()
     with tempfile.TemporaryDirectory(prefix="eda-mcp-") as temporary:
         project = pathlib.Path(temporary) / "project"
         shutil.copytree(
@@ -23,7 +28,7 @@ def main():
             ignore=shutil.ignore_patterns(".eda", "outputs"),
         )
         process = subprocess.Popen(
-            [str(ROOT / "target" / "debug" / ("copperfold.exe" if os.name == "nt" else "copperfold")), "mcp", str(project / "power_io.edaproj")],
+            [str(binary), "mcp", str(project / "power_io.edaproj")],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,

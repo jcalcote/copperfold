@@ -2057,7 +2057,7 @@ let boards=match args.get("boards"){None=>state.active_bom.as_ref().map_or(1,|d|
 impl ServerHandler for EdaMcp {
     fn get_info(&self) -> InitializeResult {
         InitializeResult::new(ServerCapabilities::builder().enable_tools().build())
-            .with_server_info(Implementation::new(env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION")).with_title("Copperfold"))
+            .with_server_info(Implementation::new(env!("CARGO_PKG_NAME"), crate::update::VERSION).with_title("Copperfold"))
             .with_instructions("Use eda.project_get and object queries to discover IDs and revisions. Every edit requires expected_revision. Save calls accept an optional guard. The project owner serializes desktop and agent edits. Use eda.schematic_inspect, place nearby parts with visible orthogonal wires and junctions, then eda.schematic_check and eda.erc_run. Use eda.simulation_inspect, simulation_verify, simulation_experiment and simulation_measure in order. For missing diode models use simulation_fit_curve then simulation_draft only by request. Approval belongs to the engineer in Edit Model.")
     }
 

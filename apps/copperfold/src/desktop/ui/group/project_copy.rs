@@ -272,6 +272,9 @@ impl DesktopApp {
             self._host.is_some(),
             "Use Save Project As in the owning window."
         );
+        self.finished_edits()
+    }
+    pub(in crate::desktop::ui) fn finished_edits(&self) -> Result<()> {
         ensure!(
             !self.stack_ui.editing(),
             "Save to PCB or close and discard the Layer Stack Manager draft before copying or renaming."

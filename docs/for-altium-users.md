@@ -6,6 +6,18 @@ Copperfold is an independent project. It is not affiliated with, sponsored by or
 
 This guide focuses on where Copperfold differs, how to complete common tasks and which results to check. For background on familiar concepts, see the [Altium Designer documentation](https://www.altium.com/documentation/altium-designer). Some commands described there are missing or have fewer options here.
 
+## Install, update and recover
+
+Download the [complete release](https://github.com/jcalcote/copperfold/releases/latest) for your machine. On Windows x64 extract the ZIP and open `copperfold.exe`. On Linux x86-64 extract the GNU tarball and run `./copperfold`. On Apple silicon drag `Copperfold.app` from the extracted tarball to your own Applications folder and open it there. Follow your OS security prompts. Leave policy restrictions in place if launch is denied.
+
+You can stay portable. To register a per-user copy choose **Help → Install Copperfold… → Install for me → Finish installation**. Use the new desktop entry, Start menu shortcut or **Copperfold Managed.app** from then on. Old shortcuts still run the original copy. **Help → Installation & Recovery…** shows the active paths. Point CLI and MCP tools at the stable Installation path. Keep each project and its related files together outside the application directory. Copy the entire example folder before editing.
+
+**Updates.** Release builds check GitHub when the desktop opens. Change **Preferences → System → Installation → Automatic checking → Check frequency** to set another interval or **Never**. A check sends no project details. Choose **Cancel** to keep working. **Help → Check for Updates…** works at any time, including without a project. Review the version, size, installation path and notes. **Update now** downloads and verifies the matching package in the background. From a portable release this also prepares a managed copy of your current version. If you changed the extracted example files, use a freshly extracted package for installation and keep your edited files.
+
+Close other Copperfold windows, background owners and MCP clients before choosing **Restart now**. Review unsaved work normally. Cancelling the review keeps your session open. After restart check that the expected projects and tabs reopened. If a file moved, use **File → Open Project**. A failed startup leaves the last healthy installation active. If checking fails, retry later or download and unpack a fresh portable release separately.
+
+**Recovery.** Choose **Keep previous** after startup. Revisit **Help → Installation & Recovery…** to roll back or remove the previous managed copy. Rollback changes only the application version. Older releases might need older project formats. Back up projects before opening them. Removal requires an intact, unused previous copy. Extra files or edited examples prevent removal. The original portable folder always remains yours.
+
 ## Open a design
 
 Since 0.11.0, new projects use `.cfproj`, schematics use `.cfsch` and boards use `.cfpcb`. Earlier downloads use `.edaproj`, `.edasch` and `.edapcb`. Open those files directly. Saving keeps the existing names. Keep the whole directory together because the manifest references exact filenames. If you automate file discovery, accept both sets of extensions.

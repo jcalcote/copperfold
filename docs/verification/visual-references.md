@@ -339,3 +339,9 @@ REF-99 continued · 2026-12-26. [Copy and Paste menus, preference example](https
 ## REF-100 · Center Mark selection
 
 2026-12-26. [Annotations](https://www.altium.com/documentation/altium-designer/draftsman/drawing-annotation) and [selected center mark](https://files.doc.altium.com/sites/default/files/wiki_attachments/324286/Draftsman_Pnl_Properties_CenterMark.webp). Single selected mark with Properties heading and search, Style showing a line sample above thickness, pattern and color controls. Properties below with numeric Rotation, count at bottom. Thin and Center are example choices. Line style definitions are document-level upstream. R7 tests the selected mark. Reuse existing options or local presets and retain prior rendering on untouched marks.
+
+## REF-101 · Application updates
+
+2026-12-26 · [Installation and management](https://www.altium.com/documentation/altium-designer/installation-management/installing), [920 × 720 check frequency](https://files.doc.altium.com/sites/default/files/wiki_attachments/323243/ExtensionsAndUpdates_CheckUpdates_AD23_6.webp), [1000 × 940 platform updates](https://files.doc.altium.com/sites/default/files/wiki_attachments/323243/ExtensionsUpdates_PlatformUpdates_25_6.webp).
+
+Preferences tree highlights System → Installation. Automatic checking contains a Check frequency dropdown with Never, On Start-up, Every day, Every 3 days, Every week, Every 2 weeks and Every month. Selected example is not evidence of a default. Platform updates groups installed status above release rows, settings and refresh on the right. Detail shows identity, release and notes, primary Update on right. Contrast and aligned groups matter. Arrows and boxes in the reference illustrate actions. The startup notification and cancel/restart timing follow chapter prose. Copperfold substitutes one compact native-style surface with direct Update now, Help and no licensing controls.

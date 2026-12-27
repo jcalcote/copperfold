@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import tomllib
+from urllib.parse import unquote
 
 
 class Atlas(HTMLParser):
@@ -53,7 +54,7 @@ def verify_guide_links(folder, guide):
     for image, target in re.findall(r"(!?)\[[^\]]*\]\(([^)]+)\)", guide):
         if not image and target.startswith(("https://", "http://", "#")):
             continue
-        path = (folder / target.partition("#")[0]).resolve()
+        path = (folder / unquote(target.partition("#")[0])).resolve()
         if not path.is_relative_to(folder.resolve()) or not path.is_file():
             raise ValueError(f"Missing offline guide target: {target}")
 
@@ -70,11 +71,29 @@ def verify(archive):
         guide = (folder / "Copperfold for Altium users.md").read_text(encoding="utf-8")
         assert "https://www.altium.com/documentation/altium-designer" in guide
         verify_guide_links(folder, guide)
+        verify_guide_links(folder, (folder / "filter-expressions.md").read_text(encoding="utf-8"))
+        index, = folder.rglob("COPPERFOLD.json")
+        inventory = json.loads(index.read_text(encoding="utf-8"))
+        assert archive.name.startswith(f"copperfold-{inventory['version']}-{inventory['target']}.")
+        for name, expected in inventory["files"].items():
+            assert hashlib.sha256((folder / name).read_bytes()).hexdigest() == expected, name
+        if index.parent != folder:
+            verify_guide_links(index.parent, (index.parent / "Copperfold for Altium users.md").read_text(encoding="utf-8"))
         exe, = [p for p in folder.rglob("*") if p.name in ("copperfold", "copperfold.exe") and p.is_file()]
-        assert hashlib.sha256(exe.read_bytes()).hexdigest() in (folder / "BUILD.txt").read_text()
+        build = (folder / "BUILD.txt").read_text(encoding="utf-8")
+        assert hashlib.sha256(exe.read_bytes()).hexdigest() in build
+        fixture = "Update trust disposable-fixture" in build
+        if os.environ.get("GITHUB_ACTIONS") == "true" and fixture:
+            raise ValueError("Disposable build cannot be a CI release artifact")
+        if not fixture:
+            trust = (Path(__file__).resolve().parents[1] / "apps/copperfold/update-key.hex").read_text().strip()
+            assert build.splitlines()[-1] == f"Update trust {trust or 'unprovisioned'}"
         # No system solver or developer override can mask a broken installation.
         env = dict(os.environ, PATH="")
         env.pop("COPPERFOLD_NGSPICE", None)
+        identity = subprocess.check_output([exe, "--installation-probe"], cwd=folder,
+                                           env=env, timeout=15, text=True).strip()
+        assert identity == f"Copperfold {inventory['version'].split('-')[0]} {inventory['target']}", identity
         solver = exe.parent / "simulation" / ("ngspice" + exe.suffix)
         check = subprocess.run([solver, "--version"], cwd=folder, env=env,
                                capture_output=True, timeout=15)

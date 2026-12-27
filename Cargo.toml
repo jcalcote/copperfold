@@ -31,3 +31,8 @@ all = "deny"
 [patch.crates-io]
 # Preserve keypad origin for PCB view shortcuts. See vendor/egui-winit/COPPERFOLD.md.
 egui-winit = { path = "vendor/egui-winit" }
+
+# Keep disposable signed upgrade rehearsals out of debug and release outputs.
+[profile.update-fixture]
+inherits = "dev"
+debug = 0

@@ -17,10 +17,28 @@ from smoke_package import verify, verify_guide_links, verify_notices
 
 
 class Preview(unittest.TestCase):
+    def test_update_signing_boundary(self):
+        from sign_update import sign
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            for bad in ("0.14.0-rc1-x86_64-unknown-linux-gnu.tar.gz",
+                        "0.14.0-x86_64-unknown-linux-gnu.zip",
+                        "0.14.0-x86_64-pc-windows-gnu.zip",
+                        "0.14.0-x86_64-apple-darwin.tar.gz"):
+                with self.subTest(name=bad), self.assertRaisesRegex(ValueError, "stable native"):
+                    sign(directory / ("copperfold-" + bad), directory, directory, directory)
+            with self.assertRaisesRegex(ValueError, "outside this repository"):
+                sign(directory / "copperfold-0.14.0-x86_64-pc-windows-msvc.zip",
+                     ROOT / "never-use", directory, directory)
+
     def test_offline_guide(self):
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)
             (folder / "layers.png").touch()
+            (folder / "Copperfold for Altium users.md").touch()
+            verify_guide_links(folder, "[Guide](Copperfold%20for%20Altium%20users.md#open)")
+            with self.assertRaisesRegex(ValueError, "Missing offline"):
+                verify_guide_links(folder, "[Path](%2e%2e/file)")
             guide = "![Layers](layers.png) [Help](https://example.org) [Layers](layers.md#colors)"
             with self.assertRaisesRegex(ValueError, "layers.md"):
                 verify_guide_links(folder, guide)

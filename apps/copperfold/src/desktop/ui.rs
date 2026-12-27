@@ -147,7 +147,7 @@ mod reports;
 mod requirements;
 pub(crate) mod salvage;
 mod sheet_page;
-pub(super) mod startup;
+pub(crate) mod startup;
 mod templates;
 mod testpoints;
 use super::library::LibraryBrowser;
@@ -2285,6 +2285,7 @@ impl DesktopApp {
             ui.menu_button("Tools", |ui| self.fixed_contents(ui, Fixed::Tools));
             ui.menu_button("View", |ui| self.fixed_contents(ui, Fixed::View));
             self.window_documents(ui);
+            startup::updates::help(ui);
         });
     }
     fn fixed_contents(&mut self, ui: &mut egui::Ui, section: shortcuts::Fixed) {
@@ -3262,6 +3263,8 @@ impl DesktopApp {
             }
             Fixed::Window => self.window_contents(ui),
             Fixed::Help => {
+                startup::updates::items(ui);
+                ui.separator();
                 if access(ui, "&Help for Current Command", "F1") {
                     self.command_help = true;
                     ui.close();

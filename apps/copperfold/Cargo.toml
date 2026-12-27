@@ -10,6 +10,12 @@ license.workspace = true
 digikey-production = []
 
 [dependencies]
+semver = "1.0"
+ring = "0.17"
+flate2 = "1"
+tar = { version = "0.4.46", default-features = false }
+zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
+ureq = { version = "3.5.2", default-features = false, features = ["rustls"] }
 schemars = { version = "1.2.3", features = ["uuid1"] }
 csv = "1.4.0"
 jiff = { version="1.0.3", default-features=false, features=["tz-system","tzdb-zoneinfo"] }
@@ -45,6 +51,7 @@ embed-resource = "3.0.12"
 workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
+xattr = "1.7"
 keyring = { version = "3.6.3", features = ["apple-native"] }
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSEvent", "std"] }
 

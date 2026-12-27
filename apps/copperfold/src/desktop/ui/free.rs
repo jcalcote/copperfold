@@ -1218,6 +1218,7 @@ impl DesktopApp {
                         self.project_close_menu(ui);
                     });
                     self.window_documents(ui);
+                    startup::updates::help(ui);
                 });
             });
             if let Some(message) = &self.open_notice {
@@ -1536,6 +1537,7 @@ impl Files {
                             });
                         }
                     });
+                    startup::updates::help(ui);
                     self.quick_save(ui, false);
                     if quick(ui) {
                         self.requests = pick();

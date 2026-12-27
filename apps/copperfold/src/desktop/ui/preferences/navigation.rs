@@ -19,6 +19,7 @@ pub(super) const PAGES: &[PreferencePage] = &[
     Locations,
     Wheel,
     Providers,
+    Installation,
     Backup,
     LocalHistory,
     Templates,
@@ -79,6 +80,11 @@ impl PreferencePage {
                 "Mouse Wheel Configuration",
                 "ctrl shift alt vertical horizontal scroll zoom layer",
             ),
+            Installation => (
+                0,
+                "Installation",
+                "automatic checking check frequency updates startup",
+            ),
             Providers => (
                 0,
                 "Parts Providers",
@@ -127,7 +133,7 @@ impl PreferencePage {
         if startup
             && !matches!(
                 self,
-                General | View | Locations | Backup | LocalHistory | Templates
+                General | View | Locations | Backup | LocalHistory | Templates | Installation
             )
         {
             return false;

@@ -3595,3 +3595,10 @@ DC-373–376 retain table editing, generated schedules, controlled templates and
 | LAY-006 R4 | Paired Ctrl edit changed length, Undo restored original vertices. | Compact gauge, Tab, body and edge hints, Shift+G and Escape. |
 | R5–6 Libraries | Invalid pitch rejected, corrected preview, J4 saved and reopened. | References, manager preview, BGA wizard, repeat and cancel. DC-450 and DC-467 remain. |
 | DOC-008 R7 | J2.2 to J2.1 reattachment survived history and reopen. Removed drill blocks output. | Place → Annotations → Center Mark, orange hover, click, Escape, drag intersection, F11, change width, pattern and rotation, undo and reopen. |
+
+### 2026-12-26 · ENV-008 · M13A Installation and update
+
+[Altium Installation](https://www.altium.com/documentation/altium-designer/installation-management/installing) and [Updates](https://www.altium.com/documentation/altium-designer/installation-management/extending), reviewed 2026-12-26. [U1–7](014-m13a.md) · [Derived scenario and evidence](../verification/014-m13a.md) · [ADR 0192](../adr/0192-update-activation.md).
+
+- Design result. KWin X11 and native Wayland. Complete disposable signed packages, registered stable entry, retained older executable, dirty Power IO revision saved and reopened. Matching design bytes after restart. CLI and MCP selected the active version. Rollback, refusal of invalid signature, failed launch recovery and protection of user files checked. Hosted release and native Windows and Mac paths unverified.
+- Interaction. Direct startup offer and Help → Check for Updates… replace the account-based Updates tab. Cancel, Escape, unavailable metadata, Retry, Update now, progress, Restart now, save review, Keep previous, recovery and removal exercised on Linux. See review for tested variations and remaining platform limits. No dedicated update key or context command established.

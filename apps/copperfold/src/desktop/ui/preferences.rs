@@ -27,6 +27,7 @@ pub(super) struct Preferences {
     pub navigation_dim: u8,
     pub recovery: eda_format::recovery::Policy,
     pub reopen_group: bool,
+    pub updates: crate::update::Frequency,
     pub restore_documents: bool,
     pub templates: templates::Settings,
     pub manage_missing: bool,
@@ -97,6 +98,7 @@ fn read_profiles<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Profiles, D::
 impl Default for Preferences {
     fn default() -> Self {
         Self {
+            updates: Default::default(),
             schematic_shortcuts: Default::default(),
             pcb_shortcuts: Default::default(),
             generate_symbol: false,
@@ -574,6 +576,7 @@ impl StartupPreferences {
                                 "Restore open documents",
                             );
                         }
+                        Installation => self.draft.installation(ui),
                         Locations => self.draft.locations(ui),
                         Templates => self.templates.controls(
                             ui,
@@ -685,9 +688,26 @@ enum PreferencePage {
     Colors,
     Sheet,
     Providers,
+    Installation,
     Simulation,
 }
 impl Preferences {
+    fn installation(&mut self, ui: &mut egui::Ui) {
+        band(ui, "Automatic checking");
+        ui.horizontal(|ui| {
+            ui.label("Check frequency");
+            egui::ComboBox::from_id_salt("update frequency")
+                .selected_text(self.updates.label())
+                .show_ui(ui, |ui| {
+                    for frequency in crate::update::Frequency::ALL {
+                        ui.selectable_value(&mut self.updates, frequency, frequency.label());
+                    }
+                });
+        });
+        ui.label(
+            "Checks run when Copperfold starts. Help > Check for Updates… is always available.",
+        );
+    }
     fn problem(&self, saved: &Self) -> Option<Problem> {
         use PreferencePage::*;
         if !self.sheet_mouse.valid(false) {
@@ -794,6 +814,7 @@ impl DesktopApp {
         let controls = |ui: &mut egui::Ui, page: PreferencePage| {
             use PreferencePage::*;
             match page {
+                Installation => draft.installation(ui),
                 Backup | LocalHistory => {
                     dialog.tools.controls(
                         ui,

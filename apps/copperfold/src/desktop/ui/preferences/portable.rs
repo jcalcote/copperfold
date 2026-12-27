@@ -120,6 +120,7 @@ pages!(
  Locations=> [] [] [document_path],
  Wheel=> [] [wheel] [],
  Providers=> [] [] [],
+ Installation=> [] [] [updates],
  Backup=> [recovery.backup.enabled,recovery.backup.minutes,recovery.backup.versions] [] [recovery.backup.path],
  LocalHistory=> [recovery.history.days,recovery.history.autosaves,recovery.history.global] [] [recovery.history.path],
  Templates=> [] [] [templates],
@@ -317,7 +318,10 @@ pub(super) fn available(p: PreferencePage, limited: bool) -> bool {
     p.matches(limited, "")
         && !matches!(
             p,
-            PreferencePage::Providers | PreferencePage::Locations | PreferencePage::Templates
+            PreferencePage::Providers
+                | PreferencePage::Locations
+                | PreferencePage::Templates
+                | PreferencePage::Installation
         )
 }
 
@@ -368,6 +372,7 @@ mod tests {
     }
     fn fixture() -> Preferences {
         let mut p = Preferences {
+            updates: crate::update::Frequency::Never,
             reopen_group: true,
             ..Default::default()
         };
@@ -478,6 +483,7 @@ mod tests {
                 navigation::PAGES,
             );
             assert_eq!(target.document_path, "PRIVATE");
+            assert_eq!(target.updates, crate::update::Frequency::Never);
             assert_eq!(target.extensions, fixture().extensions);
             assert_eq!(target.wiring.interface_names[0], "PRIVATE");
             assert_eq!(target.new_sheet.style.drawn_by, "PRIVATE");
