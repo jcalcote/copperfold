@@ -132,20 +132,21 @@ impl Engine {
         member: Option<(DocumentRef, eda_model::bom::Document)>,
     ) -> Result<()> {
         let revision = self.next_membership_revision()?;
-        let update = |s: &mut ProjectState| {
-            s.manifest.freeze_order();
-            s.manifest.documents.retain(|d| d.kind != Kind::ActiveBom);
-            s.active_bom = member.as_ref().map(|(r, b)| {
-                s.manifest.documents.push(r.clone());
+        let update = |manifest: &mut eda_model::Manifest,
+                      active_bom: &mut Option<eda_model::bom::Document>| {
+            manifest.freeze_order();
+            manifest.documents.retain(|d| d.kind != Kind::ActiveBom);
+            *active_bom = member.as_ref().map(|(r, b)| {
+                manifest.documents.push(r.clone());
                 b.clone()
             });
-            s.manifest.sync_display_order();
-            s.manifest.revision = revision;
+            manifest.sync_display_order();
+            manifest.revision = revision;
         };
         let mut saved = self.saved.clone();
         let mut current = self.state.clone();
-        update(&mut saved);
-        update(&mut current);
+        update(&mut saved.manifest, &mut saved.active_bom);
+        update(&mut current.manifest, &mut current.active_bom);
         project_io::validate_project(&current)?;
         let mut group = vec![saved.manifest.id];
         if let Some((d, _)) = &member {
@@ -168,7 +169,7 @@ impl Engine {
                 .retain(|item| !item.changed_document_ids.contains(&b.id));
         }
         for item in self.undo.iter_mut().chain(&mut self.redo) {
-            update(&mut item.state)
+            update(&mut item.state.manifest, &mut item.state.active_bom)
         }
         self.state = current;
         self.saved = saved;

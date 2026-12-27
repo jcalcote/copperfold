@@ -37,15 +37,18 @@ impl Engine {
                 .iter()
                 .any(|n| attachments::key(n) == attachments::key(p))
         };
-        for s in [&self.state, &self.saved]
-            .into_iter()
-            .chain(self.undo.iter().chain(&self.redo).map(|h| &h.state))
-        {
+        let check = |manifest: &eda_model::Manifest, job: &eda_model::OutputJob| -> Result<()> {
             ensure!(
-                !s.manifest.attachments.values().any(|p| matches(p)),
+                !manifest.attachments.values().any(|p| matches(p)),
                 "Remove the matching attachment before renaming · {old} or {new}"
             );
-            for (profile, title) in crate::release::jobs(s) {
+            // The implicit profile has no copies or named output subfolder.
+            let Some(layout) = &job.layout else {
+                return Ok(());
+            };
+            for (profile, title) in std::iter::once((&layout.active, &job.name))
+                .chain(layout.inactive.iter().map(|(p, j)| (p, &j.name)))
+            {
                 ensure!(
                     !profile.copies.iter().any(|p| matches(p)),
                     "Remove the Copy Files reference in {title} before renaming · {old} or {new}"
@@ -60,6 +63,12 @@ impl Engine {
                     "Planned output folder in {title}"
                 );
             }
+            Ok(())
+        };
+        check(&self.state.manifest, &self.state.output_job)?;
+        check(&self.saved.manifest, &self.saved.output_job)?;
+        for item in self.undo.iter().chain(&self.redo) {
+            check(&item.state.manifest, &item.state.output_job)?;
         }
         Ok(())
     }
@@ -125,13 +134,17 @@ impl Engine {
         if path == doc.path {
             return Ok((None, None));
         }
-        for s in [&self.state, &self.saved]
+        for m in [&self.state.manifest, &self.saved.manifest]
             .into_iter()
-            .chain(self.undo.iter().chain(&self.redo).map(|h| &h.state))
+            .chain(
+                self.undo
+                    .iter()
+                    .chain(&self.redo)
+                    .map(|h| &h.state.manifest),
+            )
         {
             ensure!(
-                !s.manifest
-                    .documents
+                !m.documents
                     .iter()
                     .any(|d| d.id != id && attachments::member_conflict(&d.path, &path)),
                 "Another project document uses that name"
@@ -157,14 +170,14 @@ impl Engine {
             .revision
             .checked_add(1)
             .context("Manifest revision overflow")?;
-        let update = |s: &mut ProjectState| {
-            if let Some(d) = s.manifest.documents.iter_mut().find(|d| d.id == id) {
+        let update = |manifest: &mut eda_model::Manifest| {
+            if let Some(d) = manifest.documents.iter_mut().find(|d| d.id == id) {
                 d.path.clone_from(&path);
-                s.manifest.revision = s.manifest.revision.max(revision);
+                manifest.revision = manifest.revision.max(revision);
             }
         };
         let mut saved = self.saved.clone();
-        update(&mut saved);
+        update(&mut saved.manifest);
         let bytes = codec::write_project(&saved.manifest)?;
         let leaf = manifest
             .file_name()
@@ -239,9 +252,9 @@ impl Engine {
         let publication = installed.map(|parent| attachments::Publication { parent, stamp });
         self.saves.forget(id);
         self.saved = saved;
-        update(&mut self.state);
+        update(&mut self.state.manifest);
         for item in self.undo.iter_mut().chain(&mut self.redo) {
-            update(&mut item.state);
+            update(&mut item.state.manifest);
         }
         self.revision = self.revision.next();
         Ok((warning, publication))

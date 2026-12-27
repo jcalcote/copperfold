@@ -1,5 +1,6 @@
 pub mod attachments;
 pub mod cells;
+mod history;
 mod membership;
 pub mod rename;
 use crate::undo::{HistoryAction, Origin};
@@ -1252,7 +1253,7 @@ struct HistoryItem {
     pending_plots: Option<membership::DraftPlots>,
     drag: Option<(crate::schematic_selection::Translation, Vec<Id>)>,
     action: HistoryAction,
-    state: ProjectState,
+    state: history::Snapshot,
     changed_document_ids: Vec<Id>,
 }
 
@@ -1746,7 +1747,7 @@ impl Engine {
                 label: "Discard document edits".into(),
                 origin,
             },
-            state: std::mem::replace(&mut self.state, next),
+            state: history::Snapshot::capture(&mut self.state, next, &self.undo),
             changed_document_ids: ids.clone(),
         });
         self.dirty.retain(|id| !ids.contains(id));
@@ -1921,8 +1922,9 @@ impl Engine {
                 return Err(error);
             }
             let mut item = from.pop().expect("checked history tip");
-            advance_document_revisions(&self.state, &mut item.state, &item.changed_document_ids);
-            std::mem::swap(&mut self.state, &mut item.state);
+            let mut next = item.state.restore();
+            advance_document_revisions(&self.state, &mut next, &item.changed_document_ids);
+            item.state = history::Snapshot::capture(&mut self.state, next, to);
             if self.pending.contains_key(&self.state.pcb.id)
                 && let Some(snapshot) = &mut item.pending_plots
             {
@@ -2431,7 +2433,7 @@ impl Engine {
                 origin,
                 label: label.into(),
             },
-            state: std::mem::replace(&mut self.state, next),
+            state: history::Snapshot::capture(&mut self.state, next, &self.undo),
             changed_document_ids: documents.clone(),
         });
         self.update_dirty(&documents);
@@ -7917,7 +7919,7 @@ impl Engine {
                 label,
                 origin,
             },
-            state: std::mem::replace(&mut self.state, state),
+            state: history::Snapshot::capture(&mut self.state, state, &self.undo),
             changed_document_ids: ids.clone(),
         });
         self.update_dirty(&ids);

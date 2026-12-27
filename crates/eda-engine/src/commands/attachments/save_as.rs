@@ -382,13 +382,13 @@ impl Engine {
         let history_key = history::binding(&saved.manifest, id)
             .is_none()
             .then(Id::new_v4);
-        let update = |s: &mut ProjectState| {
-            if let Some(d) = s.manifest.documents.iter_mut().find(|d| d.id == id) {
+        let update = |manifest: &mut eda_model::Manifest| {
+            if let Some(d) = manifest.documents.iter_mut().find(|d| d.id == id) {
                 d.path.clone_from(&name);
                 if let Some(token) = history_key {
-                    history::bind_member(&mut s.manifest, id, token);
+                    history::bind_member(manifest, id, token);
                 }
-                s.manifest.revision = revision;
+                manifest.revision = revision;
             }
         };
         for h in self.undo.iter().chain(&self.redo) {
@@ -416,7 +416,7 @@ impl Engine {
             fresh_destination(&root.join(&dest))?;
             generated.push((dest, render(&saved, d)?));
         }
-        update(&mut saved);
+        update(&mut saved.manifest);
         project_io::validate_project(&saved)?;
         let after = manifest::write_project(&saved.manifest)?;
         let parent_history = history::member_dir(root, &saved.manifest, saved.manifest.id)?;
@@ -547,9 +547,9 @@ impl Engine {
         let parent = installed_parent.context("Missing staged manifest")?;
         self.saves.forget(id);
         self.saved = saved;
-        update(&mut self.state);
+        update(&mut self.state.manifest);
         for h in self.undo.iter_mut().chain(&mut self.redo) {
-            update(&mut h.state)
+            update(&mut h.state.manifest)
         }
         self.dirty
             .retain(|d| *d != self.state.manifest.id && !ids.contains(d));

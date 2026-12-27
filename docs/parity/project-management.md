@@ -19,6 +19,8 @@
 
 [0.15 M3 incremental persistence](../verification/015-m03.md) · PRJ-001/003/005 · Changed member selection, prior bytes and timings.
 
+[0.15 M5 long sessions](../verification/015-m05.md) · PRJ-001/003/005 · Retained library contents across project history.
+
 ## Tasks
 
 | ID and user task | Altium source and date | Required for 1.0 | Status | Counterpart | Design evidence | Interaction evidence | Gap, next release or deferral reason |

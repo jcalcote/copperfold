@@ -3637,3 +3637,10 @@ DC-373–376 retain table editing, generated schedules, controlled templates and
 
 - Design · Original and clipped track shapes and hits compared on generated copper. Undo restored unchanged Power IO design on disk. Carrier navigation left native conversion untouched.
 - Interaction · KWin X11 and Wayland. Power IO overlay click, Esc, double-click candidate previews, yellow selection, track slide and Ctrl+Z, Ctrl+S, reopen. CM5 IO PgUp, right pan, PgDn. Full controls unchanged. No new tutorial or cross-platform claim.
+
+### 2026-12-27 · 0.15 M5 · ENV-003 and PRJ-001/003/005
+
+[Contract](015-m05.md) · [Long session measurements and review](../verification/015-m05.md)
+
+- Design · Check historical bindings, changed and inactive libraries, retained payloads, redo branches, rejected stale actions and restored bytes. The saved project reopens with fresh session history.
+- Interaction · Disposable Power IO C1 move and Ctrl+S, Edit menu, Ctrl+Z, Ctrl+Y, Ctrl+Z, board then File → Save All. Compare attachment, dirty feedback and clean reopened design across both Linux backends. Quick Access and context routes separate.
