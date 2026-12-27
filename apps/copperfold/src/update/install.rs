@@ -542,7 +542,7 @@ pub fn finish() -> Result<()> {
     }
     Ok(())
 }
-pub fn acknowledge(id: Uuid) -> Result<()> {
+pub fn acknowledge(id: Uuid) -> Result<Info> {
     let root = private()?;
     ensure!(
         info()?.pending.is_some_and(|(attempt, _)| attempt == id),
@@ -561,7 +561,7 @@ pub fn acknowledge(id: Uuid) -> Result<()> {
                 state.committed == Some(id) && state.running(),
                 "Update was interrupted"
             );
-            return Ok(());
+            return Ok(state);
         }
         std::thread::sleep(Duration::from_millis(40));
     }

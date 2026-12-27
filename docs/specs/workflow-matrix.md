@@ -3679,3 +3679,10 @@ LAY-005 · DC-506 · [Public sources and contract](015-m10.md) · [Checks](../ve
 
 - Design result · Independent free STEP occurrences and a linked snapshot survive reopen. Case and plug separate by 1 mm despite overlapping boundaries. Exact touch, interference, opposite face and height modes checked. External STEP readback distinguishes three solids from one. No board penetration or exact analytic certification.
 - Interaction · KWin X11 and native Wayland. PCB Place → 3D Body…, file picker, Tab, Link to Model, Apply and Resume, Space, X, click, Esc, save and reopen. 3D Models → Enter, changed source, Refresh and Apply. 3 → Checks → Component Clearance…, Apply and Check, witness, undo and redo. Reports → Measure 3D Objects and STEP export. Alternate Active Bar, full panel, scope queries and live DRC tracked in DC-512/513. Face alignment and export variants in DC-160/162. Native Windows and macOS unverified.
+
+### 2026-12-27 · 0.15.0 M12 · ENV-008 and DOC-001/002
+
+[References and contract](015-m12.md) · [Local rehearsal](../verification/015-m12.md) · DC-510.
+
+- Design result · Registered a portable copy, upgraded, rolled back, restored and removed only the retained version. Done preserved the active installation, previous copy when present and original files. Missing project reported separately. Simulated print accepted one unchanged page after rejection and retry.
+- Interaction · KWin X11 and native Wayland. Startup and Help → Check for Updates…, Install Copperfold… and Installation & Recovery…. Done after successful completion, Close for later management or failure, Cancel for pending choices. Keyboard, pointer, escape and native close exercised. File → Print… and Ctrl+P with preview and queue feedback. Native Windows and macOS, hosted update and physical device operation unverified.

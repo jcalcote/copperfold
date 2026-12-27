@@ -46,13 +46,24 @@ enum Page {
     Ready(Box<Ready>),
     Manage(Box<Info>),
     Remove,
-    Status(String),
+    Checked,
+    Installed,
+    Removed,
+    Switched(Box<Info>, Option<String>),
     Error(String),
-    Local(&'static str, String),
+    LocalError(&'static str, String),
 }
 impl Page {
     fn local_error(heading: &'static str, error: anyhow::Error) -> Self {
-        Self::Local(heading, format!("{error:#}"))
+        Self::LocalError(heading, format!("{error:#}"))
+    }
+    fn dismiss_label(&self) -> &'static str {
+        use Page::*;
+        match self {
+            Available(_) | Install | Ready(_) | Remove => "Cancel",
+            Installed | Removed | Switched(..) | Checked => "Done",
+            Manage(_) | LocalError(..) | Error(_) => "Close",
+        }
     }
     fn action(&self) -> &'static str {
         use Page::*;
@@ -61,12 +72,12 @@ impl Page {
             Install => "Install for me",
             Ready(r) if r.version() == VERSION => "Finish installation",
             Ready(_) => "Restart now",
-            Manage(state) if state.rolled_back.is_some() => "Restore…",
-            Manage(_) => "Roll back…",
+            Manage(state) | Switched(state, _) if state.rolled_back.is_some() => "Restore…",
+            Manage(_) | Switched(..) => "Roll back…",
             Remove => "Remove previous version",
             Error(_) => "Retry",
-            Status(_) => "Check again",
-            Local(..) => "Back to Installation & Recovery",
+            Checked => "Check again",
+            Installed | Removed | LocalError(..) => "Back to Installation & Recovery",
         }
     }
 }
@@ -136,7 +147,7 @@ impl Controller {
             }
             Ok(Some(match result {
                 Some(offer) => Page::Available(offer),
-                None => Page::Status("No newer stable version is available.".into()),
+                None => Page::Checked,
             }))
         });
     }
@@ -183,7 +194,7 @@ impl Controller {
                         let page = if self.portable {
                             Page::Install
                         } else {
-                            Page::Local("Cannot install this copy","Use a complete extracted release to install. If already installed, open Installation & Recovery.".into())
+                            Page::LocalError("Cannot install this copy","Use a complete extracted release to install. If already installed, open Installation & Recovery.".into())
                         };
                         self.show(Some(page));
                     }
@@ -250,7 +261,12 @@ impl Controller {
                         ui.label("Checking GitHub for updates…");
                     }
                 }
-                cancel |= ui.button("Cancel").clicked();
+                let safe = ui.button("Cancel");
+                if self.focus && available {
+                    safe.request_focus();
+                    self.focus = false;
+                }
+                cancel |= safe.clicked();
             });
             ui.add_space(4.);
         });
@@ -324,9 +340,14 @@ impl Controller {
                     "Verified and ready to restart"
                 });
             }
-            Manage(state) => {
+            Manage(state) | Switched(state, _) => {
                 if !state.recovery.is_empty() {
                     ui.strong(&state.recovery);
+                } else if let Switched(_, warning) = page {
+                    ui.strong("Version switch complete");
+                    if let Some(warning) = warning {
+                        ui.label(warning);
+                    }
                 }
                 for (label, copy) in [
                     ("Active", state.current.as_ref()),
@@ -356,7 +377,7 @@ impl Controller {
             Remove => {
                 ui.label("Remove the previous managed copy? Any additional or changed files will prevent removal. Settings and portable copies stay in place.");
             }
-            Local(heading, message) => {
+            LocalError(heading, message) => {
                 ui.strong(*heading);
                 ui.label(message);
             }
@@ -364,8 +385,16 @@ impl Controller {
                 ui.strong("Update unavailable");
                 ui.label(s);
             }
-            Status(s) => {
-                ui.label(s);
+            Checked => {
+                ui.label("No newer stable version is available.");
+            }
+            Installed => {
+                ui.strong("Installation complete");
+                ui.label("Launch the registered application for future updates.");
+            }
+            Removed => {
+                ui.strong("Previous version removed");
+                ui.label("The active version and settings are unchanged.");
             }
         }
         if matches!(page, Available(_) | Install) && portable {
@@ -390,6 +419,10 @@ impl Controller {
             Available(_) => "Update available",
             Ready(_) => "Installation ready",
             Manage(_) => "Manage installation",
+            Switched(..) => "Version switch complete",
+            Installed => "Installation complete",
+            Removed => "Previous version removed",
+            Remove => "Confirm removal",
             _ => "Copperfold installation",
         };
         let modal = surface::dialog(ctx, dialog).show(ctx, |ui| {
@@ -399,7 +432,7 @@ impl Controller {
                 ui.label("Installation & Updates");
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     cancel |= ui.button("×").on_hover_text("Close").clicked();
-                    if matches!(page, Available(_) | Manage(_)) {
+                    if matches!(page, Available(_) | Manage(_) | Switched(..)) {
                         refresh = ui.button("Refresh").clicked();
                     }
                 });
@@ -411,7 +444,7 @@ impl Controller {
                 .max_height((ctx.content_rect().height() - 155.).max(120.))
                 .show(ui, |ui| {
                     (enabled, previous) = Self::details(page, ui, self.portable);
-                    if !matches!(page, Local(..)) {
+                    if !matches!(page, LocalError(..) | Installed | Removed) {
                         ui.add_space(5.);
                         ui.label("To check later, choose Help > Check for Updates…");
                         ui.hyperlink_to(
@@ -423,7 +456,7 @@ impl Controller {
             ui.separator();
             ui.horizontal(|ui| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let safe = ui.button(if previous { "Keep previous" } else { "Cancel" });
+                    let safe = ui.button(page.dismiss_label());
                     if self.focus {
                         safe.request_focus()
                     }
@@ -462,10 +495,7 @@ impl Controller {
                     let result = match r.install_only() {
                         Ok(()) => {
                             self.portable = false;
-                            Local(
-                                "Installed",
-                                "Launch the registered application for future updates.".into(),
-                            )
+                            Installed
                         }
                         Err(e) => Page::local_error("Installation failed", e),
                     };
@@ -475,15 +505,15 @@ impl Controller {
                     Ok(restart) => return Some(restart),
                     Err(e) => self.show(Some(Page::local_error("Cannot restart", e))),
                 },
-                Manage(_) => self.start(false, Some(0), |_| {
+                Manage(_) | Switched(..) => self.start(false, Some(0), |_| {
                     Ok(Some(match update::rollback() {
                         Ok(ready) => Ready(Box::new(ready)),
                         Err(e) => Page::local_error("Cannot switch versions", e),
                     }))
                 }),
                 Remove => self.show(Some(removal_result(update::remove()))),
-                Local(..) => self.show(Some(manage())),
-                Status(_) | Error(_) => self.check(false),
+                Installed | Removed | LocalError(..) => self.show(Some(manage())),
+                Checked | Error(_) => self.check(false),
             }
         }
         None
@@ -491,14 +521,21 @@ impl Controller {
 }
 fn removal_result(result: Result<()>) -> Page {
     match result {
-        Ok(()) => Page::Local(
-            "Previous version removed",
-            "The active version and settings are unchanged.".into(),
-        ),
+        Ok(()) => Page::Removed,
         Err(e) => Page::local_error("Cannot remove previous version", e),
     }
 }
 impl Startup {
+    fn show_activation(&mut self, active: Info, reopened: Result<()>) {
+        let warning = reopened
+            .err()
+            .map(|e| format!("Copperfold started. Could not reopen the entire workspace: {e:#}"));
+        if let Some(message) = &warning {
+            self.feedback(message.clone());
+        }
+        self.updates
+            .show(Some(Page::Switched(Box::new(active), warning)));
+    }
     pub(super) fn update_frame(&mut self, ui: &mut egui::Ui) -> bool {
         let ctx = ui.ctx().clone();
         if !self.updates.started && self.opening.is_none() {
@@ -508,20 +545,13 @@ impl Startup {
             self.updates.portable = packaged && state.current.is_none();
             if let Some(id) = update::take_attempt() {
                 self.initialized = true;
-                if Preferences::load()
-                    .and_then(|_| update::acknowledge(id))
-                    .is_err()
-                {
+                let Ok(active) = Preferences::load().and_then(|_| update::acknowledge(id)) else {
                     self.exited = true;
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                     return true;
-                }
-                if let Err(e) = self.reopen_after_update() {
-                    self.feedback(format!(
-                        "Copperfold started. Could not reopen the entire workspace: {e:#}"
-                    ));
-                }
-                self.updates.show(Some(manage()));
+                };
+                let reopened = self.reopen_after_update();
+                self.show_activation(active, reopened);
             } else if packaged
                 && !self.bound
                 && self.editor.as_ref().is_none_or(|app| app._host.is_some())
@@ -640,7 +670,7 @@ mod tests {
             app.creating = modal;
             // Even a completion waiting to be collected must not win a race with close.
             app.updates
-                .start(false, Some(100), |_| Ok(Some(Page::Status("late".into()))));
+                .start(false, Some(100), |_| Ok(Some(Page::Checked)));
             let progress = app.updates.job.as_ref().unwrap().progress.clone();
             progress.bytes.store(31, Ordering::Relaxed);
             let mut input = RawInput::default();
@@ -701,13 +731,94 @@ mod tests {
         }
     }
 
+    fn frame(app: &mut Startup, ctx: &egui::Context, input: RawInput) {
+        let mut output = ctx.run_ui(input, |ui| {
+            assert!(!app.update_frame(ui));
+            assert!(!ui.input(|i| i.viewport().close_requested() || i.key_pressed(Key::Enter)));
+            ui.label("editor");
+        });
+        output.textures_delta.clear();
+        assert!(!app.exited && app.restart.is_none() && app.updates.job.is_none());
+    }
+
+    #[test]
+    fn default_action_dismisses_after_each_transition() {
+        let mut recovery = Info::default();
+        recovery.recovery = "Update interrupted".into();
+        assert_eq!(Page::Checked.action(), "Check again");
+        for (page, label) in [
+            (Page::Checked, "Done"),
+            (Page::Installed, "Done"),
+            (removal_result(Ok(())), "Done"),
+            (Page::Manage(Box::new(recovery)), "Close"),
+            (Page::Error("Offline".into()), "Close"),
+            (
+                Page::local_error("Cannot restart", anyhow::anyhow!("Busy")),
+                "Close",
+            ),
+            (Page::Install, "Cancel"),
+            (Page::Remove, "Cancel"),
+        ] {
+            assert_eq!(page.dismiss_label(), label);
+            let mut app = Startup::default();
+            app.updates.started = true;
+            let ctx = egui::Context::default();
+            app.updates.show(Some(page));
+            frame(&mut app, &ctx, RawInput::default());
+            assert!(app.updates.showing && ctx.memory(|m| m.focused().is_some()));
+            frame(
+                &mut app,
+                &ctx,
+                RawInput {
+                    events: vec![press(Key::Enter, Modifiers::NONE)],
+                    ..Default::default()
+                },
+            );
+            assert!(app.updates.page.is_none(), "{label} should dismiss");
+        }
+    }
+
+    #[test]
+    fn partial_workspace_preserves_activation_and_recovery() {
+        for key in [Some(Key::Enter), Some(Key::Escape), None] {
+            let mut app = Startup::default();
+            app.updates.started = true;
+            let mut active = Info::default();
+            active.rolled_back = Some("1.0.1".into());
+            app.show_activation(active, Err(anyhow::anyhow!("Project missing or replaced")));
+            let page = app.updates.page.as_ref().unwrap();
+            assert_eq!(page.action(), "Restore…");
+            assert_eq!(page.dismiss_label(), "Done");
+            let Page::Switched(_, Some(warning)) = page else {
+                panic!("missing warning")
+            };
+            assert!(warning.contains("Could not reopen") && warning.contains("Project missing"));
+            let ctx = egui::Context::default();
+            frame(&mut app, &ctx, RawInput::default());
+            let mut input = RawInput::default();
+            if let Some(key) = key {
+                input.events.push(press(key, Modifiers::NONE));
+            } else {
+                input
+                    .viewports
+                    .get_mut(&input.viewport_id)
+                    .unwrap()
+                    .events
+                    .push(ViewportEvent::Close);
+            }
+            frame(&mut app, &ctx, input);
+            assert!(app.updates.page.is_none());
+            assert!(app.error.contains("Project missing"));
+        }
+    }
+
     #[test]
     fn removal_refusal_returns_to_management_instead_of_checking_for_releases() {
         let page = removal_result(Err(anyhow::anyhow!(
             "Additional or missing files · keep this version"
         )));
         assert_eq!(page.action(), "Back to Installation & Recovery");
-        let Page::Local(title, message) = page else {
+        let Page::LocalError(title, message) = page else {
             panic!("Expected local recovery")
         };
         assert_eq!(title, "Cannot remove previous version");

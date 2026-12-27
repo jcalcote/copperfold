@@ -363,3 +363,7 @@ Preferences tree highlights System → Installation. Automatic checking contains
 ## REF-105 · Placing a case and checking clearance · 2026-12-27
 
 [3D Body Properties](https://files.doc.altium.com/sites/default/files/wiki_attachments/320635/3DBody_Properties_AD22_1.webp) · Tall side panel, search, XY and lock, identifier, side, layer, generic model, XYZ rotation, standoff, source and path chooser, snap points, display color and opacity. Component example. [Component Clearance](https://files.doc.altium.com/sites/default/files/wiki_attachments/323174/ComponentClearanceRule-DR.webp) · Centered editor with hierarchy, priority, pair scopes, dimension arrows, Infinite/Specified, two limits and distance, exclusion and boundary options above OK/Cancel/Apply. No claims about live focus, responsive layout or actual collision arithmetic from these images.
+
+## REF-106 · Finishing installation · 2026-12-27
+
+[Install and manage](https://www.altium.com/documentation/altium-designer/installation-management/installing) · [Completion screen](https://files.doc.altium.com/sites/default/files/wiki_attachments/323243/Install12_InstallationComplete_AD24.webp) · [Inventory](015-m12-discovery.md). 800 × 569. Completion heading, brief launch guidance and a lower-right Finish. Disabled prior step controls. Copperfold is already running. Use Done in that position, keep recovery accessible and distinguish pending actions from completion. Compare [M12](015-m12.md) with REF-101 and with the earlier Cancel after registration.

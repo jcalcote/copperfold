@@ -20,7 +20,7 @@ You can stay portable. To register a per-user copy choose **Help → Install Cop
 
 Close other Copperfold windows, background owners and MCP clients before choosing **Restart now**. Review unsaved work normally. Cancelling the review keeps your session open. After restart check that the expected projects and tabs reopened. If a file moved, use **File → Open Project**. A failed startup leaves the last healthy installation active. If checking fails, retry later or download and unpack a fresh portable release separately.
 
-**Recovery.** Choose **Keep previous** after startup. Revisit **Help → Installation & Recovery…** to roll back or remove the previous managed copy. Rollback changes only the application version. Older releases might need older project formats. Back up projects before opening them. Removal requires an intact, unused previous copy. Extra files or edited examples prevent removal. The original portable folder always remains yours.
+**Recovery.** Choose **Done** after installation or restart to return to work. The previous version stays available after an upgrade. Revisit **Help → Installation & Recovery…** to roll back or remove the previous managed copy. Rollback changes only the application version. Older releases might need older project formats. Back up projects before opening them. Removal requires an intact, unused previous copy. Extra files or edited examples prevent removal. The original portable folder always remains yours.
 
 ## Open a design
 

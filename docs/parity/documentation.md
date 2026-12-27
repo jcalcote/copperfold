@@ -15,6 +15,8 @@
 
 [0.10.0 audit](../verification/0.10.0-audit.md) · [0.14.0 chapter comparison and follow-up schedule](../verification/0.14.0-audit.md) · 2026-12-26.
 
+[M12 direct print](../verification/015-m12.md) · DOC-001/002 · 2026-12-27. Linux desktop preview, cancellation and retry against a simulated queue. Physical device checks remain open under DC-322.
+
 ## Tasks
 
 | ID and user task | Altium source and date | Required for 1.0 | Status | Counterpart | Design evidence | Interaction evidence | Gap, next release or deferral reason |
