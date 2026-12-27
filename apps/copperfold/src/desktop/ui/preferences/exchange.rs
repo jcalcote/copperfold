@@ -50,7 +50,8 @@ fn publish(path: &Path, bytes: &[u8], replace: Option<&Snapshot>) -> Result<()> 
             &read(path)? == expected,
             "File changed. Review it before retrying Save."
         );
-        temp.persist(path)?;
+        // The reviewed snapshot still holds the destination open on Windows.
+        crate::desktop::ui::free::replace_saved(temp, path)?;
     } else {
         temp.persist_noclobber(path)?;
     }
