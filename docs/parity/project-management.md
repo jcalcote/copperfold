@@ -15,6 +15,8 @@
 
 2026-12-23 · [M01 output precision and standalone document history](../verification/011-m01.md) adds focused evidence without promoting the parent workflow.
 
+[0.15 M2 persistence workloads](../verification/015-m02.md) · PRJ-001/003/005 · Size and correctness controls separately from recovery and interactive checks.
+
 ## Tasks
 
 | ID and user task | Altium source and date | Required for 1.0 | Status | Counterpart | Design evidence | Interaction evidence | Gap, next release or deferral reason |

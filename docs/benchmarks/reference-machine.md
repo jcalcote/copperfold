@@ -36,3 +36,37 @@ cargo build --release --locked -p eda-engine --example bench_mixed_save
 target/release/examples/bench_mixed_save 500000 target/gate6-bench
 target/release/examples/bench_mixed_save 500000 target/gate6-bench --cold
 ```
+
+## Repeating the 0.15 mixed workload · 2026-12-27
+
+Use the release build and invocation above with a positive multiple of ten and an existing disk directory. The example resolves the directory before creating a disposable child. For [M2](../specs/015-m02.md), run each size three times per cache condition. Record compiler, profile, host, volume and invocation. For example, on Linux, use a fresh log directory for each series and capture the process peak RSS in KiB separately from stderr.
+
+```sh
+root=target/gate6-bench
+logs=$(mktemp -d "$root/logs-XXXXXXXX") || exit 1
+rustc -Vv
+uname -a
+lscpu
+findmnt -T "$root"
+for count in 50000 500000; do
+  for mode in warm cold; do
+    for n in 1 2 3; do
+      log="$logs/$count-$mode-$n"
+      set --
+      if [ "$mode" = cold ]; then set -- --cold; fi
+      /usr/bin/time -f '%e %M' -o "$log.time" \
+        target/release/examples/bench_mixed_save "$count" "$root" "$@" \
+        >"$log.out" 2>"$log.err" || exit 1
+      if [ -s "$log.err" ]; then cat "$log.err" >&2; exit 1; fi
+    done
+  done
+done
+```
+
+Reject failed runs and any history warning. Report individual observations and medians. Each successful line gives measured additions relative to Power IO. Sum top and bottom tracks, pads, vias and graphics for `count`. Components, nets and schematic instances are extra.
+
+- `initial_save_ms` times the first typed Save All. Fixture generation and subsequent injection of opaque graphics are outside this interval. `initial_load_ms` includes loading the prepared native project.
+- `save_ms` covers changed Save All with PCB and schematic edits. Only this call gets file-specific eviction and a zero-residency check in cold mode. `reopen_ms` follows immediately. `pcb_bytes` describes that saved board.
+- `noedit_ms` covers the next Save All without edits. `pcb_save_ms` times a second width edit saved with PCB-only scope. `pcb_reopen_ms` measures its fresh load.
+
+Timing excludes edits and verification. Complete typed comparisons, graphic checks, retained-version checks and native byte comparisons contribute to process memory and elapsed time. These checks and the extra selective save extend the earlier Gate 6 series. Treat process totals separately from native call times.

@@ -3619,3 +3619,7 @@ DC-373–376 retain table editing, generated schedules, controlled templates and
 
 - Design · Packaged Power IO copies unchanged after Save All and after offline return of a missing PCB. Relative helper exposed DC-377 with a retained native backup. No physical clearance inferred from display.
 - Interaction · KWin X11 and native Wayland. Gear → Data Management, File → Save All after scrolling, missing row context, close and recent reopen, 3, L, Ctrl+D, Shift+Z and 2. REF-102 controls compared including compact dock. Native pickers and exact measurement remain separate. DC-508 local ZIP packaging and DC-509 collaborative change reconciliation stay open.
+
+### 2026-12-27 · 0.15 M2 · PRJ-001/003/005
+
+[Benchmark contract](015-m02.md) · [Workloads and evidence](../verification/015-m02.md). Native changed-save and selected-document checks use synthetic additions. Power IO and CM5 IO compare real CLI no-edit writes, reopened MCP data and unchanged file bytes. This measurement adds no desktop interactions. M1 covers existing controls. No crash, electrical, hosted or visual parity inference.
