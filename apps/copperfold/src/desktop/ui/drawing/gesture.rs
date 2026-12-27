@@ -147,14 +147,32 @@ impl DesktopApp {
             {
                 self.drawing = Editor::default();
             }
-            if shift && self.drawing.selected() && circuit {
+            if shift
+                && self.drawing.selected()
+                && circuit
+                && self
+                    .drawing
+                    .selected
+                    .iter()
+                    .any(|k| matches!(k, Key::Figure(_)))
+            {
                 self.mixed();
                 return true;
             }
             return false;
         }
-        if shift && self.circuit_selected() {
-            self.mixed();
+        if self.mixed_text() && drag {
+            self.status = "Select one family to move".into();
+            return true;
+        }
+        if shift && self.circuit_selected() && !ks.is_empty() {
+            let mut keys = self.drawing.selected.clone();
+            if keys.contains(&ks[0]) {
+                keys.retain(|k| *k != ks[0])
+            } else {
+                keys.push(ks[0])
+            }
+            self.select_mixed_text(s, keys);
             return true;
         }
         let selected = ks.iter().position(|k| e.selected.contains(k));
@@ -630,6 +648,19 @@ impl DesktopApp {
                     }
                 }
             }
+        }
+        if let Mode::Paste { repeat } = g.mode {
+            let rotation = match &items[0] {
+                Item::Text(t) => t.frame().map_or(t.rotation, |f| f.turn),
+                Item::Figure(f) => f.image.as_ref().map_or(0, |v| v.turn),
+            };
+            self.status = format!(
+                "{} · {}, {} mm · {}° · Space rotates · Esc cancels",
+                if repeat { "Duplicate" } else { "Paste" },
+                selection::width_mm(q.x),
+                selection::width_mm(q.y),
+                rotation
+            );
         }
         if !items.iter().all(Item::valid) {
             if click {

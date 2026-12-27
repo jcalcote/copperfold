@@ -127,7 +127,7 @@ pages!(
  wiring.snap,wiring.electrical,wiring.radius,wiring.grid_style,wiring.visible_um,wiring.mils,wiring.metric,wiring.imperial,
  wiring.dots,wiring.split,wiring.crossover,wiring.in_place,wiring.mark_manual,wiring.increment,wiring.mode,wiring.multiple,
  wiring.length_um,wiring.box_display,wiring.ends] [],
- Graphical=> [] [confirm_sch_memory,sheet_mouse,reset_designators_on_paste,clipboard_reference,center_pickup,drag_orthogonal,always_drag,iec_symbols,hide_sheet_colors] [],
+ Graphical=> [] [confirm_sch_memory,sheet_mouse,reset_designators_on_paste,clipboard_reference,clipboard_template,clipboard_hotspot,center_pickup,drag_orthogonal,always_drag,iec_symbols,hide_sheet_colors] [],
  Colors=> [] [palette] [],
  Sheet=> [] [new_sheet.width,new_sheet.height,new_sheet.style.appearance,new_sheet.style.columns,new_sheet.style.rows,
  new_sheet.style.origin,new_sheet.style.margins,new_sheet.style.show_zones,new_sheet.style.title_block]
@@ -403,6 +403,8 @@ mod tests {
         p.wiring.increment = 5;
         p.wiring.interface_names[0] = "PRIVATE".into();
         p.iec_symbols = true;
+        p.clipboard_template = true;
+        p.clipboard_hotspot = true;
         p.palette.paper = [10, 12, 33];
         p.new_sheet.style.columns = 7;
         p.new_sheet.style.drawn_by = "PRIVATE".into();
@@ -458,6 +460,8 @@ mod tests {
             let bytes = encode(&fixture(), startup)?;
             assert!(!std::str::from_utf8(&bytes)?.contains("PRIVATE"));
             let (p, limited, _) = decode(&bytes)?;
+            assert_eq!(p.clipboard_template, available(Graphical, startup));
+            assert_eq!(p.clipboard_hotspot, available(Graphical, startup));
             assert_eq!(limited, startup);
             for &page in navigation::PAGES {
                 assert_eq!(

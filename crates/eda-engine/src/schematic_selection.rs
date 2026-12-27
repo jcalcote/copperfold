@@ -1,5 +1,7 @@
 //! Transform sheet objects as one edit. Clipboard geometry is captured at copy time.
+mod paste;
 mod routing;
+pub use paste::{MAX_OBJECTS, PasteSet};
 mod snippets;
 use crate::EngineError;
 use crate::commands::DragOptions;
@@ -396,16 +398,33 @@ impl Block {
         Ok(())
     }
     pub fn paste(
+        self,
+        s: &mut ProjectState,
+        sheet: Id,
+        t: Transform,
+        reset_designators: bool,
+    ) -> Result<Vec<Id>, EngineError> {
+        if self.portable() {
+            self.check_paste_geometry(t)?;
+            return self.paste_portable(s, sheet, t, reset_designators);
+        }
+        // Ordinary Paste and Duplicate use the same tentative insertion and
+        // physical contact checks as one Smart Paste stamp.
+        PasteSet {
+            project: s.manifest.id,
+            blocks: vec![self],
+            parent: None,
+            terminals: vec![],
+        }
+        .paste_with_reset(s, sheet, t, reset_designators)
+    }
+    fn insert_copy(
         mut self,
         s: &mut ProjectState,
         sheet: Id,
         t: Transform,
         reset_designators: bool,
     ) -> Result<Vec<Id>, EngineError> {
-        self.check_paste_geometry(t)?;
-        if self.portable() {
-            return self.paste_portable(s, sheet, t, reset_designators);
-        }
         if self.project_id != Some(s.manifest.id)
             || self.anchor().is_none()
             || !s.schematic.sheets.iter().any(|x| x.id == sheet)
@@ -507,7 +526,6 @@ impl Block {
             *sheet_id = sheet;
             ids.push(*id);
         }
-        let old = s.schematic.clone();
         for d in &mut self.directives {
             if let eda_model::directives::Kind::Set(p) = &mut d.kind {
                 p.target = p.target.and_then(|id| parts.get(&id).copied());
@@ -539,14 +557,6 @@ impl Block {
         s.schematic.labels.extend(self.labels);
         s.schematic.junctions.extend(self.junctions);
         s.schematic.bindings.extend(self.bindings);
-        if let Err(err) = crate::directives::reattach(s, sheet, &ids) {
-            s.schematic = old;
-            return Err(err);
-        }
-        if eda_format::project_io::validate_project(s).is_err() {
-            s.schematic = old;
-            return Err(EngineError::InvalidGeometry);
-        }
         Ok(ids)
     }
 }

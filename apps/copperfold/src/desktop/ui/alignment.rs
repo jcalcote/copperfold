@@ -46,6 +46,9 @@ impl DesktopApp {
             (V, Unchanged, Space),
             (D, Grid, Grid),
         ] {
+            if key == V && self.tab.is_schematic() {
+                continue;
+            }
             if ui.input_mut(|i| i.consume_key(egui::Modifiers::CTRL | egui::Modifiers::SHIFT, key))
             {
                 self.arrangement = Some(Draft {

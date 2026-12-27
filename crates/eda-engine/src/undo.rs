@@ -155,6 +155,7 @@ impl Command {
             Self::OrientSchematicSelection { .. } | Self::RepositionSchematicSelection { .. } => {
                 "Reposition schematic selection"
             }
+            Self::SmartPaste { .. } => "Smart Paste",
             Self::PasteSchematicSelection { .. } => "Paste schematic selection",
             Self::TransformSchematicComponent { .. } => "Transform schematic component",
             Self::MoveSchematicComponent { .. } => "Move schematic component",

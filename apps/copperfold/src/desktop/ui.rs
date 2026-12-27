@@ -6568,6 +6568,7 @@ impl DesktopApp {
                             self.reveal(PanelTab::Properties);
                             ui.close();
                         }
+                        self.extra_clip_menu(ui, !self.selection.captions.is_empty());
                         ui.menu_button("Place", |ui| self.power_menu(ui));
                         return;
                     }
@@ -6660,6 +6661,7 @@ impl DesktopApp {
         }
         if self.tab.is_schematic()
             && !(self.tool == Tool::Select && self.sch_filter.text.active())
+            && !self.block_editor.busy()
             && self.hierarchy_canvas(ui, &response, &view, &state)
         {
             return;
@@ -9087,7 +9089,10 @@ impl DesktopApp {
         if self.memory_keys(ui) {
             return;
         }
-        if self.tab.is_schematic() && self.decoration_keys(ui) {
+        if self.tab.is_schematic() && !self.block_editor.busy() && self.sheet_paste_keys(ui) {
+            return;
+        }
+        if self.tab.is_schematic() && !self.block_editor.busy() && self.decoration_keys(ui) {
             return;
         }
         if self.guided_keys(ui) {
@@ -9133,7 +9138,7 @@ impl DesktopApp {
         if self.wire_edit_keys(ui) {
             return;
         }
-        if self.port_keys(ui) {
+        if !self.block_editor.busy() && self.port_keys(ui) {
             return;
         }
         if !self.polygon_active() && self.mechanical_keys(ui) {
@@ -10047,6 +10052,7 @@ impl eframe::App for DesktopApp {
 
         self.harness_dialog(ui.ctx());
         self.offset_dialog(ui.ctx());
+        self.smart_dialog(ui.ctx());
         self.snippet_dialog(ui.ctx());
         self.review_part_change(ui.ctx());
         self.edit_library_units(ui.ctx());
@@ -11520,7 +11526,7 @@ fn draw_symbol_with_leads(
             painter.circle_filled(at, 2.0, color);
         }
     }
-    let (styled, hits) =
+    let (styled, mut hits) =
         symbol_fields::draw_fields(painter, view, symbol, position, rotation, labels, &ink);
     let label_bounds =
         Rect::from_points(&corners.map(|p| view.screen(symbol_world(position, p, rotation))));
@@ -11613,6 +11619,15 @@ fn draw_symbol_with_leads(
             &obstacles,
             f64::from(scale * 0.45),
         ) as f32;
+        hits.push(captions::Hit::new(
+            view,
+            (Id::nil(), captions::CaptionField::Comment),
+            Rect::from_min_size(origin, shape.size),
+            position,
+            rotation,
+            None,
+            None,
+        ));
         shape.paint(painter, origin, 0.);
     }
     (numbers, captions, hits, pin_names)

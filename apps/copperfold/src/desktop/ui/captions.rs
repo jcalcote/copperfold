@@ -192,6 +192,7 @@ impl DesktopApp {
         let label = match field {
             CaptionField::Designator => "Auto-position designator",
             CaptionField::Value => "Auto-position value",
+            CaptionField::Comment => return,
             CaptionField::Power | CaptionField::Parameter(_) => "Auto-position caption",
         };
         if offset.is_some() && ui.button(label).clicked() {
@@ -211,6 +212,7 @@ impl DesktopApp {
                 (Filter::All, "Text only"),
                 (Filter::Only(Designator), "Designators"),
                 (Filter::Only(Value), "Values"),
+                (Filter::Only(Comment), "Comments"),
                 (Filter::Only(Power), "Power captions"),
             ] {
                 ui.selectable_value(&mut self.sch_filter.text, mode, text);
@@ -220,7 +222,7 @@ impl DesktopApp {
             self.selection.replace(None);
         }
         if self.sch_filter.text.active() {
-            ui.label("Box-select captions or Shift-click to toggle. Drag any selected caption. Choose Objects to resume circuit editing.");
+            ui.label("Box-select captions or Shift-click to toggle. Comments follow their component. Drag other captions to move them. Choose Objects to resume circuit editing.");
         }
         if !self.selection.captions.is_empty() {
             ui.label(format!(
@@ -306,6 +308,15 @@ impl DesktopApp {
                 if !self.selection.captions.contains(&h.key()) {
                     self.selection.replace(None);
                     self.selection.captions.insert(h.key());
+                }
+                if self
+                    .selection
+                    .captions
+                    .iter()
+                    .any(|k| k.1 == CaptionField::Comment)
+                {
+                    self.status = "Comments follow their component · Edit → Copy As Text".into();
+                    return true;
                 }
                 let members = hits
                     .iter()
@@ -402,7 +413,7 @@ impl DesktopApp {
 
 #[derive(Default)]
 pub(super) struct Editor {
-    hits: Vec<Hit>,
+    pub(super) hits: Vec<Hit>,
     draft: Option<Draft>,
     last_click: Option<(Key, f64)>,
     inline: Option<(Key, String)>,
@@ -458,14 +469,26 @@ impl DesktopApp {
                 let f = eda_engine::parameters::fields(symbol, &c.part_options)
                     .find(|v| v.id == key)?;
                 format!("{reference} · {}", f.name)
+            } else if field == CaptionField::Comment {
+                format!(
+                    "{reference} · Comment · {}",
+                    c.part_options.visible_comment()?
+                )
             } else if field == CaptionField::Value {
-                format!("{reference} · Comment (Value) · {}", c.value)
+                format!("{reference} · Value · {}", c.value)
             } else {
                 format!("{reference} · Designator")
             })
         }
     }
     fn place_captions(&mut self, placements: Vec<(Id, CaptionField, Coordinate, u16)>) {
+        if placements
+            .iter()
+            .any(|(_, field, ..)| *field == CaptionField::Comment)
+        {
+            self.status = "Comments follow their component".into();
+            return;
+        }
         if placements.is_empty()
             || placements.len() != self.selection.captions.len()
             || !placements.iter().all(|(id, f, _, _)| {
@@ -537,6 +560,12 @@ impl DesktopApp {
         let key = (id, field);
         if let Some(title) = self.caption_title(key) {
             ui.strong(title);
+        }
+        if field == CaptionField::Comment {
+            ui.label(
+                "Edit → Copy As Text copies this comment. Use component Properties to change it.",
+            );
+            return;
         }
         if let Some(s) = self.state.clone()
             && let Some(c) = s.schematic.components.iter().find(|c| c.id == id)
@@ -674,7 +703,9 @@ impl DesktopApp {
                     .is_some_and(|(k, t)| Some(k) == single && now - t > 0.45);
             self.caption_edit.last_click = picked.map(|k| (k, now));
         }
-        let Some(key @ (id, field)) = single.filter(|k| k.1 != CaptionField::Power) else {
+        let Some(key @ (id, field)) =
+            single.filter(|k| !matches!(k.1, CaptionField::Power | CaptionField::Comment))
+        else {
             self.caption_edit.inline = None;
             return false;
         };
@@ -795,6 +826,7 @@ impl DesktopApp {
                             CaptionField::Designator => "Designator",
                             CaptionField::Power => "Power Port",
                             CaptionField::Value => "Value",
+                            CaptionField::Comment => "Comment",
                         },
                         drag && self.selection.captions.contains(&h.key()),
                     )

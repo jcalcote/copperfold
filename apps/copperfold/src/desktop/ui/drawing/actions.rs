@@ -3,7 +3,6 @@ use super::*;
 enum Action {
     Cut,
     Copy,
-    Paste,
     Duplicate,
     Move,
     Delete,
@@ -23,6 +22,11 @@ impl DesktopApp {
         }
         if !self.drawing.selected() {
             return false;
+        }
+        if self.mixed_text() {
+            self.extra_clip_menu(ui, true);
+            ui.weak("Select one family to Cut, Copy or Duplicate");
+            return true;
         }
         if let ([Key::Figure(i)], Some(Item::Figure(g))) =
             (self.drawing.selected.as_slice(), &self.drawing.draft)
@@ -63,15 +67,18 @@ impl DesktopApp {
         for (action, name, key) in [
             (Cut, "Cut", "Ctrl+X"),
             (Copy, "Copy", "Ctrl+C"),
-            (Paste, "Paste", "Ctrl+V"),
             (Duplicate, "Duplicate", "Ctrl+R"),
             (Move, "Move Selection", ""),
             (Delete, "Delete", "Del"),
         ] {
+            if action == Duplicate {
+                self.extra_clip_menu(ui, true)
+            }
             if ui
                 .add_enabled(
-                    action != Paste || self.block_editor.art.is_some(),
-                    egui::Button::new(name).shortcut_text(key),
+                    true,
+                    egui::Button::new((crate::desktop::surface::gutter(name), name))
+                        .shortcut_text(key),
                 )
                 .clicked()
             {
@@ -81,42 +88,32 @@ impl DesktopApp {
         }
         true
     }
-    pub(in super::super) fn drawing_paste(&mut self, ctx: &egui::Context) {
-        self.drawing_action(ctx, Paste);
+    pub(in super::super) fn finish_art_reference(
+        &mut self,
+        ctx: &egui::Context,
+        cut: bool,
+        point: Point,
+    ) {
+        self.drawing_action_at(ctx, if cut { Cut } else { Copy }, Some(point));
     }
     pub(super) fn delete_drawings(&mut self, ctx: &egui::Context) {
         self.drawing_action(ctx, Delete);
     }
     fn drawing_action(&mut self, ctx: &egui::Context, action: Action) {
+        self.drawing_action_at(ctx, action, None)
+    }
+    fn drawing_action_at(&mut self, ctx: &egui::Context, action: Action, point: Option<Point>) {
         if !self.check_drawing() || !self.drawing_pickable() || self.drawing.busy() {
             return;
         }
         let Some(mut s) = self.page().cloned() else {
             return;
         };
-        if action == Paste {
-            let Some((session, items)) = self.block_editor.art.clone() else {
-                return;
-            };
-            if session != self.session() {
-                self.status = "Copy drawings from this project first".into();
-                return;
-            }
-            self.bar_tool(Tool::Select);
-            self.drawing.bind(self.drawing_target(), &s);
-            self.drawing.gesture = Some(Gesture {
-                origin: Some(anchor(&items)),
-                items,
-                mode: Mode::Paste { repeat: false },
-            });
-            self.status = "Paste drawings · click or Enter · Esc cancel".into();
-            return;
-        }
         if !self.drawing.selected() {
             return;
         }
         if self.circuit_selected() {
-            self.mixed();
+            self.status = "Select one object family to edit".into();
             return;
         }
         let mut e = std::mem::take(&mut self.drawing);
@@ -126,6 +123,24 @@ impl DesktopApp {
             self.drawing = e;
             return;
         }
+        let clip = if matches!(action, Cut | Copy) {
+            if self.preferences.clipboard_reference && point.is_none() {
+                self.drawing = e;
+                self.arm_art_reference(action == Cut, items);
+                return;
+            }
+            let origin = point.unwrap_or_else(|| anchor(&items));
+            match self.prepare_art(items.clone(), origin) {
+                Ok(c) => Some(c),
+                Err(error) => {
+                    self.status = error;
+                    self.drawing = e;
+                    return;
+                }
+            }
+        } else {
+            None
+        };
         if matches!(action, Cut | Delete) {
             let mut i = 0;
             s.notes.retain(|_| {
@@ -145,13 +160,8 @@ impl DesktopApp {
         }
         match action {
             Copy | Cut => {
-                ctx.copy_text(format!(
-                    "Copperfold sheet drawings · {} objects",
-                    items.len()
-                ));
-                self.block_editor.clipboard = None;
-                self.block_editor.art = Some((self.session(), items));
-                self.status = "Sheet drawings on clipboard · upper left reference".into();
+                self.publish_clip(ctx, clip.unwrap());
+                self.status = "Sheet drawings copied".into();
             }
             Move | Duplicate => {
                 e.gesture = Some(Gesture {
@@ -197,6 +207,16 @@ impl DesktopApp {
         {
             return false;
         }
+        if self.mixed_text() {
+            if ui.input(|i| {
+                i.events
+                    .iter()
+                    .any(|e| matches!(e, egui::Event::Cut | egui::Event::Copy))
+            }) {
+                self.status = "Mixed selection · use Edit → Copy As Text".into()
+            }
+            return true;
+        }
         let selected = self.drawing.selected();
         if selected
             && ui.input(|i| {
@@ -207,15 +227,7 @@ impl DesktopApp {
         }
         let action = ui.input(|i| {
             let ctrl = i.modifiers.command || i.modifiers.ctrl;
-            let paste = i.events.iter().find_map(|e| match e {
-                egui::Event::Paste(s) => Some(s.starts_with("Copperfold sheet drawings · ")),
-                _ => None,
-            });
-            if self.block_editor.art.is_some()
-                && paste.unwrap_or_else(|| ctrl && i.key_pressed(K::V))
-            {
-                Some(Paste)
-            } else if !selected {
+            if !selected {
                 None
             } else if ctrl && i.key_pressed(K::X) || i.events.contains(&egui::Event::Cut) {
                 Some(Cut)

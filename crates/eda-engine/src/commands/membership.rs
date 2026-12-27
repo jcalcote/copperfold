@@ -760,6 +760,7 @@ impl Command {
             | Self::SetComponent { .. }
             | Self::OrientSchematicSelection { .. }
             | Self::RepositionSchematicSelection { .. }
+            | Self::SmartPaste { .. }
             | Self::PasteSchematicSelection { .. }
             | Self::TransformSchematicComponent { .. }
             | Self::MoveSchematicComponent { .. }

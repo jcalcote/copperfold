@@ -7,6 +7,7 @@ const SHEET: &[&str] = &[
     "Blanket",
     "Bus",
     "Bus Entry",
+    "Comment",
     "Compile Mask",
     "Component",
     "Designator",

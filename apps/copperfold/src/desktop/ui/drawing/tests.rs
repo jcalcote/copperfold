@@ -193,11 +193,8 @@ fn mixed_selection_clipboard_and_filtered_box_keep_circuit_intact() {
     assert_eq!(app.drawing.selected.len(), count + 2);
     frame(&ctx, &mut app, vec![Event::Cut]);
     assert!(app.page().unwrap().graphics.is_empty());
-    frame(
-        &ctx,
-        &mut app,
-        vec![Event::Paste("Copperfold sheet drawings · 2 objects".into())],
-    );
+    let marker = app.block_editor.test_marker();
+    frame(&ctx, &mut app, vec![Event::Paste(marker)]);
     frame(
         &ctx,
         &mut app,
@@ -1041,4 +1038,39 @@ fn guarded_mask_does_not_cover_eligible_component_and_vice_versa() {
             app.status
         );
     }
+}
+
+#[test]
+fn copy_as_text_joins_visible_mixed_sources_without_changing_selection() {
+    let (_dir, mut app, ctx) = setup();
+    let mut page = app.page().unwrap().clone();
+    let mut frame = default_text(true);
+    frame.value = "Δ clock\nμs".into();
+    frame.position = Point::new(-50_000_000, -50_000_000);
+    let index = page.notes.len();
+    page.notes.push(frame);
+    app.execute(update(&page));
+    let sch = &app.state.as_ref().unwrap().schematic;
+    let label = sch.labels[0].clone();
+    let part = sch.components[0].clone();
+    app.selection.replace(Some(label.id));
+    app.selection
+        .captions
+        .insert((part.id, captions::CaptionField::Designator));
+    app.select_mixed_text(&page, vec![Key::Text(index)]);
+    let before = app.revision;
+    let result = ctx.run_ui(Default::default(), |ui| app.copy_as_text(ui.ctx()));
+    let text = result
+        .platform_output
+        .commands
+        .into_iter()
+        .find_map(|c| match c {
+            egui::OutputCommand::CopyText(t) => Some(t),
+            _ => None,
+        })
+        .unwrap();
+    assert!(text.starts_with("Δ clock\nμs\n"), "{text}");
+    assert!(text.contains(&part.designator) && text.contains(&label.name));
+    assert!(app.selection.contains(label.id) && app.drawing.selected());
+    assert_eq!(app.revision, before);
 }

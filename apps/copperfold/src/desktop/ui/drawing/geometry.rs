@@ -40,7 +40,7 @@ pub(super) fn kind_name(kind: DrawingKind) -> &'static str {
     }
 }
 impl Item {
-    pub(super) fn name(&self) -> &'static str {
+    pub(in super::super) fn name(&self) -> &'static str {
         match self {
             Self::Text(t) if t.table().is_some() => "Table",
             Self::Text(t) if t.frame().is_some() => "Text Frame",
@@ -54,13 +54,13 @@ impl Item {
             Self::Figure(g) => g.style.locked,
         }
     }
-    pub(super) fn valid(&self) -> bool {
+    pub(in super::super) fn valid(&self) -> bool {
         match self {
             Self::Text(t) => t.valid_note(),
             Self::Figure(g) => g.valid(),
         }
     }
-    pub(super) fn anchor(&self) -> Point {
+    pub(in super::super) fn anchor(&self) -> Point {
         match self {
             Self::Text(t) => t.position,
             Self::Figure(g) => sheet_art::bounds(g)[0],
@@ -91,7 +91,7 @@ impl Item {
             _ => unreachable!("drawing type is immutable"),
         }
     }
-    pub(super) fn transform(
+    pub(in super::super) fn transform(
         &mut self,
         from: Point,
         to: Point,

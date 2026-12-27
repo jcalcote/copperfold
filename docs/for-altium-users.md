@@ -139,6 +139,30 @@ For selected rows or disjoint rows with the same selected columns use **Smart Gr
 
 For library items use the library editor and Filter (DC-492). Create new pins individually (DC-493). Use Copy Table in a spreadsheet for printing (DC-494), query children separately (DC-495), open closed sheets and use object Properties for additional supported fields (DC-496), and configure columns individually (DC-497). List has no multi-project scope. Use canvas editing for wire spans (DC-188).
 
+## Reuse schematic objects and text (current source build)
+
+Select whole objects and use **Edit** or the canvas context menu. **Cut**, **Copy**, **Paste** and **Duplicate** use **Ctrl+X**, **Ctrl+C**, **Ctrl+V** and **Ctrl+R**. Paste once into any editable schematic of the same open project. Duplicate stamps the selection repeatedly on the current sheet. Click or press Enter to place, use Space or Shift+Space to turn, and finish with Esc or right-click. Each stamp has its own Undo. Canceling a destination after Cut leaves the cut undoable. For a sheet transfer that should preserve a PCB link, review the refactoring workflow before cutting. New copies have new identities. Review annotation and the ECO before updating the PCB.
+
+Open **Preferences → Schematic → Graphical Editing** to change these options.
+
+- **Clipboard Reference** asks for a click or Enter at the pickup point. Esc cancels before the clipboard or drawing changes. Without the prompt, a circuit shortcut picks up at the canvas cursor. A menu uses the leftmost then uppermost origin. **Object’s Electrical Hot Spot** moves this grip to the nearest selected electrical point.
+- **Reset Parts Designators on Paste** produces unannotated references such as `R?`, overriding array increments for parts. Otherwise copied references can repeat. Run annotation before release.
+- **Add Template to Clipboard** puts standalone SVG text on the system clipboard for a geometry Copy or Cut. Paste into a text editor, save as UTF-8 with an `.svg` extension and open in an SVG viewer. It includes selected artwork at sheet coordinates, page decoration and the title block layout, with private title fields cleared. Page artwork never becomes a pasted schematic object. With this option off, ordinary Copy puts a session marker on the clipboard. Keep the source project open for native reuse. X11 and Wayland clipboard ownership can end when the app exits unless a clipboard manager retained the text. Other systems can retain text longer. Clipboard managers cannot restore the native drawing after the session ends.
+
+**Edit → Copy As Text** exports selected visible names, captions and sheet text in reading order. Click a visible component comment to copy it separately from the value. Comments follow the component automatically. Edit them in component Properties. Nontext items are skipped. A frame keeps its internal line breaks. Ordinary external plain text pasted on the canvas creates one editable frame. In a focused text field, ordinary clipboard commands work on that field.
+
+Paste, Duplicate and Smart Paste check the whole connected wire for conflicting names, including ports and sheet entries. If a contact would short signals, move the preview to a compatible location or press Esc.
+
+### Smart Paste
+
+1. Copy a newline-separated list, a native selection, or ports or sheet entries for conversion. To add entries, select one destination sheet symbol **after** copying the source. Only the selected parent changes.
+2. Choose **Edit → Smart Paste…** or press **Ctrl+Shift+V** on the schematic canvas. The List retains **Smart Grid Paste** with List focus. For vertical spacing on the canvas use **Edit → Align → Distribute Vertically**. Choose either the system text or the stored schematic types. Uncheck incompatible types. **Themselves** preserves supported whole objects. Use a conversion for ports and entries.
+3. Choose a target. **By Location** keeps native offsets when possible. External lists, sorted rows and expanded buses use one grid step by default. Increase **Pitch (grids)** to separate dense rows. **Alpha-Numeric** puts D2 before D10. Try **Ports, Wires and Net Labels** with **Expand Buses** on `LEDS[7..0]`. Check the eight names and wire length. Group only contiguous, unpadded indices with a common prefix. For entries, choose **Same Side** to override source sides, then place along the chosen edge. Resize the sheet symbol first if needed.
+4. For a grid, enable **Paste Array**. Positive spacing runs right and up. Negative spacing reverses an axis. **None** preserves identifiers. **Horizontal First** visits columns before rows, **Vertical First** visits rows before columns. Primary changes the last decimal suffix. For example, three columns and two rows of `D09` with step 1 produce D09 to D14. Remove Leading Zeroes starts at D9. Part values stay unchanged. Like-named labels may connect electrically.
+5. Check Summary, then **OK** to float the group. At the cursor, check the contact mark and coordinates. Click or press Enter to commit as one undoable edit. Esc or right-click cancels. Recopy and retry if the project or sheet changed. Limit input to 1 MiB of plain text and 4096 generated objects. Frame text has a native 65536-byte limit.
+
+This schematic command does not provide PCB Paste Special. Flat off-sheet connectors (DC-500), collapsible Notes (DC-318), external tables and images (DC-501), parts from text and library pin numbering (DC-502), and harness generation (DC-503) remain separate work.
+
 ## Menus and editor shortcuts (current source build)
 
 On an idle schematic or PCB, press **Alt** plus an underlined heading letter or use its plain popup key. Follow the underlined letters one at a time. Try **P, W** for Wire, **P, T** for Interactive Routing, **V, D** for Fit Document, **V, F** for Fit All Objects or **T, P** for editor Preferences. **S** opens Select and **Alt+S** opens Simulate on a schematic. **X, A** clears the selection. Arrow keys and Enter work in open menus. **Esc** backs out.

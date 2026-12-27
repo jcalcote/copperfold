@@ -28,7 +28,7 @@ pub(super) fn orientation_keys(ui: &egui::Ui, style: &mut LabelStyle) {
     });
 }
 
-fn hotspot(p: &egui::Painter, at: Pos2, connected: bool) {
+pub(super) fn hotspot(p: &egui::Painter, at: Pos2, connected: bool) {
     for axis in [Vec2::X, Vec2::Y] {
         p.line_segment(
             [at - axis * 12., at + axis * 12.],

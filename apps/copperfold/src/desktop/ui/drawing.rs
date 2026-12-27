@@ -158,11 +158,30 @@ fn update(s: &Sheet) -> Command {
     }
 }
 impl DesktopApp {
+    pub(super) fn clipboard_art(&self) -> Vec<Item> {
+        self.page()
+            .filter(|p| self.drawing.matches(self.drawing_target(), p))
+            .map(|s| self.drawing.selected.iter().map(|k| k.read(s)).collect())
+            .unwrap_or_default()
+    }
+    pub(super) fn float_art(&mut self, items: Vec<Item>, origin: Point) {
+        self.bar_tool(Tool::Select);
+        let Some(s) = self.page().cloned() else {
+            return;
+        };
+        self.drawing.bind(self.drawing_target(), &s);
+        self.drawing.gesture = Some(Gesture {
+            origin: Some(origin),
+            items,
+            mode: Mode::Paste { repeat: false },
+        });
+        self.status = "Paste drawings · click or Enter · Esc cancel".into();
+    }
     pub(super) fn check_drawing(&mut self) -> bool {
         if self.drawing.target.is_none() {
             return true;
         }
-        if self.drawing.selected() && self.circuit_selected() {
+        if self.drawing.selected() && self.circuit_selected() && !self.mixed_text() {
             self.mixed();
             return false;
         }
@@ -246,57 +265,10 @@ impl DesktopApp {
         }
     }
     pub(super) fn place_string(&mut self) {
-        self.start_drawing(
-            Item::Text(SymbolText {
-                sheet: None,
-                value: "Text".into(),
-                spans: vec![],
-                position: Point::default(),
-                height: (2. * NATIVE_PER_MM) as i64,
-                rotation: 0,
-                bold: false,
-                italic: false,
-                horizontal: TextAnchor::Start,
-                vertical: TextAnchor::Center,
-            }),
-            false,
-        );
+        self.start_drawing(Item::Text(default_text(false)), false);
     }
     pub(super) fn place_frame(&mut self) {
-        use eda_model::schematic::{SheetText, TextFrame};
-        let frame = TextFrame {
-            outline: SheetGraphic {
-                kind: Rectangle,
-                width_um: 200,
-                color: [34, 58, 107],
-                end: Point::new(12_000_000, 5_000_000),
-                ..Default::default()
-            },
-            margins: [400000; 4],
-            wrap: true,
-            clip: true,
-            spill_vertical: false,
-            turn: 0,
-            reflected: false,
-        };
-        self.start_drawing(
-            Item::Text(SymbolText {
-                value: "Text".into(),
-                spans: vec![],
-                position: Point::default(),
-                height: 800000,
-                rotation: 0,
-                bold: false,
-                italic: false,
-                horizontal: TextAnchor::Start,
-                vertical: TextAnchor::Start,
-                sheet: Some(Box::new(SheetText {
-                    frame: Some(frame),
-                    ..Default::default()
-                })),
-            }),
-            false,
-        );
+        self.start_drawing(Item::Text(default_text(true)), false);
         self.status="Text Frame · click or Enter at first corner · Tab Properties · Space rotate · X/Y reflect".into();
     }
     pub(super) fn figure_menu(&mut self, ui: &mut egui::Ui) {
@@ -449,6 +421,28 @@ impl DesktopApp {
             ui.menu_button("Drawing Tools", |ui| self.figure_menu(ui));
         });
     }
+    // Text export alone can share a selection across the two editors.
+    // Do not silently drop either half for a destructive operation.
+    fn mixed_text(&self) -> bool {
+        self.circuit_selected()
+            && self.drawing.selected()
+            && self
+                .drawing
+                .selected
+                .iter()
+                .all(|k| matches!(k, Key::Text(_)))
+    }
+    fn select_mixed_text(&mut self, s: &Sheet, keys: Vec<Key>) {
+        if keys.iter().any(|k| !matches!(k, Key::Text(_))) {
+            self.mixed();
+            return;
+        }
+        self.drawing.bind(self.drawing_target(), s);
+        self.drawing.select(s, keys);
+        self.drawing.draft = None;
+        self.status =
+            "Mixed selection · Edit → Copy As Text · select one object family to edit".into();
+    }
     fn mixed(&mut self) {
         self.drawing = Editor::default();
         self.selection.replace(None);
@@ -581,7 +575,7 @@ impl DesktopApp {
         if ks.is_empty() {
             self.drawing = Editor::default();
         } else if self.circuit_selected() {
-            self.mixed();
+            self.select_mixed_text(s, ks);
         } else {
             self.select_drawings(s, ks);
         }
@@ -655,5 +649,53 @@ pub(super) fn frame_icon(p: &egui::Painter, c: Pos2, color: Color32) {
             ],
             line,
         );
+    }
+}
+
+pub(super) fn default_text(frame: bool) -> SymbolText {
+    if !frame {
+        return SymbolText {
+            sheet: None,
+            value: "Text".into(),
+            spans: vec![],
+            position: Point::default(),
+            height: (2. * NATIVE_PER_MM) as i64,
+            rotation: 0,
+            bold: false,
+            italic: false,
+            horizontal: TextAnchor::Start,
+            vertical: TextAnchor::Center,
+        };
+    }
+    use eda_model::schematic::{SheetText, TextFrame};
+    let frame = TextFrame {
+        outline: SheetGraphic {
+            kind: Rectangle,
+            width_um: 200,
+            color: [34, 58, 107],
+            end: Point::new(12_000_000, 5_000_000),
+            ..Default::default()
+        },
+        margins: [400000; 4],
+        wrap: true,
+        clip: true,
+        spill_vertical: false,
+        turn: 0,
+        reflected: false,
+    };
+    SymbolText {
+        value: "Text".into(),
+        spans: vec![],
+        position: Point::default(),
+        height: 800000,
+        rotation: 0,
+        bold: false,
+        italic: false,
+        horizontal: TextAnchor::Start,
+        vertical: TextAnchor::Start,
+        sheet: Some(Box::new(SheetText {
+            frame: Some(frame),
+            ..Default::default()
+        })),
     }
 }

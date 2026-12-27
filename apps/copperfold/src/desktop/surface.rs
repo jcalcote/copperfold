@@ -119,6 +119,32 @@ pub(super) fn document_icon(p: &egui::Painter, center: Pos2, kind: &str, color: 
         block(x + 1., y + 1., 9., 12., white);
     };
     match kind {
+        "Cut" => {
+            for sign in [-1., 1.] {
+                p.circle_stroke(at(sign * 3., 5.), 2., (1.4, blue));
+                line(sign * 2., 3., -sign * 5., -7., white);
+            }
+        }
+        "Copy" | "Duplicate" => {
+            page(-7., -7.);
+            page(-2., -5.);
+            for y in [-2., 1., 4.] {
+                line(0., y, 6., y, blue)
+            }
+        }
+        "Paste" | "Smart Paste…" | "Copy As Text" => {
+            block(-7., -6., 12., 13., gold);
+            block(-4., -7., 6., 3., bronze);
+            page(-2., -5.);
+            if kind == "Smart Paste…" {
+                block(2., -3., 2., 9., green);
+                block(-1., 0., 8., 2., green);
+            } else {
+                for y in [-2., 1., 4.] {
+                    line(0., y, 6., y, blue)
+                }
+            }
+        }
         "Schematic" => {
             block(-8., -6., 16., 12., bronze);
             block(-7., -5., 14., 10., gold);

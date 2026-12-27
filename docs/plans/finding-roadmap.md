@@ -319,9 +319,11 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-497 | Advanced column sets | Desktop | Advanced | Desirable | Medium | M23 · Navigation and editing | - |
 | DC-498 | Advanced probe modes | Desktop | Usability | Desirable | Medium | M23 · Navigation and editing | - |
 | DC-499 | Project component and net folders | Desktop | Usability | Desirable | Medium | M23 · Navigation and editing | - |
+| DC-500 | Flat off-sheet connectors | Desktop | Advanced | Desirable | Medium | M23 · Navigation and editing | - |
+| DC-501 | External clipboard tables and images | Desktop | Advanced | Desirable | Medium | M23 · Navigation and editing | - |
+| DC-502 | Library-aware paste | Desktop | Advanced | Desirable | Medium | M23 · Navigation and editing | - |
+| DC-503 | Harness Smart Paste | Desktop | Advanced | Desirable | Medium | M23 · Navigation and editing | - |
 | DC-475 | Configure clipboard monitoring | Desktop | Usability | Undecided | Medium | M23 · Navigation and editing | - |
-| DC-045 | Convert pasted content | Desktop | Advanced | Desirable | Medium | M23 · Navigation and editing | - |
-| DC-046 | Copy annotations as text | Desktop | Usability | Desirable | Medium | M23 · Navigation and editing | - |
 | DC-128 | Review clipped silkscreen | Manufacturing | Fundamental | Required | Medium | M24 · Board artwork and fabrication | - |
 | DC-129 | Control mask expansion | Manufacturing | Fundamental | Required | Large | M24 · Board artwork and fabrication | - |
 | DC-130 | Verify additional output modes | Manufacturing | Verification | Undecided | Large | M24 · Board artwork and fabrication | - |

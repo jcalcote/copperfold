@@ -648,3 +648,119 @@ fn annotation_duplicate_reset_and_quiet_repair_restore_clean_erc() {
         2
     );
 }
+
+#[test]
+fn paste_checks_existing_and_new_interfaces_on_both_ends_of_a_wire() {
+    use eda_engine::schematic_selection::PasteSet;
+    use eda_model::schematic::{SheetTerminal, Wire};
+    let mut engine = Engine::new(eda_engine::fixture::empty_project("contacts"));
+    let sheet = engine.snapshot().schematic.sheets[0].id;
+    engine
+        .execute(
+            engine.revision(),
+            Command::AddChildSheet {
+                parent: sheet,
+                name: "Child".into(),
+                position: at(Point::new(10_000_000, 0)),
+            },
+        )
+        .unwrap();
+    let parent = engine.snapshot().schematic.sheets[0].symbols[0].id;
+    let p = Point::new(10_000_000, 1_000_000);
+    let t = Transform {
+        anchor: Point::default(),
+        destination: Point::default(),
+        rotation: 0,
+    };
+    for entry in [true, false] {
+        for lead in [true, false] {
+            let q = if lead { Point::new(1_000_000, p.y) } else { p };
+            let mut base = engine.snapshot().clone();
+            if lead {
+                base.schematic.wires.push(Wire {
+                    id: Id::new_v4(),
+                    sheet_id: sheet,
+                    vertices: vec![p, q],
+                    width_um: None,
+                    color: None,
+                });
+            }
+            let interface = PasteSet {
+                project: base.manifest.id,
+                parent: entry.then_some(parent),
+                blocks: vec![],
+                terminals: vec![SheetTerminal {
+                    id: Id::new_v4(),
+                    position: p,
+                    name: "TEST_PORT".into(),
+                    length: None,
+                    io: Default::default(),
+                    facing: Default::default(),
+                }],
+            };
+            let mut b = Block::blank(base.manifest.id);
+            b.labels.push(eda_model::NetLabel {
+                id: Id::new_v4(),
+                sheet_id: sheet,
+                name: "VIN_FUSED".into(),
+                position: q,
+                global: false,
+                power: None,
+                style: Default::default(),
+                color: None,
+            });
+            let smart = PasteSet {
+                project: base.manifest.id,
+                parent: None,
+                blocks: vec![b.clone()],
+                terminals: vec![],
+            };
+            for label_first in [false, true] {
+                let (first, second) = if label_first {
+                    (&smart, &interface)
+                } else {
+                    (&interface, &smart)
+                };
+                let mut s = base.clone();
+                first.clone().paste(&mut s, sheet, t).unwrap();
+                let before = s.schematic.clone();
+                let err = second.clone().paste(&mut s, sheet, t).unwrap_err();
+                assert!(err.to_string().contains("short"), "{err}");
+                assert_eq!(s.schematic, before);
+                if !label_first {
+                    assert!(b.clone().paste(&mut s, sheet, t, false).is_err());
+                    assert_eq!(s.schematic, before);
+                    let mut matching = b.clone();
+                    matching.labels[0].name = "TEST_PORT".into();
+                    matching.paste(&mut s, sheet, t, false).unwrap();
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn ordinary_paste_rejects_a_conflicting_signal_and_keeps_history_clean() {
+    let s = project();
+    let label = |name: &str| s.schematic.labels.iter().find(|l| l.name == name).unwrap();
+    let src = label("VIN_FUSED");
+    let dest = label("+5V");
+    let mut engine = Engine::new(s.clone());
+    let before = engine.revision();
+    let result = engine.execute(
+        before,
+        Command::PasteSchematicSelection {
+            block: Box::new(Block::capture(&s, &[src.id]).unwrap()),
+            sheet_id: src.sheet_id,
+            transform: Transform {
+                anchor: src.position,
+                destination: dest.position,
+                rotation: 0,
+            },
+            reset_designators: false,
+        },
+    );
+    assert!(result.unwrap_err().to_string().contains("short"));
+    assert_eq!(engine.revision(), before);
+    assert_eq!(engine.snapshot().schematic, s.schematic);
+}

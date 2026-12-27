@@ -329,3 +329,9 @@ Supplement checked 2026-12-26. [Visual Pick List](https://files.doc.altium.com/s
 - [ConstaintManager_Pnl_Properties_CrossProbeViewSettings_AD23_9.webp](https://files.doc.altium.com/sites/default/files/wiki_attachments/323253/ConstaintManager_Pnl_Properties_CrossProbeViewSettings_AD23_9.webp)
 - [ConstraintManager_CrossSelect_AD25_4.webp](https://files.doc.altium.com/sites/default/files/wiki_attachments/323253/ConstraintManager_CrossSelect_AD25_4.webp)
 - [Discovery figures 1, 2, 10](014-m11-discovery.md#figures) · standard toolbar probe, split source crosshair with bright target on dim board and Navigation preferences groups.
+
+## REF-99 · Schematic Smart Paste
+
+2026-12-26. [Schematic editing](https://www.altium.com/documentation/altium-designer/schematic/placement-editing-techniques), [Smart Paste figure](https://files.doc.altium.com/sites/default/files/wiki_attachments/320767/Smart_Paste_AD18.webp). Line selected and plain text unchecked, Themselves, options absent, array disabled with subcontrols dimmed. Compare two source grids, action scroll, contextual options, array settings, summary and footer at normal and narrow sizes. Static reference cannot establish paste ownership or cancel timing.
+
+REF-99 continued · 2026-12-26. [Copy and Paste menus, preference example](https://www.altium.com/documentation/knowledge-base/altium-designer/copy-circuit-selection-from-one-project-to-another) and [label hover comparison](https://files.doc.altium.com/sites/default/files/wiki_attachments/323237/Tutorial_SCH_PlaceNetLabel.webp). See [discovery 1, 2, 10](014-m12-discovery.md) for dimensions, enabled states, selection treatment, dialog regions and hotspot feedback. Static examples do not settle clipboard shortcuts, defaults or timing.

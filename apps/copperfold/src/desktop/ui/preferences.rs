@@ -47,6 +47,8 @@ pub(super) struct Preferences {
     pub reset_designators_on_paste: bool,
     pub numeric_unit_suffix: bool,
     pub clipboard_reference: bool,
+    pub clipboard_template: bool,
+    pub clipboard_hotspot: bool,
     pub center_pickup: bool,
     pub drag_orthogonal: bool,
     pub always_drag: bool,
@@ -132,6 +134,8 @@ impl Default for Preferences {
             reset_designators_on_paste: true,
             numeric_unit_suffix: false,
             clipboard_reference: false,
+            clipboard_template: false,
+            clipboard_hotspot: false,
             center_pickup: false,
             drag_orthogonal: true,
             always_drag: true,
@@ -396,6 +400,11 @@ impl Preferences {
             } else {
                 band(ui, "Options");
                 ui.checkbox(&mut self.clipboard_reference, "Clipboard Reference");
+                ui.checkbox(&mut self.clipboard_hotspot, "Object’s Electrical Hot Spot");
+                ui.checkbox(&mut self.clipboard_template, "Add Template to Clipboard")
+                    .on_hover_text(
+                        "Copies a standalone SVG with page artwork and selected objects",
+                    );
                 ui.checkbox(&mut self.always_drag, "Always Drag");
                 options.selection(ui, false, primitives);
                 ui.checkbox(

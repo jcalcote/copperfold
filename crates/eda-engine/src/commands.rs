@@ -25,6 +25,7 @@ pub enum CaptionField {
     Parameter(Id),
     Designator,
     Value,
+    Comment,
     Power,
 }
 
@@ -58,6 +59,11 @@ pub fn set_caption(
         return Err(EngineError::InvalidGeometry);
     }
     let (origin, inverse, mirrored, slot, baseline) = match field {
+        CaptionField::Comment => {
+            return Err(EngineError::InvalidParameters(
+                "Comments follow their component automatically".into(),
+            ));
+        }
         CaptionField::Power => {
             let l = state
                 .schematic
@@ -852,6 +858,11 @@ pub enum Command {
         object_ids: Vec<Id>,
         transform: crate::schematic_selection::Transform,
         keep_connections: bool,
+    },
+    SmartPaste {
+        set: Box<crate::schematic_selection::PasteSet>,
+        sheet_id: Id,
+        transform: crate::schematic_selection::Transform,
     },
     PasteSchematicSelection {
         block: Box<crate::schematic_selection::Block>,
@@ -6512,6 +6523,15 @@ fn apply_reporting(
                 keep_connections,
                 DragOptions::on_sheet(optimize_wires),
             )?,
+            vec![state.schematic.id],
+            vec![],
+        )),
+        Command::SmartPaste {
+            set,
+            sheet_id,
+            transform,
+        } => Ok((
+            set.paste(state, sheet_id, transform)?,
             vec![state.schematic.id],
             vec![],
         )),
