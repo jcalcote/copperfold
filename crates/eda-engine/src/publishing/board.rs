@@ -214,6 +214,45 @@ impl Board {
     }
 }
 const RIM: f64 = 0.05;
+
+fn default_board_layers(s: &ProjectState) -> Vec<String> {
+    let mut layers: Vec<String> = Vec::new();
+    for row in s.pcb.board.stackup().into_iter().rev() {
+        if row.layer.bit() != 0 {
+            let key = row.layer.gerber();
+            if !layers.contains(&key) {
+                layers.push(key);
+            }
+        }
+    }
+    layers.push("top_silkscreen".into());
+    layers.push("board_outline".into());
+    layers
+}
+
+/// Default composite for direct board printing without an explicit profile:
+/// all stack copper foils in physical back-to-front order, then top overlay
+/// and board outline. Independent of Output Job settings and project state.
+pub fn default_board_print(s: &ProjectState) -> Print {
+    Print {
+        layers: default_board_layers(s),
+        ..Book::default().board
+    }
+}
+
+impl Book {
+    /// Board profile when a caller passes no explicit profile. Preserves job
+    /// settings, replacing only an uncustomized legacy top-only layer list
+    /// with the board's stack copper layers.
+    pub fn effective_board_print(&self, s: &ProjectState) -> Print {
+        let mut print = self.board.clone();
+        if print.layers == Print::default().layers {
+            print.layers = default_board_layers(s);
+        }
+        print
+    }
+}
+
 struct Bore {
     a: XY,
     b: XY,

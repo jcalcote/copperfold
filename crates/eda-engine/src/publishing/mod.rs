@@ -242,7 +242,7 @@ fn rgb([r, g, b]: [u8; 3]) -> String {
     format!("#{r:02x}{g:02x}{b:02x}")
 }
 mod board;
-pub use board::layer_color;
+pub use board::{default_board_print, layer_color};
 pub fn pages(s: &ProjectState, source: &str, print: &Print) -> Result<Vec<Page>> {
     match source {
         "schematics" => schematics(s, print),
