@@ -198,9 +198,68 @@ impl Kind {
         }
     }
 }
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum CenterPattern {
+    #[default]
+    Solid,
+    Dashed,
+    Center,
+}
+impl CenterPattern {
+    /// Signed distances in mm from the attachment. The center of each
+    /// pattern is inked and both ends remain symmetric for the drag node.
+    pub fn intervals(self) -> &'static [[f64; 2]] {
+        match self {
+            Self::Solid => &[[-2., 2.]],
+            Self::Dashed => &[
+                [-2., -1.6],
+                [-1.25, -0.65],
+                [-0.3, 0.3],
+                [0.65, 1.25],
+                [1.6, 2.],
+            ],
+            Self::Center => &[[-2., -0.65], [-0.2, 0.2], [0.65, 2.]],
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct CenterStyle {
+    pub pattern: CenterPattern,
+    pub color: [u8; 3],
+    /// Counterclockwise on paper. Page Y grows downward.
+    pub rotation: f64,
+}
+impl Default for CenterStyle {
+    fn default() -> Self {
+        Self {
+            pattern: CenterPattern::Solid,
+            color: [28, 85, 113],
+            rotation: 0.,
+        }
+    }
+}
+impl CenterStyle {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+    pub fn strokes(self, center: XY) -> impl Iterator<Item = [XY; 2]> {
+        let (sin, cos) = self.rotation.to_radians().sin_cos();
+        [[cos, -sin], [sin, cos]]
+            .into_iter()
+            .flat_map(move |[dx, dy]| {
+                self.pattern.intervals().iter().map(move |interval| {
+                    interval.map(|distance| [center[0] + dx * distance, center[1] + dy * distance])
+                })
+            })
+    }
+}
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Object {
+    #[serde(default, skip_serializing_if = "CenterStyle::is_default")]
+    pub center_style: CenterStyle,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub custom_scale: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -252,6 +311,7 @@ impl Object {
             _ => ([140., 100.], ""),
         };
         Self {
+            center_style: Default::default(),
             custom_scale: false,
             upright: false,
             iso_variant: None,
@@ -814,6 +874,8 @@ impl Drawing {
                         && o.control.datums.len() <= 128
                         && o.control.references.len() <= 128
                         && o.control.tolerance.len() <= 128
+                        && (o.kind == Kind::Center || o.center_style.is_default())
+                        && o.center_style.rotation.abs() <= 360.
                         && o.dimension.valid()
                         && o.graphic.valid()
                         && match o.kind {

@@ -516,6 +516,11 @@ impl DesktopApp {
             c.bottom
         };
         let initial = bottom;
+        let rotation_visible = moving || self.property_context.matches("Location Rotation angle");
+        let layer_visible = moving
+            || self
+                .property_context
+                .matches("Location Layer side top bottom");
         let draft = &mut self.pcb_ui.pickup.draft;
         if draft
             .as_ref()
@@ -525,15 +530,24 @@ impl DesktopApp {
         }
         let text = &mut draft.as_mut().unwrap().2;
         let mut apply = false;
-        ui.horizontal(|ui| {
-            ui.label("Rotation");
-            let r = ui.add(egui::TextEdit::singleline(text).desired_width(96.));
-            ui.label("°");
-            apply = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-        });
-        let value = Angle::parse_micro(&text.trim().replace('−', "-"))
-            .ok()
-            .map(Angle::from_micro);
+        if rotation_visible {
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Rotation");
+                let r = ui.add(egui::TextEdit::singleline(text).desired_width(96.));
+                ui.label("°");
+                apply = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    *text = angle.signed().to_string();
+                }
+            });
+        }
+        let value = if !rotation_visible {
+            Some(angle)
+        } else {
+            Angle::parse_micro(&text.trim().replace('−', "-"))
+                .ok()
+                .map(Angle::from_micro)
+        };
         if value.is_none() {
             ui.colored_label(
                 Color32::LIGHT_RED,
@@ -543,15 +557,23 @@ impl DesktopApp {
         if value.is_some_and(|v| v != angle) {
             apply |= ui.button("Apply Rotation").clicked()
         }
-        ui.horizontal(|ui| {
-            ui.label("Layer");
-            egui::ComboBox::from_id_salt("component_layer")
-                .selected_text(if bottom { "Bottom Layer" } else { "Top Layer" })
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut bottom, false, "Top Layer");
-                    ui.selectable_value(&mut bottom, true, "Bottom Layer");
-                });
-        });
+        if rotation_visible
+            && *text != angle.signed().to_string()
+            && ui.button("Cancel Rotation").clicked()
+        {
+            *text = angle.signed().to_string();
+        }
+        if layer_visible {
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Layer");
+                egui::ComboBox::from_id_salt("component_layer")
+                    .selected_text(if bottom { "Bottom Layer" } else { "Top Layer" })
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut bottom, false, "Top Layer");
+                        ui.selectable_value(&mut bottom, true, "Bottom Layer");
+                    });
+            });
+        }
         if (apply || initial != bottom)
             && let Some(rotation) = value
         {
@@ -571,34 +593,37 @@ impl DesktopApp {
     pub(super) fn pcb_general(&mut self, ui: &mut egui::Ui, s: &ProjectState, c: &BoardComponent) {
         let plan = &s.pcb.board.placement;
         let mut fixed = plan.locked.contains(&c.id);
-        ui.horizontal(|ui| {
-            ui.strong("General");
-            if ui.checkbox(&mut fixed, "Locked").changed() {
-                let mut plan = plan.clone();
-                if fixed {
-                    plan.locked.push(c.id)
-                } else {
-                    plan.locked.retain(|id| *id != c.id)
+        if self.property_context.matches("Location Locked") || locked(s, c.id) {
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .checkbox(&mut fixed, "Locked")
+                    .on_hover_text("Lock position, rotation and side together")
+                    .changed()
+                {
+                    let mut plan = plan.clone();
+                    if fixed {
+                        plan.locked.push(c.id)
+                    } else {
+                        plan.locked.retain(|id| *id != c.id)
+                    }
+                    self.execute(Command::BoardTools {
+                        spec: Action::Configure { plan },
+                    });
                 }
-                self.execute(Command::BoardTools {
-                    spec: Action::Configure { plan },
-                });
-            }
-        });
+            });
+        }
+        if locked(s, c.id) {
+            ui.weak(if fixed {
+                "Unlock to edit position, rotation or layer."
+            } else {
+                "Room members locked. Unlock them in the room first."
+            });
+        }
         ui.add_enabled_ui(!locked(s, c.id), |ui| {
-            self.position_editor(ui, c.id, c.position, c.rotation, c.bottom);
-            self.component_orientation(ui, c, false);
-        });
-        ui.collapsing("Parameters", |ui| {
-            ui.label(format!("Designator  {}", c.designator));
-            if let Some(f) = s
-                .footprints
-                .footprints
-                .iter()
-                .find(|f| f.id == c.footprint_id)
-            {
-                ui.label(format!("Footprint  {}", f.name));
+            if self.property_context.matches("Location X Y mm") {
+                self.position_editor(ui, c.id, c.position, c.rotation, c.bottom);
             }
+            self.component_orientation(ui, c, false);
         });
     }
     pub(super) fn set_pickup_anchor(

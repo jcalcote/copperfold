@@ -11,6 +11,8 @@ use placement::ArcMode;
 #[derive(Default)]
 pub(super) struct Editor {
     pub(super) placing: bool,
+    dimension_cursor: Option<Point>,
+    dimension_fit: Option<(Id, Rect)>,
     show_review: bool,
     editing_owner: Option<Id>,
     group: Vec<Primitive>,
@@ -48,6 +50,51 @@ pub(super) struct Editor {
     drag: Option<(Point, bool, Option<usize>)>,
 }
 impl Editor {
+    fn dimension_preview(&self) -> Option<Primitive> {
+        let mut o = self
+            .draft
+            .as_ref()
+            .filter(|o| o.kind == Kind::Dimension)?
+            .clone();
+        if self.placing {
+            o.points.push(self.dimension_cursor?);
+        }
+        Some(o)
+    }
+    // Adjust the camera only on selection, pause or a changed panel boundary.
+    // A manual pan or an in-progress drag must keep its native pointer mapping.
+    pub(super) fn reveal_dimension(&mut self, v: &mut View, canvas: Rect, paused: bool) {
+        if self.placing && !paused {
+            self.dimension_fit = None;
+            return;
+        }
+        if self.drag.is_some() || self.detached || canvas.width() < 50. || canvas.height() < 80. {
+            return;
+        }
+        let Some(o) = self.dimension_preview() else {
+            return;
+        };
+        if self.dimension_fit == Some((o.id, canvas)) {
+            return;
+        }
+        self.dimension_fit = Some((o.id, canvas));
+        let mut safe = canvas.shrink(16.);
+        if paused {
+            safe.min.y += 30.;
+        }
+        let mut bounds = Rect::NOTHING;
+        for pt in handles(&o) {
+            bounds.extend_with(v.screen(pt));
+        }
+        if !bounds.is_finite() || safe.contains_rect(bounds) {
+            return;
+        }
+        let factor = (safe.width() / bounds.width().max(1.))
+            .min(safe.height() / bounds.height().max(1.))
+            .min(1.);
+        v.camera.zoom_at(v.rect, bounds.center(), factor);
+        v.camera.pan(safe.center() - bounds.center());
+    }
     pub(super) fn cancel_drag(&mut self) {
         self.drag = None;
         self.group_drag = None;
@@ -734,7 +781,18 @@ fn preview(p: &egui::Painter, v: &View, o: &Primitive) {
         if o.hidden_text() {
             return;
         }
-        paint_annotation(p, v, o, Color32::YELLOW);
+        let color = if o.kind == Kind::Dimension {
+            Color32::from_rgb(63, 244, 118)
+        } else {
+            Color32::YELLOW
+        };
+        if o.kind == Kind::Dimension && o.points.len() == 2 && o.anchors() == 3 {
+            p.line_segment(
+                [v.screen(o.points[0]), v.screen(o.points[1])],
+                Stroke::new(1.5, color),
+            );
+        }
+        paint_annotation(p, v, o, color);
         if let Some((side, knob)) = rotation_knob(o, v) {
             let stroke = Stroke::new(1., Color32::YELLOW);
             p.line_segment([side, knob], stroke);
@@ -917,6 +975,7 @@ pub(super) fn drawings(p: &egui::Painter, s: &ProjectState, v: &View, visible: [
                 continue;
             }
             _ if !visible[artwork::annotation(o)] => continue,
+            Face::Mechanical if o.kind == Kind::Dimension => Color32::from_rgb(222, 238, 205),
             Face::Mechanical => Color32::from_rgb(210, 130, 255),
             Face::BottomOverlay => Color32::LIGHT_BLUE,
             _ => Color32::LIGHT_YELLOW,
@@ -1629,6 +1688,9 @@ impl DesktopApp {
         }
         if self.primitive.placing {
             if self.placement_paused {
+                if let Some(item) = self.primitive.dimension_preview() {
+                    preview(p, v, &item);
+                }
                 return true;
             }
             if r.secondary_clicked() {
@@ -1670,34 +1732,70 @@ impl DesktopApp {
                     } else {
                         "Set extension".into()
                     };
+                    self.primitive.dimension_cursor = Some(at);
                     item.points.push(at);
-                    if i == 0 {
-                        p.circle_filled(v.screen(at), 4., Color32::LIGHT_GREEN);
-                    }
-                    self.status = format!(
-                        "{} · {} · {:?} · {} · {} · ± layers",
-                        [
-                            "Choose first reference",
-                            "Choose second reference",
-                            if item.mark.as_ref().is_some_and(|m| m.form == Form::Leader) {
-                                "Place caption"
-                            } else {
-                                "Set offset"
-                            }
-                        ][i],
-                        hint,
-                        item.axis,
-                        item.value().unwrap_or_default(),
-                        match item.face {
-                            Face::Drawing(id) => s
-                                .pcb
-                                .board
-                                .drawings
-                                .get(id)
-                                .map(|l| l.name.clone())
-                                .unwrap_or_default(),
-                            f => format!("{f:?}"),
+                    let stage = match i {
+                        0 => "Choose first reference",
+                        1 => "Choose second reference",
+                        _ if item.mark.as_ref().is_some_and(|m| m.form == Form::Leader) => {
+                            "Place caption"
                         }
+                        _ => "Set offset",
+                    };
+                    let layer = match item.face {
+                        Face::Drawing(id) => s
+                            .pcb
+                            .board
+                            .drawings
+                            .get(id)
+                            .map_or_else(|| "Missing layer".into(), |l| l.name.clone()),
+                        f => format!("{f:?}"),
+                    };
+                    let value = item
+                        .value()
+                        .filter(|v| !v.is_empty())
+                        .map(|v| {
+                            if item.mark.as_ref().is_some_and(|m| {
+                                m.unit_mode() == 0
+                                    && m.form != Form::Leader
+                                    && m.form != Form::Center
+                            }) {
+                                use eda_model::primitive::Units;
+                                let unit = match item.units {
+                                    Units::Mm | Units::Auto => "mm",
+                                    Units::Mil => "mil",
+                                    Units::Inch => "in",
+                                    Units::Cm => "cm",
+                                };
+                                format!("{v} {unit}")
+                            } else {
+                                v
+                            }
+                        })
+                        .unwrap_or_else(|| {
+                            format!(
+                                "X {}  Y {} mm",
+                                selection::width_mm(at.x - self.pcb_ui.origin.x),
+                                selection::width_mm(at.y - self.pcb_ui.origin.y)
+                            )
+                        });
+                    self.status = format!("{stage} · {value} · {layer}");
+                    let mut avoid = handles(&item)
+                        .into_iter()
+                        .map(|q| Rect::from_center_size(v.screen(q), Vec2::splat(14.)))
+                        .collect::<Vec<_>>();
+                    if let Some([a, b]) = eda_engine::legend::marks::linear_handles(&item) {
+                        avoid.push(Rect::from_two_pos(v.screen(a), v.screen(b)).expand(8.));
+                    }
+                    canvas_feedback(
+                        p,
+                        self.feedback_canvas(ui, r.rect),
+                        v.screen(at),
+                        &format!(
+                            "{}\n{hint} · {:?} · ± layers · Tab properties",
+                            self.status, item.axis
+                        ),
+                        &avoid,
                     );
                     item.points.pop();
                 }
@@ -2258,4 +2356,53 @@ fn radial_grips_follow_caption_inside_circle() {
     );
     editor.transform(&mut p, caption, Point::new(11_000_000, 0), Some(3));
     assert_eq!(handles(&p).len(), 4);
+}
+
+#[test]
+fn dimension_reveal_keeps_both_grips_and_reference_points_without_repeated_panning() {
+    let dim = Primitive {
+        kind: Kind::Dimension,
+        face: Face::Mechanical,
+        points: vec![
+            Point::new(-5_000_000, 0),
+            Point::new(6_000_000, 0),
+            Point::new(1_000_000, 3_000_000),
+        ],
+        width: 40_000,
+        height: 400_000,
+        mark: Some(Box::new(Mark {
+            form: Form::Linear,
+            ..Default::default()
+        })),
+        ..Default::default()
+    };
+    let mut editor = Editor {
+        draft: Some(dim.clone()),
+        ..Default::default()
+    };
+    let mut view = View {
+        pcb_origin: Some(Point::default()),
+        rect: Rect::from_min_size(Pos2::ZERO, Vec2::new(680., 410.)),
+        camera: Camera {
+            center: Vec2::ZERO,
+            scale: 30.,
+            vertical: -1.,
+        },
+    };
+    for x in [0., 260.] {
+        let available = Rect::from_min_size(Pos2::new(x, 0.), Vec2::new(420., 410.));
+        editor.reveal_dimension(&mut view, available, false);
+        let grips = handles(&dim);
+        assert_eq!(grips.len(), 5);
+        assert!(
+            grips
+                .iter()
+                .all(|pt| available.shrink(10.).contains(view.screen(*pt)))
+        );
+        view.camera.pan(Vec2::new(45., -2.));
+        let before = view.camera;
+        editor.reveal_dimension(&mut view, available, false);
+        assert!(view.camera == before);
+    }
+    assert_eq!(editor.draft.as_ref(), Some(&dim));
 }

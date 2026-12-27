@@ -3582,3 +3582,16 @@ DC-373–376 retain table editing, generated schedules, controlled templates and
 
 - Design result. Power IO duplicates, external text frames, native labels as ports, bus expansion into eight port/wire/label rows, sorted and incremented arrays reopened. Same PCB. Conflicting signal contact refused. Clipboard template rendered in Inkscape. DC-318 and DC-500–503 retain Notes, flat connector, external grid and image, library and harness work.
 - Interaction. KWin X11 and native Wayland. Edit → Copy As Text and Smart Paste, Ctrl+C/V/R, Ctrl+Shift+V, source and option grids, Enter, click, Space, Escape, Undo, Redo, Save and Graphical Editing. Canvas gives Smart Paste priority over a conflicting distribution key. Use Edit → Align for vertical spacing. See evidence for alternate paths and untested combinations.
+
+### 2026-12-26 · W02 W04 · M13 Editing feedback
+
+[Public references and R1–7](014-m13.md) checked 2026-12-26 · [Acceptance and limits](../verification/014-m13.md). Derived cases on Power IO, USB and library copies, KWin X11 and native Wayland.
+
+| Workflow | Design result | Interaction |
+| --- | --- | --- |
+| SCH-019 R1 | Replacement persisted at original anchor with PCB unchanged. | Delayed second click and F2 select full text, Escape cancels, Enter commits. |
+| LAY-003 R2 | Component X edit persisted, Undo and Redo, DRC clean. | Mixed selection, type filter and clear, Parameters search, Location Apply and Cancel. |
+| LAY-028 R3 | Both extension edits moved the correct end and Undo restored it. | Preview and Tab retain visible grips at 930 × 620. |
+| LAY-006 R4 | Paired Ctrl edit changed length, Undo restored original vertices. | Compact gauge, Tab, body and edge hints, Shift+G and Escape. |
+| R5–6 Libraries | Invalid pitch rejected, corrected preview, J4 saved and reopened. | References, manager preview, BGA wizard, repeat and cancel. DC-450 and DC-467 remain. |
+| DOC-008 R7 | J2.2 to J2.1 reattachment survived history and reopen. Removed drill blocks output. | Place → Annotations → Center Mark, orange hover, click, Escape, drag intersection, F11, change width, pattern and rotation, undo and reopen. |

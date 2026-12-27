@@ -254,6 +254,21 @@ impl DesktopApp {
         self.paint_board(painter, state, view, selection, self.pcb_grid, false);
         draw_pcb_components(painter, state, view, selection, self.pcb_options());
     }
+    /// The active bar floats over the viewport. Reserve its height in
+    /// addition to flyout bounds for paint-only prompts and measurement grips.
+    pub(super) fn feedback_canvas(&self, ui: &egui::Ui, rect: Rect) -> Rect {
+        let mut safe = self.free.docks.unobscured(rect);
+        if self.active_visible()
+            && self.customization.is_none()
+            && let Some(bar) = ui.memory(|m| m.area_rect(egui::Id::unique("active_bar")))
+            && safe.intersects(bar)
+            && bar.bottom() < safe.center().y
+        {
+            safe.min.y = bar.bottom() + 3.;
+        }
+        safe
+    }
+
     fn active_canvas(&mut self, ui: &mut egui::Ui) {
         if matches!(self.tab, Tab::Drawing(_)) {
             self.draftsman_canvas(ui);

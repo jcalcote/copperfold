@@ -1041,7 +1041,20 @@ impl DesktopApp {
         {
             self.selection.narrowed = None;
         }
-        if self.selection.narrowed.is_none() && self.selection.ids.len() < 2 {
+        let show_context = self.state.as_ref().is_some_and(|s| {
+            if self.tab == Tab::Pcb {
+                s.pcb
+                    .components
+                    .iter()
+                    .any(|c| self.selection.contains(c.id))
+            } else {
+                s.schematic
+                    .labels
+                    .iter()
+                    .any(|l| l.power.is_none() && self.selection.contains(l.id))
+            }
+        });
+        if !show_context && self.selection.narrowed.is_none() && self.selection.ids.len() < 2 {
             return;
         }
         let (Some(s), Some(rev)) = (&self.state, self.revision) else {
@@ -1064,7 +1077,7 @@ impl DesktopApp {
                 groups.entry(*kind).or_default().push(id);
             }
         }
-        if groups.len() < 2 && self.selection.narrowed.is_none() {
+        if !show_context && groups.len() < 2 && self.selection.narrowed.is_none() {
             return;
         }
         let mut restore = false;
@@ -1079,6 +1092,7 @@ impl DesktopApp {
                 restore = type_button(ui, "Clear", true);
             });
             ui.menu_button(("Types", windows::dropdown()), |ui| {
+                let mixed = groups.len() > 1;
                 for (kind, ids) in groups {
                     if ui
                         .selectable_label(
@@ -1086,7 +1100,9 @@ impl DesktopApp {
                                 && ids.iter().all(|id| self.selection.contains(*id)),
                             format!("{kind} ({})", ids.len()),
                         )
+                        .on_hover_text("Show only this type from the current selection")
                         .clicked()
+                        && mixed
                     {
                         choice = Some(ids);
                         ui.close();
@@ -1233,11 +1249,46 @@ impl DesktopApp {
             self.single_smart(ui, None);
             return false;
         }
+        if labels {
+            ui.strong("Net Labels");
+            self.property_search(ui);
+            if self
+                .property_context
+                .matches("Name Net Label Scope Global Sheet-local Case-sensitive")
+            {
+                let selected = state
+                    .schematic
+                    .labels
+                    .iter()
+                    .filter(|l| self.selection.contains(l.id));
+                let scope = if self.global_label_scope(state) || selected.clone().all(|l| l.global)
+                {
+                    "Global"
+                } else if selected.clone().all(|l| !l.global) {
+                    "Sheet-local"
+                } else {
+                    "Mixed scope"
+                };
+                ui.weak(if state.manifest.exact_names() {
+                    format!("{scope} · Case-sensitive")
+                } else {
+                    scope.into()
+                });
+            } else {
+                ui.weak("No matching group properties");
+                return true;
+            }
+        }
+        let ids = &self.selection.ids;
         if track_width || labels || (multiple && parts.len() == ids.len()) {
             self.list_properties(ui);
             return multiple;
         }
         if legend_width {
+            if self.component_details(ui, state, &footprints) {
+                return true;
+            }
+            let ids = &self.selection.ids;
             let label = "Designator stroke width (mm)";
             let values: Vec<_> = footprints
                 .iter()

@@ -379,7 +379,19 @@ impl Editor {
                         next.control.edge_fraction = f.fraction(view, [q.x as f64, q.y as f64]);
                     }
                     valid = true;
-                    if next.kind == Kind::Balloon {
+                    if next.kind == Kind::Center
+                        && let Some(center) = f.target(view, Kind::Center)
+                    {
+                        next.at = center;
+                        let [red, g, b] = next.center_style.color;
+                        let stroke = Stroke::new(
+                            (next.dimension.width as f32 * z).max(1.),
+                            Color32::from_rgb(red, g, b),
+                        );
+                        for line in next.center_style.strokes(center) {
+                            ui.painter_at(r.rect).line_segment(line.map(screen), stroke);
+                        }
+                    } else if next.kind == Kind::Balloon {
                         match next.callout(&self.source, variant, view, features) {
                             Ok(tag) => {
                                 callout::paint(ui.painter(), &tag, screen(next.at), z, screen)

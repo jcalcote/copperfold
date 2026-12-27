@@ -2110,3 +2110,86 @@ fn overlined_alias_stays_clear_of_bus_and_legacy_manual_edges_remain_fixed() {
     assert_eq!(old.origin[0], -old.width);
     assert!(old.origin[1] >= 1.);
 }
+
+#[test]
+fn center_mark_strokes_match_editor_output_history_and_native_reopen() {
+    let s = routed();
+    let mut drawing = Drawing::new(&s, "Center Mark");
+    let view = Object::new(Kind::Assembly, [25., 25.]);
+    let drill = features(&s).into_iter().find(|f| f.name == "U1.1").unwrap();
+    let center = drill.target(&view, Kind::Center).unwrap();
+    let mut mark = Object::new(Kind::Center, center);
+    mark.view = Some(view.id);
+    mark.anchors.push(drill.key);
+    let id = mark.id;
+    let legacy = serde_json::json!(mark);
+    assert!(legacy.get("center_style").is_none());
+    drawing.sheets[0].items = vec![view, serde_json::from_value(legacy).unwrap()];
+    let old = drawing.render(&s, 0).unwrap();
+    let [x, y] = center;
+    assert_eq!(
+        old.annotations[&id].lines,
+        vec![[[x - 2., y], [x + 2., y]], [[x, y - 2.], [x, y + 2.]]]
+    );
+    let mut book = Book {
+        documents: vec![drawing],
+        ..Default::default()
+    };
+    let mut engine = Engine::new(s);
+    let set = |e: &mut Engine, book: &Book| {
+        e.execute(
+            e.revision(),
+            Command::SetDocumentation {
+                book: serde_json::json!(book),
+            },
+        )
+        .unwrap()
+        .transaction_id
+        .unwrap()
+    };
+    set(&mut engine, &book);
+    let before = book.clone();
+    let mark = &mut book.documents[0].sheets[0].items[1];
+    mark.center_style = CenterStyle {
+        pattern: CenterPattern::Center,
+        color: [171, 23, 94],
+        rotation: 30.,
+    };
+    mark.dimension.width = 0.35;
+    let tx = set(&mut engine, &book);
+    engine
+        .execute(engine.revision(), Command::Undo { transaction_id: tx })
+        .unwrap();
+    assert_eq!(Book::read(engine.snapshot()).unwrap(), before);
+    engine
+        .execute(engine.revision(), Command::Redo { transaction_id: tx })
+        .unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("center.edaproj");
+    save_all(&path, engine.snapshot()).unwrap();
+    let restored = load_project(&path).unwrap();
+    let reopened = Book::read(&restored).unwrap();
+    assert_eq!(reopened, book);
+    let d = &reopened.documents[0];
+    let paper = d.render(&restored, 0).unwrap();
+    let (editor, _) = d.editor_layers(&restored, 0).unwrap();
+    let geom = &paper.annotations[&id];
+    assert_eq!(geom.lines, editor.annotations[&id].lines);
+    assert_eq!(geom.lines.len(), 6);
+    assert!((geom.lines[0][0][1] - y - 1.).abs() < 1e-6);
+    for (axis, coordinate) in center.into_iter().enumerate() {
+        assert!(((geom.bounds[0][axis] + geom.bounds[1][axis]) * 0.5 - coordinate).abs() < 0.001);
+    }
+    for page in [&paper, &editor] {
+        assert_eq!(
+            page.svg
+                .matches(r##"stroke="#ab175e" stroke-width="0.35""##)
+                .count(),
+            6
+        );
+        assert!(preview(page, 900).is_ok());
+    }
+    assert!(pdf(&[paper]).is_ok());
+    book.documents[0].sheets[0].items[1].center_style.rotation = 361.;
+    assert!(book.check().is_err());
+}

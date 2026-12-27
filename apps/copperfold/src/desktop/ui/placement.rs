@@ -56,44 +56,72 @@ impl DesktopApp {
         };
         let origin = Point::new(origin.x - reference.x, origin.y - reference.y);
         let mut apply = None;
-        ui.collapsing("Location", |ui| {
-            if self
-                .position_draft
-                .as_ref()
-                .is_none_or(|d| d.id != id || d.origin != origin)
-            {
-                self.position_draft = Some(PositionDraft {
-                    id,
-                    origin,
-                    x: selection::width_mm(origin.x),
-                    y: selection::width_mm(origin.y),
-                });
-            }
-            let d = self.position_draft.as_mut().expect("selected location");
-            ui.label("X (mm)");
-            ui.text_edit_singleline(&mut d.x);
-            ui.label("Y (mm)");
-            ui.text_edit_singleline(&mut d.y);
-            let position = Coordinate {
-                x: d.x.clone(),
-                y: d.y.clone(),
-                unit: Unit::Millimeter,
-            };
-            let changed = position.to_native().is_ok_and(|p| p != origin);
-            if ui
-                .add_enabled(changed, egui::Button::new("Apply Location"))
-                .clicked()
-            {
-                if reference == Point::default() {
-                    apply = Some(position);
-                } else if let Ok(p) = position.to_native()
-                    && let (Some(x), Some(y)) =
-                        (p.x.checked_add(reference.x), p.y.checked_add(reference.y))
+        egui::CollapsingHeader::new("Location")
+            .default_open(self.tab == Tab::Pcb)
+            .show_unindented(ui, |ui| {
+                if self
+                    .position_draft
+                    .as_ref()
+                    .is_none_or(|d| d.id != id || d.origin != origin)
                 {
-                    apply = Some(coordinate(Point::new(x, y)));
+                    self.position_draft = Some(PositionDraft {
+                        id,
+                        origin,
+                        x: selection::width_mm(origin.x),
+                        y: selection::width_mm(origin.y),
+                    });
                 }
-            }
-        });
+                let d = self.position_draft.as_mut().expect("selected location");
+                if self.tab == Tab::Pcb {
+                    for (title, text, original) in [
+                        ("X (mm)", &mut d.x, origin.x),
+                        ("Y (mm)", &mut d.y, origin.y),
+                    ] {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(title);
+                            let r = ui.add(
+                                egui::TextEdit::singleline(text)
+                                    .desired_width((ui.available_width() - 10.).max(64.))
+                                    .id_salt((id, title)),
+                            );
+                            if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                                *text = selection::width_mm(original);
+                            }
+                        });
+                    }
+                    if d.pending_edit() && ui.button("Cancel Location").clicked() {
+                        d.x = selection::width_mm(origin.x);
+                        d.y = selection::width_mm(origin.y);
+                    }
+                } else {
+                    ui.label("X (mm)");
+                    ui.text_edit_singleline(&mut d.x);
+                    ui.label("Y (mm)");
+                    ui.text_edit_singleline(&mut d.y);
+                }
+                let position = Coordinate {
+                    x: d.x.clone(),
+                    y: d.y.clone(),
+                    unit: Unit::Millimeter,
+                };
+                let changed = position.to_native().is_ok_and(|p| p != origin);
+                if self.tab == Tab::Pcb && position.to_native().is_err() {
+                    ui.colored_label(ui.visuals().error_fg_color, "Check X and Y in mm.");
+                }
+                if ui
+                    .add_enabled(changed, egui::Button::new("Apply Location"))
+                    .clicked()
+                {
+                    if reference == Point::default() {
+                        apply = Some(position);
+                    } else if let Ok(p) = position.to_native()
+                        && let (Some(x), Some(y)) =
+                            (p.x.checked_add(reference.x), p.y.checked_add(reference.y))
+                    {
+                        apply = Some(coordinate(Point::new(x, y)));
+                    }
+                }
+            });
         apply
     }
 }

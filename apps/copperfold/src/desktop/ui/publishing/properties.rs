@@ -208,6 +208,45 @@ impl Editor {
         self.sheets.controls(ui, &self.source, &mut p.sheets);
     }
     pub(in crate::desktop::ui) fn drawing_controls(&mut self, ui: &mut Ui) {
+        if self.group.ids.len() <= 1
+            && let Some(i) = self.selected
+            && self.book.documents[self.doc].sheets[self.index]
+                .items
+                .get(i)
+                .is_some_and(|o| o.kind == Kind::Center)
+        {
+            let d = &mut self.book.documents[self.doc];
+            let sh = &mut d.sheets[self.index];
+            let id = sh.items[i].id;
+            ui.push_id(id, |ui| {
+                if center_mark(ui, &mut sh.items[i]) {
+                    properties(
+                        ui,
+                        sh,
+                        i,
+                        self.features.as_deref().unwrap_or_default(),
+                        &mut self.pick,
+                        d.title_font,
+                        &self.source,
+                    );
+                }
+            });
+            if self.pick.is_some() {
+                self.placing = None;
+                self.pending = Default::default();
+                ui.weak("Click a drill outline · Esc cancels");
+            }
+            if ui.button("Delete object").clicked() {
+                self.delete_selected(ui);
+                return;
+            }
+            if !self.error.is_empty() {
+                ui.colored_label(ui.visuals().error_fg_color, &self.error);
+            }
+            ui.separator();
+            ui.small("1 object selected");
+            return;
+        }
         if self.selected.is_none() {
             ui.strong("Document Options");
             ui.horizontal_wrapped(|ui| {
@@ -637,6 +676,105 @@ fn view_title(ui: &mut Ui, o: &mut Object, font: pubdoc::TitleFont) {
             }
         });
 }
+/// Return whether to include the existing view and attachment controls.
+fn center_mark(ui: &mut Ui, o: &mut Object) -> bool {
+    use pubdoc::CenterPattern::*;
+    ui.strong("Center Mark");
+    let key = ui.scope_id().with("mark search");
+    let mut query = ui.data(|d| d.get_temp::<String>(key)).unwrap_or_default();
+    panel_tools::search(ui, &mut query);
+    ui.data_mut(|d| d.insert_temp(key, query.clone()));
+    let query = query.trim().to_lowercase();
+    let show = |keywords: &str| keywords.contains(&query);
+    let style =
+        show("style line thickness width thin medium thick pattern solid dashed center color");
+    let rotation = show("properties rotation angle");
+    let attachment = show("attachment view pick feature drill pad via");
+    if style {
+        egui::CollapsingHeader::new("Style")
+            .default_open(true)
+            .open((!query.is_empty()).then_some(true))
+            .show_unindented(ui, |ui| {
+                let [r, g, b] = o.center_style.color;
+                let (rect, _) = ui.allocate_exact_size(
+                    egui::vec2(ui.available_width(), 22.),
+                    egui::Sense::hover(),
+                );
+                let stroke = egui::Stroke::new(
+                    (o.dimension.width * 8.).max(1.) as f32,
+                    Color32::from_rgb(r, g, b),
+                );
+                ui.painter().rect_filled(rect, 2., Color32::from_gray(226));
+                let step = rect.width() / 4.;
+                for n in 0..4 {
+                    for &[a, b] in o.center_style.pattern.intervals() {
+                        let pair = [a, b].map(|d| {
+                            rect.left_center() + Vec2::X * step * (n as f32 + 0.5 + d as f32 / 4.)
+                        });
+                        ui.painter().line_segment(pair, stroke);
+                    }
+                }
+                ui.label("Line Style");
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.;
+                    let choices = [(0.18, "Thin"), (0.35, "Medium"), (0.5, "Thick")];
+                    let w = &mut o.dimension.width;
+                    let width = choices
+                        .iter()
+                        .find(|(v, _)| *v == *w)
+                        .map_or_else(|| format!("{w} mm"), |(_, name)| name.to_string());
+                    egui::ComboBox::from_id_salt("thickness")
+                        .width(75.)
+                        .selected_text(width)
+                        .show_ui(ui, |ui| {
+                            for (v, label) in choices {
+                                ui.selectable_value(w, v, label)
+                                    .on_hover_text(format!("{v} mm"));
+                            }
+                        });
+                    egui::ComboBox::from_id_salt("pattern")
+                        .width(75.)
+                        .selected_text(format!("{:?}", o.center_style.pattern))
+                        .show_ui(ui, |ui| {
+                            for v in [Solid, Dashed, Center] {
+                                ui.selectable_value(
+                                    &mut o.center_style.pattern,
+                                    v,
+                                    format!("{v:?}"),
+                                );
+                            }
+                        });
+                    ui.color_edit_button_srgb(&mut o.center_style.color)
+                        .on_hover_text("Line color");
+                });
+            });
+    }
+    if rotation {
+        egui::CollapsingHeader::new("Properties")
+            .default_open(true)
+            .open((!query.is_empty()).then_some(true))
+            .show_unindented(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Rotation");
+                    ui.add(
+                        DragValue::new(&mut o.center_style.rotation)
+                            .speed(0.5)
+                            .suffix("°")
+                            .range(-360.0..=360.0),
+                    )
+                    .on_hover_text("Counterclockwise on paper");
+                });
+            });
+    }
+    if attachment {
+        ui.strong("Attachment");
+    }
+    if !style && !rotation && !attachment {
+        ui.weak("No matching properties");
+    }
+    attachment
+}
+
 fn properties(
     ui: &mut Ui,
     sh: &mut DrawingSheet,
@@ -659,9 +797,11 @@ fn properties(
         .filter(|t| t.kind == Kind::Datum)
         .map(|t| (t.text.clone(), t.id))
         .collect();
-    let mut at = sh.items[i].at;
-    pair(ui, "Position", &mut at, -3000.);
-    sh.move_item(i, at);
+    if sh.items[i].kind != Kind::Center {
+        let mut at = sh.items[i].at;
+        pair(ui, "Position", &mut at, -3000.);
+        sh.move_item(i, at);
+    }
     if sh.items[i].kind.measurement() {
         match pubdoc::measure(sh, &sh.items[i], features) {
             Ok(m) => {
@@ -1370,4 +1510,39 @@ fn opening_properties_preserves_a_high_reflow_id() {
     });
     output.textures_delta.clear();
     assert_eq!(d.sheets[0].items[1].table_id, 10000);
+}
+
+#[test]
+fn selected_center_mark_properties_expose_style_and_rotation_without_editing() {
+    let mut mark = Object::new(Kind::Center, [8., 8.]);
+    let old = mark.clone();
+    let mut frame = egui::Context::default().run_ui(
+        egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(214., 340.))),
+            ..Default::default()
+        },
+        |ui| {
+            assert!(center_mark(ui, &mut mark));
+        },
+    );
+    frame.textures_delta.clear();
+    let labels = frame
+        .shapes
+        .iter()
+        .filter_map(|s| match &s.shape {
+            egui::Shape::Text(t) => Some(t.galley.text()),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    for name in [
+        "Center Mark",
+        "Line Style",
+        "Thin",
+        "Solid",
+        "Rotation",
+        "Attachment",
+    ] {
+        assert!(labels.contains(&name), "{labels:?}");
+    }
+    assert_eq!(mark, old);
 }

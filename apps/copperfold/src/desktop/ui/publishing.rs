@@ -1315,6 +1315,7 @@ impl Editor {
                         }
                         if let Some(a) = c.annotations.get(&o.id)
                             && !c.labels.contains_key(&o.id)
+                            && o.kind != Kind::Center
                             && self.drag.is_none()
                         {
                             for (n, line) in a.lines.iter().enumerate() {

@@ -515,7 +515,9 @@ impl DesktopApp {
             }
             self.pcb_grid_mils ^= true;
         }
-        if key(egui::Modifiers::NONE, egui::Key::G) {
+        // consume_key(NONE, G) also accepts Shift+G. Leave the latter
+        // available to the length tuning overlay, including selected patterns.
+        if free::exact_key(ui, egui::Key::G, |m| m.is_none()) {
             self.pcb_ui.grid_dialog = true;
             if self.dragging {
                 self.pcb_ui.click_to_place = true;

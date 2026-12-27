@@ -236,6 +236,7 @@ Check the observation date, currency, board count and order multiples before exp
 ## Edit and synchronize
 
 - **Wires.** To move a connected section, box-select it and drag a selected object. Dragging empty space begins another selection. With **Always Drag** enabled, hold **Ctrl** at pickup to reverse the mode. A red rejected preview means the proposed change would break the connection checks. Try including the attached labels and junctions.
+- **Net labels (current source build).** Turn on **Preferences → Schematic → General → Enable in-place editing**. Select one label, pause and click its name again, or select it and press **F2**. Type to replace the selected name or use the arrow keys to edit part of it. **Enter** or a click outside applies the change. Correct an invalid name in the field or press **Esc** to discard it. Check **Properties → Net Name** for scope and case sensitivity before renaming an imported signal.
 - **Power.** Power ports connect by exact global name. Keep distinct returns such as GND and AGND separate. A **PWR_FLAG** marks only its connected net as driven for the optional ERC check. It creates no board part.
 - **Buses.** Open **Bus Demo/bus.cfproj** and trace `D[0..3]` from J1 to J2. The trunk carries indexed member names. Group aliases are unsupported.
 - **Signal harnesses.** For unrelated scalar names, choose **Place → Harness → Signal Harness**. Enter the link, type and member list. Wire individual labeled members to the trunk. To reuse the type across a sheet boundary, select the trunk and choose **Edit Harness Connector → Use project harness**. Check matching ports and sheet entries separately. The connector lives on the trunk.
@@ -256,6 +257,15 @@ Open **Interfaces.cfsch** and compare the four numbered signals with the four SP
 ![SPI harness in the Interfaces sheet](images/desktop/spi-harness.png)
 
 ## Route and inspect the board
+
+### Edit on the board (current source build)
+
+- Select the component body and press **F11**. White corner marks identify the component. If a pad or track wins the pick, double-click and choose **Component**. Use **General → Location** for X and Y, then **Apply Location**. Use **Cancel Location** to restore both fields. The lock covers location, rotation and layer together.
+- **Search** filters the displayed properties. Clear it with the **×** in the field. **General** counts components, **Parameters** counts matching rows, and the footer counts selected objects. Use **Types** to isolate components in a mixed selection. Use the adjacent **Clear** to restore the original group before changing the selection or project.
+- Choose **Place → Dimension → Linear**, pick two references and click to set the offset. **Tab** pauses the preview for Properties. Click **Resume** to continue. Select a placed dimension to move either arrow. The view can shift or zoom out to expose handles beside an open panel.
+- Choose **Route → Interactive Diff Pair Length Tuning**. Press **Tab** to inspect the target and pattern, then **Resume**. **Shift+G** toggles the gauge while tuning or when a pattern is selected. **G** alone opens Snap Grid when the pattern is selected. **Esc** leaves pause, drops an active preview or exits the tool, one step at a time. Select a placed Trombone and hover its grips for the available drag operations. Hold **Ctrl** when picking up an end and drag across the run to move the pattern sideways.
+
+### Route and check copper
 
 On **Bus Demo**, choose **Route → Auto Route → All…**. If the preflight report appears, review it and choose **Continue to Auto Route All…**. Keep the default settings and click **Route All in Scope**. Inspect the preview and count remaining connections. **Esc** discards it. **Apply reviewed routes** accepts the proposed copper, which may be incomplete.
 
@@ -329,6 +339,8 @@ For a full-size PCB print in the 0.9.0 and 0.10.0 previews, select the layers an
 On the original Power IO assembly sheet, choose **Place → Linear Dimension**. Pick the top edge of the assembly outline away from the corners. Move onto empty paper to preview its length. Hover over the bottom edge to see the distance between the edges. Click that edge, then click to the left of the view. Check for **30 mm** regardless of view scale. Right-click to leave placement.
 
 Select a dimension and drag a reference handle to another feature in the same view, or press **F11** and use **Pick feature**. Check older corner measurements after changing the outline. They can follow the overall board bounds. Repick them if the exact corner matters.
+
+Choose **Place → Annotations → Center Mark** and click a highlighted drill outline. Press **Esc**, select the cross and press **F11**. Under **Style**, choose a thickness, line pattern and color. **Rotation** turns the cross counterclockwise on paper. The local thickness presets are **Thin** (0.18 mm), **Medium** (0.35 mm) and **Thick** (0.5 mm). Drag the center handle to another drill or use **Attachment → Pick feature**. If a drill disappears, repair the reference before publishing.
 
 To move several objects, **Shift**-click them and choose **M → Move Selection by X, Y**. To move a component caption, hold **Ctrl** and drag it. Press **Space** during the drag to rotate it.
 

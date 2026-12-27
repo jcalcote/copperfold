@@ -61,6 +61,7 @@ mod polygons;
 mod primitive;
 mod production;
 mod project_library;
+mod property_context;
 mod references;
 mod releaser;
 mod render3d;
@@ -665,6 +666,7 @@ pub struct DesktopApp {
     pad_masks: Option<pad_masks::PadMasks>,
     object_list: object_list::ObjectList,
     position_draft: Option<placement::PositionDraft>,
+    property_context: property_context::Context,
     jump: jump::Jump,
     jumpers: jumpers::Tools,
     jump_marker: Option<(Tab, Point)>,
@@ -1015,6 +1017,7 @@ impl DesktopApp {
             jumpers: Default::default(),
             object_list: Default::default(),
             position_draft: None,
+            property_context: Default::default(),
             jump: Default::default(),
             jump_marker: None,
             focused: None,
@@ -1299,6 +1302,9 @@ impl DesktopApp {
                     }
                     self.documents.cross = Default::default();
                     self.selection.pins.clear();
+                    if self.tab == Tab::Pcb {
+                        self.selection.narrowed = None;
+                    }
                     self.release_trace(false);
                     if self.tab.is_schematic() && self.selection.discard_partial() {
                         self.status =
@@ -4287,9 +4293,7 @@ impl DesktopApp {
         true
     }
 
-    fn properties(&mut self, ui: &mut egui::Ui) {
-        self.refresh_selection();
-        self.post_selection(ui);
+    fn properties_body(&mut self, ui: &mut egui::Ui) {
         if self.tab == Tab::Pcb && self.pattern_properties(ui) {
             return;
         }
@@ -4588,7 +4592,14 @@ impl DesktopApp {
                 self.document_options(ui, sheet);
                 return;
             }
-            self.schematic_grid_controls(ui);
+            if !state
+                .schematic
+                .labels
+                .iter()
+                .any(|l| l.power.is_none() && Some(l.id) == self.selection.single())
+            {
+                self.schematic_grid_controls(ui);
+            }
         }
         match self.tab {
             Tab::Schematic | Tab::Child(_) => {
@@ -5091,7 +5102,7 @@ impl DesktopApp {
                     .iter()
                     .find(|l| Some(l.id) == self.selection.single())
                 {
-                    if label.power.as_ref().is_none_or(|p| p.custom.is_none()) {
+                    if label.power.as_ref().is_some_and(|p| p.custom.is_none()) {
                         self.primitive_color(
                             ui,
                             label.id,
@@ -5459,49 +5470,9 @@ impl DesktopApp {
                         .components
                         .iter()
                         .find(|component| Some(component.id) == self.selection.single())
+                        && self.component_details(ui, &state, &[component])
                     {
-                        ui.label(format!(
-                            "{} at {:.2}, {:.2} mm",
-                            component.designator,
-                            component.position.x as f32 / NATIVE_PER_MM,
-                            component.position.y as f32 / NATIVE_PER_MM
-                        ));
-                        self.pcb_general(ui, &state, component);
-                        if component.standalone.is_some() {
-                            pad_stack::participation(ui, component, None);
-                        }
-                        if component.standalone.is_none() {
-                            let source = state
-                                .schematic
-                                .components
-                                .iter()
-                                .find(|p| p.physical_id() == component.source_component_id);
-                            pad_stack::participation(
-                                ui,
-                                component,
-                                source.map(|p| &p.part_options),
-                            );
-                        }
-                        if component.hardware.is_none() {
-                            self.pad_connections(ui, &state, component.id, None);
-                        }
-                        if let Some(fp) = state
-                            .footprints
-                            .footprints
-                            .iter()
-                            .find(|f| f.id == component.footprint_id)
-                            && (!fp.holes.is_empty() || !fp.process_windows.is_empty())
-                        {
-                            pad_stack::nonconductive(ui, component, fp);
-                            if ui.button("Pad Stacks…").clicked() {
-                                self.open_layout(layout_tools::Mode::Lands, None);
-                            }
-                        }
-                        self.board_units(ui, &state, component);
-                        if ui.button("Overlay Designator…").clicked() {
-                            self.designator_editor = Some(component.into());
-                        }
-                        self.text_children(ui, &state, Some(component.id));
+                        return;
                     }
                 }
                 if board
@@ -6288,7 +6259,15 @@ impl DesktopApp {
         if self.tab.is_schematic() && response.clicked() {
             self.release_trace(false);
         }
-        let (view, step_layer, navigating) = self.navigate_canvas(ui, &response, &state);
+        let (mut view, step_layer, navigating) = self.navigate_canvas(ui, &response, &state);
+        if self.tab == Tab::Pcb && !navigating && !ui.input(|i| i.pointer.any_down()) {
+            self.primitive.reveal_dimension(
+                &mut view,
+                self.feedback_canvas(ui, rect),
+                self.placement_paused,
+            );
+            self.pcb_camera = Some(view.camera);
+        }
         let cancelled = self.primary_event(ui, &response, &view);
         if self.selection.rectangle.is_some() {
             self.area_canvas(ui, &response, &view, &state);
@@ -7382,6 +7361,8 @@ impl DesktopApp {
         if paused {
             let anchor = if self.tab.is_schematic() {
                 view.screen(self.pause_position)
+            } else if self.primitive.placing {
+                self.feedback_canvas(ui, rect).min + Vec2::splat(8.)
             } else {
                 rect.center()
             };
@@ -8977,6 +8958,9 @@ impl DesktopApp {
     }
 
     fn editor_keys(&mut self, ui: &mut egui::Ui) {
+        if self.inline_label.is_some() {
+            return;
+        }
         if self.pcb_ui.picker.is_some() {
             if free::exact_key(ui, egui::Key::Escape, |m| m.is_none()) {
                 self.pcb_ui.picker = None;
@@ -9872,9 +9856,10 @@ impl eframe::App for DesktopApp {
         self.free
             .docks
             .load_layouts(self.preferences.panels.autosave);
-        let menu_input = self.free.windows.main_editor_input(ui)
-            && !self.free.windows.main_full()
-            && self.menu_keys(ui);
+        let menu_input = self.inline_label.is_some()
+            || self.free.windows.main_editor_input(ui)
+                && !self.free.windows.main_full()
+                && self.menu_keys(ui);
         if !menu_input
             && self.label_drag.is_none()
             && !self.closing()
@@ -10958,6 +10943,69 @@ fn symbol_world(
 ) -> Point {
     let rotated = eda_engine::geometry::rotate(local, orientation.0, orientation.1);
     Point::new(position.x + rotated.x, position.y + rotated.y)
+}
+
+/// Paint-only feedback. Prefer the pointer's lower right quadrant, then
+/// the other quadrants or a clear strip at the edge of the visible editor.
+fn feedback_rect(canvas: Rect, pointer: Pos2, size: Vec2, avoid: &[Rect]) -> Rect {
+    let clamp = |pos: Pos2| {
+        Rect::from_min_size(
+            pos.clamp(canvas.min, (canvas.max - size).max(canvas.min)),
+            size,
+        )
+    };
+    let mut best = Rect::NOTHING;
+    let mut cost = f32::INFINITY;
+    let gap = 15.;
+    for y in [
+        pointer.y + gap,
+        pointer.y - size.y - gap,
+        canvas.top(),
+        canvas.bottom() - size.y,
+    ] {
+        for x in [
+            pointer.x + gap,
+            pointer.x - size.x - gap,
+            canvas.left(),
+            canvas.right() - size.x,
+        ] {
+            let r = clamp(Pos2::new(x, y));
+            let overlap = |a: Rect| r.intersect(a).size().max(Vec2::ZERO);
+            let mut score = if r.expand(10.).contains(pointer) {
+                r.area()
+            } else {
+                0.
+            };
+            for &other in avoid {
+                let d = overlap(other.expand(3.));
+                score += d.x * d.y;
+            }
+            if score == 0. {
+                return r;
+            }
+            if score < cost {
+                cost = score;
+                best = r;
+            }
+        }
+    }
+    best
+}
+fn canvas_feedback(p: &egui::Painter, canvas: Rect, pointer: Pos2, text: &str, avoid: &[Rect]) {
+    let canvas = canvas.shrink(4.);
+    if !canvas.is_positive() {
+        return;
+    }
+    let color = Color32::YELLOW;
+    let label = p.layout(
+        text.into(),
+        egui::FontId::proportional(13.),
+        color,
+        (canvas.width() - 10.).max(1.),
+    );
+    let rect = feedback_rect(canvas, pointer, label.size() + Vec2::splat(10.), avoid);
+    p.rect_filled(rect, 3., Color32::from_black_alpha(225));
+    p.galley(rect.min + Vec2::splat(5.), label, color);
 }
 
 fn connection_hint(painter: &egui::Painter, canvas: Rect, pointer: Pos2, text: &str) {
@@ -12690,6 +12738,26 @@ fn draw_pcb_overlay(
             )),
         );
         let color = if selected.contains(component.id) {
+            if !options.plotted {
+                let r = rect.expand(3.);
+                painter.rect_filled(r, 0., Color32::from_rgba_unmultiplied(95, 180, 255, 45));
+                let length = (r.width().min(r.height()) * 0.3).clamp(3., 11.);
+                for corner in [
+                    r.left_top(),
+                    r.right_top(),
+                    r.left_bottom(),
+                    r.right_bottom(),
+                ] {
+                    let dir = r.center() - corner;
+                    let d = Vec2::new(dir.x.signum(), dir.y.signum()) * length;
+                    let path = vec![corner + Vec2::X * d.x, corner, corner + Vec2::Y * d.y];
+                    painter.add(egui::Shape::line(
+                        path.clone(),
+                        Stroke::new(4., Color32::BLACK),
+                    ));
+                    painter.add(egui::Shape::line(path, Stroke::new(2., Color32::WHITE)));
+                }
+            }
             Color32::YELLOW
         } else {
             options.color(side, Color32::from_rgb(230, 170, 80))

@@ -451,6 +451,20 @@ impl DesktopApp {
             self.finish_label_name();
         }
     }
+    // Match automatic connectivity on the whole project even when the
+    // working schematic is a projection of one child document.
+    pub(super) fn global_label_scope(&self, s: &ProjectState) -> bool {
+        let sheet = self
+            .documents
+            .full_schematic
+            .as_ref()
+            .unwrap_or(&s.schematic);
+        s.manifest.automatic_root().is_some()
+            && !sheet
+                .sheets
+                .iter()
+                .any(|p| !p.ports.is_empty() || p.symbols.iter().any(|sym| !sym.entries.is_empty()))
+    }
     pub(super) fn label_properties(&mut self, ui: &mut egui::Ui, label: &NetLabel) {
         ui.strong(if label.is_power_flag() {
             "Power Flag"
@@ -474,13 +488,40 @@ impl DesktopApp {
             ui.push_id(label.id, |ui| self.imported_power(ui, label, port));
             return;
         }
+        if label.power.is_none() {
+            self.property_search(ui);
+            if self.property_context.matches("Custom color") {
+                self.primitive_color(ui, label.id, label.color, self.preferences.palette.label);
+            }
+        }
+        let show = |s: &str| label.power.is_some() || self.property_context.matches(s);
+        let location = show("Location X Y Anchor mm mil");
+        let rotation = show("Location rotation");
+        let names = show(&format!(
+            "Properties Net Name scope global sheet-local case-sensitive {}",
+            label.name
+        ));
+        let appearance_controls =
+            show("Properties Font height text justification negation overline Auto");
+        let convert = show("Convert to Power Port");
+        let delete = show("Delete");
+        if !location
+            && !rotation
+            && !names
+            && !appearance_controls
+            && !delete
+            && !show("Custom color")
+            && !(label.global && convert)
+        {
+            ui.weak("No matching properties");
+        }
         self.auto_text_button(
             ui,
             label.id,
             captions::CaptionField::Power,
             label.power.as_ref().and_then(|p| p.caption_offset),
         );
-        if label.global && label.power.is_none() {
+        if convert && label.global && label.power.is_none() {
             ui.menu_button("Convert to Power Port", |ui| {
                 for &(style, title) in STYLES {
                     if style != PowerStyle::Flag && ui.button(title).clicked() {
@@ -530,6 +571,11 @@ impl DesktopApp {
         {
             self.bus_members(ui, &label.name);
         }
+        let global = label.global
+            || self
+                .state
+                .as_ref()
+                .is_some_and(|s| self.global_label_scope(s));
         let draft = self.label_draft.as_mut().expect("selected label");
         if draft.source != *label {
             let clean = draft.name == draft.source.name
@@ -545,55 +591,90 @@ impl DesktopApp {
                 return;
             }
         }
-        ui.label("Anchor X (mm)");
-        ui.text_edit_singleline(&mut draft.x);
-        ui.label("Anchor Y (mm)");
-        ui.text_edit_singleline(&mut draft.y);
-        ui.weak("Override either coordinate with a mil or mm suffix.");
         let mut style = label.style;
-        if label.power.is_none() {
-            rotation_controls(ui, &mut style);
+        if location || rotation {
+            egui::CollapsingHeader::new("Location")
+                .default_open(true)
+                .show_unindented(ui, |ui| {
+                    if location {
+                        ui.horizontal_wrapped(|ui| {
+                            let width = ((ui.available_width() - 64.) * 0.5).max(58.);
+                            for (title, text) in [("X", &mut draft.x), ("Y", &mut draft.y)] {
+                                ui.label(title);
+                                ui.add(
+                                    egui::TextEdit::singleline(text)
+                                        .desired_width(width)
+                                        .id_salt((label.id, title)),
+                                )
+                                .on_hover_text("Anchor in mm · mm or mil suffixes accepted");
+                            }
+                        });
+                        ui.weak("Anchor in mm · mm or mil suffix");
+                    }
+                    if rotation && label.power.is_none() {
+                        rotation_controls(ui, &mut style);
+                    }
+                });
         }
-        if label.is_power_flag() {
-            ui.label("ERC only · no net name");
-        } else {
-            name_heading(ui, exact, label.global);
+        if names || appearance_controls {
+            ui.strong("Properties");
         }
-        if exact && (draft.name.contains('\t') || draft.name.trim() != draft.name) {
-            ui.weak(format!("Whitespace · {:?}", draft.name));
-        }
-        let (field, browse) = ui
-            .horizontal(|ui| {
-                let reserve = if label.power.is_none() { 32. } else { 0. };
-                let field = ui
-                    .add_enabled(
-                        !label.is_power_flag(),
-                        egui::TextEdit::singleline(&mut draft.name)
-                            .desired_width((ui.available_width() - reserve).max(36.))
-                            .id(egui::Id::unique(("net-label-name", label.id))),
-                    )
-                    .on_hover_text("Enter or Tab to apply. Esc cancels the name edit.");
-                let browse =
-                    label.power.is_none() && ui.button("…").on_hover_text("Smart Edit").clicked();
-                (field, browse)
-            })
-            .inner;
-        if browse {
-            if draft.pending_edit() {
-                self.status = "Apply or cancel the label draft before Smart Edit".into();
+        let mut commit = false;
+        if names {
+            if label.is_power_flag() {
+                ui.label("ERC only · no net name");
             } else {
-                self.single_smart(ui, Some("Name"));
+                name_heading(ui, exact, label.global);
+                if !exact {
+                    ui.small(if global {
+                        "Global · Case-insensitive"
+                    } else {
+                        "Sheet-local · Case-insensitive"
+                    });
+                }
             }
-            return;
-        }
-        if (field.has_focus() || field.lost_focus())
-            && ui.input(|i| i.key_pressed(egui::Key::Escape))
-        {
-            draft.name.clone_from(&label.name);
-            field.surrender_focus();
+            if exact && (draft.name.contains('\t') || draft.name.trim() != draft.name) {
+                ui.weak(format!("Whitespace · {:?}", draft.name));
+            }
+            let (field, browse) = ui
+                .horizontal(|ui| {
+                    let reserve = if label.power.is_none() { 32. } else { 0. };
+                    let field = ui
+                        .add_enabled(
+                            !label.is_power_flag(),
+                            egui::TextEdit::singleline(&mut draft.name)
+                                .desired_width((ui.available_width() - reserve).max(36.))
+                                .id(egui::Id::unique(("net-label-name", label.id))),
+                        )
+                        .on_hover_text("Enter or Tab to apply. Esc cancels the name edit.");
+                    let browse = label.power.is_none()
+                        && ui.button("…").on_hover_text("Smart Edit").clicked();
+                    (field, browse)
+                })
+                .inner;
+            if browse {
+                if draft.pending_edit() {
+                    self.status = "Apply or cancel the label draft before Smart Edit".into();
+                } else {
+                    self.single_smart(ui, Some("Name"));
+                }
+                return;
+            }
+            if (field.has_focus() || field.lost_focus())
+                && ui.input(|i| i.key_pressed(egui::Key::Escape))
+            {
+                draft.name.clone_from(&label.name);
+                field.surrender_focus();
+            }
+            commit = field.lost_focus();
+            if commit {
+                finish_numeric(ui);
+            }
         }
         if label.power.is_none() {
-            style_controls(ui, &mut style);
+            if appearance_controls {
+                style_controls(ui, &mut style);
+            }
             if style != label.style {
                 // Advance only our own acknowledged edit. Pending coordinates
                 // survive, and any other source change still trips the guard.
@@ -615,9 +696,10 @@ impl DesktopApp {
         if !valid {
             ui.colored_label(Color32::DARK_RED, "Check net name and anchor coordinates.");
         }
-        if ui
-            .add_enabled(valid, egui::Button::new("Apply Properties"))
-            .clicked()
+        if (names || location)
+            && ui
+                .add_enabled(valid, egui::Button::new("Apply Properties"))
+                .clicked()
         {
             let command = Command::SetNetLabel {
                 label_id: label.id,
@@ -627,18 +709,19 @@ impl DesktopApp {
             if self.execute_result(command) {
                 self.label_draft = None;
             }
-        } else if field.lost_focus() {
+        } else if commit {
             self.finish_label_name();
         }
-        if ui
-            .button(if label.is_power_flag() {
-                "Delete Power Flag"
-            } else if label.power.is_some() {
-                "Delete Power Port"
-            } else {
-                "Delete Net Label"
-            })
-            .clicked()
+        if delete
+            && ui
+                .button(if label.is_power_flag() {
+                    "Delete Power Flag"
+                } else if label.power.is_some() {
+                    "Delete Power Port"
+                } else {
+                    "Delete Net Label"
+                })
+                .clicked()
             && self.execute_result(Command::DeleteNetLabel { label_id: label.id })
         {
             self.selection.replace(None);
@@ -1423,7 +1506,9 @@ impl DesktopApp {
         if !self.preferences.wiring.in_place
             || self.tool != Tool::Select
             || !self.tab.is_schematic()
-            || !self.sch_filter.admits(captions::CaptionField::Power)
+            || self.label_drag.is_some()
+            || self.dragging
+            || !self.selection.pins.is_empty()
             || self.caption_drag.is_some()
             || self.documents.hierarchy.compiled.is_some()
         {
@@ -1441,12 +1526,13 @@ impl DesktopApp {
         let selected = self
             .selection
             .single_caption()
-            .filter(|k| k.1 == captions::CaptionField::Power)
+            .filter(|k| k.1 == captions::CaptionField::Power && self.sch_filter.admits(k.1))
             .map(|k| k.0)
             .or_else(|| {
-                (!self.sch_filter.text.active())
+                (!self.sch_filter.text.active() && self.selection.captions.is_empty())
                     .then(|| self.selection.single())
                     .flatten()
+                    .filter(|&id| self.label_allowed(state, id))
             });
         let now = ui.input(|i| i.time);
         let mut start = false;
@@ -1456,10 +1542,19 @@ impl DesktopApp {
             && let Some(id) = selected
             && let Some(l) =
                 state.schematic.labels.iter().find(|l| {
-                    l.id == id && l.power.is_some() && !l.is_power_flag() && self.allows(id)
+                    l.id == id && !l.is_power_flag() && !l.power_locked() && self.allows(id)
                 })
-            && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter))
+            && ui.input_mut(|i| {
+                i.consume_key(egui::Modifiers::NONE, egui::Key::F2)
+                    || l.power.is_some() && i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)
+            })
         {
+            if let Some(h) = eda_engine::bus::Harness::fields(&l.name)
+                && eda_engine::bus::label(state, l)
+            {
+                self.edit_harness(id, h);
+                return true;
+            }
             self.inline_label = Some((l.clone(), l.name.clone()));
             start = true;
         }
@@ -1493,7 +1588,7 @@ impl DesktopApp {
                         .schematic
                         .labels
                         .iter()
-                        .find(|l| l.id == id && !l.is_power_flag())
+                        .find(|l| l.id == id && !l.is_power_flag() && !l.power_locked())
                 {
                     if let Some(h) = eda_engine::bus::Harness::fields(&l.name)
                         && eda_engine::bus::label(state, l)
@@ -1518,12 +1613,39 @@ impl DesktopApp {
             self.status = "Label changed · edit canceled".into();
             return true;
         }
-        let edit = ui.put(
-            Rect::from_min_size(r.min, Vec2::new(r.width().max(150.), 24.)),
-            egui::TextEdit::singleline(&mut name).id(egui::Id::unique(("inline name", label.id))),
-        );
+        // The first click outside the field belongs to the edit. Intercept
+        // it even over panels, where another command might otherwise run.
+        let screen = ui.input(|i| i.content_rect());
+        let canvas = self.free.docks.unobscured(response.rect).intersect(screen);
+        let size = Vec2::new(r.width().max(150.).min(canvas.width()), 24.);
+        let pos = r.min.clamp(canvas.min, (canvas.max - size).max(canvas.min));
+        let id = egui::Id::unique(("inline name", label.id));
+        let edit = egui::Area::new(id.with("shield"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(screen.min)
+            .constrain(false)
+            .fade_in(false)
+            .show(ui.ctx(), |ui| {
+                ui.set_min_size(screen.size());
+                ui.interact(screen, id.with("outside"), Sense::click_and_drag());
+                ui.put(
+                    Rect::from_min_size(pos, size),
+                    egui::TextEdit::singleline(&mut name).id(id),
+                )
+            })
+            .inner;
         if start {
-            edit.request_focus()
+            self.last_label_click = None;
+            edit.request_focus();
+            if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), id) {
+                state
+                    .cursor
+                    .set_char_range(Some(egui::text::CCursorRange::two(
+                        egui::text::CCursor::new(0),
+                        egui::text::CCursor::new(name.chars().count()),
+                    )));
+                state.store(ui.ctx(), id);
+            }
         }
         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             edit.surrender_focus();
@@ -1534,16 +1656,26 @@ impl DesktopApp {
                 || edit.clicked_elsewhere()
                 || ui.input(|i| i.key_pressed(egui::Key::Enter)))
         {
-            if label.name != name {
-                self.execute(Command::SetNetLabel {
-                    label_id: label.id,
-                    name: Some(name),
-                    position: None,
-                })
+            let exact = state.manifest.exact_names();
+            if label.name == name {
+                edit.surrender_focus();
+                return true;
             }
-        } else {
-            self.inline_label = Some((label, name))
+            if !eda_model::schematic::valid_signal(&name, exact)
+                || label.power.is_some() && !valid_name(&name, exact)
+            {
+                self.status = "Invalid net name · correct it or press Esc".into();
+            } else if self.execute_result(Command::SetNetLabel {
+                label_id: label.id,
+                name: Some(name.clone()),
+                position: None,
+            }) {
+                edit.surrender_focus();
+                return true;
+            }
+            edit.request_focus();
         }
+        self.inline_label = Some((label, name));
         true
     }
 }
@@ -2153,4 +2285,109 @@ mod tests {
             "PENDING"
         );
     }
+}
+
+#[test]
+fn inline_label_selects_once_and_recovers_without_changing_the_source() {
+    use egui::{Event, Key, Modifiers};
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("rename.edaproj");
+    let mut state = eda_engine::fixture::power_io();
+    let l = state
+        .schematic
+        .labels
+        .iter_mut()
+        .find(|l| l.power.is_none())
+        .unwrap();
+    let id = l.id;
+    let pos = l.position;
+    l.name = "SENSE".into();
+    eda_format::project_io::save_all(&path, &state).unwrap();
+    let host = Host::start(&path, SessionMode::Visible).unwrap();
+    let mut app = DesktopApp::new(Client::attach(&path).unwrap(), Some(host));
+    app.preferences.wiring.in_place = true;
+    app.sch_filter.power = false;
+    app.selection.replace(Some(id));
+    let ctx = egui::Context::default();
+    let hits = captions::SheetHits {
+        labels: vec![(
+            id,
+            Rect::from_min_size(Pos2::new(40., 50.), Vec2::new(85., 20.)),
+        )],
+        ..Default::default()
+    };
+    let frame = |app: &mut DesktopApp, events| {
+        let source = app.state.clone().unwrap();
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(600., 400.))),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                app.editor_keys(ui);
+                let r = ui.allocate_response(ui.available_size(), Sense::click());
+                app.inline_editor(ui, &r, &source, &hits);
+            },
+        )
+        .textures_delta
+        .clear();
+    };
+    let key = |app: &mut DesktopApp, key| {
+        for pressed in [true, false] {
+            frame(
+                app,
+                vec![Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                }],
+            );
+        }
+    };
+    key(&mut app, Key::F2);
+    frame(&mut app, vec![Event::Text("AB".into())]);
+    key(&mut app, Key::ArrowLeft);
+    frame(&mut app, vec![Event::Text("C".into())]);
+    assert_eq!(app.inline_label.as_ref().unwrap().1, "ACB");
+    key(&mut app, Key::Escape);
+    assert!(app.inline_label.is_none());
+    key(&mut app, Key::F2);
+    key(&mut app, Key::Backspace);
+    key(&mut app, Key::Enter);
+    assert!(app.inline_label.as_ref().unwrap().1.is_empty());
+    assert!(app.status.contains("Invalid"));
+    assert_eq!(app.revision.unwrap().sequence, 0);
+    frame(&mut app, vec![Event::Text("SENSE2".into())]);
+    for pressed in [true, false] {
+        let p = Pos2::new(490., 300.);
+        frame(
+            &mut app,
+            vec![
+                Event::PointerMoved(p),
+                Event::PointerButton {
+                    pos: p,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+        );
+    }
+    assert!(app.inline_label.is_none());
+    assert_eq!(app.revision.unwrap().sequence, 1);
+    let sheet = &app.client.snapshot().unwrap().schematic;
+    let edited = sheet.labels.iter().find(|l| l.id == id).unwrap();
+    assert_eq!(edited.name, "SENSE2");
+    assert_eq!(edited.position, pos);
+    app.selection.replace(Some(id));
+    app.sch_filter.labels = false;
+    key(&mut app, Key::F2);
+    assert!(app.inline_label.is_none());
+    app.sch_filter.labels = true;
+    app.selection.pick(Some(Id::new_v4()), true);
+    key(&mut app, Key::F2);
+    assert!(app.inline_label.is_none());
 }

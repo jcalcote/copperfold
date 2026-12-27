@@ -142,7 +142,6 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-183 | Edit individual net overrides | PCB | Usability | Desirable | Medium | M06 · Placement and reuse | - |
 | DC-185 | Preserve layer cues under highlights | PCB | Usability | Desirable | Small | M06 · Placement and reuse | - |
 | DC-458 | Mirror a component on the same side | PCB | Advanced | Desirable | Medium | M06 · Placement and reuse | - |
-| DC-460 | Match component Properties and selection feedback | PCB | Advanced | Desirable | Medium | M06 · Placement and reuse | - |
 | DC-086 | Qualify coupled and bundle routing | PCB | Verification | Required | Large | M07 · Interactive routing depth | - |
 | DC-093 | Follow curved obstacles | PCB | Advanced | Desirable | Large | M07 · Interactive routing depth | - |
 | DC-379 | Extend room traversal through protected junctions | PCB | Advanced | Desirable | Large | M07 · Interactive routing depth | - |
@@ -152,7 +151,6 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-225 | Extend teardrop geometry | PCB | Advanced | Desirable | Large | M07 · Interactive routing depth | - |
 | DC-233 | Resume partial coupled routes | PCB | Advanced | Desirable | Large | M07 · Interactive routing depth | - |
 | DC-234 | Generate multi-chip signal paths | PCB | Advanced | Desirable | Large | M07 · Interactive routing depth | - |
-| DC-470 | Fit sleeve hints around open panels | PCB | Usability | Desirable | Small | M07 · Interactive routing depth | - |
 | DC-236 | Regenerate linked via arrays | PCB | Advanced | Desirable | Large | M07 · Interactive routing depth | - |
 | DC-238 | Shield curved routes | PCB | Advanced | Post-1.0 | Large | M07 · Interactive routing depth | - |
 | DC-240 | Verify custom routed paths | Rules | Advanced | Undecided | Large | M07 · Interactive routing depth | - |
@@ -212,7 +210,6 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-260 | Trim generated artwork | Library | Advanced | Desirable | Large | M13 · Library production | - |
 | DC-261 | Administer standalone footprint libraries | Library | Advanced | Desirable | Large | M13 · Library production | - |
 | DC-262 | Check existing library components | Library | Fundamental | Desirable | Large | M13 · Library production | - |
-| DC-436 | Match label replacement and selection feedback | Schematic | Usability | Desirable | Small | M14 · Schematic wiring | - |
 | DC-052 | Tune automatic wire search | Schematic | Usability | Desirable | Medium | M14 · Schematic wiring | - |
 | DC-053 | Convert junctions in bulk | Schematic | Usability | Desirable | Medium | M14 · Schematic wiring | - |
 | DC-057 | Draw oblique crossover bridges | Schematic | Usability | Desirable | Small | M14 · Schematic wiring | - |
@@ -323,6 +320,7 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-501 | External clipboard tables and images | Desktop | Advanced | Desirable | Medium | M23 · Navigation and editing | - |
 | DC-502 | Library-aware paste | Desktop | Advanced | Desirable | Medium | M23 · Navigation and editing | - |
 | DC-503 | Harness Smart Paste | Desktop | Advanced | Desirable | Medium | M23 · Navigation and editing | - |
+| DC-504 | Bulk schematic Replace Text | Desktop | Advanced | Desirable | Medium | M23 · Navigation and editing | - |
 | DC-475 | Configure clipboard monitoring | Desktop | Usability | Undecided | Medium | M23 · Navigation and editing | - |
 | DC-128 | Review clipped silkscreen | Manufacturing | Fundamental | Required | Medium | M24 · Board artwork and fabrication | - |
 | DC-129 | Control mask expansion | Manufacturing | Fundamental | Required | Large | M24 · Board artwork and fabrication | - |
@@ -335,7 +333,6 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-173 | Distinguish openings from exposed metal | Rules | Advanced | Desirable | Medium | M24 · Board artwork and fabrication | - |
 | DC-217 | Format board text | PCB | Usability | Desirable | Medium | M24 · Board artwork and fabrication | - |
 | DC-218 | Extend PCB dimension types | Drawings | Advanced | Desirable | Medium | M24 · Board artwork and fabrication | - |
-| DC-461 | Keep dimension prompts and controls visible | Drawings | Usability | Desirable | Medium | M24 · Board artwork and fabrication | - |
 | DC-219 | Edit polygonal mask openings | PCB | Advanced | Desirable | Large | M24 · Board artwork and fabrication | - |
 | DC-459 | Check angled IPC placement and pad representations | PCB | Advanced | Desirable | Medium | M24 · Board artwork and fabrication | - |
 | DC-020 | Reuse output job definitions | Manufacturing | Advanced | Desirable | Large | M25 · Release and variants | - |
@@ -455,3 +452,4 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-021 | Configure harness document defaults | Desktop | Specialized | Post-1.0 | Medium | M36 · System design | - |
 | DC-022 | Configure multi-board defaults | Desktop | Specialized | Post-1.0 | Medium | M36 · System design | - |
 | DC-344 | Select multiple source boards | Drawings | Specialized | Post-1.0 | Architectural | M36 · System design | - |
+| DC-505 | Document line style definitions | Drawings | Advanced | Desirable | Medium | M30 · Drawing editing | - |

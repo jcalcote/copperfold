@@ -828,8 +828,16 @@ pub(super) fn draw(
         }
         Center => {
             p.group([0., 0.], 1.);
-            line(p, [a[0] - 2., a[1]], [a[0] + 2., a[1]]);
-            line(p, [a[0], a[1] - 2.], [a[0], a[1] + 2.]);
+            let [red, green, blue] = o.center_style.color;
+            let color = format!("#{red:02x}{green:02x}{blue:02x}");
+            for [from, to] in o.center_style.strokes(a) {
+                p.annotations
+                    .entry(o.id)
+                    .or_default()
+                    .lines
+                    .push([from, to]);
+                p.line(from, to, &color, width);
+            }
             p.end();
             return Ok(());
         }

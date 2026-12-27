@@ -231,10 +231,18 @@ fn banner(p: &egui::Painter, r: Rect, text: &str, color: Color32) {
     );
     p.galley(origin, galley, color);
 }
-fn gauge(p: &egui::Painter, v: &View, s: &ProjectState, next: &ProjectState, g: &Pattern) {
+fn gauge(
+    p: &egui::Painter,
+    v: &View,
+    s: &ProjectState,
+    next: &ProjectState,
+    g: &Pattern,
+    canvas: Rect,
+    anchor: Option<Pos2>,
+) -> Rect {
     let net = g.lanes[0].net_id;
     let Ok(actual) = measured_mm(next, net) else {
-        return;
+        return Rect::NOTHING;
     };
     let preview = !std::ptr::eq(s, next);
     let phase = if preview { "Projected" } else { "Measured" };
@@ -262,22 +270,23 @@ fn gauge(p: &egui::Painter, v: &View, s: &ProjectState, next: &ProjectState, g: 
     if target <= 0. && profile.goal == Goal::FromNet {
         banner(
             p,
-            v.rect,
+            canvas,
             "Reference unavailable · choose another routed net",
             Color32::YELLOW,
         );
-        return;
+        return Rect::NOTHING;
     }
-    let width = (v.rect.width() - 30.).clamp(80., 330.);
-    let center = Sleeve::get(g, v).map_or(v.rect.center(), |sl| sl.at(0, 0));
+    let width = (canvas.width() - 30.).clamp(80., 330.);
+    let center =
+        anchor.unwrap_or_else(|| Sleeve::get(g, v).map_or(canvas.center(), |sl| sl.at(0, 0)));
     let x = (center.x - width * 0.5).clamp(
-        v.rect.left() + 12.,
-        (v.rect.right() - width - 12.).max(v.rect.left() + 12.),
+        canvas.left() + 12.,
+        (canvas.right() - width - 12.).max(canvas.left() + 12.),
     );
-    let y = if center.y > v.rect.center().y {
-        v.rect.top() + 74.
+    let y = if anchor.is_none() || center.y > canvas.center().y {
+        canvas.top() + 26.
     } else {
-        v.rect.bottom() - 70.
+        canvas.bottom() - 35.
     };
     let at = Pos2::new(x, y);
     let box_rect = Rect::from_min_size(at, Vec2::new(width, 9.));
@@ -370,6 +379,7 @@ fn gauge(p: &egui::Painter, v: &View, s: &ProjectState, next: &ProjectState, g: 
         egui::FontId::proportional(11.),
         Color32::LIGHT_GREEN,
     );
+    box_rect.expand2(Vec2::new(5., 17.))
 }
 fn adjust(p: &mut Profile, key: impl Fn(Key) -> bool, shift: bool) {
     if key(Key::Space) && p.shape != Shape::Sawtooth {
@@ -454,6 +464,7 @@ impl DesktopApp {
         let Some(mut e) = self.tuning.edit.take() else {
             return false;
         };
+        let canvas = self.feedback_canvas(ui, r.rect).intersect(p.clip_rect());
         let overlay = p
             .ctx()
             .layer_painter(egui::LayerId::new(
@@ -493,8 +504,15 @@ impl DesktopApp {
             }
             if e.drag.is_none() && e.profile == g.profile && e.layer == g.layer {
                 draw(p, v, g, false);
+                let gauge_rect = if !self.tuning.hide_gauge {
+                    gauge(p, v, s, s, g, canvas, r.hover_pos())
+                } else {
+                    Rect::NOTHING
+                };
                 if let Some(pos) = r.hover_pos()
-                    && let Some(grip) = Sleeve::get(g, v).and_then(|sl| sl.hit(pos))
+                    && !self.free.docks.covers(pos)
+                    && let Some(sleeve) = Sleeve::get(g, v)
+                    && let Some(grip) = sleeve.hit(pos)
                 {
                     let hint = match (grip, g.profile.shape) {
                         (Grip::Body, _) => "Drag to move tuning pattern",
@@ -503,11 +521,20 @@ impl DesktopApp {
                         _ => "Drag to resize · Ctrl move across",
                     };
                     ui.ctx().set_cursor_icon(egui::CursorIcon::Move);
-                    connection_hint(p, r.rect, pos, hint);
+                    let mut avoid = vec![gauge_rect];
+                    for x in -1..=1 {
+                        for y in -1..=1 {
+                            if x != 0 || y != 0 {
+                                avoid.push(Rect::from_center_size(
+                                    sleeve.at(x, y),
+                                    Vec2::splat(12.),
+                                ));
+                            }
+                        }
+                    }
+                    canvas_feedback(p, canvas, pos, hint, &avoid);
                 }
-                if !self.tuning.hide_gauge {
-                    gauge(p, v, s, s, g);
-                }
+
                 self.tuning.edit = Some(e);
                 return false;
             }
@@ -520,14 +547,14 @@ impl DesktopApp {
                         if let Some(g) = next.pcb.board.patterns.last() {
                             draw(p, v, g, true);
                             if !self.tuning.hide_gauge {
-                                gauge(p, v, s, next, g);
+                                gauge(p, v, s, next, g, canvas, None);
                             }
                         }
                     }
-                    Err(msg) => banner(p, r.rect, msg, Color32::YELLOW),
+                    Err(msg) => banner(p, canvas, msg, Color32::YELLOW),
                 }
             }
-            let button = Rect::from_center_size(r.rect.center(), Vec2::new(116., 32.));
+            let button = Rect::from_center_size(canvas.center(), Vec2::new(116., 32.));
             // Keep the control on the same layer as the preview copper.
             let resume = ui.interact(button, r.id.with("resume"), Sense::click());
             let visual = ui.style().interact(&resume);
@@ -707,7 +734,7 @@ impl DesktopApp {
                             g.profile.height_um
                         ));
                         if !self.tuning.hide_gauge {
-                            gauge(p, v, s, next, g);
+                            gauge(p, v, s, next, g, canvas, None);
                         }
                         if matches!(g.profile.goal, Goal::Height | Goal::Increment) {
                             text.push_str(" · Review skew");
@@ -754,7 +781,7 @@ impl DesktopApp {
         if self.tuning.help {
             text += "\nSpace / Shift+Space corners · 1/2 miter · 3/4 space · ,/. height · S single side · Shift+G gauge · Shift+F1 close help";
         }
-        banner(p, r.rect, &text, color);
+        banner(p, canvas, &text, color);
         if commit && self.commit_pattern(&mut e) && !placing {
             return true;
         }
@@ -864,4 +891,111 @@ mod tests {
             (1268, Goal::Height, Style::MiteredLines)
         );
     }
+}
+
+#[test]
+fn tuning_hint_avoids_grip_and_gauge_at_each_visible_edge() {
+    for width in [160., 320., 600.] {
+        let canvas = Rect::from_min_size(Pos2::new(210., 135.), Vec2::new(width, 280.));
+        for x in [canvas.left(), canvas.center().x, canvas.right()] {
+            for y in [canvas.top(), canvas.center().y, canvas.bottom()] {
+                let at = Pos2::new(x, y);
+                let gauge = Rect::from_center_size(
+                    Pos2::new(
+                        canvas.center().x,
+                        if y > canvas.center().y {
+                            canvas.top() + 30.
+                        } else {
+                            canvas.bottom() - 30.
+                        },
+                    ),
+                    Vec2::new(width - 10., 43.),
+                );
+                let hint = feedback_rect(canvas, at, Vec2::new(width.min(240.), 50.), &[gauge]);
+                assert!(canvas.contains_rect(hint));
+                assert!(!hint.expand(9.).contains(at));
+                assert!(!hint.intersects(gauge));
+            }
+        }
+    }
+}
+
+#[test]
+fn selected_pattern_shift_g_reaches_gauge_and_plain_g_opens_grid() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("tuning.edaproj");
+    let mut s = eda_format::project_io::load_project(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/power_io_routed/power_io.edaproj"),
+    )
+    .unwrap();
+    eda_format::project_io::save_all(&path, &s).unwrap();
+    let host = Host::start(&path, SessionMode::Visible).unwrap();
+    let mut app = DesktopApp::new(Client::attach(&path).unwrap(), Some(host));
+    app.select_tab(Tab::Pcb);
+    let t = &s.pcb.tracks[0];
+    let id = t.id;
+    s.pcb.board.patterns.push(Pattern {
+        id: Id::new_v4(),
+        source: None,
+        layer: t.layer,
+        profile: Profile {
+            shape: Shape::Trombone,
+            ..Default::default()
+        },
+        lanes: vec![eda_model::tuning::Lane {
+            net_id: t.net_id,
+            segment: 0,
+            width: t.width,
+            width_nm: None,
+            baseline: t.vertices.clone(),
+            members: vec![id],
+            original: vec![],
+            tracks: vec![t.clone()],
+            arcs: vec![],
+        }],
+    });
+    app.state = Some(s.clone());
+    app.selection.replace(Some(id));
+    let ctx = egui::Context::default();
+    let gesture = |app: &mut DesktopApp, modifiers| {
+        for pressed in [true, false] {
+            ctx.run_ui(
+                egui::RawInput {
+                    events: vec![
+                        egui::Event::ModifiersChanged(modifiers),
+                        egui::Event::Key {
+                            key: Key::G,
+                            physical_key: None,
+                            pressed,
+                            repeat: false,
+                            modifiers,
+                        },
+                    ],
+                    ..Default::default()
+                },
+                |ui| {
+                    app.pcb_shortcuts(ui);
+                    let r = ui.allocate_response(ui.available_size(), Sense::click());
+                    let v = View {
+                        pcb_origin: None,
+                        rect: r.rect,
+                        camera: Camera::fit(r.rect, bounds(&s, Tab::Pcb)),
+                    };
+                    let painter = ui.painter().clone();
+                    app.pattern_canvas(ui, &r, &painter, &s, &v);
+                },
+            )
+            .textures_delta
+            .clear();
+        }
+    };
+    for hidden in [true, false] {
+        gesture(&mut app, Modifiers::SHIFT);
+        assert_eq!(app.tuning.hide_gauge, hidden);
+        assert!(!app.pcb_ui.grid_dialog);
+    }
+    gesture(&mut app, Modifiers::NONE);
+    assert!(!app.tuning.hide_gauge);
+    assert!(app.pcb_ui.grid_dialog);
 }
