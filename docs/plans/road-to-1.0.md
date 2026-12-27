@@ -2,7 +2,7 @@
 
 Copperfold is a developer preview. See the [release history](https://jcalcote.github.io/copperfold/releases/) for shipped features. The [progress dashboard](https://jcalcote.github.io/copperfold/progress/) tracks work on the development branch, including workflows that still need verification.
 
-The [finding roadmap](finding-roadmap.md) groups open retrospective findings into testable milestones. The [0.14.0 desktop plan](0.14.0.md) links each milestone to its specification, review and acceptance evidence.
+The [finding roadmap](finding-roadmap.md) groups open retrospective findings into testable milestones. The [0.15.0 reliability plan](0.15.0.md) links each milestone to its specification, review and acceptance evidence.
 
 ## Permanent release criterion for 1.0
 
@@ -20,7 +20,9 @@ The [0.11.0 review](0.11.0.md) covered connected editing and project windows. [0
 
 The [0.14.0 audit](../verification/0.14.0-audit.md) records Linux shortcut, navigation, bulk edit and upgrade exercises. See [preview qualification](../verification/014-m15.md) for package and platform checks. The release verification key is provisioned. Public delivery remains unverified. Confirm file chooser ownership and physical input timing on actual desktops.
 
-In 0.15.0 keep the existing update and recovery controls. Test platform printing, installation and rollback, edited older projects, interrupted saves, large layer stacks and enclosure clearance. Recheck hatch contacts before relying on plotted copper. In 0.16.0 revise and renumber repeated sheets through print, revisit component and drawing edits, constraint transfer, validation, report templates, CAM and local collaboration, and decide remaining single-board scope questions. Repeat the [comprehensive review](../parity/README.md#reports-and-recurring-reviews) in 0.17.0 or 0.18.0.
+The [0.15.0 qualification](../verification/015-m13.md) brings together [large project measurements](../verification/015-m03.md), [interruption recovery](../verification/015-m06.md) and [edited older projects](../verification/015-m07.md). Linux checks also cover 64-layer output, hatch connections, enclosure clearance, a simulated print queue and local update recovery. Native Windows and macOS checks, physical printing and public delivery remain open.
+
+In 0.16.0 revise and renumber repeated sheets through print, revisit component and drawing edits, constraint transfer, validation, report templates, CAM and local collaboration, and decide remaining single-board scope questions. Repeat the [comprehensive review](../parity/README.md#reports-and-recurring-reviews) in 0.17.0 or 0.18.0.
 
 ## Development releases
 

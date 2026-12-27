@@ -8,7 +8,7 @@ This guide focuses on where Copperfold differs, how to complete common tasks and
 
 ## Install, update and recover
 
-This guide describes the 0.14.0 developer preview. If you have 0.13.0 or earlier, download and install 0.14.0 manually. Those versions cannot update themselves. Keep a backup of your entire project directory before saving with a new version.
+This guide describes the 0.15.0 developer preview. If you have 0.13.0 or earlier, download and install the latest published preview manually. Those versions cannot update themselves. Keep a backup of your entire project directory before saving with a new version.
 
 The managed update walkthrough has been tested on Linux with locally signed packages. Public delivery still needs verification against a published update. Native Windows and macOS installation and recovery remain unverified.
 
@@ -25,6 +25,8 @@ Close other Copperfold windows, background owners and MCP clients before choosin
 ## Open a design
 
 Since 0.11.0, new projects use `.cfproj`, schematics use `.cfsch` and boards use `.cfpcb`. Earlier downloads use `.edaproj`, `.edasch` and `.edapcb`. Open those files directly. Saving keeps the existing names. Keep the whole directory together because the manifest references exact filenames. If you automate file discovery, accept both sets of extensions.
+
+**External changes.** In 0.15.0 open **Preferences → System → General** to choose when to reload. By default a clean project with no undo history can reload automatically. Choose **Never** for manual review through **Files changed**. Even **Always** asks before discarding edits. Reload replaces the entire project and clears undo history. To preserve unsaved edits choose **Back Up Edits & Reload** and note the recovery path. Open the recovery project separately to compare versions. Choose **Keep Editor** to defer the decision. Resolve conflicting changes before saving.
 
 Open **Power IO/power_io.cfproj** from a writable copy of the extracted download. In **Projects**, double-click **power_io.cfpcb** to open the board alongside the schematic tab. Right-click the schematic tab and choose **Split Vertical**. Activate the schematic, choose **Tools → Cross Probe** and click pin 1 of **J3**. The board centers on the corresponding +5V pad. Press **Esc** to finish.
 
@@ -289,9 +291,11 @@ For manual routing use **Ctrl+W**. If a via refuses to move during Push or HugNP
 
 Choose **Route → Un-Route → Room** and click the room or press **Enter** over it. **No** removes connections entirely inside it. **Yes** includes crossing routes as far as the next destination pads. Review locked routing separately. **Esc** cancels picking. Inspect junctions and arcs if the operation declines a path.
 
-Check pads and vias that fall between hatch lines after a repour. Copperfold adds no automatic links across those gaps, even on the same net. Inspect the plotted copper and run DRC. Route any missing connection and recheck before release. The stack supports up to 64 copper layers including planes.
+**Hatched copper.** Starting in 0.15.0 new native hatched polygons can add direct or thermal connections to same-net pads and vias between strokes. Older patterns keep their artwork by default. To opt in choose **Tools → Polygon Pours → Polygon Manager…**, select the polygon and enable **Automatic pad and via links**. Apply, repour and inspect the actual plotted copper. Check isolated lands, thermal spokes and nearby obstacles with DRC. Route missing connections and recheck. Imported KiCad zone windows keep their own behavior.
 
-Press **3** from PCB layout to inspect the assembly and **2** to return. Missing bodies leave gaps in the view. Height and clearance screening uses bounding boxes and can flag separated solids. Verify tight fits in a mechanical tool using a STEP export with all required models present. STEP exchange gives you a snapshot. Review and apply changes manually. There is no CoDesigner push or pull.
+**Layer stacks.** Use **Design → Layer Stack Manager** to check physical layer order and via spans. Choose **Save to PCB** and save the board. The stack supports up to 64 copper layers including planes. Check the generated films and drill pairs separately. CAM electrical extraction and IPC-2581 export still require two layers.
+
+**Enclosure fit.** In 0.15.0 choose **Place → 3D Body…** to add a STEP model independently of a component. Press **Tab** for placement settings, then resume and click to place. Press **Esc** to finish. Review changed links in **3D Models** and refresh deliberately. Press **3** from PCB layout and open **Checks → Component Clearance…**. Set the clearances and choose **Apply and Check**. Compare with **Check clearance by component boundary** enabled. Boxes can flag a conflict across an empty cavity. Check for missing bodies, exclusions and fallback geometry. Use **Reports → Measure 3D Objects** to investigate. Press **2** to return. Verify critical fits in a mechanical tool with a complete STEP export. Model checks use approximations and do not establish board penetration or exact tolerances. STEP exchange gives you a snapshot. There is no CoDesigner push or pull.
 
 ## Simulate a circuit
 

@@ -3686,3 +3686,10 @@ LAY-005 · DC-506 · [Public sources and contract](015-m10.md) · [Checks](../ve
 
 - Design result · Registered a portable copy, upgraded, rolled back, restored and removed only the retained version. Done preserved the active installation, previous copy when present and original files. Missing project reported separately. Simulated print accepted one unchanged page after rejection and retry.
 - Interaction · KWin X11 and native Wayland. Startup and Help → Check for Updates…, Install Copperfold… and Installation & Recovery…. Done after successful completion, Close for later management or failure, Cancel for pending choices. Keyboard, pointer, escape and native close exercised. File → Print… and Ctrl+P with preview and queue feedback. Native Windows and macOS, hosted update and physical device operation unverified.
+
+### 2026-12-27 · 0.15.0 M13 · LAY-004, RUL-005, MFG-001/002
+
+[Release checks](015-m13.md) · [Controls and results](../verification/015-m13.md) · [Tutorial and dialog sources](../verification/015-m13-discovery.md).
+
+- Design result · Packaged Power IO board 46 → 49 → 46. Saved slide moved top Gerber stroke by 1 mm. Other artwork and drill data unchanged. Backup restoration reproduced all eight physical output files. Deleted segment control split +5V into two groups. Undo restored connectivity.
+- Interaction · KWin X11 and native Wayland. Page Up twice, select track, Escape, drag, undo and redo, Ctrl+S and reopen. Tools → Design Rule Check → Design Rule Check… and direct Run Design Rule Check. Inspect Messages, double-click, undo and repeat. REF-40 category tree replaced by tabs. At narrow size the last visible row can straddle the scroll boundary. Output generated via CLI on the reopened project. Existing Output Job UI evidence carried forward. No native Windows or Mac gesture claim.

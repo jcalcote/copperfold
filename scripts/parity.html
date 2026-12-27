@@ -63,11 +63,18 @@ header img{float:left;margin-right:18px}
 </div></header>
 <main>
 <section id="metrics"></section>
+<section id="scale-recovery">
+<h2>0.15.0 · Scale, reliability and recovery</h2>
+<p><b>Tested on Linux.</b> We revised Power IO projects from 0.10.0 through 0.14.0 on KWin X11 and native Wayland. When an external edit moved C1 down and an unsaved edit moved it up, we recovered both positions in separate projects.</p>
+<p><b>From board to enclosure.</b> We checked drill spans and plotted copper on a 64-layer board. New native hatched pours can connect pads and vias between strokes (DC-506). Older patterns require opting in. A STEP enclosure and plug had 1 mm clearance even though their bounding boxes overlapped.</p>
+<p><b>Limits.</b> Inspect actual copper after repouring. Model checks cannot certify exact fit. Installation tests used local updates and printing used a simulated queue. Public delivery, native Windows and macOS installation and physical printing remain unverified.</p>
+<a href="../docs/verification/015-m03.md">Compare load and save times</a> · <a href="../docs/verification/015-m06.md">Review recovery tests</a> · <a href="../docs/verification/015-m13.md">Check local qualification</a>
+</section>
 <section id="desktop-audit">
 <h2>0.14.0 · Desktop editing and recovery</h2>
 <p><b>Tested on Linux.</b> On KWin X11 and native Wayland, we opened a 0.13.0 Power IO copy, cross-selected U1 and changed its board position from 17 to 18 mm on the X axis. Cancel restored 17 mm. Undo, redo and reopening the saved project confirmed the revision.</p>
 <p><b>What changed since 0.13.0?</b> Shortcut customization (ENV-004) became required and passed conflict and reset checks for eight schematic and seven PCB commands. Of 27 desktop findings, 25 closed. File chooser focus across platforms and rapid selection with physical input still need testing.</p>
-<p><b>Still open.</b> A locally signed upgrade worked on Linux. Public delivery and native Windows and macOS installation remain unverified. In the copper check, same-net pads and a via between hatch strokes remained disconnected with Direct and Thermal settings (DC-506). Inspect actual plotted connections before manufacturing.</p>
+<p><b>In 0.14.0.</b> A locally signed upgrade worked on Linux. Public delivery and native Windows and macOS installation remain unverified. In the copper check, same-net pads and a via between hatch strokes remained disconnected with Direct and Thermal settings (DC-506). Inspect actual plotted connections before manufacturing.</p>
 <a href="../docs/verification/0.14.0-audit.md">Read the comprehensive audit</a> · <a href="../docs/verification/014-m14.md">Review the measurements</a> · <a href="../docs/verification/014-m15.md">Check preview qualification</a>
 </section>
 <section id="migration">

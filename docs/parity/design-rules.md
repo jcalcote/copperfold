@@ -13,6 +13,8 @@
 
 [0.10.0 audit](../verification/0.10.0-audit.md) · [0.14.0 chapter comparison and follow-up schedule](../verification/0.14.0-audit.md) · 2026-12-26.
 
+[0.15.0 packaged board revision](../verification/015-m13.md) · [Matrix](../specs/workflow-matrix.md#2026-12-27--0150-m13--lay-004-rul-005-mfg-001002) · 2026-12-27. LAY-004, RUL-005 and MFG-001/002 exercise one saved slide, deletion and repair, regenerated artwork and restoration. Scope unchanged.
+
 ## Tasks
 
 | ID and user task | Altium source and date | Required for 1.0 | Status | Counterpart | Design evidence | Interaction evidence | Gap, next release or deferral reason |

@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import tomllib
 import unittest
 from unittest.mock import patch
 
@@ -60,20 +61,21 @@ class Preview(unittest.TestCase):
                           "## Find similar objects and reuse filters\n"
                           "[Fields](filter-expressions.md)")
             guide.write_text(guide_text, encoding="utf-8")
-            notes.write_text("# Copperfold 0.14.0 developer preview", encoding="utf-8")
+            version = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))["workspace"]["package"]["version"]
+            shutil.copyfile(ROOT / f"docs/releases/{version}.md", notes)
             with self.assertRaisesRegex(ValueError, "filter-expressions.md"):
-                verify_documents(folder, "0.14.0")
+                verify_documents(folder, version)
             filters.write_text("[Guide](Copperfold%20for%20Altium%20users.md#obsolete)", encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "return link"):
-                verify_documents(folder, "0.14.0")
+                verify_documents(folder, version)
             filters.write_text("[Guide](Copperfold%20for%20Altium%20users.md#find-similar-objects-and-reuse-filters)",
                                encoding="utf-8")
-            verify_documents(folder, "0.14.0")
+            verify_documents(folder, version)
             with self.assertRaisesRegex(ValueError, "release notes version"):
-                verify_documents(folder, "0.15.0")
+                verify_documents(folder, version + "-mismatch")
             guide.write_text(guide_text.replace("(filter-", "(https://example.org/filter-"), encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "relative filter-expressions.md"):
-                verify_documents(folder, "0.14.0")
+                verify_documents(folder, version)
 
     def test_vendored_notices(self):
         vendor = ROOT / "vendor/egui-winit"
