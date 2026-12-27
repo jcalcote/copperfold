@@ -454,3 +454,6 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-344 | Select multiple source boards | Drawings | Specialized | Post-1.0 | Architectural | M36 · System design | - |
 | DC-505 | Document line style definitions | Drawings | Advanced | Desirable | Medium | M30 · Drawing editing | - |
 | DC-506 | Connect terminals between hatch strokes | PCB | Advanced | Desirable | Medium | M05 · Stack and pours | - |
+| DC-508 | Package a project and selected dependencies | Project | Advanced | Desirable | Large | M31 · Automation and version history | - |
+| DC-509 | Reconcile ECAD and MCAD changes | Project | Specialized | Post-1.0 | Architectural | M35 · Managed collaboration | - |
+| DC-510 | Dismiss completed installation clearly | Desktop | Usability | Desirable | Small | M22 · Workspace and input | - |

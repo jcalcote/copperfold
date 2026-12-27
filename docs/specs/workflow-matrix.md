@@ -3612,3 +3612,10 @@ DC-373–376 retain table editing, generated schedules, controlled templates and
 
 - Design · Installed Linux archive and disposable 0.13 Power IO. Bulk C1/C3 rename, C2 unchanged, two proposed PCB changes without execution, joint undo/redo and independent saved-state reads. Fresh packaged design unchanged after checks. Solver recovery, package integrity and offline guide controls in Q4.
 - Interaction · KWin X11 and native Wayland. Preferences → View, F12 filter, List Matches, widen SCH List, Edit, Ctrl selection, F2 cancellation and invalid batch, Smart Edit preview, Design → Update PCB Document, Close, undo and save. Tutorial substitutions and replay details in Q1–2. No native Windows/macOS or public update delivery claim.
+
+### 2026-12-27 · 0.15.0 M1 · PRJ-001–007 and MEC-001–005
+
+[Public requirements](015-m01.md) · [Audit](../verification/015-project-mechanical-audit.md) · [Review and acceptance](../verification/015-m01.md). No workflow status promotion.
+
+- Design · Packaged Power IO copies unchanged after Save All and after offline return of a missing PCB. Relative helper exposed DC-377 with a retained native backup. No physical clearance inferred from display.
+- Interaction · KWin X11 and native Wayland. Gear → Data Management, File → Save All after scrolling, missing row context, close and recent reopen, 3, L, Ctrl+D, Shift+Z and 2. REF-102 controls compared including compact dock. Native pickers and exact measurement remain separate. DC-508 local ZIP packaging and DC-509 collaborative change reconciliation stay open.

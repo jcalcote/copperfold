@@ -4,6 +4,8 @@
 
 **MEC · Baseline review 2026-12-18. Scope limited to the tasks below.** Original review window — 0.15.0.
 
+[0.15 project and assembly audit](../verification/015-project-mechanical-audit.md) · [Controls and limits](../verification/015-m01.md) · 2026-12-27. Existing status retained.
+
 ## Starting points
 
 - Copperfold specifications — [mechanical](../specs/mechanical.md) · [component authoring](../specs/component-authoring.md) · [parametric packaging](../specs/parametric-packaging.md)
