@@ -3651,3 +3651,10 @@ DC-373–376 retain table editing, generated schedules, controlled templates and
 
 - Design · Check path and history equivalence for relative and absolute saves, detect mixed writes on restart, recheck pending retries and refuse stale changes. Reopen both the backed-up editor and externally changed files. Pending work must survive a declined reload.
 - Interaction · Compare gear and Tools → Preferences → System → General, defaults, mode changes, disabled checkbox, Cancel, Apply and reopen. On Power IO replace the schematic while clean, dirty and clean with history. Exercise reload prompt, refusal, manual review, backup and restart on X11 and Wayland.
+
+### 2026-12-27 · 0.15 M7 · PRJ-001/002/003/005
+
+[Contract and references](015-m07.md) · [Release matrix, comparisons and limits](../verification/015-m07.md)
+
+- Design · Open edited historical designs with original paths retired. Check dependency refusal and restore, isolated forward save and predecessor, fresh compiled nets, physical layout and manufacturing outputs.
+- Interaction · On both Linux desktops open each edited sample, drag C1, close the schematic tab and cancel. Alt+F4 then Escape, undo, revise, Ctrl+S, exit, reopen through Recent Projects and resize. Compare read-only missing-library recovery. Empty workspace X11 exit remains DC-482.

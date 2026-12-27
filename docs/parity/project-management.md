@@ -23,6 +23,8 @@
 
 [0.15 M6 recovery](../verification/015-m06.md) · PRJ-001/003/005 · External file changes, reload preferences, undo protection and recovery copies. [Contract](../specs/015-m06.md).
 
+[0.15 M7 historical revisions](../verification/015-m07.md) · PRJ-001/002/003/005 · Edited Linux release samples 0.10–0.14, dependency loss, relocation and output comparison. [Contract](../specs/015-m07.md).
+
 ## Tasks
 
 | ID and user task | Altium source and date | Required for 1.0 | Status | Counterpart | Design evidence | Interaction evidence | Gap, next release or deferral reason |
