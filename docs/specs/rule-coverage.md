@@ -303,7 +303,7 @@ Linux CI compares the reference row sets, registry, quoted ERC and DRC identifie
 
 | Declaration | Reviewed members |
 | --- | --- |
-| `Board` | `drops stack_details timing signals placement primitives fixed_copper graphics legend id outline routing stack copper_layers pours via_tenting mounting_holes allow_soldermask_bridges_in_footprints drawings land_policies parameters patterns via_process` |
+| `Board` | `location_marks drops stack_details timing signals placement primitives fixed_copper graphics legend id outline routing stack copper_layers pours via_tenting mounting_holes allow_soldermask_bridges_in_footprints drawings land_policies parameters patterns via_process` |
 | `NetClass` | `name nets` |
 | `Policy` | `via_ring_um import_notes planning generated classes rules profiles active component_classes generated_classes kicad_default user_classes` |
 | `Rule` | `laser name disabled class net exclude_nets component layer width diameter drill clearance pair_um opposing_net class_default manufacturing ordered_clearance` |
@@ -373,3 +373,7 @@ Validate Project always warns about each active or disabled compile mask. Maskin
 - Land policies, pad and pin group declarations, duplicate jumpers and unplaced terminals change connectivity or the physical land set. Check missing terminal numbers before and after repair. The detached teardrop case checks the original board and a copy with the orphan removed. Neither local suppression nor a source waiver repairs a host.
 - Track widths, via drill and diameter precision, process, protection, stack finish and source metadata require checks against the actual output. Artwork locks, hatch settings and drawing parameters affect editability or generated geometry. Rule classes, defaults, ordered spacing and manufacturing settings require resolved constraints. See [M9](../verification/013-m09.md) and [M12](../verification/013-m12.md) for independent comparisons and remaining bounds.
 - Library identity, units, dimensions, legends, BOM exclusion and source no-connect annotations retain source intent. They do not by themselves clear ERC or DRC. The rule audit counts validation-only checks separately from the nested circuit ERC pass. Structural diagnostics are recorded without adding user-selectable rule settings.
+
+### PCB location marks · 2026-12-26
+
+[Numbered marks](014-m07.md) store navigation coordinates in `Board.location_marks`. They have no electrical, clearance or fabrication meaning. No additional ERC or DRC rule applies. The [board history test](../../crates/eda-engine/tests/command_revisions.rs) checks that only the marks and revision differ after save and reopen.
