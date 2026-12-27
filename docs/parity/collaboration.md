@@ -4,6 +4,8 @@
 
 **COL · Baseline review 2026-12-18. Scope limited to the tasks below.** Original review window — 0.16.0 onward.
 
+[0.16.0 revision audit](../verification/016-revision-audit.md) · 2026-12-27. M11 will exercise historical comparison and local reconciliation. Live presence, permissions and hosted review require separate evidence.
+
 ## Starting points
 
 [S11 agent review](../verification/012-s11.md#acceptance) · 2026-12-24 · [Shared schematic and experiment operations](../specs/012-s11.md). Local wiring advice, engine experiments and proposed model review. Extended ERC queries remain open under DC-409.

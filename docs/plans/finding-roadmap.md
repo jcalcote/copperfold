@@ -2,6 +2,10 @@
 
 The [retrospective register](deferred-capabilities.md) supplies the user impact, evidence, owner and closure check for each DC number. This is the working queue for the [release roadmap](road-to-1.0.md). A milestone groups related tasks around one demonstrable result. It can span several releases. Numbering suggests work order within a topic. Pull a later topic forward when its release comes up, subject to prerequisites. Owners retain their original review assignments.
 
+## 0.16.0 engineering revisions
+
+[Revision sequence](0.16.0.md). Eleven initial closure candidates span logical and physical numbering (DC-008, DC-050, DC-329, DC-447), per-channel variants (DC-103, DC-104), constraint transfer (DC-068), jobs and reports (DC-101, DC-102), fabrication (DC-130) and historical comparison (DC-151). Keep each original assignment until its closure check passes independently.
+
 ## 0.14.0 desktop scope
 
 [Sequence](0.14.0.md) · [Desktop audit](../verification/014-desktop-audit.md). At 2732b7a2 the live assignments include 12 workspace and input findings and 15 navigation and editing findings. Five are required for 1.0. Reconcile DC-003 with ENV-004 and keep the historical baseline below intact. M13 separately revisits editor-specific feedback. DC-471–475 are later discoveries, distinct from this baseline.

@@ -3693,3 +3693,10 @@ LAY-005 · DC-506 · [Public sources and contract](015-m10.md) · [Checks](../ve
 
 - Design result · Packaged Power IO board 46 → 49 → 46. Saved slide moved top Gerber stroke by 1 mm. Other artwork and drill data unchanged. Backup restoration reproduced all eight physical output files. Deleted segment control split +5V into two groups. Undo restored connectivity.
 - Interaction · KWin X11 and native Wayland. Page Up twice, select track, Escape, drag, undo and redo, Ctrl+S and reopen. Tools → Design Rule Check → Design Rule Check… and direct Run Design Rule Check. Inspect Messages, double-click, undo and repeat. REF-40 category tree replaced by tabs. At narrow size the last visible row can straddle the scroll boundary. Output generated via CLI on the reopened project. Existing Output Job UI evidence carried forward. No native Windows or Mac gesture claim.
+
+### 2026-12-27 · 0.16.0 M1 · Rev A to Rev B
+
+[Audit](../verification/016-revision-audit.md) · [Public routes and controls](016-m01.md) · [Reviews](../verification/016-m01.md). COL-001–007, SCH-005/013/016, CMP-007/010, RUL-001/003/004/007/008, DOC-001/002/004/005/007/008, MFG-001/003–006.
+
+- Design result · Audit baseline only. Generating Channel Demo and exporting its schematic PDF produced four logical pages, including one Bank page. This does not establish distinct compiled occurrences. Check identities through saved design, reviewed ECO, prints and released assemblies in M2–13.
+- Interaction · B1–B6 inventory describes public workflows and local alternatives. No change to the application and no gesture or visual parity credit. Reproduce entry, intermediate states, completion and recovery under the individual contracts.
