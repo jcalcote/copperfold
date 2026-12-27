@@ -2,14 +2,14 @@
 
 [Parity inventory](README.md) · [Roadmap](../plans/road-to-1.0.md) · [Reference policy](../specs/reference-provenance.md)
 
-**CMP · Release review 2026-12-18. Scope limited to the tasks below.** Proposed review window — 0.6.0 P11.
+**CMP · Release review 2026-12-18. Scope limited to the tasks below.** Original review window — 0.6.0 P11.
 
 ## Starting points
 
 - Copperfold specifications — [component management](../specs/component-management.md) · [component authoring](../specs/component-authoring.md) · [library import](../specs/library-import.md) · [generic library](../specs/generic-library.md) · [parametric packaging](../specs/parametric-packaging.md) · [part providers](../specs/part-providers.md)
 - [Workflow matrix](../specs/workflow-matrix.md) — P5–P11
 
-[M11 audit](../verification/0.10.0-audit.md) · 2026-12-20 · Current chapter comparison and follow-up schedule.
+[0.10.0 audit](../verification/0.10.0-audit.md) · [0.14.0 chapter comparison and follow-up schedule](../verification/0.14.0-audit.md) · 2026-12-26.
 
 ## Tasks
 

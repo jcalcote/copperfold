@@ -8,6 +8,10 @@ This guide focuses on where Copperfold differs, how to complete common tasks and
 
 ## Install, update and recover
 
+This guide describes the 0.14.0 development build. If you have 0.13.0 or earlier, install the next available version manually. Those versions cannot update themselves. Keep a backup of your entire project directory before saving with a new version.
+
+The managed update walkthrough has been tested on Linux with locally signed packages. Public delivery still needs verification against a published update. Native Windows and macOS installation and recovery remain unverified.
+
 Download the [complete release](https://github.com/jcalcote/copperfold/releases/latest) for your machine. On Windows x64 extract the ZIP and open `copperfold.exe`. On Linux x86-64 extract the GNU tarball and run `./copperfold`. On Apple silicon drag `Copperfold.app` from the extracted tarball to your own Applications folder and open it there. Follow your OS security prompts. Leave policy restrictions in place if launch is denied.
 
 You can stay portable. To register a per-user copy choose **Help → Install Copperfold… → Install for me → Finish installation**. Use the new desktop entry, Start menu shortcut or **Copperfold Managed.app** from then on. Old shortcuts still run the original copy. **Help → Installation & Recovery…** shows the active paths. Point CLI and MCP tools at the stable Installation path. Keep each project and its related files together outside the application directory. Copy the entire example folder before editing.

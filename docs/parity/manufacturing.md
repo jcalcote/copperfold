@@ -2,7 +2,7 @@
 
 [Parity inventory](README.md) · [Roadmap](../plans/road-to-1.0.md) · [Reference policy](../specs/reference-provenance.md)
 
-**MFG · Baseline review 2026-12-18. Scope limited to the tasks below.** Proposed review window — 0.10.0.
+**MFG · Baseline review 2026-12-18. Scope limited to the tasks below.** Original review window — 0.10.0.
 
 ## Starting points
 
@@ -15,7 +15,7 @@
 
 [Capability inventory and named deferrals](../specs/manufacturing-audit.md) · [Independent review](../verification/0.10.0-m1.md) · [Plan](../plans/0.10.0.md). The six rows describe their existing examples only. Track additional objects and follow-on edits by the inventory's subtask IDs.
 
-[M11 audit](../verification/0.10.0-audit.md) · 2026-12-20 · Current chapter comparison and follow-up schedule.
+[0.10.0 audit](../verification/0.10.0-audit.md) · [0.14.0 chapter comparison and follow-up schedule](../verification/0.14.0-audit.md) · 2026-12-26.
 
 2026-12-23 · [M01 output precision and standalone document history](../verification/011-m01.md) adds focused evidence without promoting the parent workflow.
 

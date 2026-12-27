@@ -28,7 +28,7 @@
 
 [CM5 IO Board component and project checks](../verification/cm5-import.md) · [IO-001 subtask plan](../plans/0.10.0.md#cm5-io-board-side-project--io-001)
 
-[M11 audit](../verification/0.10.0-audit.md) · 2026-12-20 · Current chapter comparison and follow-up schedule.
+[0.10.0 audit](../verification/0.10.0-audit.md) · [0.14.0 chapter comparison and follow-up schedule](../verification/0.14.0-audit.md) · 2026-12-26.
 
 [M7 board migration](../verification/013-m07.md) · [Acceptance](../specs/workflow-matrix.md#m7-board-migration) · 2026-12-24. IO-001/002. Exact testpoint designators and font, physical captions, named clearances and differential constraints. Review scope and precision notices before routing.
 

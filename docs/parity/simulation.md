@@ -11,7 +11,7 @@
 - Copperfold specifications — [simulation](../specs/simulation.md)
 - [Workflow matrix](../specs/workflow-matrix.md) — Simulation Dashboard
 
-[M11 audit](../verification/0.10.0-audit.md) · 2026-12-20 · Current chapter comparison and follow-up schedule.
+[0.10.0 audit](../verification/0.10.0-audit.md) · [0.14.0 chapter comparison and follow-up schedule](../verification/0.14.0-audit.md) · 2026-12-26.
 
 [S1 audit](../verification/012-s01-audit.md) · 2026-12-23 · [0.12.0 sequence](../plans/0.12.0.md) covers the five tasks and related open findings. No status change from desk review.
 

@@ -2,14 +2,14 @@
 
 [Parity inventory](README.md) · [Roadmap](../plans/road-to-1.0.md) · [Reference policy](../specs/reference-provenance.md)
 
-**PRJ · Baseline review 2026-12-18. Scope limited to the tasks below.** Proposed review window — 0.15.0.
+**PRJ · Baseline review 2026-12-18. Scope limited to the tasks below.** Original review window — 0.15.0.
 
 ## Starting points
 
 - Copperfold specifications — [session](../specs/session.md) · [native files](../specs/native-files.md) · [domain](../specs/domain.md) · [eco](../specs/eco.md) · [commands](../specs/commands.md)
 - [Workflow matrix](../specs/workflow-matrix.md) — W01, W06
 
-[M11 audit](../verification/0.10.0-audit.md) · 2026-12-20 · Current chapter comparison and follow-up schedule.
+[0.10.0 audit](../verification/0.10.0-audit.md) · [0.14.0 chapter comparison and follow-up schedule](../verification/0.14.0-audit.md) · 2026-12-26.
 
 2026-12-23 · [M01 output precision and standalone document history](../verification/011-m01.md) adds focused evidence without promoting the parent workflow.
 

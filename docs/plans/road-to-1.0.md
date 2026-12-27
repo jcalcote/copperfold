@@ -2,7 +2,7 @@
 
 Copperfold is a developer preview. See the [release history](https://jcalcote.github.io/copperfold/releases/) for shipped features. The [progress dashboard](https://jcalcote.github.io/copperfold/progress/) tracks work on the development branch, including workflows that still need verification.
 
-The [finding roadmap](finding-roadmap.md) groups open retrospective findings into testable milestones. The [0.13.0 migration plan](0.13.0.md) links each milestone to its specification, review and acceptance evidence.
+The [finding roadmap](finding-roadmap.md) groups open retrospective findings into testable milestones. The [0.14.0 desktop plan](0.14.0.md) links each milestone to its specification, review and acceptance evidence.
 
 ## Permanent release criterion for 1.0
 
@@ -18,7 +18,9 @@ Version numbers describe successive releases. After 0.9.0 comes 0.10.0. Insert o
 
 The [0.11.0 review](0.11.0.md) covered connected editing and project windows. [0.12.0](0.12.0.md) added simulation exercises with measured results. The [0.13.0 verification](../verification/013-m12.md) follows KiCad designs through conversion, independent reopen and comparison with source data. The CM5 IO Board matched all 160 multi-pad groups. Imported exclusions still need review. Native Altium exchange and KiCad write-back remain open. See the [format assessment](../verification/013-format-feasibility.md).
 
-Next, revisit schematic, library, drawing and shortcut workflows and repeat the comprehensive audit in 0.14.0. Include platform printing, portable installation, project recovery and enclosure checks in 0.15.0. Revisit release validation, report templates, CAM, local collaboration and undecided single-board requirements by 0.16.0.
+The [0.14.0 candidate audit](../verification/0.14.0-audit.md) records Linux shortcut, navigation, bulk edit and upgrade exercises. M15 owns final qualification. The release verification key is provisioned. Public delivery remains unverified. Confirm file chooser ownership and physical input timing on actual desktops.
+
+In 0.15.0 test platform printing, installation and rollback, edited older projects, interrupted saves, large layer stacks and enclosure clearance. Recheck hatch contacts before relying on plotted copper. In 0.16.0 revise and renumber repeated sheets through print, revisit component and drawing edits, constraint transfer, validation, report templates, CAM and local collaboration, and decide remaining single-board scope questions. Repeat the [comprehensive review](../parity/README.md#reports-and-recurring-reviews) in 0.17.0 or 0.18.0.
 
 ## Development releases
 

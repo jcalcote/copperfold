@@ -3602,3 +3602,8 @@ DC-373–376 retain table editing, generated schedules, controlled templates and
 
 - Design result. KWin X11 and native Wayland. Complete disposable signed packages, registered stable entry, retained older executable, dirty Power IO revision saved and reopened. Matching design bytes after restart. CLI and MCP selected the active version. Rollback, refusal of invalid signature, failed launch recovery and protection of user files checked. Hosted release and native Windows and Mac paths unverified.
 - Interaction. Direct startup offer and Help → Check for Updates… replace the account-based Updates tab. Cancel, Escape, unavailable metadata, Retry, Update now, progress, Restart now, save review, Keep previous, recovery and removal exercised on Linux. See review for tested variations and remaining platform limits. No dedicated update key or context command established.
+
+### 2026-12-26 · 0.14.0 M14 · [Contract and references](014-m14.md) · [Independent review](../verification/014-m14.md) · [Inventory comparison](../verification/0.14.0-audit.md)
+
+- Design result · On prior Power IO copies, U1 X changed from 17 to 18 mm with cancel, apply, undo, redo and restart. Independent document reads agreed. CM5 IO 210 groups matched, no ECO, origin guard blocked output. See DC-506 for the unresolved hatch case.
+- Interaction · KWin X11 and native Wayland. Missing project notice, recent recovery, Projects, cross selection in both directions, Properties, save, reopen and Tools → Design Rule Check passed with the limits recorded in A3. No native Windows or macOS or live Altium comparison. Other paths retain their milestone-specific status.

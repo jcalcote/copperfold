@@ -1,6 +1,6 @@
 # Altium workflow parity inventory
 
-Permanent inventory · 2026-12-18 · [Permanent 1.0 release criterion](../adr/0068-permanent-release-criterion.md) · [Roadmap](../plans/road-to-1.0.md)
+Permanent inventory · 2026-12-26 · [Permanent 1.0 release criterion](../adr/0068-permanent-release-criterion.md) · [Roadmap](../plans/road-to-1.0.md)
 
 The inventory answers which Altium tasks Copperfold must support and what remains. The [first baseline](../verification/parity-baseline/README.md) reviews selected tasks across every topic. It identifies further areas to inventory. Earlier informal percentages are not comparable with these counts.
 
@@ -10,11 +10,11 @@ The [finding roadmap](../plans/finding-roadmap.md) assigns open items to milesto
 
 ## Topic register
 
-The [M11 audit](../verification/0.10.0-audit.md) revisits all 13 topics on 2026-12-20. The table preserves the earlier review windows. See the audit for current owners and dates.
+The [0.14.0 comprehensive review](../verification/0.14.0-audit.md) revisited all 13 topics on 2026-12-26. It updates the [0.10.0 audit](../verification/0.10.0-audit.md) and sets the next checks. The table preserves original windows and selected topic reviews. The [candidate snapshot](history/2026-12-26-v0.14.0-candidate.json) records 121 required tasks, including 41 verified within their stated limits. Eleven tasks await scope decisions and eleven are deferred.
 
 Each file owns its task IDs. Use the topic prefix and the next unused number, such as `CMP-008`. Keep IDs stable when sorting or revising tasks. Link related work across topics by ID. The existing W, PCB and SCH rule references retain their original meanings. Use the hyphen to distinguish inventory entries from those references.
 
-| Topic | Prefix | Proposed review window | Chapter audit |
+| Topic | Prefix | Original review window | Earlier review |
 | --- | --- | --- | --- |
 | [Design environment](design-environment.md) | ENV | 0.14.0 | Initial pass 2026-12-18 |
 | [Project management](project-management.md) | PRJ | 0.15.0 | Initial pass 2026-12-18 |
@@ -42,7 +42,7 @@ Follow the [website build instructions](../website.md) to preview the dashboard 
 | --- | --- | --- |
 | Baseline | Before P11 | Record current scope, evidence, gaps and unreviewed areas. |
 | Release | Before every release | Review changed tasks, ordinary follow-on edits, reported regressions and affected adjacent workflows. Reopen stale evidence. Compare the candidate with the previous snapshot. |
-| Comprehensive | Every three to four development releases, next in 0.14.0 | Revisit all public chapters, including new features, deferred areas and prior scope decisions. Update the roadmap and refresh evidence for critical workflows. |
+| Comprehensive | Every three to four development releases, next in 0.17.0 or 0.18.0 | Revisit all public chapters, including new features, deferred areas and prior scope decisions. Update the roadmap and refresh evidence for critical workflows. |
 
 After reviewing the report, run `python3 scripts/parity.py --snapshot YYYY-MM-DD-label --update-readme` with a dated release or audit label. Commit the new file in [history](history/) with the inventory and verification notes. Keep previous snapshots unchanged. Each preserves task IDs, scope and status. Git retains the corresponding source and evidence links. Compare the same IDs before interpreting changes in totals. A newly discovered requirement can increase the open count without any regression.
 

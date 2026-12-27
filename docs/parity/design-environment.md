@@ -2,7 +2,7 @@
 
 [Parity inventory](README.md) · [Roadmap](../plans/road-to-1.0.md) · [Reference policy](../specs/reference-provenance.md)
 
-**ENV · Baseline review 2026-12-18. Scope limited to the tasks below.** Proposed review window — 0.14.0.
+**ENV · Baseline review 2026-12-18. Scope limited to the tasks below.** Original review window — 0.14.0.
 
 ## Starting points
 - [Workspace ownership](../specs/014-m06.md) · [ENV-001/002 Linux review](../verification/014-m06.md), 2026-12-26. Project activation, repeat pickers, main-window file drops, split views, floats and replacement sessions. DC-255 remains open outside tested Linux configurations.
@@ -12,7 +12,7 @@
 - [Command resources](../specs/014-m04.md) · [W11 DC-380](../verification/014-m04.md), 2026-12-26. Menu keys, Un-Route and linked commands on Linux. Specialist popups, global search and custom bitmaps DC-478–480.
 - [Workflow matrix](../specs/workflow-matrix.md) — W11
 
-[M11 audit](../verification/0.10.0-audit.md) · 2026-12-20 · Current chapter comparison and follow-up schedule.
+[0.10.0 audit](../verification/0.10.0-audit.md) · [0.14.0 chapter comparison and follow-up schedule](../verification/0.14.0-audit.md) · 2026-12-26.
 
 ## Tasks
 
@@ -25,4 +25,4 @@
 | ENV-005 Cross-probe a schematic pin and PCB pad | [AD](https://www.altium.com/documentation/altium-designer/sch-pcb/cross-probing-selecting) 2026-12-26 | Yes | Verified | Native | [Walkthrough](../verification/paired-editors/README.md) | [Walkthrough](../verification/paired-editors/README.md) [R03d](../verification/retro-03-selection.md) | [M11](../verification/014-m11.md) J3, split probes, pin groups and placement exercised. Broader channel interactions remain unverified. [M7](../verification/014-m07.md) · Physical lookup and Navigator history exercised on both Linux backends. |
 | ENV-006 Find similar objects and edit a selection | [AD](https://www.altium.com/documentation/altium-designer/using-find-similar-objects-tools) 2026-12-26 | Yes | Partial | Native | [Desktop](../../apps/copperfold/src/desktop/ui/similar.rs) | [Walkthrough](../verification/power-io-test/README.md) [R03d](../verification/retro-03-selection.md) [M8](../verification/014-m08.md) [M9](../verification/014-m09.md) [M10](../verification/014-m10.md) | Mixed values and narrowed groups exercised. List bulk edits and paste exercised. See DC-492–497 for additional work. [M7](../verification/014-m07.md) · Project and library scopes exercised on both Linux backends. |
 | ENV-007 Filter a design with a saved expression | [AD](https://www.altium.com/documentation/altium-designer/query-language) 2026-12-26 | Yes | Partial | Native | [Tests](../../crates/eda-engine/tests/filter.rs) | [Walkthrough](../verification/power-io-test/README.md) [R03d](../verification/retro-03-selection.md) [M9](../verification/014-m09.md) [M10](../verification/014-m10.md) | CSV IDs, favorites and pagination checked. Predicate, Builder and Manager checks in M9. DC-486–491 track adjacent goals. |
-| ENV-008 Install and start a local project after an upgrade | [AD](https://www.altium.com/documentation/altium-designer/installation-management) 2026-12-26 | Yes | Partial | Alternative | [Linux checks](../verification/0.10.0-m11.md) | [Linux checks](../verification/0.10.0-m11.md) | [Installation and updates](../specs/014-m13a.md) · [Linux rehearsal](../verification/014-m13a.md). Recheck live distribution, Windows and Mac in 0.15.0. |
+| ENV-008 Install and start a local project after an upgrade | [AD](https://www.altium.com/documentation/altium-designer/installation-management) 2026-12-26 | Yes | Partial | Alternative | [Portable](../verification/0.10.0-m11.md) · [Managed](../verification/014-m13a.md) | [Update and recovery](../verification/014-m13a.md) | [Installation and updates](../specs/014-m13a.md) · [Linux rehearsal](../verification/014-m13a.md). Local test pair. Release verification key provisioned at 83357aff. M15 owns release checks. Verify live delivery and native Windows and Mac on the platform review in 0.15.0 if still outstanding. |

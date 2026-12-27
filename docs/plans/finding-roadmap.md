@@ -453,3 +453,4 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-022 | Configure multi-board defaults | Desktop | Specialized | Post-1.0 | Medium | M36 · System design | - |
 | DC-344 | Select multiple source boards | Drawings | Specialized | Post-1.0 | Architectural | M36 · System design | - |
 | DC-505 | Document line style definitions | Drawings | Advanced | Desirable | Medium | M30 · Drawing editing | - |
+| DC-506 | Connect terminals between hatch strokes | PCB | Advanced | Desirable | Medium | M05 · Stack and pours | - |

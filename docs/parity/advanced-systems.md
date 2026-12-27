@@ -2,7 +2,7 @@
 
 [Parity inventory](README.md) · [Roadmap](../plans/road-to-1.0.md) · [Reference policy](../specs/reference-provenance.md)
 
-**ADV · Baseline review 2026-12-18. Scope limited to the tasks below.** Proposed review window — Specialist scope review.
+**ADV · Baseline review 2026-12-18. Scope limited to the tasks below.** Original review window — Specialist scope review.
 
 ## Starting points
 
@@ -10,7 +10,7 @@
 - [Workflow matrix](../specs/workflow-matrix.md) — PCB phases 6–8 for related single-board work
 - Review proposed specialist deferrals individually. Geometric routing checks alone cannot qualify electrical simulation.
 
-[M11 audit](../verification/0.10.0-audit.md) · 2026-12-20 · Current chapter comparison and follow-up schedule.
+[0.10.0 audit](../verification/0.10.0-audit.md) · [0.14.0 chapter comparison and follow-up schedule](../verification/0.14.0-audit.md) · 2026-12-26.
 
 ## Tasks
 

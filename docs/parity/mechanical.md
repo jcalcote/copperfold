@@ -2,14 +2,14 @@
 
 [Parity inventory](README.md) · [Roadmap](../plans/road-to-1.0.md) · [Reference policy](../specs/reference-provenance.md)
 
-**MEC · Baseline review 2026-12-18. Scope limited to the tasks below.** Proposed review window — 0.15.0.
+**MEC · Baseline review 2026-12-18. Scope limited to the tasks below.** Original review window — 0.15.0.
 
 ## Starting points
 
 - Copperfold specifications — [mechanical](../specs/mechanical.md) · [component authoring](../specs/component-authoring.md) · [parametric packaging](../specs/parametric-packaging.md)
 - [Workflow matrix](../specs/workflow-matrix.md) — 3D bodies
 
-[M11 audit](../verification/0.10.0-audit.md) · 2026-12-20 · Current chapter comparison and follow-up schedule.
+[0.10.0 audit](../verification/0.10.0-audit.md) · [0.14.0 chapter comparison and follow-up schedule](../verification/0.14.0-audit.md) · 2026-12-26.
 
 ## Tasks
 

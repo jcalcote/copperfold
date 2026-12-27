@@ -2,7 +2,7 @@
 
 [Parity inventory](README.md) · [Roadmap](../plans/road-to-1.0.md) · [Reference policy](../specs/reference-provenance.md)
 
-**COL · Baseline review 2026-12-18. Scope limited to the tasks below.** Proposed review window — 0.16.0 onward.
+**COL · Baseline review 2026-12-18. Scope limited to the tasks below.** Original review window — 0.16.0 onward.
 
 ## Starting points
 
@@ -12,7 +12,7 @@
 - [Workflow matrix](../specs/workflow-matrix.md) — W12, W13 for Copperfold agent integration
 - Compare [open-design MCP tasks](../specs/retro-14-session.md) against public AD documentation checked 2026-12-21. Track local background ownership and transaction guards separately. Agent actions alone do not demonstrate coverage of human collaboration features.
 
-[M11 audit](../verification/0.10.0-audit.md) · 2026-12-20 · Current chapter comparison and follow-up schedule.
+[0.10.0 audit](../verification/0.10.0-audit.md) · [0.14.0 chapter comparison and follow-up schedule](../verification/0.14.0-audit.md) · 2026-12-26.
 
 ## Tasks
 
