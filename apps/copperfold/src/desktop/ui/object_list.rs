@@ -9,7 +9,7 @@ pub(super) struct Row {
     pub values: [String; 3],
     pub at: Point,
     pub references: [Option<Id>; 3],
-    layers: u64,
+    pub(super) layers: u64,
     search: String,
 }
 impl Row {
@@ -47,7 +47,7 @@ fn side(mask: u64) -> &'static str {
         _ => "Multi-Layer",
     }
 }
-fn pcb_rows(s: &ProjectState) -> Vec<Row> {
+pub(super) fn pcb_rows(s: &ProjectState) -> Vec<Row> {
     let pcb = &s.pcb;
     let mut rows = Vec::new();
     let net: HashMap<_, _> = pcb.nets.iter().map(|n| (n.id, &n.name)).collect();
@@ -158,6 +158,60 @@ fn pcb_rows(s: &ProjectState) -> Vec<Row> {
             .references([Some(v.net_id), None, None]),
         );
     }
+    for f in &pcb.board.fixed_copper {
+        if let Some(&at) = f.vertices.first() {
+            rows.push(Row::new(
+                f.id,
+                fixed::guarded_kind(f.kind),
+                net_name(f.net_id),
+                at,
+                f.layer.bit(),
+                ["Layer", "Net", "Locked"],
+                [
+                    pcb.board.title(f.layer),
+                    net_name(f.net_id),
+                    f.locked.to_string(),
+                ],
+            ));
+        }
+    }
+    for o in &pcb.board.primitives {
+        if let Some(&at) = o.points.first() {
+            let kind = if o.keepout() {
+                "Keepout"
+            } else {
+                primitive::guarded_kind(o.kind)
+            };
+            rows.push(Row::new(
+                o.id,
+                kind,
+                if o.annotation() {
+                    o.lettering().into()
+                } else {
+                    net_name(o.net_id)
+                },
+                at,
+                o.layers(),
+                ["Layer", "Net", ""],
+                [format!("{:?}", o.face), net_name(o.net_id), String::new()],
+            ));
+        }
+    }
+    for z in &pcb.board.pours.polygons {
+        if !z.shelved
+            && let Some(&at) = z.outline.first()
+        {
+            rows.push(Row::new(
+                z.id,
+                "Polygon",
+                z.id.to_string(),
+                at,
+                z.layer.bit(),
+                ["Layer", "", ""],
+                [pcb.board.title(z.layer), String::new(), String::new()],
+            ));
+        }
+    }
     for h in &pcb.board.mounting_holes {
         rows.push(Row::new(
             h.id,
@@ -216,6 +270,41 @@ pub(super) fn sheet_objects(s: &ProjectState, sch: &eda_model::Schematic) -> Vec
             )
             .references([Some(c.symbol_id), None, c.footprint_id]),
         );
+    }
+    for page in &sch.sheets {
+        for port in &page.ports {
+            rows.push(Row::new(
+                port.id,
+                "Port",
+                port.name.clone(),
+                port.position,
+                0,
+                ["Sheet", "", ""],
+                [page.name.clone(), String::new(), String::new()],
+            ));
+        }
+        for sym in &page.symbols {
+            rows.push(Row::new(
+                sym.id,
+                "Sheet Symbol",
+                sheet(sym.child),
+                sym.position,
+                0,
+                ["Sheet", "", ""],
+                [page.name.clone(), String::new(), String::new()],
+            ));
+            for e in &sym.entries {
+                rows.push(Row::new(
+                    e.id,
+                    "Sheet Entry",
+                    e.name.clone(),
+                    e.position,
+                    0,
+                    ["Sheet", "", ""],
+                    [page.name.clone(), String::new(), String::new()],
+                ));
+            }
+        }
     }
     for d in sch.sheets.iter().flat_map(|p| &p.directives) {
         rows.push(
@@ -361,7 +450,7 @@ pub(super) fn sheet_objects(s: &ProjectState, sch: &eda_model::Schematic) -> Vec
 #[derive(Default)]
 pub(super) struct ObjectList {
     key: Option<(ProjectRevision, Tab)>,
-    pub(super) visibility: Option<(SelectionFilter, SchematicFilter, u64)>,
+    pub(super) visibility: Option<selection::Visibility>,
     pub(super) excluded: HashSet<Id>,
     pub rows: Vec<Row>,
     kind: String,
@@ -420,24 +509,35 @@ impl Row {
         sch: SchematicFilter,
         visible: u64,
     ) -> bool {
-        if tab == Tab::Pcb && self.layers & visible == 0 {
+        if tab == Tab::Pcb && self.layers != 0 && self.layers & visible == 0 {
             return false;
         }
         match (tab, self.kind) {
             (Tab::Pcb, "Component") => pcb.components,
-            (Tab::Pcb, "Pad") => pcb.pads,
+            (Tab::Pcb, "Pad" | "Mounting hole") => pcb.pads,
+            (Tab::Pcb, "Polygon") => pcb.polygons,
             (Tab::Pcb, "Via") => pcb.vias,
-            (Tab::Pcb, "Track") => pcb.tracks,
+            (Tab::Pcb, "Track" | "Arc") => pcb.tracks,
+            (Tab::Pcb, "Fill" | "Region" | "Teardrop") => pcb.fixed,
+            (Tab::Pcb, "String") => pcb.string,
+            (Tab::Pcb, "Mask") => pcb.mask,
+            (Tab::Pcb, "Paste") => pcb.paste,
+            (Tab::Pcb, "Slot") => pcb.slot,
+            (Tab::Pcb, "Cutout") => pcb.cutout,
+            (Tab::Pcb, "Dimension") => pcb.dimension,
+            (Tab::Pcb, "Keepout") => pcb.other,
             (
                 Tab::Schematic | Tab::Child(_),
                 "Parameter Set" | "KiCad rule area" | "Label parameters" | "Blanket",
             ) => sch.directives,
             (Tab::Schematic | Tab::Child(_), "Compile Mask") => sch.masks,
             (Tab::Schematic | Tab::Child(_), "Component") => sch.components,
-            (Tab::Schematic | Tab::Child(_), "Wire" | "Bus" | "Bus Entry") => sch.wires,
-            (Tab::Schematic | Tab::Child(_), "Net Label" | "Power Port" | "Power Flag") => {
-                sch.labels
-            }
+            (Tab::Schematic | Tab::Child(_), "Wire") => sch.wires,
+            (_, "Bus" | "Bus Entry") => sch.buses,
+            (_, "Port") => sch.ports,
+            (_, "Sheet Entry" | "Sheet Symbol") => sch.interfaces,
+            (_, "Power Port" | "Power Flag") => sch.power,
+            (Tab::Schematic | Tab::Child(_), "Net Label") => sch.labels,
             (Tab::Schematic | Tab::Child(_), "Junction") => sch.junctions,
             _ => true,
         }
@@ -451,6 +551,7 @@ impl DesktopApp {
         let (Some(state), Some(revision)) = (&self.state, self.revision) else {
             return;
         };
+        let hidden = self.hidden_primitives(state);
         let l = &mut self.object_list;
         l.update(state, revision, self.tab);
         ui.horizontal_wrapped(|ui| {
@@ -495,7 +596,8 @@ impl DesktopApp {
             .rows
             .iter()
             .filter(|r| {
-                r.pickable(self.tab, self.pcb_ui.filter, self.sch_filter, visible)
+                !hidden.contains(&r.id)
+                    && r.pickable(self.tab, self.pcb_ui.filter, self.sch_filter, visible)
                     && active.is_none_or(|f| {
                         f.allows(r.id) && (!l.nonmasked || f.ids.binary_search(&r.id).is_ok())
                     })
@@ -642,8 +744,7 @@ impl DesktopApp {
                 matches.iter().map(|r| r.id).collect()
             };
             ids.sort_unstable();
-            self.selection.replace(None);
-            self.selection.ids = ids;
+            self.selection.regroup(ids);
             self.reveal(PanelTab::Properties);
         }
     }

@@ -79,7 +79,7 @@ fn buttons<'a>(
             .collect(),
     )
 }
-pub(super) fn dropdown() -> egui::Atom<'static> {
+pub(in crate::desktop::ui) fn dropdown() -> egui::Atom<'static> {
     egui::Atom::paint(vec2(9., 5.), |ui, args| {
         let r = args.rect;
         ui.painter().add(egui::Shape::convex_polygon(

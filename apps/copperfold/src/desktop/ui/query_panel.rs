@@ -12,7 +12,7 @@ pub(super) struct Editor {
     text: String,
     saved: Expressions,
     loaded: bool,
-    result: String,
+    pub(super) result: String,
     options: Option<Options>,
 }
 impl Expressions {
@@ -287,7 +287,8 @@ pub(super) fn match_count(count: usize) -> String {
 }
 
 pub(super) struct Applied {
-    visibility: Option<(SelectionFilter, SchematicFilter, u64)>,
+    pub memory: bool,
+    visibility: Option<selection::Visibility>,
     pub search: Option<Vec<similar::Search>>,
     pub ids: Vec<Id>,
     pub display: Display,
@@ -304,11 +305,25 @@ impl Applied {
         search: Vec<similar::Search>,
     ) -> Self {
         Self {
+            memory: false,
             visibility: None,
             search: Some(search),
             ids: vec![],
             raw,
             display,
+            expr: None,
+            scope: None,
+            revision,
+        }
+    }
+    pub(super) fn memory(ids: Vec<Id>, revision: ProjectRevision, mask: bool) -> Self {
+        Self {
+            memory: true,
+            visibility: None,
+            search: None,
+            raw: ids.clone(),
+            ids,
+            display: if mask { Display::Mask } else { Display::Normal },
             expr: None,
             scope: None,
             revision,
@@ -343,6 +358,16 @@ impl DesktopApp {
                 .retain(|tab, f| !results.tabs.contains(tab) || f.search.is_none());
             *slot = None;
         }
+        if self
+            .documents
+            .filters
+            .get(&self.tab)
+            .is_some_and(|f| f.memory)
+        {
+            self.documents
+                .filters
+                .retain(|tab, f| !f.memory || tab.is_schematic() != self.tab.is_schematic());
+        }
         self.documents.filters.remove(&self.tab);
         self.queries[usize::from(self.tab == Tab::Pcb)]
             .result
@@ -363,6 +388,7 @@ impl DesktopApp {
         self.documents.filters.insert(
             self.tab,
             Applied {
+                memory: false,
                 search: None,
                 visibility: None,
                 ids: vec![],
@@ -381,13 +407,13 @@ impl DesktopApp {
                 .retain(|id| ids.binary_search(id).is_ok());
         }
         if options.select && !(self.tab.is_schematic() && self.sch_filter.text.active()) {
-            if options.clear {
-                self.selection.replace(None);
-            }
-            self.selection.ids.extend(ids);
-            self.selection.ids.sort_unstable();
-            self.selection.ids.dedup();
-            self.selection.segments.clear();
+            let mut next = if options.clear {
+                Vec::new()
+            } else {
+                self.selection.in_pick_order()
+            };
+            next.extend(ids);
+            self.selection.regroup(next);
         }
         if options.zoom && !ids.is_empty() {
             self.fit_view = Some(FitTarget::Filtered);
@@ -403,21 +429,13 @@ impl DesktopApp {
         } else {
             0
         };
-        let key = Some((self.pcb_ui.filter, self.sch_filter, visible));
+        let key = Some(self.visibility_key());
+        self.object_list.update(state, rev, self.tab);
+        let hidden = (self.object_list.visibility != key).then(|| self.hidden_primitives(state));
         let list = &mut self.object_list;
-        list.update(state, rev, self.tab);
         if list.visibility != key {
             list.visibility = key;
-            list.excluded.clear();
-            if self.tab.is_schematic() && !self.sch_filter.interfaces {
-                for page in &state.schematic.sheets {
-                    list.excluded.extend(page.ports.iter().map(|p| p.id));
-                    for sym in &page.symbols {
-                        list.excluded.insert(sym.id);
-                        list.excluded.extend(sym.entries.iter().map(|e| e.id));
-                    }
-                }
-            }
+            list.excluded = hidden.unwrap_or_default();
             list.excluded.extend(
                 list.rows
                     .iter()
@@ -431,6 +449,9 @@ impl DesktopApp {
             f.visibility = key;
             if rev != f.revision {
                 f.revision = rev;
+                if f.memory {
+                    selection::retain_present(&mut f.raw, state, self.tab);
+                }
                 if let Some(expr) = &f.expr {
                     let document = if self.tab == Tab::Pcb {
                         state.pcb.id
@@ -483,7 +504,15 @@ impl DesktopApp {
 impl DesktopApp {
     pub(super) fn wire_allowed(&self, id: Id) -> bool {
         self.tab.is_schematic()
-            && self.sch_filter.wires
+            && if self
+                .state
+                .as_ref()
+                .is_some_and(|s| buses::lines(s).any(|b| b.id == id))
+            {
+                self.sch_filter.buses
+            } else {
+                self.sch_filter.wires
+            }
             && !self.sch_filter.text.active()
             && self.allows(id)
     }
@@ -530,6 +559,24 @@ impl DesktopApp {
             }
         }
         match command {
+            DeleteSchematicSelection { object_ids }
+                if self
+                    .selection
+                    .segments
+                    .iter()
+                    .any(|span| object_ids.contains(&span.wire)) =>
+            {
+                false
+            }
+            DeleteSchematicWire { wire_id }
+                if self
+                    .selection
+                    .segments
+                    .iter()
+                    .any(|span| *wire_id == span.wire) =>
+            {
+                false
+            }
             InteractiveDrag { edit, .. } => self.edit_targets_allowed(edit),
             ReviseRouting { ids, .. } => self.targets_allowed(ids.iter().copied()),
             SetWireVertices { wire_id, .. }

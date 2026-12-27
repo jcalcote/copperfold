@@ -287,6 +287,14 @@ impl DockState {
         self.drag = None;
         self.pending = None;
     }
+    // Showing Properties for a canvas pick must not transfer Shift+Tab
+    // and subsequent selection keys to the dock.
+    pub(super) fn retain_canvas_focus(&mut self) {
+        if self.last == Some(Properties) {
+            self.focused = false;
+            self.focus = None;
+        }
+    }
     pub(super) fn has_keyboard_focus(&self) -> bool {
         self.focused && !self.full && self.last.is_some_and(|t| self.showing(t))
     }

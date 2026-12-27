@@ -475,6 +475,87 @@ impl DesktopApp {
             self.drawing.select(s, keys);
         }
     }
+    // Decorations have no persistent electrical ID. Reuse the sheet
+    // editor's revision-bound selection, never a parent circuit ID.
+    pub(super) fn drawing_outline(
+        &mut self,
+        s: &Sheet,
+        p: &egui::Painter,
+        v: &View,
+        select: bool,
+        extend: bool,
+        mut matches: impl FnMut(&[eda_engine::geometry::Shape], &[Pos2]) -> bool,
+    ) -> bool {
+        if !self.drawing_pickable() {
+            return false;
+        }
+        use eda_engine::geometry::{P, Shape};
+        let point = |q: Pos2| P {
+            x: q.x.into(),
+            y: q.y.into(),
+        };
+        let mut hits: Vec<_> = keys(s, self.sch_filter)
+            .filter(|key| match *key {
+                Key::Text(i) => {
+                    let r = text_rect(p, v, s, &s.notes[i]);
+                    r.is_positive() && matches(&[Shape::Rect(point(r.min), point(r.max))], &[])
+                }
+                Key::Figure(i) => {
+                    let g = &s.graphics[i];
+                    let mut path = render::outline(g, v);
+                    if g.kind == Image {
+                        let r = render::region_bounds(&path, g, v);
+                        return matches(&[Shape::Rect(point(r.min), point(r.max))], &[]);
+                    }
+                    let filled = g.style.fill.is_some();
+                    if filled
+                        && g.kind == Arc
+                        && g.start != g.end
+                        && let Some(arc) = sweep(g)
+                    {
+                        path.push(v.screen(arc.center_point()));
+                    }
+                    if filled && let Some(&a) = path.first() {
+                        path.push(a);
+                    }
+                    let half = if g.style.border {
+                        (g.width_mm() * f64::from(v.camera.scale) / 2.).max(0.25)
+                    } else {
+                        0.001
+                    };
+                    let parts = path
+                        .windows(2)
+                        .map(|w| Shape::Capsule(point(w[0]), point(w[1]), half))
+                        .collect::<Vec<_>>();
+                    !parts.is_empty() && matches(&parts, if filled { &path } else { &[] })
+                }
+            })
+            .collect();
+        if hits.is_empty() || !select && !self.drawing.selected() {
+            return false;
+        }
+        if !select {
+            hits = self
+                .drawing
+                .selected
+                .iter()
+                .filter(|k| !hits.contains(k))
+                .copied()
+                .collect();
+        } else if extend {
+            if self.circuit_selected() {
+                self.status = "Select drawing objects separately · selection unchanged".into();
+                return true;
+            }
+            for k in &self.drawing.selected {
+                if !hits.contains(k) {
+                    hits.push(*k);
+                }
+            }
+        }
+        self.select_drawings(s, hits);
+        true
+    }
     pub(super) fn drawing_box(
         &mut self,
         s: &Sheet,
@@ -531,12 +612,17 @@ impl DesktopApp {
         let f = self.sch_filter;
         let sch = &self.state.as_ref().unwrap().schematic;
         if f.components && !sch.components.is_empty()
-            || f.wires && (!sch.wires.is_empty() || !s.buses.is_empty())
-            || f.labels && !sch.labels.is_empty()
+            || f.wires && !sch.wires.is_empty()
+            || f.buses && !s.buses.is_empty()
+            || sch
+                .labels
+                .iter()
+                .any(|l| if l.power.is_some() { f.power } else { f.labels })
             || f.junctions && !sch.junctions.is_empty()
             || f.directives && !s.directives.is_empty()
             || f.masks && !s.masks.is_empty()
-            || f.interfaces && (!s.ports.is_empty() || !s.symbols.is_empty())
+            || f.interfaces && !s.symbols.is_empty()
+            || f.ports && !s.ports.is_empty()
         {
             self.mixed();
         } else {

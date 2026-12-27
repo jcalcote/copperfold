@@ -652,7 +652,9 @@ impl DesktopApp {
                 | Tool::MoveOutline
                 | Tool::MoveBoard
                 | Tool::RedefineOutline
-        ) || self.dragging
+        ) || self.selection.rectangle.is_some()
+            && ui.input(|i| i.pointer.primary_down())
+            || self.dragging
             || self.board_edge.is_some()
             || self.compile_mask.resizing()
             || self.drawing.panning()
@@ -856,6 +858,47 @@ mod tests {
             pressed,
             modifiers: Modifiers::NONE,
         }
+    }
+    #[test]
+    fn idle_ctrl_rectangle_selects_pads_before_activeroute() {
+        let (_dir, mut app) = routed();
+        app.select_tab(Tab::Pcb);
+        let ctx = egui::Context::default();
+        canvas_frame(&ctx, &mut app, vec![]);
+        let drag = |app: &mut DesktopApp, modifiers: Modifiers| {
+            let a = Pos2::new(20., 20.);
+            let b = Pos2::new(970., 760.);
+            let press = |pos, pressed| egui::Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers,
+            };
+            for events in [
+                vec![
+                    egui::Event::ModifiersChanged(modifiers),
+                    egui::Event::PointerMoved(a),
+                    press(a, true),
+                ],
+                vec![egui::Event::PointerMoved(b)],
+                vec![press(b, false)],
+            ] {
+                canvas_frame(&ctx, app, events);
+            }
+        };
+        drag(&mut app, Modifiers::CTRL);
+        assert!(app.guided.is_none());
+        assert!(!app.selection.ids.is_empty(), "{}", app.status);
+        assert!(
+            app.selection
+                .ids
+                .iter()
+                .all(|&id| selection::is_pad(app.state.as_ref().unwrap(), id))
+        );
+        drag(&mut app, Modifiers::ALT);
+        assert!(app.guided.is_some());
+        drag(&mut app, Modifiers::CTRL);
+        assert!(app.guided.is_some());
     }
     #[test]
     fn held_schematic_component_releases_in_one_transaction() {
@@ -1481,10 +1524,16 @@ mod tests {
         assert_ne!(ctx.memory(|m| m.focused()).unwrap(), focus);
         frame(&mut app, vec![button(Pos2::new(500., 400.), true)]);
         assert!(!app.free.docks.has_keyboard_focus());
-        frame(
-            &mut app,
-            vec![button(Pos2::new(500., 400.), false), key(Key::Tab)],
+        let mut cycle = key(Key::Tab);
+        if let egui::Event::Key { modifiers, .. } = &mut cycle {
+            *modifiers = Modifiers::SHIFT;
+        }
+        frame(&mut app, vec![button(Pos2::new(500., 400.), false), cycle]);
+        assert_eq!(
+            app.selection.ids, vias,
+            "Shift+Tab belongs to the overlap picker"
         );
+        frame(&mut app, vec![key(Key::Tab)]);
         assert!(app.selection.ids.len() > vias.len());
     }
 

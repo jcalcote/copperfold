@@ -727,7 +727,7 @@ impl DesktopApp {
         };
         if self.block_editor.gesture.is_none()
             && self.tool == Tool::Select
-            && self.sch_filter.wires
+            && (self.sch_filter.wires || self.sch_filter.buses)
             && !self.sch_filter.text.active()
             && !self.dragging
             && let Some(at) = pickup
@@ -744,7 +744,7 @@ impl DesktopApp {
                     })
                 })
                 .or_else(|| wire_at(s, view, at))
-            && self.allows(id)
+            && self.wire_allowed(id)
             && (explicit || self.admit_id(s, id, true))
             && self.selection.rectangle.is_none()
             && (explicit
@@ -755,8 +755,7 @@ impl DesktopApp {
             })
             && !s.schematic.labels.iter().any(|l| {
                 view.screen(l.position).distance(at) < 10.
-                    && self.sch_filter.labels
-                    && self.allows(l.id)
+                    && self.label_allowed(s, l.id)
                     && self.admit_id(s, l.id, true)
             })
         {
@@ -1323,7 +1322,11 @@ fn duplicate_rechecks_whole_source_without_overwriting_clipboard_on_failure() {
     app.capture_selection(&ctx, Capture::Duplicate, None);
     assert!(!app.block_editor.busy());
     app.selection.segments.clear();
-    app.selection.narrowed = Some((vec![part.id, wire.id], vec![wire.id]));
+    app.selection.narrowed = Some(selection::Narrowed {
+        original: vec![part.id, wire.id],
+        subset: vec![wire.id],
+        ..Default::default()
+    });
     app.capture_selection(&ctx, Capture::Duplicate, None);
     assert!(!app.block_editor.busy());
     app.selection.narrowed = None;
@@ -1368,7 +1371,13 @@ fn revision_change_drops_partial_owners_before_duplicate_or_delete() {
                     .captions
                     .insert((part, captions::CaptionField::Designator));
             }
-            _ => app.selection.narrowed = Some((vec![part, wire.id], vec![wire.id])),
+            _ => {
+                app.selection.narrowed = Some(selection::Narrowed {
+                    original: vec![part, wire.id],
+                    subset: vec![wire.id],
+                    ..Default::default()
+                })
+            }
         }
         let response = app
             .client

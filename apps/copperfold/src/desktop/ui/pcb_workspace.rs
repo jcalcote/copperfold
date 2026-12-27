@@ -62,6 +62,7 @@ pub(super) struct SelectionFilter {
     pub dimension: bool,
     pub other: bool,
     pub fixed: bool,
+    pub polygons: bool,
     pub tracks: bool,
     pub components: bool,
     pub vias: bool,
@@ -78,6 +79,7 @@ impl Default for SelectionFilter {
             dimension: true,
             other: true,
             fixed: true,
+            polygons: true,
             tracks: true,
             components: true,
             vias: true,
@@ -169,10 +171,11 @@ pub(super) struct PcbWorkspace {
     pub mode: LayerMode,
     pub enabled_modes: [bool; 3],
     pub filter: SelectionFilter,
-    pub popup_enabled: bool,
+
     pub picker: Option<(Pos2, Vec<(Id, String)>)>,
     pub cycle: bool,
     pub picker_toggle: bool,
+    pub hover: usize,
     pub last_pick: Option<Point>,
     pub plane: Option<(Layer, Id, ProjectRevision)>,
     pub layer_list: bool,
@@ -197,10 +200,11 @@ impl Default for PcbWorkspace {
             mode: LayerMode::Normal,
             enabled_modes: [true, false, false],
             filter: SelectionFilter::default(),
-            popup_enabled: true,
+
             picker: None,
             cycle: false,
             picker_toggle: false,
+            hover: 0,
             last_pick: None,
             plane: None,
             layer_list: false,
@@ -607,41 +611,152 @@ impl DesktopApp {
             !self.guards("Component") || s.pcb.components.iter().any(|c| Some(c.id) == id);
         f
     }
+    // A single board object can live in a specialized geometry editor.
+    // Keep this identity when cycling, taking a snapshot or forming a group.
+    pub(super) fn board_editor_id(&self) -> Option<Id> {
+        self.fixed
+            .selected
+            .or_else(|| self.primitive.original.as_ref().map(|o| o.id))
+    }
+    pub(super) fn selected_members(&self) -> Vec<Id> {
+        let mut ids = self.selection.in_pick_order();
+        if self.tab == Tab::Pcb && ids.is_empty() {
+            ids.extend(self.board_editor_id());
+        }
+        ids
+    }
+    pub(super) fn activate_board_editor(&mut self) {
+        if self.tab == Tab::Pcb
+            && let Some(id) = self.selection.single()
+            && (self.picked_fixed(id) || self.picked_primitive(id))
+        {
+            self.free.docks.retain_canvas_focus();
+        }
+    }
+    pub(super) fn board_pick(&mut self, hit: Option<Id>, toggle: bool) {
+        if toggle && self.selection.ids.is_empty() {
+            self.selection.replace(self.board_editor_id());
+        }
+        self.fixed = Default::default();
+        self.primitive = Default::default();
+        self.graphics = Default::default();
+        self.pick_pattern_member(hit, toggle);
+        if hit.is_some() {
+            self.status = self.selection.selected_count();
+        }
+        self.activate_board_editor();
+    }
     pub(super) fn choose_object(
         &mut self,
-        state: &ProjectState,
+        _state: &ProjectState,
         view: &View,
         pos: Pos2,
         cycle: bool,
-        mut candidates: Vec<(Id, String)>,
+        candidates: Vec<(Id, String)>,
     ) {
         let toggle = !cycle && self.navigation.primary.shift;
+        let double = !cycle && self.navigation.primary.double;
         self.pcb_ui.last_pick = Some(view.native(pos, 0.));
-        if toggle
-            && !cycle
-            && candidates
-                .iter()
-                .any(|(id, _)| state.pcb.pads.iter().any(|p| p.id == *id))
-        {
-            candidates.retain(|(id, _)| state.pcb.pads.iter().any(|p| p.id == *id));
-        }
-        if candidates.len() > 1 && !cycle && self.pcb_ui.popup_enabled {
+        if candidates.len() > 1 && !cycle && (self.preferences.popup_enabled || double) {
+            if double
+                && let Some((rev, before, editor)) = self.navigation.primary.first_click.take()
+                && rev == self.revision
+            {
+                self.fixed = Default::default();
+                self.primitive = Default::default();
+                self.selection = before;
+                if let Some(id) = editor {
+                    self.selection.replace(Some(id));
+                    self.activate_board_editor();
+                }
+            }
+            self.pcb_ui.hover = 0;
             self.pcb_ui.picker_toggle = toggle;
             self.pcb_ui.picker = Some((pos, candidates));
-        } else {
-            let next = if cycle {
-                candidates
-                    .iter()
-                    .position(|(id, _)| Some(*id) == self.selection.single())
-                    .map_or(0, |i| (i + 1) % candidates.len())
-            } else {
-                0
-            };
-            self.pick_pattern_member(candidates.get(next).map(|c| c.0), toggle);
-            self.pcb_ui.picker = None;
+            return;
         }
+        let next = if (cycle || !toggle) && candidates.len() > 1 {
+            candidates
+                .iter()
+                .position(|(id, _)| {
+                    Some(*id) == self.selection.single().or_else(|| self.board_editor_id())
+                })
+                .map_or(0, |i| (i + 1) % candidates.len())
+        } else {
+            0
+        };
+        let hit = candidates.get(next).map(|r| r.0);
+        if cycle && hit.is_none() {
+            return;
+        }
+        self.board_pick(hit, toggle);
+        self.pcb_ui.picker = None;
     }
 
+    pub(super) fn board_choices(
+        &self,
+        s: &ProjectState,
+        v: &View,
+        pos: Pos2,
+        cycle: bool,
+    ) -> Vec<(Id, String)> {
+        let mut items = self.pick_candidates(s, v, pos);
+        items.retain(|(id, _)| self.admit_id(s, *id, false));
+        if let Some(z) = self.polygon_at(s, v, pos)
+            && self.admit("Polygon", false)
+        {
+            items.push((z.id, format!("Polygon · {}", self.layer_title(z.layer))));
+        }
+        for o in &s.pcb.board.primitives {
+            let kind = primitive::guarded_kind(o.kind);
+            if self.pcb_ui.filter.primitive(o.kind)
+                && self.allows(o.id)
+                && s.pcb.pattern(o.id).is_none()
+                && self.primitive_visible(s, o)
+                && primitive::hit(o, v, pos)
+                && self.admit(kind, false)
+            {
+                items.push((o.id, format!("{kind} · {}", fixed::label(s, o.net_id))));
+            }
+        }
+        for f in &s.pcb.board.fixed_copper {
+            let kind = fixed::guarded_kind(f.kind);
+            if self.hits_fixed(f, v, pos) && self.admit(kind, false) {
+                items.push((f.id, format!("{kind} · {}", fixed::label(s, f.net_id))));
+            }
+        }
+        let mut seen = HashSet::new();
+        items.retain(|(id, _)| seen.insert(*id) && (!cycle || !board_move::locked(s, *id)));
+
+        items.sort_by_cached_key(|(id, label)| {
+            let row = self.object_list.rows.iter().find(|r| r.id == *id);
+            let layers = row.map_or_else(
+                || {
+                    s.pcb
+                        .board
+                        .primitives
+                        .iter()
+                        .find(|o| o.id == *id)
+                        .map_or(self.layer.bit(), |o| o.layers())
+                },
+                |r| r.layers,
+            );
+            let rank = match row
+                .map_or_else(|| label.split_whitespace().next().unwrap_or(""), |r| r.kind)
+            {
+                "Pad" => 0,
+                "Via" => 1,
+                "Track" | "Arc" => 2,
+                "Component" => 3,
+                "Polygon" => 4,
+                "Region" | "Fill" => 5,
+                "String" => 6,
+                _ => 7,
+            };
+            (layers & self.layer.bit() == 0, rank, *id)
+        });
+        items
+    }
     pub(super) fn component_hits<'a>(
         &self,
         state: &'a ProjectState,
@@ -825,7 +940,13 @@ impl DesktopApp {
                 }
             }
         }
-        hits.retain(|r| self.allows(r.0) && !self.protected_route(state, r.0));
+        let mut unique = HashSet::new();
+        hits.retain(|r| {
+            unique.insert(r.0)
+                && self.allows(r.0)
+                && !self.protected_route(state, r.0)
+                && (self.navigation.primary.double || !board_move::locked(state, r.0))
+        });
         let mut grouped = std::collections::HashSet::new();
         hits.retain_mut(|(id, label)| {
             if let Some(g) = state.pcb.pattern(*id) {
@@ -926,18 +1047,116 @@ impl DesktopApp {
         if let Some((pos, items)) = &self.pcb_ui.picker {
             let mut open = true;
             let mut chosen = None;
+            let width = (ctx.content_rect().width() - 36.).clamp(190., 426.);
+            let pcb = self.tab == Tab::Pcb;
+            let mut hover = self.pcb_ui.hover.min(items.len().saturating_sub(1));
             let popup = surface::tool("Select Object")
+                .order(egui::Order::Foreground)
                 .open(&mut open)
-                .fixed_pos(*pos)
-                .collapsible(false)
+                .title_bar(!pcb)
+                .fixed_pos(*pos + Vec2::splat(3.))
                 .resizable(false)
                 .show(ctx, |ui| {
-                    for (id, label) in items {
-                        if ui.button(label).on_hover_text(id.to_string()).clicked() {
-                            chosen = Some(*id);
-                        }
+                    ui.set_width(width);
+                    let preview = pcb.then(|| {
+                        ui.allocate_exact_size(Vec2::new(width, 90.), egui::Sense::hover())
+                            .0
+                    });
+                    ui.spacing_mut().item_spacing.y = 1.;
+                    egui::ScrollArea::vertical()
+                        .max_height((ctx.content_rect().height() - 166.).clamp(44., 248.))
+                        .show(ui, |ui| {
+                            for (index, (id, label)) in items.iter().enumerate() {
+                                let row = self.object_list.rows.iter().find(|r| r.id == *id);
+                                let text = if pcb {
+                                    row.map_or_else(
+                                        || format!("{label} · {:.8}", id.to_string()),
+                                        |r| {
+                                            let layer = if r.layers == 1 {
+                                                "Top".into()
+                                            } else if r.layers == 2 {
+                                                "Bottom".into()
+                                            } else if r.layers.count_ones() == 1 {
+                                                self.board_layers()
+                                                    .into_iter()
+                                                    .find(|layer| layer.bit() == r.layers)
+                                                    .map_or_else(
+                                                        || "Layer".into(),
+                                                        |layer| self.layer_title(layer),
+                                                    )
+                                            } else {
+                                                "Multi-Layer".into()
+                                            };
+                                            format!(
+                                                "      {}   {}   ({:.3}, {:.3}) mm   {layer}",
+                                                r.kind,
+                                                r.name,
+                                                r.at.x as f64 * 0.00000254,
+                                                r.at.y as f64 * 0.00000254
+                                            )
+                                        },
+                                    )
+                                } else {
+                                    label.clone()
+                                };
+                                let response = ui.add_sized(
+                                    [width - 12., 21.],
+                                    egui::Button::new(text).selected(hover == index).truncate(),
+                                );
+                                if pcb {
+                                    let p = ui.painter();
+                                    let c = response.rect.left_center() + Vec2::new(11., 0.);
+                                    let color = Color32::from_rgb(232, 195, 109);
+                                    match row.map(|r| r.kind) {
+                                        Some("Pad" | "Via") => {
+                                            p.circle_filled(c, 5., color);
+                                            p.circle_filled(c, 2., Color32::BLACK);
+                                        }
+                                        Some("Track" | "Arc") => {
+                                            p.line_segment(
+                                                [c + Vec2::new(-4., 4.), c + Vec2::new(4., -4.)],
+                                                Stroke::new(2., Color32::LIGHT_BLUE),
+                                            );
+                                        }
+                                        _ => {
+                                            p.rect_stroke(
+                                                Rect::from_center_size(c, Vec2::new(10., 8.)),
+                                                1.,
+                                                Stroke::new(1.4, color),
+                                                egui::StrokeKind::Inside,
+                                            );
+                                        }
+                                    }
+                                }
+                                if response.hovered() {
+                                    hover = index;
+                                }
+                                if response.clicked() {
+                                    chosen = Some(*id);
+                                }
+                            }
+                        });
+                    if let Some(rect) = preview
+                        && let Some((id, _)) = items.get(hover)
+                    {
+                        let mut graphic = rect;
+                        graphic.max.y -= 16.;
+                        self.selection.preview_object(ui.painter(), graphic, *id);
+                        ui.painter().rect_filled(
+                            Rect::from_min_max(graphic.left_bottom(), rect.max),
+                            0.,
+                            Color32::BLACK,
+                        );
+                        ui.painter().text(
+                            rect.left_bottom() + Vec2::new(3., -3.),
+                            egui::Align2::LEFT_BOTTOM,
+                            format!("ID {id}"),
+                            egui::FontId::monospace(11.),
+                            Color32::LIGHT_GRAY,
+                        );
                     }
                 });
+            self.pcb_ui.hover = hover;
             if let Some(id) = chosen
                 && self.targets_allowed(std::iter::once(id))
             {
@@ -945,11 +1164,17 @@ impl DesktopApp {
                     self.select_connection(id);
                 } else if self.similar.picking {
                     self.similar_reference(id);
-                } else if self.allows(id) && !self.picked_fixed(id) && !self.picked_primitive(id) {
-                    self.pick_pattern_member(Some(id), self.pcb_ui.picker_toggle);
+                } else if self.allows(id) {
+                    if !self.pcb_ui.picker_toggle {
+                        self.selection.replace(None);
+                    }
+                    self.board_pick(Some(id), self.pcb_ui.picker_toggle);
+                    self.reveal(PanelTab::Properties);
+                    self.free.docks.retain_canvas_focus();
                 }
             }
             if !open
+                || ctx.input(|i| i.pointer.secondary_pressed())
                 || chosen.is_some()
                 || popup.is_some_and(|w| {
                     ctx.input(|i| {
@@ -1052,4 +1277,58 @@ mod tests {
             }
         }
     }
+}
+
+#[test]
+fn selection_priority_cycle_and_popup_on_routed_pad() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("power_io.edaproj");
+    let state = eda_format::project_io::load_project(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/power_io_routed/power_io.edaproj"),
+    )
+    .unwrap();
+    eda_format::project_io::save_all(&path, &state).unwrap();
+    let host = Host::start(&path, SessionMode::Visible).unwrap();
+    let mut app = DesktopApp::new(Client::attach(&path).unwrap(), Some(host));
+    app.select_tab(Tab::Pcb);
+    app.activate_layer(Layer::TopCopper);
+    app.object_list
+        .update(&state, app.revision.unwrap(), app.tab);
+    let row = app
+        .object_list
+        .rows
+        .iter()
+        .find(|r| r.name == "J1-2")
+        .unwrap();
+    let pad = row.id;
+    let view = View {
+        pcb_origin: None,
+        rect: Rect::from_min_size(Pos2::ZERO, Vec2::new(1000., 800.)),
+        camera: Camera {
+            center: Vec2::ZERO,
+            scale: 20.,
+            vertical: -1.,
+        },
+    };
+    let pos = view.screen(row.at);
+    let choices = app.board_choices(&state, &view, pos, false);
+    assert_eq!(choices[0].0, pad);
+    assert!(choices.len() >= 2);
+    for expected in &choices {
+        app.choose_object(&state, &view, pos, false, choices.clone());
+        assert_eq!(app.selection.single(), Some(expected.0));
+    }
+    app.choose_object(&state, &view, pos, true, choices.clone());
+    assert_eq!(app.selection.single(), Some(pad));
+    app.preferences.popup_enabled = true;
+    app.choose_object(&state, &view, pos, false, choices);
+    assert!(app.pcb_ui.picker.is_some());
+    assert_eq!(app.selection.single(), Some(pad));
+    app.pcb_ui.filter.pads = false;
+    assert!(
+        !app.board_choices(&state, &view, pos, false)
+            .iter()
+            .any(|r| r.0 == pad)
+    );
 }

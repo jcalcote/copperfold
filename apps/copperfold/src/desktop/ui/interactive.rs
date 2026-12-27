@@ -513,7 +513,7 @@ impl DesktopApp {
             && !self.dragging
             && !self.selection.ids.is_empty()
             && !self.free.docks.has_keyboard_focus()
-            && key(M::NONE, Tab)
+            && free::exact_key(ui, Tab, |m| m.is_none())
         {
             self.expand_routes();
         } else if self.tool != Tool::Route {

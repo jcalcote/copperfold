@@ -56,6 +56,9 @@ pub(super) struct Preferences {
     pub pin_swapping: bool,
     pub components_cut_wires: bool,
     pub directional_selection: bool,
+    pub popup_enabled: bool,
+    pub confirm_sch_memory: bool,
+    pub confirm_pcb_memory: bool,
     pub sheet_mouse: gestures::Options,
     pub pcb_mouse: gestures::Options,
     pub wheel: WheelBindings,
@@ -136,6 +139,9 @@ impl Default for Preferences {
             pin_swapping: true,
             components_cut_wires: true,
             directional_selection: true,
+            popup_enabled: false,
+            confirm_sch_memory: true,
+            confirm_pcb_memory: true,
             sheet_mouse: gestures::Options::new(false),
             pcb_mouse: gestures::Options::new(true),
             wheel: Default::default(),
@@ -362,6 +368,11 @@ impl Preferences {
                         Use All Locked to inspect or unlock them.",
                     );
                 options.selection(ui, true, primitives);
+                ui.checkbox(&mut self.popup_enabled, "Display popup selection dialog");
+                ui.checkbox(
+                    &mut self.confirm_pcb_memory,
+                    "Confirm Selection Memory Clear",
+                );
                 band(ui, "Other");
                 ui.spacing_mut().text_edit_width = 142.;
                 ui.label("Rotation Step (°)");
@@ -385,6 +396,10 @@ impl Preferences {
                 ui.checkbox(&mut self.clipboard_reference, "Clipboard Reference");
                 ui.checkbox(&mut self.always_drag, "Always Drag");
                 options.selection(ui, false, primitives);
+                ui.checkbox(
+                    &mut self.confirm_sch_memory,
+                    "Confirm Selection Memory Clear",
+                );
                 ui.checkbox(&mut self.drag_orthogonal, "Drag Orthogonal");
                 ui.checkbox(
                     &mut self.center_pickup,

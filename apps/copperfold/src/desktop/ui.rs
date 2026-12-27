@@ -43,6 +43,7 @@ mod library_units;
 mod library_updates;
 mod measure;
 mod mechanical;
+mod memory;
 mod model_place;
 mod model_wizard;
 mod mouser_key;
@@ -1767,6 +1768,10 @@ impl DesktopApp {
         self.jump_marker = None;
         self.similar = Default::default();
         self.selection.rectangle = None;
+        self.documents
+            .memory
+            .iter_mut()
+            .for_each(|bank| bank.close());
         self.designator_editor = None;
         self.pad_masks = None;
         self.net_name_query = None;
@@ -2452,6 +2457,7 @@ impl DesktopApp {
                 self.jump_menu(ui);
                 self.align_menu(ui);
                 ui.menu_button("Deselect", |ui| self.selection_choices(ui, false));
+                self.memory_menu(ui);
                 if self.tab != Tab::Pcb {
                     self.increment_part_menu(ui);
                     self.schematic_edit_menu(ui);
@@ -2502,7 +2508,7 @@ impl DesktopApp {
 
                     if ui
                         .add_enabled(
-                            !self.pcb_ui.popup_enabled,
+                            !self.preferences.popup_enabled,
                             egui::Button::new("Select overlapped    Shift+Tab"),
                         )
                         .clicked()
@@ -4239,6 +4245,7 @@ impl DesktopApp {
 
     fn properties(&mut self, ui: &mut egui::Ui) {
         self.refresh_selection();
+        self.post_selection(ui);
         if self.tab == Tab::Pcb && self.pattern_properties(ui) {
             return;
         }
@@ -4476,6 +4483,9 @@ impl DesktopApp {
                 }
             } else if board {
                 ui.strong("Board");
+                egui::CollapsingHeader::new("Selection Filter")
+                    .default_open(true)
+                    .show_unindented(ui, |ui| self.type_controls(ui));
                 self.copper_reviews(ui, &state);
                 if ui.button("Board Information…").clicked() {
                     self.show_board_report = true;
@@ -5002,7 +5012,7 @@ impl DesktopApp {
                     {
                         self.delete_spans();
                     }
-                    if ui.button("Delete Wire").clicked() {
+                    if self.selection.segments.is_empty() && ui.button("Delete Wire").clicked() {
                         self.execute(Command::DeleteSchematicWire { wire_id: wire.id });
                         self.selection.replace(None);
                     }
@@ -5215,12 +5225,6 @@ impl DesktopApp {
                     ui.separator();
                     self.text_parameters(ui, &state);
                     ui.collapsing("Board strings", |ui| self.text_children(ui, &state, None));
-                    ui.strong("Selection Filter");
-                    self.type_controls(ui);
-                    ui.checkbox(
-                        &mut self.pcb_ui.popup_enabled,
-                        "Display popup selection dialog",
-                    );
                 }
                 if self.tool == Tool::Select {
                     if let Some(hole) = state
@@ -6134,7 +6138,8 @@ impl DesktopApp {
         }
         // Apply in-place rotation before taking the snapshot shared by painting
         // and the revision-keyed selection cache. Cursor previews edit that snapshot only.
-        if self.tab.is_schematic()
+        if self.selection.rectangle.is_none()
+            && self.tab.is_schematic()
             && self.tool == Tool::Select
             && !self.dragging
             && !self.block_editor.busy()
@@ -6197,6 +6202,10 @@ impl DesktopApp {
         }
         let (view, step_layer, navigating) = self.navigate_canvas(ui, &response, &state);
         let cancelled = self.primary_event(ui, &response, &view);
+        if self.selection.rectangle.is_some() {
+            self.area_canvas(ui, &response, &view, &state);
+            return;
+        }
         if navigating || cancelled {
             // A dialog or zoom gesture may consume the pickup release. Never
             // let a later drag finish the original move.
@@ -6480,7 +6489,7 @@ impl DesktopApp {
                         }
                     }
                     ui.menu_button("Snippets", |ui| self.snippet_create_button(ui));
-                    if self.sch_filter.interfaces {
+                    if self.sch_filter.interfaces || self.sch_filter.ports {
                         self.hierarchy_context(ui, &state, &view);
                     }
                     self.refactor_menu(ui);
@@ -6555,7 +6564,7 @@ impl DesktopApp {
             && !self.dragging
             && !self.placement_paused
             && !self.command_help
-            && !self.pcb_ui.popup_enabled
+            && !self.preferences.popup_enabled
             && !self.free.docks.has_keyboard_focus()
             && !ui.ctx().text_edit_focused()
             && let Some(pos) = response.hover_pos()
@@ -6567,7 +6576,7 @@ impl DesktopApp {
                 &view,
                 pos,
                 true,
-                self.pick_candidates(&state, &view, pos),
+                self.board_choices(&state, &view, pos, true),
             );
         }
         if self.pcb_ui.cycle {
@@ -6578,7 +6587,7 @@ impl DesktopApp {
                     &view,
                     pos,
                     true,
-                    self.pick_candidates(&state, &view, pos),
+                    self.board_choices(&state, &view, pos, true),
                 );
             }
         }
@@ -7482,6 +7491,24 @@ impl DesktopApp {
             {
                 return;
             }
+            if self.shortcut_idle()
+                && !self.primitive.placing
+                && !self.primitive.detached
+                && self.pcb_ui.pickup.command.is_none()
+                && response.clicked()
+                && !ui.input(|i| i.modifiers.alt)
+                && let Some(pos) = response.interact_pointer_pos()
+            {
+                if let Some(rev) = self.revision {
+                    self.object_list.update(&state, rev, self.tab);
+                }
+                let choices = self.board_choices(&state, &view, pos, false);
+                if choices.len() > 1 || (self.navigation.primary.shift && !choices.is_empty()) {
+                    self.prepare_selection(&painter, &state, &view, &sheet_hits, &response);
+                    self.choose_object(&state, &view, pos, false, choices);
+                    return;
+                }
+            }
             if self.primitive_canvas(ui, &response, &painter, &view, &state) {
                 return;
             }
@@ -7880,11 +7907,6 @@ impl DesktopApp {
             && !self.primitive.placing
             && (self.jumper_canvas(&response, &state, &view)
                 || self.pickup_canvas(&response, &state, &view))
-        {
-            return;
-        }
-        if self.selection.rectangle.is_some()
-            && self.selection_gesture(ui, &response, &painter, &state, &view, &sheet_hits)
         {
             return;
         }
@@ -8345,13 +8367,15 @@ impl DesktopApp {
                                     .flatten()
                             })
                             .or_else(|| {
-                                self.sch_filter
-                                    .labels
+                                (self.sch_filter.labels || self.sch_filter.power)
                                     .then(|| {
                                         sheet_hits
                                             .labels
                                             .iter()
-                                            .find(|(_, r)| r.contains(pointer))
+                                            .find(|(id, r)| {
+                                                r.contains(pointer)
+                                                    && self.label_allowed(&state, *id)
+                                            })
                                             .map(|(id, _)| *id)
                                     })
                                     .flatten()
@@ -8359,7 +8383,10 @@ impl DesktopApp {
                             .or_else(|| {
                                 self.sch_filter
                                     .wires
-                                    .then(|| wire_at(&state, &view, pointer))
+                                    .then(|| {
+                                        wire_at(&state, &view, pointer)
+                                            .filter(|id| self.wire_allowed(*id))
+                                    })
                                     .flatten()
                             });
                         let shift = self.navigation.primary.shift;
@@ -8808,7 +8835,20 @@ impl DesktopApp {
     }
 
     fn editor_keys(&mut self, ui: &mut egui::Ui) {
+        if self.pcb_ui.picker.is_some() {
+            if free::exact_key(ui, egui::Key::Escape, |m| m.is_none()) {
+                self.pcb_ui.picker = None;
+                self.status = "Selection canceled".into();
+            }
+            return;
+        }
         if self.cancel_inspection(ui) {
+            return;
+        }
+        if self.selection.rectangle.is_some() {
+            if !ui.ctx().text_edit_focused() {
+                self.page_zoom_keys(ui);
+            }
             return;
         }
         if self.interrupt_primary(ui) {
@@ -8902,6 +8942,9 @@ impl DesktopApp {
             if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                 self.from_to = None;
             }
+            return;
+        }
+        if self.memory_keys(ui) {
             return;
         }
         if self.tab.is_schematic() && self.decoration_keys(ui) {
@@ -9929,6 +9972,7 @@ impl eframe::App for DesktopApp {
         self.jumper_dialog(ui.ctx());
         self.zoom_dialog(ui.ctx());
         self.similar_dialog(ui.ctx());
+        self.memory_dialog(ui.ctx());
         self.variant_manager(ui.ctx());
         self.testpoint_manager(ui.ctx());
         self.probe_rule_window(ui.ctx());

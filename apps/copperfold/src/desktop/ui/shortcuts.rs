@@ -481,7 +481,7 @@ impl DesktopApp {
 }
 
 impl DesktopApp {
-    fn shortcut_idle(&self) -> bool {
+    pub(super) fn shortcut_idle(&self) -> bool {
         self.tab.is_design()
             && self.tool == Tool::Select
             && !self.dragging

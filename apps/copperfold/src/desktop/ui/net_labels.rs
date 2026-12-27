@@ -726,6 +726,17 @@ impl DesktopApp {
         hits
     }
 
+    pub(super) fn label_allowed(&self, state: &ProjectState, id: Id) -> bool {
+        self.allows(id)
+            && state.schematic.labels.iter().any(|l| {
+                l.id == id
+                    && if l.power.is_some() {
+                        self.sch_filter.power
+                    } else {
+                        self.sch_filter.labels
+                    }
+            })
+    }
     pub(super) fn label_canvas(
         &mut self,
         ui: &egui::Ui,
@@ -737,7 +748,8 @@ impl DesktopApp {
     ) -> bool {
         let planting = self.tool == Tool::Label;
         if !self.tab.is_schematic()
-            || !(planting || self.tool == Tool::Select && self.sch_filter.labels)
+            || !(planting
+                || self.tool == Tool::Select && (self.sch_filter.labels || self.sch_filter.power))
         {
             self.label_drag = None;
             return false;
@@ -746,7 +758,9 @@ impl DesktopApp {
             && response.drag_started_by(egui::PointerButton::Primary)
             && let Some(origin) = ui.input(|i| i.pointer.press_origin())
             && let Some((id, _)) = bounds.iter().rev().find(|(id, rect)| {
-                self.allows(*id) && rect.contains(origin) && self.admit_id(state, *id, true)
+                self.label_allowed(state, *id)
+                    && rect.contains(origin)
+                    && self.admit_id(state, *id, true)
             })
             && let Some(label) = state.schematic.labels.iter().find(|label| label.id == *id)
         {
@@ -774,7 +788,7 @@ impl DesktopApp {
             && let Some((id, _)) = bounds
                 .iter()
                 .rev()
-                .find(|(id, r)| self.allows(*id) && r.contains(at))
+                .find(|(id, r)| self.label_allowed(state, *id) && r.contains(at))
             && let Some(label) = state
                 .schematic
                 .labels

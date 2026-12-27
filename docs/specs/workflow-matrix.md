@@ -3533,3 +3533,18 @@ DC-373–376 retain table editing, generated schedules, controlled templates and
 | N5 | Board slot overwrite preserved other slot through restart. Schematic same-number slot independent. Fabrication bytes unchanged. | J, Set Location Marks, Location Marks, Ctrl+Z, Ctrl+Y, Ctrl+S, reopen, recall. |
 | N6 | Mask io* returned four physical targets. String J3 at (48, 10) mm. U2_IO2 protected from Delete. | J, Net or String, ?, Enter, type mask and dismiss. Origins coincident in fixture. Empty Error Marker list. Ctrl+Shift+wheel synthetic X11 caveat in DC-025. |
 | N7 | Current and open gave 15, project 17, footprint library 25 pads and symbol library 35 pins. | Shift+F on C1, Apply Open, Cancel Project, repeat and follow U2 through Messages. Repeat from pad and symbol pin using whole library scopes. |
+
+### 0.14.0 M8 · Selection · 2026-12-26
+
+[Contract and public sources](014-m08.md) · [Independent review and replay](../verification/014-m08.md). Disposable routed Power IO and imported Dual, KWin X11 and native Wayland.
+
+| Check | Design outcome | Entry and recovery |
+| --- | --- | --- |
+| A1 | Distinct F1 pad, VIN12 track and component. | Double-click overlap, move pointer down from pad to track, isolated preview follows row. |
+| A2–3 | Concave sheet outline contained D1, C1, two labels and one wire. Mixed PCB outline around F1 gave three objects. | S → Lasso Select, drag and release. PCB Space during drag, release then click corners, Enter. |
+| A4–5 | Two stored capacitors restored and moved together with wiring. Lock refused replacement, no fixture edits after Undo. | Ctrl+4, blank, Alt+4, drag and Ctrl+Z. Ctrl+Q, Lock and Escape, attempted Ctrl+3. Eight slots visible at 900 × 600. |
+| A6–7 | Five stored objects available after clearing mask. Imported PCB retained 14 in session, no persistence after restart. | Ctrl+Shift+3, Shift+C, Alt+3. Dual Ctrl+A, Ctrl+6, Alt+6, Ctrl+S, reopen and repeat. |
+| A8 | Properties narrowed five to two components and restored five. | F11, Types → Component then Clear. Partial selections checked separately. |
+| A1/A7 | Concentric fills 6 → 4 → 6 mm, pads 2 → 3 → 2 mm. Idle Ctrl rectangle stored both pads, no fills. | Two clicks then Shift+Tab in canvas. Ctrl-drag from blank, Ctrl+4, Ctrl+Q. |
+| A1/A8 | Incomplete wire refused storage. Deletion retained the elbow and TP5 branch. Undo restored IO_OUT. | Repeated click, Shift-click C1, F11 → Types → Wire, Ctrl+3, Delete then Ctrl+Z. |
+| A1/A4 | One track stored after cycling from F1 pad. Plain Tab expanded instead. | Shift+Tab then Ctrl+7 and Ctrl+Q compared with unmodified Tab in separate runs. |

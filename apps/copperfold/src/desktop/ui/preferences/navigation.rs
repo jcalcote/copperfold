@@ -103,7 +103,7 @@ impl PreferencePage {
             Graphical => (
                 2,
                 "Graphical Editing",
-                "click clears selection shift click to select primitives enable auto pan fixed jump recenter speed step size net color override generic symbol mode ansi iec resistors always drag orthogonal center clipboard reference reset parts designators on paste",
+                "confirm selection memory clear click clears selection shift click to select primitives enable auto pan fixed jump recenter speed step size net color override generic symbol mode ansi iec resistors always drag orthogonal center clipboard reference reset parts designators on paste",
             ),
             Colors => (2, "Colors", "palette wire pin junction bus symbol"),
             Sheet => (
@@ -114,7 +114,7 @@ impl PreferencePage {
             Scene => (
                 3,
                 "General",
-                "click clears selection shift click to select primitives enable auto pan autopan fixed size jump re-center shift accelerate decelerate ballistic adaptive pixels mils speed step size protect locked objects 3d scene rotation panning",
+                "confirm selection memory clear display popup selection dialog click clears selection shift click to select primitives enable auto pan autopan fixed size jump re-center shift accelerate decelerate ballistic adaptive pixels mils speed step size protect locked objects 3d scene rotation panning",
             ),
             Routing => (
                 3,

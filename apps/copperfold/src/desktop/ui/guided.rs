@@ -215,9 +215,10 @@ impl DesktopApp {
         v: &View,
     ) -> bool {
         if self.guided.is_none()
-            && ((response.drag_started_by(egui::PointerButton::Primary)
-                && ui.input(|i| i.modifiers.alt || i.modifiers.ctrl))
-                || (response.clicked() && ui.input(|i| i.modifiers.alt)))
+            // Idle Ctrl+drag selects pads. Only an explicit ActiveRoute
+            // session uses that gesture to select attached connections.
+            && ui.input(|i|i.modifiers.alt)
+            && (response.drag_started_by(egui::PointerButton::Primary) || response.clicked())
             && !self.tuning_has_pickup(ui, s, v)
         {
             self.open_guided(false)

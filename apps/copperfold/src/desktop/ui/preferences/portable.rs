@@ -127,12 +127,12 @@ pages!(
  wiring.snap,wiring.electrical,wiring.radius,wiring.grid_style,wiring.visible_um,wiring.mils,wiring.metric,wiring.imperial,
  wiring.dots,wiring.split,wiring.crossover,wiring.in_place,wiring.mark_manual,wiring.increment,wiring.mode,wiring.multiple,
  wiring.length_um,wiring.box_display,wiring.ends] [],
- Graphical=> [] [sheet_mouse,reset_designators_on_paste,clipboard_reference,center_pickup,drag_orthogonal,always_drag,iec_symbols,hide_sheet_colors] [],
+ Graphical=> [] [confirm_sch_memory,sheet_mouse,reset_designators_on_paste,clipboard_reference,center_pickup,drag_orthogonal,always_drag,iec_symbols,hide_sheet_colors] [],
  Colors=> [] [palette] [],
  Sheet=> [] [new_sheet.width,new_sheet.height,new_sheet.style.appearance,new_sheet.style.columns,new_sheet.style.rows,
  new_sheet.style.origin,new_sheet.style.margins,new_sheet.style.show_zones,new_sheet.style.title_block]
  [new_sheet.style.title,new_sheet.style.document_number,new_sheet.style.revision,new_sheet.style.drawn_by],
- Scene=> [] [pcb_mouse,rotation_step,scene_steps,routing.protect_locked] [],
+ Scene=> [] [popup_enabled,confirm_pcb_memory,pcb_mouse,rotation_step,scene_steps,routing.protect_locked] [],
  Routing=> [] [pin_swapping,routing.pickup,routing.terminate] [],
  Simulation=> [] [libraries.show,generate_symbol] [libraries.folder,libraries.installed],
 );
@@ -217,7 +217,7 @@ const FORMAT: &str = "Copperfold Preferences";
 pub(super) fn encode(draft: &Preferences, startup: bool) -> Result<Vec<u8>> {
     let file = File {
         format: FORMAT.into(),
-        version: if startup { 1 } else { 4 },
+        version: if startup { 1 } else { 5 },
         scope: if startup {
             HostScope::Startup
         } else {
@@ -239,10 +239,21 @@ pub(super) fn decode(bytes: &[u8]) -> Result<(Preferences, bool, u32)> {
     ensure!(
         file.format == FORMAT
             && (file.version == 1
-                || matches!(file.version, 2..=4) && file.scope == HostScope::Project),
-        "Choose Copperfold Preferences versions 1 through 4"
+                || matches!(file.version, 2..=5) && file.scope == HostScope::Project),
+        "Choose Copperfold Preferences versions 1 through 5"
     );
     let startup = file.scope == HostScope::Startup;
+    if file.version < 5 && !startup {
+        let mut defaults = Preferences::default().fields(false)?;
+        for key in ["popup_enabled", "confirm_sch_memory", "confirm_pcb_memory"] {
+            ensure!(
+                file.settings
+                    .insert(key.into(), defaults.remove(key).unwrap())
+                    .is_none(),
+                "Unexpected selection settings before version 5"
+            );
+        }
+    }
     if file.version < 4 && !startup {
         let mut defaults = Preferences::default().fields(false)?;
         for key in ["hints", "highlight"] {
@@ -466,7 +477,7 @@ mod tests {
         let text = String::from_utf8(encode(&fixture(), false)?)?;
         let file: Value = serde_json::from_str(&text)?;
         for (key, val) in [
-            ("version", json!(5)),
+            ("version", json!(6)),
             ("scope", json!("Startup")),
             ("format", json!("DXPPrf")),
             ("other", json!(1)),
@@ -510,7 +521,12 @@ mod tests {
 #[test]
 fn mouse_page_transfer_legacy_and_validation() -> Result<()> {
     use PreferencePage::*;
-    let mut p = Preferences::default();
+    let mut p = Preferences {
+        popup_enabled: true,
+        confirm_sch_memory: false,
+        confirm_pcb_memory: false,
+        ..Default::default()
+    };
     p.sheet_mouse.shift = true;
     p.sheet_mouse.guarded = ["Wire".to_string()].into();
     p.pcb_mouse.clear = false;
@@ -527,8 +543,24 @@ fn mouse_page_transfer_legacy_and_validation() -> Result<()> {
     loaded.restore(Reset::Branch(Scene.info().0), false);
     assert_eq!(loaded, Preferences::default());
     let mut old: Value = serde_json::from_slice(&bytes)?;
+    old["version"] = 4.into();
+    for key in ["popup_enabled", "confirm_sch_memory", "confirm_pcb_memory"] {
+        old["settings"].as_object_mut().unwrap().remove(key);
+    }
+    let (legacy, _, version) = decode(&serde_json::to_vec(&old)?)?;
+    assert_eq!(version, 4);
+    assert!(!legacy.popup_enabled && legacy.confirm_pcb_memory && legacy.confirm_sch_memory);
+    assert_eq!(legacy.sheet_mouse, p.sheet_mouse);
     old["version"] = 2.into();
-    for key in ["sheet_mouse", "pcb_mouse", "hints", "highlight"] {
+    for key in [
+        "sheet_mouse",
+        "pcb_mouse",
+        "popup_enabled",
+        "confirm_sch_memory",
+        "confirm_pcb_memory",
+        "hints",
+        "highlight",
+    ] {
         old["settings"].as_object_mut().unwrap().remove(key);
     }
     assert_eq!(

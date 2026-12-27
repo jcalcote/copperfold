@@ -56,7 +56,7 @@ The Copperfold file omits paths, templates, sheet title text, credentials, saved
 
 ## Configure selection and edge panning (current source build)
 
-Open **Preferences → Schematic → Graphical Editing** or **PCB Editor → General**. The settings apply separately to each editor across projects. Older local profiles start with both editors clearing on blank clicks and no Shift requirement. Project preferences files now use version 4. Loading versions 1 through 3 keeps your current navigation highlighting and hover settings. Versions 1 and 2 also preserve your mouse options.
+Open **Preferences → Schematic → Graphical Editing** or **PCB Editor → General**. The settings apply separately to each editor across projects. Older local profiles start with both editors clearing on blank clicks and no Shift requirement. Project preferences files now use version 5. Loading versions 1 through 4 keeps your current popup and memory confirmation preferences. Loading versions 1 through 3 keeps your current navigation highlighting and hover settings. Versions 1 and 2 also preserve your mouse options.
 
 - Turn off **Click Clears Selection** to keep the selection when you click empty space. A plain pick still replaces the previous selection. Shift-click adds or removes one member. Click the sole selected object again to deselect it.
 - Turn on **Shift Click To Select**, choose **Primitives…**, then **All Off**. Check **Wire** on the schematic or **Track** on the PCB. Click **OK**, then **Apply**. Clicking a protected object or dragging it accidentally leaves it in place. Shift-click to select it first. You can still drag a selected member or its handles. Window selection, explicit commands and panel selections keep their own scope. Shift does not bypass a selection filter or unlock copper.
@@ -68,6 +68,24 @@ During placement or movement, hold the pointer within 14 logical points of a can
 - PCB jumps run at 8 per second. **Shift Accelerate** ramps from the lower to the upper step over one second. **Shift Decelerate** starts at the upper step and ramps down. Release Shift to return to the starting speed. **Ballistic** varies with distance into the edge band. Shift gives the upper step.
 - **Adaptive** defaults to 1200 physical pixels per second. Choose **Mils/Sec** to set a board distance per second. Copperfold estimates vacant space with a 96-point square at the pointer. If it misses component and via centers, track segment bounds and outline segment bounds, motion slows to one quarter.
 - PCB **Re-Center** brings the board location under the pointer to the middle of the view. Both centering modes show an orange target without moving the operating system pointer. Check the preview before placing. Bring the pointer back inside the edge band’s inner boundary to resume ordinary movement.
+
+## Select and recall objects (current source build)
+
+Use **Edit → Select**, **S** or the selection menu on the Active Bar. Drag a window from left to right for enclosure or right to left for crossing. To trace an irregular group choose **Lasso Select**, hold the left button, draw around whole objects and release. **Shift** adds to the selection. **X → Lasso Deselect** subtracts. **Esc** or right-click cancels. On a PCB, hold **Ctrl** at the start of a rectangle or lasso to pick pads. Start the ordinary rectangle in blank space. **Ctrl**-dragging the body of a selected fill copies it. With **ActiveRoute** open, **Ctrl**-drag selects the connections attached to enclosed pads. Press **Space** to switch to Polyline, click corners and press **Enter** or double-click to finish. Press **Space** again to continue freehand.
+
+On the PCB, click again or press **Shift+Tab** over overlapping objects to cycle. Double-click to choose from a list. For a list on single click, enable **Display popup selection dialog** in **PCB Editor → General**. Use the Active Bar funnel or press **F11** with nothing selected to set the same Selection Filter. Power ports, net labels, ports and buses have separate switches. Sheet entries follow sheet symbols, arcs follow tracks and regions follow fills. Use **Types** in Properties to narrow a mixed selection and **Clear** beside it to recover the group.
+
+Use **Edit → Selection Memory** or **Ctrl+Q**. Each open project keeps eight slots for schematic sources and another eight for the board. Slots expire when the project session ends. Choose the current sheet, open sheets or all project sheets before storing or recalling. Use digits **1–8** with these modifiers.
+
+| Keys | Action |
+| --- | --- |
+| Ctrl + digit | Store the current selection |
+| Shift + digit | Add to the slot |
+| Alt + digit | Recall eligible objects |
+| Shift + Alt + digit | Add recalled objects to the selection |
+| Ctrl + Shift + digit | Apply the slot as a filter |
+
+**Mask** dims and protects outsiders. **Select** picks the result and **Zoom** fits it in the active document. Turn off **Clear Existing** to include the existing filter results. Hidden, disabled, masked or missing members are skipped. Clear the filter with **Shift+C** or the lower **Clear** button, then recall again. The **Clear** button in a row erases that slot. **Lock** protects a slot from changes. Configure **Confirm Selection Memory Clear** separately on the two editing preferences pages. Store whole objects with stable IDs. Caption and wire segment selections and sheet decorations do not have separate memory entries.
 
 ## Menus and editor shortcuts (current source build)
 

@@ -44,7 +44,7 @@ pub(super) struct Editor {
     )>,
     new_parameter: (String, String),
     draft: Option<Primitive>,
-    original: Option<Primitive>,
+    pub(super) original: Option<Primitive>,
     drag: Option<(Point, bool, Option<usize>)>,
 }
 impl Editor {
@@ -104,7 +104,7 @@ fn face(l: Layer) -> Face {
         Face::Top
     }
 }
-fn guarded_kind(k: Kind) -> &'static str {
+pub(super) fn guarded_kind(k: Kind) -> &'static str {
     match k {
         Kind::Cutout => "Cutout",
         Kind::Slot => "Slot",
@@ -976,6 +976,26 @@ pub(super) fn draw(p: &egui::Painter, s: &ProjectState, v: &View, options: PcbVi
     }
 }
 impl DesktopApp {
+    pub(super) fn primitive_visible(&self, s: &ProjectState, o: &Primitive) -> bool {
+        if matches!(o.face, Face::Drawing(_)) {
+            return drawing_visible(s, o);
+        }
+        let side = usize::from(o.face == Face::Bottom);
+        match o.kind {
+            Kind::Text if o.copper_text() => !o.hidden_text() && o.layers() & self.pick_mask() != 0,
+            Kind::Dimension if o.layers() != 0 => self.visible_mark(o),
+            Kind::Text | Kind::Dimension => {
+                !o.hidden_text() && self.annotation_visible[artwork::annotation(o)]
+            }
+            Kind::Mask => self.mask_visible[side],
+            Kind::Paste => self.paste_visible[side],
+            _ => {
+                o.layers() == 0
+                    || (o.face == Face::Multi && (o.keepout() || self.pick_mask() != 0))
+                    || (o.face == face(self.layer) && self.pick_layer(self.layer))
+            }
+        }
+    }
     pub(super) fn picked_primitive(&mut self, id: Id) -> bool {
         if self
             .state
@@ -1820,28 +1840,7 @@ impl DesktopApp {
             } else {
                 r.hover_pos()
             };
-            let visible = |o: &Primitive| {
-                if matches!(o.face, Face::Drawing(_)) {
-                    return drawing_visible(s, o);
-                }
-                let side = usize::from(o.face == Face::Bottom);
-                match o.kind {
-                    Kind::Text if o.copper_text() => {
-                        !o.hidden_text() && o.layers() & self.pick_mask() != 0
-                    }
-                    Kind::Dimension if o.layers() != 0 => self.visible_mark(o),
-                    Kind::Text | Kind::Dimension => {
-                        !o.hidden_text() && self.annotation_visible[artwork::annotation(o)]
-                    }
-                    Kind::Mask => self.mask_visible[side],
-                    Kind::Paste => self.paste_visible[side],
-                    _ => {
-                        o.layers() == 0
-                            || (o.face == Face::Multi && (o.keepout() || self.pick_mask() != 0))
-                            || (o.face == face(self.layer) && self.pick_layer(self.layer))
-                    }
-                }
-            };
+            let visible = |o: &Primitive| self.primitive_visible(s, o);
             let handle = pos.and_then(|q| {
                 self.primitive.original.as_ref().and_then(|o| {
                     (self.allows(o.id)
@@ -1889,7 +1888,7 @@ impl DesktopApp {
                 && !drag
                 && handle.is_none()
                 && !self.primitive.detached
-                && self.pcb_ui.popup_enabled
+                && self.preferences.popup_enabled
             {
                 let mut choices = s
                     .pcb
@@ -2173,8 +2172,11 @@ impl SelectionFilter {
         match kind {
             Kind::Pad => self.pads,
             Kind::Via => self.vias,
-            Kind::Arc | Kind::Line | Kind::KeepoutTrack | Kind::KeepoutArc => self.tracks,
-            Kind::KeepoutFill | Kind::KeepoutRegion => self.fixed,
+            Kind::Arc | Kind::Line => self.tracks,
+            Kind::KeepoutTrack | Kind::KeepoutArc | Kind::KeepoutFill | Kind::KeepoutRegion => {
+                self.other
+            }
+
             Kind::Text => self.string,
             Kind::Dimension => self.dimension,
             Kind::Mask => self.mask,

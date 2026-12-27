@@ -226,6 +226,11 @@ impl Exchange {
                 let (mut source, limited, version) = portable::decode(&file.bytes)?;
                 let legacy = version == 1;
                 // The two existing pages in older files carried no gestures.
+                if version < 5 {
+                    source.popup_enabled = draft.popup_enabled;
+                    source.confirm_pcb_memory = draft.confirm_pcb_memory;
+                    source.confirm_sch_memory = draft.confirm_sch_memory;
+                }
                 if version < 4 {
                     source.highlight.clone_from(&draft.highlight);
                     source.hints.clone_from(&draft.hints);
@@ -418,6 +423,9 @@ mod tests {
         fields.remove("sheet_mouse");
         fields.remove("pcb_mouse");
         fields.remove("hints");
+        for key in ["popup_enabled", "confirm_sch_memory", "confirm_pcb_memory"] {
+            fields.remove(key);
+        }
         fields.remove("highlight");
         assert!(portable::decode(&serde_json::to_vec(&file)?).is_err());
         file["version"] = 1.into();

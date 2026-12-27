@@ -374,7 +374,7 @@ impl DesktopApp {
         let page=view.matches("page options formatting and size template custom standard orientation landscape portrait width height dimensions paper sheet size title block border colors font margin and zones origin vertical horizontal",false);
         let parameters = view.matches("parameters title document number revision drawn by", true);
         if filter {
-            view.group(ui, "Selection Filter", false, |ui| self.type_controls(ui));
+            view.group(ui, "Selection Filter", true, |ui| self.type_controls(ui));
         }
         if general {
             view.group(ui, "General", false, |ui| {

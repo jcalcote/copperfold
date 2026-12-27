@@ -465,8 +465,13 @@ pub(super) fn edge(points: &[Point], v: &View, pos: Pos2) -> Option<usize> {
 }
 
 impl DesktopApp {
-    fn polygon_at<'a>(&self, s: &'a ProjectState, v: &View, pos: Pos2) -> Option<&'a Polygon> {
-        if !self.pick_layer(self.layer) {
+    pub(super) fn polygon_at<'a>(
+        &self,
+        s: &'a ProjectState,
+        v: &View,
+        pos: Pos2,
+    ) -> Option<&'a Polygon> {
+        if !self.pcb_ui.filter.polygons || !self.pick_layer(self.layer) {
             return None;
         }
         let point = v.native(pos, 0.).into();

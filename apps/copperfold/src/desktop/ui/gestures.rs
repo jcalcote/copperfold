@@ -312,6 +312,9 @@ impl PrimitiveList {
 // see it. Feed each transition once, retaining the suffix in original order.
 // In particular a release establishes focus *before* subsequent text/keys.
 pub(super) fn ordered_input(ctx: &egui::Context, raw: &mut egui::RawInput) {
+    // Both the launcher-hosted desktop and direct editor share this hook.
+    #[cfg(not(target_os = "macos"))]
+    ctx.options_mut(|o| o.quit_shortcuts.retain(|s| s.logical_key != egui::Key::Q));
     use egui::{Event, PointerButton::Primary};
     let id = egui::Id::unique(("canvas event suffix", ctx.viewport_id()));
     if let Some(mut pending) = ctx.data_mut(|d| d.remove_temp::<Vec<Event>>(id)) {
@@ -380,11 +383,13 @@ pub(super) fn ordered_input(ctx: &egui::Context, raw: &mut egui::RawInput) {
 #[derive(Default)]
 pub(super) struct Primary {
     pub shift: bool,
+    pub ctrl_start: bool,
     pub blocked: std::cell::Cell<bool>,
     pub double: bool,
     last: Option<Pos2>,
     pub anchor: Option<Vec2>,
     before: Option<Selection>,
+    pub first_click: Option<(Option<ProjectRevision>, Selection, Option<Id>)>,
     cancelled: bool,
 }
 impl DesktopApp {
@@ -502,6 +507,10 @@ impl DesktopApp {
             self.selection.origin = None;
         }
     }
+    pub(super) fn swallow_release(&mut self) {
+        self.navigation.primary.cancelled = true;
+        self.navigation.primary.before = None;
+    }
     pub(super) fn interrupt_primary(&mut self, ui: &egui::Ui) -> bool {
         if self.navigation.primary.before.is_none() {
             return false;
@@ -537,10 +546,31 @@ impl DesktopApp {
         true
     }
     pub(super) fn primary_event(&mut self, ui: &egui::Ui, r: &egui::Response, v: &View) -> bool {
+        if self.selection.rectangle.is_some() {
+            return false;
+        }
         self.interrupt_primary(ui);
         let placement = self.placing_fixed() || self.polygon_active();
+        let editor = self.board_editor_id();
         let primary = &mut self.navigation.primary;
         primary.blocked.set(false);
+        if let Some(ctrl) = ui.input(|i| {
+            i.events.iter().find_map(|e| {
+                if let egui::Event::PointerButton {
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } = e
+                {
+                    Some(modifiers.ctrl)
+                } else {
+                    None
+                }
+            })
+        }) {
+            primary.ctrl_start = ctrl;
+        }
         primary.shift = ui.input(|i| {
             i.events
                 .iter()
@@ -569,6 +599,9 @@ impl DesktopApp {
                 && p.zip(primary.last)
                     .is_some_and(|(a, b)| a.distance(b) <= 6.);
             primary.last = p;
+            if !primary.double && self.tab == Tab::Pcb {
+                primary.first_click = Some((self.revision, self.selection.membership(), editor));
+            }
         }
         if self.tool != Tool::Select
             || self.pcb_ui.click_to_place

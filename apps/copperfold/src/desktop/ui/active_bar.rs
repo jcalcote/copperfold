@@ -328,8 +328,12 @@ impl DesktopApp {
     pub(super) fn tool_bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 1.;
-            egui::Popup::menu(&icon(ui, Icon::Filter, "Selection Filter", false, true))
-                .show(|ui| self.type_controls(ui));
+            egui::Popup::menu(&icon(ui, Icon::Filter, "Selection Filter", false, true)).show(
+                |ui| {
+                    ui.set_width(278.);
+                    self.type_controls(ui)
+                },
+            );
             ui.separator();
             if icon(
                 ui,
@@ -343,7 +347,7 @@ impl DesktopApp {
                 self.bar_tool(Tool::Select);
             }
             let sheet = self.tab.is_schematic();
-            if sheet {
+            {
                 egui::Popup::menu(&icon(
                     ui,
                     Icon::Selection,
@@ -355,6 +359,8 @@ impl DesktopApp {
                     self.selection_choices(ui, true);
                     ui.menu_button("Deselect", |ui| self.selection_choices(ui, false));
                 });
+            }
+            if sheet {
                 if icon(
                     ui,
                     Icon::Connection,

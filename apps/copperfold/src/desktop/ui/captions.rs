@@ -80,7 +80,7 @@ impl SchematicFilter {
         match self.text {
             Filter::Normal => {
                 if field == CaptionField::Power {
-                    self.labels
+                    self.power
                 } else {
                     self.components
                 }

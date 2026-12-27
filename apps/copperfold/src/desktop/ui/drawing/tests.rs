@@ -183,6 +183,9 @@ fn mixed_selection_clipboard_and_filtered_box_keep_circuit_intact() {
         wires: false,
         junctions: false,
         labels: false,
+        power: false,
+        ports: false,
+        buses: false,
         notes: false,
         ..Default::default()
     };
@@ -264,6 +267,9 @@ fn hierarchy_filter_protects_child_ports_and_parent_symbols_even_without_drawing
             interfaces: false,
             components: false,
             labels: false,
+            power: false,
+            ports: false,
+            buses: false,
             junctions: false,
             wires: false,
             notes: false,

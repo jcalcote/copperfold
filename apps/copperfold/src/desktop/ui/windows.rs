@@ -6,6 +6,7 @@ use navigation::{EditorView as ViewKey, EditorView::*, Navigation};
 use preferences::Preferences;
 use serde::{Deserialize, Serialize};
 mod bar;
+pub(super) use bar::dropdown;
 mod drag;
 #[cfg(target_os = "linux")]
 pub(super) use drag::release_position;

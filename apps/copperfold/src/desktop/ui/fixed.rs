@@ -8,7 +8,7 @@ use transform::{Dimensions, center, translate};
 #[derive(Default)]
 pub(super) struct Editor {
     placement: Option<Placement>,
-    selected: Option<Id>,
+    pub(super) selected: Option<Id>,
     revision: Option<ProjectRevision>,
     assigning: bool,
     ctrl_pressed: bool,
@@ -927,7 +927,7 @@ impl DesktopApp {
                         || self.hits_fixed(f, v, pos) && self.admit(guarded_kind(f.kind), drag)
                 })
                 .or_else(|| hits.first().map(|&(_, f)| f));
-            if !drag && !hits.is_empty() && handle.is_none() && self.pcb_ui.popup_enabled {
+            if !drag && !hits.is_empty() && handle.is_none() && self.preferences.popup_enabled {
                 let mut candidates = self.primary_candidates(s, v, pos);
                 candidates.extend(hits.iter().map(|(i, f)| {
                     (

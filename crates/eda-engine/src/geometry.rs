@@ -1037,8 +1037,8 @@ pub fn inside_polygon(p: P, polygon: &[P]) -> bool {
     inside
 }
 
-// Does a boundary segment enter the open interior of this primitive?
-pub(crate) fn penetrates(shape: Shape, a: P, b: P) -> bool {
+/// Does a boundary segment enter the open interior of this primitive?
+pub fn penetrates(shape: Shape, a: P, b: P) -> bool {
     match shape {
         Shape::Oriented(lo, hi, r, t) => penetrates(
             Shape::RoundedRect(lo, hi, r),

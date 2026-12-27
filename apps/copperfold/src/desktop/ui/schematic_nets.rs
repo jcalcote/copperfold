@@ -570,7 +570,11 @@ fn physical_connection_is_atomic_and_named_connection_dims_remote_peers_together
     assert_eq!(app.selection.single(), Some(seed));
     assert!(app.status.contains("filter"));
     app.sch_filter.wires = true;
-    app.selection.narrowed = Some((aliases.clone(), vec![seed]));
+    app.selection.narrowed = Some(selection::Narrowed {
+        original: aliases.clone(),
+        subset: vec![seed],
+        ..Default::default()
+    });
     app.physical_connection();
     assert_eq!(app.selection.single(), Some(seed));
     app.selection.narrowed = None;

@@ -270,3 +270,18 @@ REF-93 companion states. [Active](https://files.doc.altium.com/sites/default/fil
 Connectivity Insight floats over a populated sheet with a masked preview above a compact sheet list. The Navigator figures show coordinated rows on the left, a pinpointed relation in a dimmed design, red connection lines and side by side editors. The similar objects dialog places scope beside the bottom options. Jump To String transitions from a small prompt into a separate masked list. Preferences keep the category tree visible with stacked blocks and a launch matrix. These frames demonstrate layout and targets. They do not establish dwell timing, shortcut priority or saved state.
 
 REF-94 supplements, 2026-12-26. [Selectable tree](https://files.doc.altium.com/sites/default/files/wiki_attachments/323251/DesignInsight_SelectableTreeView1_AD21.webp) shows indented icon rows, blue focus and Ctrl+Alt. [Hover](https://files.doc.altium.com/sites/default/files/wiki_attachments/322602/Sch_Obj-Hyperlink_FollowLinkEx.webp) and [context link](https://files.doc.altium.com/sites/default/files/wiki_attachments/322602/Hyperlink_RightClickLaunch_AD23.webp) distinguish Datasheet caption, preview address and explicit Open with URL. Orange callouts and external browser are illustrative.
+
+## REF-95 · Select and recall
+
+2026-12-26. Public Altium stills.
+
+- [SelectChild_static.webp](https://files.doc.altium.com/sites/default/files/wiki_attachments/320574/SelectChild_static.webp)
+- [Selection_Memory_AD181.webp](https://files.doc.altium.com/sites/default/files/wiki_attachments/320574/Selection_Memory_AD181.webp)
+- [Selection_Memory_AD19.webp](https://files.doc.altium.com/sites/default/files/wiki_attachments/320574/Selection_Memory_AD19.webp)
+- [ActiveBar_SCH_SelectionFilter_AD26.webp](https://files.doc.altium.com/sites/default/files/wiki_attachments/320633/ActiveBar_SCH_SelectionFilter_AD26.webp)
+- [Pnl_Properties_PCB_SelectionFilter_AD26.webp](https://files.doc.altium.com/sites/default/files/wiki_attachments/320633/Pnl_Properties_PCB_SelectionFilter_AD26.webp)
+- [PostSelectionFilter.webp](https://files.doc.altium.com/sites/default/files/wiki_attachments/320633/PostSelectionFilter.webp)
+
+The two memory dialogs align eight rows and status before a separate filter footer. The schematic view adds a scope combo. Enabled types are blue in both Active Bar and Properties. Post-selection uses a funnel beside the current type. SelectChild is a video poster only. These do not establish command timing or default settings.
+
+Supplement checked 2026-12-26. [Visual Pick List](https://files.doc.altium.com/sites/default/files/wiki_attachments/322210/VisualPickList.webp) shows document tabs, collapsed panels, floating Active Bar, board, layers and status surrounding an isolated via above colored rows. [Document Options](https://files.doc.altium.com/sites/default/files/wiki_attachments/320633/Pnl_Properties_SCH_SelectionFilter_AD26.webp) and [Custom](https://files.doc.altium.com/sites/default/files/wiki_attachments/320633/Pnl_Properties_SCH_SelectionFilter_Custom_AD26.webp) show mode, funnel, search, General and Parameters, wrapping grid and enabled component alone. No timing inferred.

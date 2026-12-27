@@ -122,7 +122,11 @@ impl DesktopApp {
             };
             if !self.allows(id)
                 || self.selection.rectangle.is_some()
-                || !self.sch_filter.interfaces && !self.documents.hierarchy.navigate
+                || !(if sheet.ports.iter().any(|p| p.id == id) {
+                    self.sch_filter.ports
+                } else {
+                    self.sch_filter.interfaces
+                }) && !self.documents.hierarchy.navigate
             {
                 return false;
             }
