@@ -195,9 +195,11 @@ impl Editor {
             return false;
         };
         match t {
-            PcbFilter | PcbList | Violations | PanelTab::View | Pcb => tab == Tab::Pcb,
+            PcbFilter => matches!(tab, Tab::Footprints | Tab::Pcb),
+            PcbList | Violations | PanelTab::View | Pcb => tab == Tab::Pcb,
             Navigator | Reuse | Components => tab.is_design(),
-            SchFilter | SchList => tab.is_schematic(),
+            SchFilter => tab.is_schematic() || tab == Tab::Symbols,
+            SchList => tab.is_schematic(),
             SchLibrary => tab == Tab::Symbols,
             PcbLibrary => tab == Tab::Footprints,
             Properties => {

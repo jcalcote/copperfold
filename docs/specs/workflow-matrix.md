@@ -3548,3 +3548,16 @@ DC-373–376 retain table editing, generated schedules, controlled templates and
 | A1/A7 | Concentric fills 6 → 4 → 6 mm, pads 2 → 3 → 2 mm. Idle Ctrl rectangle stored both pads, no fills. | Two clicks then Shift+Tab in canvas. Ctrl-drag from blank, Ctrl+4, Ctrl+Q. |
 | A1/A8 | Incomplete wire refused storage. Deletion retained the elbow and TP5 branch. Undo restored IO_OUT. | Repeated click, Shift-click C1, F11 → Types → Wire, Ctrl+3, Delete then Ctrl+Z. |
 | A1/A4 | One track stored after cycling from F1 pad. Plain Tab expanded instead. | Shift+Tab then Ctrl+7 and Ctrl+Q compared with unmodified Tab in separate runs. |
+
+### 0.14.0 M9 · Find and reuse · 2026-12-26
+
+[Contract and public sources](014-m09.md) · [Review, limitations and retests](../verification/014-m09.md) · [Expression subset](../filter-expressions.md). Disposable routed Power IO, hierarchical IO, stacked copper and imported Dual. KWin X11 and native Wayland.
+
+| Check | Design outcome | Entry and recovery |
+| --- | --- | --- |
+| Q1–2 | C1 through C3 only. With D1 retained, three matches and four selected. Project 17 versus open sheet 15. | Shift+F, C1, Designator C*, Same, Create Expression, repeated Apply and Cancel. Project Documents marked closed hits review only. |
+| Q3 | Six exact CLI and MCP sets at unchanged revision. No mismatch comparing 6,803 field values against their typed equality and inequality expressions. | See review for probe inputs. Desktop selection state requires an interactive snapshot. |
+| Q4 | IsWire retained 28 through invalid syntax. Valid empty set gave zero. Mask protected F1 under GND tracks, Dim allowed pad pick. Library 3 of 35 pins or 2 of 25 pads selected locally. | F12, Enter, Shift+C in canvas, List Matches for C*. Whole Library and repeat. Other definitions listed without switching. |
+| Q5 | Ground pads or vias 19 versus 43 without grouping. | PCB Builder, Add Condition, Or, missing net error, Shift range and Ctrl+Right, GND, OK, Apply to All. |
+| Q6 | Original search options and C* expression loaded after restart. | Add To Favorites, cancel and inspect empty manager, repeat with OK. Y loads favorite. Earlier strings available with generated names. |
+| Q2/Q4 snapshot | 17 unselected parts stayed in List Matches and Properties. Explicit reevaluation returned zero after selecting all 17. | Shift+F, C1, Selected false Same, Create Expression, OK. Compared both inspection buttons with Apply. |

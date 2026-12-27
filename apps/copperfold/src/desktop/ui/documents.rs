@@ -238,6 +238,7 @@ impl DesktopApp {
         }
         self.documents.marks.remove(&tab);
         self.documents.selections.remove(&tab);
+        self.documents.filters.remove(&tab);
         self.documents.nav.cameras.remove(&tab);
         if let Tab::Drawing(id) = tab {
             self.documents.nav.drawing_views.remove(&id);

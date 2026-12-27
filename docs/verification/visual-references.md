@@ -285,3 +285,21 @@ REF-94 supplements, 2026-12-26. [Selectable tree](https://files.doc.altium.com/s
 The two memory dialogs align eight rows and status before a separate filter footer. The schematic view adds a scope combo. Enabled types are blue in both Active Bar and Properties. Post-selection uses a funnel beside the current type. SelectChild is a video poster only. These do not establish command timing or default settings.
 
 Supplement checked 2026-12-26. [Visual Pick List](https://files.doc.altium.com/sites/default/files/wiki_attachments/322210/VisualPickList.webp) shows document tabs, collapsed panels, floating Active Bar, board, layers and status surrounding an isolated via above colored rows. [Document Options](https://files.doc.altium.com/sites/default/files/wiki_attachments/320633/Pnl_Properties_SCH_SelectionFilter_AD26.webp) and [Custom](https://files.doc.altium.com/sites/default/files/wiki_attachments/320633/Pnl_Properties_SCH_SelectionFilter_Custom_AD26.webp) show mode, funnel, search, General and Parameters, wrapping grid and enabled component alone. No timing inferred.
+
+## REF-96 · Build and reuse a filter
+
+2026-12-26. Public Altium documentation figures. AD23 reference dialogs show three aligned columns, expandable group bars, options with scope above the bottom action buttons. Docked filter examples use separate schematic, board and library layouts. History and Favorites are tabs, Builder has a live preview beside conditions and Helper has syntax check below the browser. Captures span versions and do not settle defaults or focus changes.
+- [Dlg_Find_Similar_Objects_SCH_AD23.webp](https://files.doc.altium.com/sites/default/files/wiki_attachments/320662/Dlg_Find_Similar_Objects_SCH_AD23.webp)
+- [Dlg_Find_Similar_Objects_PCB_AD23.webp](https://files.doc.altium.com/sites/default/files/wiki_attachments/320662/Dlg_Find_Similar_Objects_PCB_AD23.webp)
+- [SCH_Filter.webp](https://files.doc.altium.com/sites/default/files/wiki_attachments/323198/SCH_Filter.webp)
+- [SchLibFilter.webp](https://files.doc.altium.com/sites/default/files/wiki_attachments/323198/SchLibFilter.webp)
+- [PCB_Filter_panel.webp](https://files.doc.altium.com/sites/default/files/wiki_attachments/323198/PCB_Filter_panel.webp)
+- [Query_Helper_PCB.webp](https://files.doc.altium.com/sites/default/files/wiki_attachments/323198/Query_Helper_PCB.webp)
+- [PCBLIB_Filter_panel.webp](https://files.doc.altium.com/sites/default/files/wiki_attachments/323198/PCBLIB_Filter_panel.webp)
+- [QueryBuilder_PadVia5V.webp](https://files.doc.altium.com/sites/default/files/wiki_attachments/323198/QueryBuilder_PadVia5V.webp)
+- [ExpressionManager_HistoryTab-PCB.webp](https://files.doc.altium.com/sites/default/files/wiki_attachments/323198/ExpressionManager_HistoryTab-PCB.webp)
+- [Favorites_AD20.webp](https://files.doc.altium.com/sites/default/files/wiki_attachments/323198/Favorites_AD20.webp)
+- [SchLibPic.webp](https://files.doc.altium.com/sites/default/files/wiki_attachments/323198/SchLibPic.webp)
+- [EditFavoriteDlgCombo.webp](https://files.doc.altium.com/sites/default/files/wiki_attachments/323198/EditFavoriteDlgCombo.webp)
+- [FilterPopup1.webp](https://files.doc.altium.com/sites/default/files/wiki_attachments/323198/FilterPopup1.webp)
+- [List_QueryResults1.webp](https://files.doc.altium.com/sites/default/files/wiki_attachments/323198/List_QueryResults1.webp)

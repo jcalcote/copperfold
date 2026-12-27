@@ -12,6 +12,7 @@ const TITLES: [&str; 2] = ["SCH Library", "PCB Library"];
 #[derive(Default)]
 pub(super) struct Browser {
     locate: locate::Locate,
+    levels: query_panel::Levels,
     toolbar: graphical::Toolbar,
     readonly: bool,
     loose: bool,
@@ -361,6 +362,7 @@ impl<K: Copy + Eq + std::hash::Hash + Default> List<K> {
 }
 #[derive(Default)]
 struct Filter {
+    query: bool,
     excluded: HashSet<String>,
     mode: usize,
     cleared: bool,
@@ -375,6 +377,9 @@ impl Filter {
         self.cleared || self.mode == 0 || self.applied.as_ref().is_none_or(|set| set.contains(&i))
     }
     fn apply_selection(&mut self, selected: &[usize], visible: &[usize], total: usize) {
+        if self.query {
+            return;
+        }
         self.applied = if !selected.is_empty() {
             Some(selected.iter().copied().collect())
         } else if visible.len() != total {
@@ -829,6 +834,10 @@ fn footprint_tools(
     }
 }
 impl Browser {
+    pub(super) fn set_levels(&mut self, mask: u8, dim: u8) {
+        self.levels.mask = mask;
+        self.levels.dim = dim;
+    }
     pub(super) fn current_id(&self) -> Option<Id> {
         self.entries.active
     }

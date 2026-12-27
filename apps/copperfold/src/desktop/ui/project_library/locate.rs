@@ -4,11 +4,15 @@ use super::*;
 
 #[derive(Default)]
 pub(super) struct Locate {
+    query: Option<QueryResult>,
+    transfer: Option<(String, query_panel::Options, usize)>,
     pub picking: bool,
     pub reference: Option<usize>,
     reviewing: Option<Id>,
     all: bool,
-    same: [bool; 3],
+    criteria: Option<similar::Criteria>,
+    create: bool,
+    properties: bool,
     options: Option<query_panel::Options>,
     applied: Option<Applied>,
     open: bool,
@@ -27,17 +31,23 @@ struct Applied {
     revision: u64,
     origin: Id,
     reference: usize,
-    same: [bool; 3],
+    criteria: Option<similar::Criteria>,
+    create: bool,
     all: bool,
     hits: Vec<(Id, usize, String)>,
     options: query_panel::Options,
 }
 impl Locate {
+    pub(super) fn clear_applied(&mut self) {
+        self.applied = None;
+        self.query = None;
+    }
     fn review(&mut self) {
         if let Some(a) = &self.applied {
             self.reviewing = Some(a.origin);
             self.reference = Some(a.reference);
-            self.same = a.same;
+            self.criteria = a.criteria.clone();
+            self.create = a.create;
             self.options = Some(a.options);
             self.all = a.all;
         }
@@ -53,6 +63,9 @@ impl Locate {
         self.next = 0;
         self.open = false;
         self.reference = None;
+        self.criteria = None;
+        self.create = false;
+        self.properties = false;
         self.reviewing = None;
         self.picking = false;
     }
@@ -197,6 +210,7 @@ impl Browser {
         }
     }
     pub(super) fn restore_results(&mut self, id: Id, revision: u64) {
+        self.restore_query(id, revision);
         if let Some(a) = self
             .locate
             .applied
@@ -227,6 +241,7 @@ impl Browser {
             self.details.active = ids.first().copied();
             self.details.reveal = true;
         }
+        self.filter.query = true;
         self.filter.cleared = false;
         self.filter.mode = match opt.display {
             query_panel::Display::Mask => 1,
@@ -234,7 +249,12 @@ impl Browser {
             _ => 0,
         };
         self.filter.applied = Some(ids.into_iter().collect());
-        self.zoom_to = opt.zoom && !self.details.selected.is_empty();
+        self.zoom_to = opt.zoom
+            && self
+                .filter
+                .applied
+                .as_ref()
+                .is_some_and(|ids| !ids.is_empty());
     }
     pub(super) fn locate_controls(
         &mut self,
@@ -262,8 +282,7 @@ impl Browser {
                 self.locate.picking = true
             }
             if free::exact_key(ui, Key::C, |m| m.shift && !m.ctrl && !m.alt) {
-                self.filter.cleared = true;
-                self.locate.applied = None
+                self.clear_query()
             }
         }
         if self.locate.open {
@@ -304,106 +323,95 @@ impl Browser {
         let mut close = false;
         let mut follow = None;
         let mut hits = vec![];
+        let mut expression = String::new();
+        let rows = self.query_rows(s, pcb, origin, true);
+        if self.locate.criteria.is_none() {
+            let seed_row = query_row(
+                s,
+                origin,
+                reference,
+                seed,
+                pcb,
+                self.details.selected.contains(&reference),
+            );
+            self.locate.criteria = Some(similar::Criteria::new(
+                &seed_row,
+                rows.iter().map(|(_, r)| r),
+            ));
+        }
         let dialog = surface::dialog(ui.ctx(), "library similar").show(ui.ctx(), |ui| {
-            ui.set_height((ui.ctx().content_rect().height() - 108.).clamp(160., 385.));
-            surface::title(ui, "Find Similar Objects", surface::Size::Form);
-
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                ui.strong(format!("{} {} · same kind", seed.kind, seed.name));
-                for (i, label) in [
-                    format!("Number or name · {}", seed.name),
-                    format!(
-                        "{} · {}",
-                        if pcb { "Layer" } else { "Pin name" },
-                        seed.layer
-                    ),
-                    format!(
-                        "Position · {}",
-                        seed.points
-                            .first()
-                            .copied()
-                            .map(geometry::xy)
-                            .unwrap_or_default()
-                    ),
-                ]
-                .iter()
-                .enumerate()
-                {
-                    ui.checkbox(&mut self.locate.same[i], format!("Same {label}"));
-                }
-                if pcb {
-                    ui.checkbox(&mut self.locate.all, "Whole Library");
-                } else {
-                    ui.horizontal(|ui| {
-                        ui.radio_value(&mut self.locate.all, false, "Current Component");
-                        ui.radio_value(&mut self.locate.all, true, "All Components");
-                    });
-                }
-                for owner in entries(s, pcb, &HashSet::new()) {
-                    if !self.locate.all && owner.key != origin {
-                        continue;
+            let bounds = surface::title(ui, "Find Similar Objects", surface::Size::Review);
+            egui::ScrollArea::vertical()
+                .max_height(bounds.y - 56.)
+                .show(ui, |ui| {
+                    ui.strong(format!("{} {}", seed.kind, seed.name));
+                    let criteria = self.locate.criteria.as_mut().expect("seed");
+                    criteria.show(ui);
+                    if pcb {
+                        ui.checkbox(&mut self.locate.all, "Whole Library");
+                    } else {
+                        ui.horizontal(|ui| {
+                            ui.radio_value(&mut self.locate.all, false, "Current Component");
+                            ui.radio_value(&mut self.locate.all, true, "All Components");
+                        });
                     }
-                    for (index, p) in geometry::items(s, owner.key, pcb).iter().enumerate() {
-                        let eq = [
-                            seed.name == p.name,
-                            seed.layer == p.layer,
-                            seed.points.first() == p.points.first(),
-                        ];
-                        if p.kind == seed.kind
-                            && self.locate.same.iter().zip(eq).all(|(same, e)| !*same || e)
-                        {
-                            hits.push((
-                                owner.key,
-                                index,
-                                format!(
-                                    "{} · {} {} · {}",
-                                    owner.cells[0],
-                                    p.kind,
-                                    p.name,
-                                    index + 1
-                                ),
-                            ))
-                        }
-                    }
-                }
-                if self.locate.reviewing.is_some()
-                    && let Some(previous) = &self.locate.applied
-                    && previous.all == self.locate.all
-                    && previous.same == self.locate.same
-                    && !previous.options.clear
-                    && self.locate.options.is_some_and(|o| !o.clear)
-                {
-                    // Review includes retained matches when Clear Existing was off.
-                    hits.clone_from(&previous.hits);
-                }
-                ui.label(query_panel::match_count(hits.len()));
-                egui::ScrollArea::vertical()
-                    .id_salt("results")
-                    .max_height(125.)
-                    .show(ui, |ui| {
-                        for (owner, index, label) in &hits {
-                            if ui.link(label).clicked() {
-                                follow = Some((*owner, *index))
+                    if let Ok(expr) = criteria.expression() {
+                        let q = eda_engine::filter::Query::parse(&expr, true).expect("validated");
+                        expression = expr;
+                        ui.monospace(&expression);
+                        for (hit, r) in &rows {
+                            if (self.locate.all || hit.0 == origin)
+                                && q.matches(r, s.manifest.exact_names())
+                            {
+                                hits.push(hit.clone())
                             }
                         }
-                    });
-                self.locate
-                    .options
-                    .get_or_insert(query_panel::Options {
+                    } else if let Err(e) = criteria.expression() {
+                        ui.colored_label(ui.visuals().error_fg_color, e);
+                    }
+                    if let Some(a) = &self.locate.applied {
+                        ui.weak(format!("Applied total · {}", a.hits.len()));
+                    }
+                    ui.label(query_panel::match_count(hits.len()));
+                    egui::ScrollArea::vertical()
+                        .id_salt("results")
+                        .max_height(125.)
+                        .show(ui, |ui| {
+                            for (owner, index, label) in &hits {
+                                if ui.link(label).clicked() {
+                                    follow = Some((*owner, *index))
+                                }
+                            }
+                        });
+                    let options = self.locate.options.get_or_insert(query_panel::Options {
                         select: true,
                         clear: true,
                         ..Default::default()
-                    })
-                    .controls(ui, pcb);
-                ui.horizontal(|ui| {
-                    apply = ui.button("Apply").clicked();
-                    if ui.button("OK").clicked() {
-                        apply = true;
-                        close = true
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        ui.checkbox(&mut options.select, "Select Matches");
+                        ui.checkbox(&mut options.clear, "Clear Existing");
+                        ui.checkbox(&mut options.zoom, "Zoom");
+                        ui.checkbox(&mut self.locate.properties, "Open Properties");
+                        options.display.controls(ui, pcb);
+                    });
+                    if !self.loose {
+                        ui.checkbox(&mut self.locate.create, "Create Expression");
                     }
-                    close |= ui.button("Cancel").clicked();
+                    ui.horizontal(|ui| {
+                        apply = ui
+                            .add_enabled(!expression.is_empty(), egui::Button::new("Apply"))
+                            .clicked();
+                        if ui
+                            .add_enabled(!expression.is_empty(), egui::Button::new("OK"))
+                            .clicked()
+                        {
+                            apply = true;
+                            close = true
+                        }
+                        close |= ui.button("Cancel").clicked();
+                    });
                 });
-            });
         });
         if apply {
             if let Some(prev) = &self.locate.applied
@@ -420,10 +428,26 @@ impl Browser {
                         .cloned(),
                 );
             }
+            if self.locate.options.is_some_and(|o| !o.clear) {
+                for (hit, _) in rows {
+                    if (hit.0 == id && self.details.selected.contains(&hit.1)
+                        || self
+                            .locate
+                            .query
+                            .as_ref()
+                            .is_some_and(|q| q.hits.iter().any(|h| h.0 == hit.0 && h.1 == hit.1)))
+                        && !hits.iter().any(|v| v.0 == hit.0 && v.1 == hit.1)
+                    {
+                        hits.push(hit)
+                    }
+                }
+            }
+            self.locate.query = None;
             let a = Applied {
                 origin,
                 reference,
-                same: self.locate.same,
+                criteria: self.locate.criteria.clone(),
+                create: self.locate.create,
                 all: self.locate.all,
                 revision,
                 hits,
@@ -435,13 +459,28 @@ impl Browser {
                 self.filter = Default::default();
                 self.details = Default::default();
             }
+            if self.locate.properties
+                && let Some(hit) = a.hits.iter().find(|hit| hit.0 == id)
+                && hit.1 < items.len()
+            {
+                self.inspect(items, hit.1)
+            }
+            if a.create {
+                self.locate.transfer = Some((expression, a.options, usize::from(a.all)))
+            }
             self.locate.applied = Some(a);
         }
         if close || dialog.should_close() {
+            self.locate.criteria = None;
+            self.locate.create = false;
+            self.locate.properties = false;
             self.locate.reviewing = None;
             self.locate.reference = None
         }
         if let Some((target, index)) = follow {
+            self.locate.criteria = None;
+            self.locate.create = false;
+            self.locate.properties = false;
             self.locate.reviewing = None;
             self.locate.reference = None;
             self.entries.mask.clear();
@@ -469,7 +508,8 @@ fn review_restores_the_applied_seed_scope_and_criteria() {
             reference: 4,
             revision: 2,
             all: false,
-            same: [true, false, true],
+            criteria: None,
+            create: true,
             hits: vec![(origin, 7, String::new())],
             options: query_panel::Options {
                 select: true,
@@ -478,7 +518,8 @@ fn review_restores_the_applied_seed_scope_and_criteria() {
             },
         }),
         all: true,
-        same: [false; 3],
+        criteria: None,
+        create: false,
         options: Some(Default::default()),
         ..Default::default()
     };
@@ -486,6 +527,365 @@ fn review_restores_the_applied_seed_scope_and_criteria() {
     assert_eq!(locate.reference, Some(4));
     assert_eq!(locate.reviewing, Some(origin));
     assert!(!locate.all);
-    assert_eq!(locate.same, [true, false, true]);
+    assert!(locate.create);
     assert!(locate.options.unwrap().select);
+}
+
+fn query_row(
+    s: &ProjectState,
+    id: Id,
+    index: usize,
+    p: &Primitive<'_>,
+    pcb: bool,
+    selected: bool,
+) -> eda_engine::filter::Row {
+    use eda_engine::filter::Row;
+    let mut r = Row::new(p.kind, p.points.first().copied());
+    r.flag("Selected", selected);
+    if !p.name.is_empty() {
+        r.text("Name", &p.name)
+    }
+    if pcb {
+        if let Some(f) = s.footprints.footprints.iter().find(|f| f.id == id) {
+            r.text("Footprint", &f.name);
+            r.text("FootprintId", id.to_string());
+            if let Some(land) = f.pads.get(index) {
+                r.land(land, land.frame.angle(0, false))
+            } else if p.kind == "Hole" {
+                r.length("HoleDiameter", p.size.0)
+            } else {
+                if p.size.0 > 0 {
+                    r.length("Width", p.size.0)
+                }
+                if p.size.1 > 0 {
+                    r.length("Height", p.size.1)
+                }
+            }
+        }
+        if !p.layer.is_empty() {
+            let name = match p.layer.as_str() {
+                "Top" => "Top Layer",
+                "Bottom" => "Bottom Layer",
+                n => n,
+            };
+            r.text("Layer", name);
+            if name == "Multi-Layer" {
+                r.spans = vec!["Top Layer".into(), "Bottom Layer".into()]
+            }
+        }
+    } else {
+        r.text("PinName", &p.layer);
+        if let Some(sym) = s.symbols.symbols.iter().find(|f| f.id == id) {
+            r.text("Symbol", &sym.name);
+            r.text("SymbolId", id.to_string())
+        }
+    }
+    r
+}
+type Hit = (Id, usize, String);
+struct QueryResult {
+    revision: u64,
+    origin: Id,
+    whole: bool,
+    hits: Vec<Hit>,
+    options: query_panel::Options,
+}
+impl Browser {
+    pub(in crate::desktop::ui) fn query_idle(&self) -> bool {
+        !self.locate.picking
+            && !self.locate.open
+            && self.locate.reference.is_none()
+            && self.magnify.is_none()
+    }
+    pub(in crate::desktop::ui) fn has_selection(&self) -> bool {
+        !self.details.selected.is_empty()
+    }
+    pub(in crate::desktop::ui) fn take_expression(
+        &mut self,
+    ) -> Option<(String, query_panel::Options, usize)> {
+        self.locate.transfer.take()
+    }
+    pub(in crate::desktop::ui) fn clear_query(&mut self) {
+        self.filter.applied = None;
+        self.filter.cleared = false;
+        self.filter.query = false;
+        self.locate.applied = None;
+        self.locate.query = None;
+    }
+    pub(in crate::desktop::ui) fn query_layers(
+        &self,
+        s: &ProjectState,
+        whole: bool,
+    ) -> Vec<(String, String)> {
+        let mut names = std::collections::BTreeSet::from([
+            String::from("Top Layer"),
+            String::from("Bottom Layer"),
+        ]);
+        for f in s
+            .footprints
+            .footprints
+            .iter()
+            .filter(|f| whole || Some(f.id) == self.entries.active)
+        {
+            for item in geometry::items(s, f.id, true) {
+                match item.layer.as_str() {
+                    "Top" => {
+                        names.insert("Top Layer".into());
+                    }
+                    "Bottom" => {
+                        names.insert("Bottom Layer".into());
+                    }
+                    "Multi-Layer" => {
+                        names.extend([
+                            "Top Layer".into(),
+                            "Bottom Layer".into(),
+                            "Multi-Layer".into(),
+                        ]);
+                    }
+                    "" => (),
+                    _ => {
+                        names.insert(item.layer);
+                    }
+                }
+            }
+        }
+        names
+            .into_iter()
+            .map(|n| {
+                let expr = format!("ExistsOnLayer({})", eda_engine::filter::quoted(&n));
+                (n, expr)
+            })
+            .collect()
+    }
+    fn query_rows(
+        &self,
+        s: &ProjectState,
+        pcb: bool,
+        origin: Id,
+        whole: bool,
+    ) -> Vec<(Hit, eda_engine::filter::Row)> {
+        let mut rows = vec![];
+        for owner in entries(s, pcb, &HashSet::new()) {
+            if !whole && owner.key != origin {
+                continue;
+            }
+            for (i, p) in geometry::items(s, owner.key, pcb).iter().enumerate() {
+                if self.filter.excluded.contains(p.kind) {
+                    continue;
+                }
+                let r = query_row(
+                    s,
+                    owner.key,
+                    i,
+                    p,
+                    pcb,
+                    self.entries.active == Some(owner.key) && self.details.selected.contains(&i),
+                );
+                rows.push((
+                    (
+                        owner.key,
+                        i,
+                        format!("{} · {} {} · {}", owner.cells[0], p.kind, p.name, i + 1),
+                    ),
+                    r,
+                ));
+            }
+        }
+        rows
+    }
+    pub(in crate::desktop::ui) fn apply_query(
+        &mut self,
+        s: &ProjectState,
+        pcb: bool,
+        q: &eda_engine::filter::Query,
+        options: query_panel::Options,
+        whole: bool,
+        subset: usize,
+    ) -> Result<(), String> {
+        let origin = self.entries.active.ok_or("Choose a library definition")?;
+        self.sync(s, origin, pcb);
+        let revision = if pcb {
+            s.footprints.revision
+        } else {
+            s.symbols.revision
+        };
+        let hits = self
+            .query_rows(s, pcb, origin, whole)
+            .into_iter()
+            .filter_map(|(h, row)| {
+                let selected = h.0 == origin && self.details.selected.contains(&h.1);
+                ((subset == 0 || (subset == 1) == selected)
+                    && q.matches(&row, s.manifest.exact_names()))
+                .then_some(h)
+            })
+            .collect::<Vec<_>>();
+        self.clear_query();
+        self.locate.query = Some(QueryResult {
+            revision,
+            origin,
+            whole,
+            hits,
+            options,
+        });
+        self.restore_query(origin, revision);
+        Ok(())
+    }
+    fn restore_query(&mut self, id: Id, revision: u64) {
+        let Some(q) = &self.locate.query else { return };
+        if q.revision != revision {
+            self.locate.query = None;
+            return;
+        }
+        if !q.whole && q.origin != id {
+            return;
+        }
+        let options = q.options;
+        let ids = q
+            .hits
+            .iter()
+            .filter_map(|(owner, i, _)| (*owner == id).then_some(*i))
+            .collect::<HashSet<_>>();
+        if options.clear || options.display == query_panel::Display::Mask {
+            self.details.selected.retain(|i| ids.contains(i))
+        }
+        if options.select {
+            self.details.selected.extend(&ids);
+            self.details.selected.sort_unstable();
+            self.details.selected.dedup();
+        }
+        self.details.active = self.details.selected.first().copied();
+        self.details.reveal = true;
+        self.filter.mode = match options.display {
+            query_panel::Display::Mask => 1,
+            query_panel::Display::Dim => 2,
+            _ => 0,
+        };
+        self.filter.query = true;
+        self.filter.cleared = false;
+        self.zoom_to = options.zoom && !ids.is_empty();
+        self.filter.applied = Some(ids);
+    }
+    pub(in crate::desktop::ui) fn query_summary(
+        &mut self,
+        ui: &mut egui::Ui,
+        s: &ProjectState,
+        pcb: bool,
+    ) {
+        ui.weak("Only addressable library rows. Internal geometry has no separate IDs.");
+        let revision = if pcb {
+            s.footprints.revision
+        } else {
+            s.symbols.revision
+        };
+        let Some(hits) = self
+            .locate
+            .query
+            .as_ref()
+            .filter(|q| {
+                q.revision == revision && (q.whole || Some(q.origin) == self.entries.active)
+            })
+            .map(|q| &q.hits)
+            .or_else(|| {
+                self.locate
+                    .applied
+                    .as_ref()
+                    .filter(|a| {
+                        a.revision == revision
+                            && (a.all
+                                || Some(a.origin) == self.entries.active
+                                || a.hits.iter().any(|h| Some(h.0) == self.entries.active))
+                    })
+                    .map(|a| &a.hits)
+            })
+        else {
+            ui.weak("Not filtered");
+            return;
+        };
+        ui.strong(format!(
+            "{} passing · {} selected here",
+            hits.len(),
+            self.details.selected.len()
+        ));
+        let mut follow = None;
+        egui::ScrollArea::vertical()
+            .id_salt("query results")
+            .max_height(98.)
+            .show(ui, |ui| {
+                for (id, index, name) in hits {
+                    if ui.link(name).clicked() {
+                        follow = Some((*id, *index))
+                    }
+                }
+            });
+        if let Some((id, i)) = follow {
+            self.entries.mask.clear();
+            self.collapsed.clear();
+            self.select(id);
+            let rows = self.sync(s, id, pcb);
+            self.details.selected = vec![i];
+            self.details.active = Some(i);
+            self.details.reveal = true;
+            self.entries.reveal = true;
+            if let Some(&pt) = rows.get(i).and_then(|p| p.points.first()) {
+                self.locate.jump(pt)
+            }
+        }
+    }
+}
+
+#[test]
+fn filter_follows_only_its_definition_and_revision() {
+    let mut s = eda_engine::fixture::power_io();
+    for pcb in [false, true] {
+        let mut browser = Browser::default();
+        let keys = entries(&s, pcb, &HashSet::new())
+            .into_iter()
+            .filter(|e| !geometry::items(&s, e.key, pcb).is_empty())
+            .map(|e| e.key)
+            .collect::<Vec<_>>();
+        assert!(keys.len() >= 2);
+        let (a, b) = (keys[0], keys[1]);
+        let q =
+            eda_engine::filter::Query::parse(if pcb { "IsPad" } else { "IsPin" }, true).unwrap();
+        let options = query_panel::Options {
+            select: true,
+            clear: true,
+            display: query_panel::Display::Mask,
+            ..Default::default()
+        };
+        browser.select(a);
+        browser.apply_query(&s, pcb, &q, options, false, 0).unwrap();
+        assert!(!browser.details.selected.is_empty());
+        browser.select(b);
+        browser.sync(&s, b, pcb);
+        assert!(!browser.filter.query && browser.details.selected.is_empty());
+        browser.apply_query(&s, pcb, &q, options, true, 0).unwrap();
+        browser.select(a);
+        let items = browser.sync(&s, a, pcb);
+        let expected = items
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.kind == if pcb { "Pad" } else { "Pin" })
+            .map(|(i, _)| i)
+            .collect::<Vec<_>>();
+        assert_eq!(browser.details.selected, expected);
+        browser
+            .apply_query(
+                &s,
+                pcb,
+                &eda_engine::filter::Query::parse("False", true).unwrap(),
+                options,
+                true,
+                0,
+            )
+            .unwrap();
+        assert!(!browser.filter.allowed(0) && browser.details.selected.is_empty());
+        if pcb {
+            s.footprints.revision += 1
+        } else {
+            s.symbols.revision += 1
+        }
+        browser.sync(&s, a, pcb);
+        assert!(browser.locate.query.is_none() && browser.filter.allowed(0))
+    }
 }

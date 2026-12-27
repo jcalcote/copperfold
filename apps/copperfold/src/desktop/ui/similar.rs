@@ -1,5 +1,8 @@
 use super::*;
+mod criteria;
 use crate::desktop::surface;
+pub(super) use criteria::Criteria;
+use eda_engine::filter::{self, Query};
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum MatchRule {
@@ -9,13 +12,6 @@ enum MatchRule {
     Different,
 }
 impl MatchRule {
-    fn accepts(self, a: (&str, Option<Id>), b: (&str, Option<Id>)) -> bool {
-        match self {
-            Self::Any => true,
-            Self::Same => a == b,
-            Self::Different => a != b,
-        }
-    }
     fn title(self) -> &'static str {
         match self {
             Self::Any => "Any",
@@ -29,7 +25,9 @@ impl MatchRule {
 pub(super) struct Similar {
     pub(super) seed: Option<Id>,
     pub picking: bool,
-    search: Option<Search>,
+    criteria: Option<Criteria>,
+    create: bool,
+    rows: HashMap<(Tab, Id), filter::Row>,
     scope: usize,
     project: Option<Vec<(Tab, object_list::Row)>>,
     options: query_panel::Options,
@@ -38,29 +36,8 @@ pub(super) struct Similar {
 }
 #[derive(Clone)]
 pub(super) struct Search {
-    kind: &'static str,
-    reference: [String; 3],
-    references: [Option<Id>; 3],
-    values: [String; 3],
-    rules: [MatchRule; 3],
-}
-impl Search {
-    pub(super) fn matches(&self, r: &object_list::Row) -> bool {
-        self.kind == r.kind
-            && (0..3).all(|i| {
-                let rule = self.rules[i];
-                if self.reference[i] == self.values[i] {
-                    rule.accepts(
-                        (&self.reference[i], self.references[i]),
-                        (&r.values[i], r.references[i]),
-                    )
-                } else {
-                    rule == MatchRule::Any
-                        || (rule == MatchRule::Same)
-                            == eda_engine::filter::like(&r.values[i], &self.values[i])
-                }
-            })
-    }
+    pub expression: String,
+    pub selected: HashSet<Id>,
 }
 pub(super) struct Results {
     pub tabs: Vec<Tab>,
@@ -123,6 +100,18 @@ impl DesktopApp {
             "Find Similar Objects · click reference or Enter for selected · Esc cancels".into();
     }
     pub(super) fn similar_reference(&mut self, id: Id) {
+        self.refresh_selection();
+        if !self.targets_allowed(std::iter::once(id))
+            || self
+                .object_list
+                .rows
+                .iter()
+                .find(|r| r.id == id)
+                .is_none_or(|r| r.kind == "Polygon" && r.layers & self.layer.bit() == 0)
+        {
+            self.status = "Choose an eligible reference · polygons require the active layer".into();
+            return;
+        }
         self.status = "Find Similar Objects · edit criteria, Apply to preview".into();
         self.similar = Similar {
             seed: Some(id),
@@ -144,6 +133,10 @@ impl DesktopApp {
         } = results;
         let editor = usize::from(self.tab == Tab::Pcb);
         let mut current = vec![];
+        let mut latest = HashMap::<Tab, Vec<Id>>::new();
+        for &(tab, id, ..) in &hits {
+            latest.entry(tab).or_default().push(id)
+        }
         let mut previous = self.documents.similar[editor].take();
         if opts.clear {
             if let Some(previous) = previous.take() {
@@ -173,8 +166,13 @@ impl DesktopApp {
             );
         }
         let mut current_search = vec![];
+        let mut retained = vec![];
+        let mut retained_hits = vec![];
         for &tab in &tabs {
-            let ids: Vec<_> = hits.iter().filter(|v| v.0 == tab).map(|v| v.1).collect();
+            if tab != self.tab && !self.documents.tabs.contains(&tab) {
+                continue;
+            }
+            let mut ids: Vec<_> = hits.iter().filter(|v| v.0 == tab).map(|v| v.1).collect();
             let mut searches = if opts.clear {
                 vec![]
             } else {
@@ -184,12 +182,76 @@ impl DesktopApp {
                     .and_then(|f| f.search.clone())
                     .unwrap_or_default()
             };
+            // Keep explicitly retained items distinct from the new predicate.
+            let mut prior = vec![];
+            if !opts.clear {
+                if let Some(old) = self.documents.filters.get(&tab) {
+                    if old.revision_current(revision) && old.search.is_none() {
+                        prior.extend(&old.ids)
+                    }
+                    prior.extend(&old.retained);
+                }
+                let selected = if tab == self.tab {
+                    Some(&self.selection.ids)
+                } else {
+                    self.documents.selections.get(&tab)
+                };
+                let previous_search = self
+                    .documents
+                    .filters
+                    .get(&tab)
+                    .filter(|f| f.search.is_some() && f.revision_current(revision));
+                if let Some(selected) = selected {
+                    // An earlier predicate is re-evaluated after edits. Avoid
+                    // pinning its own hits as unrelated retained selections.
+                    prior.extend(
+                        selected
+                            .iter()
+                            .copied()
+                            .filter(|id| previous_search.is_none_or(|f| !f.ids.contains(id))),
+                    );
+                }
+                prior.sort_unstable();
+                prior.dedup();
+                // Results may predate a revision refresh. Carry the refreshed
+                // hits into this union without making them permanent selections.
+                let refreshed = previous_search.into_iter().flat_map(|f| &f.ids);
+                let mut existing = ids.iter().copied().collect::<HashSet<_>>();
+                for id in prior.iter().chain(refreshed) {
+                    if existing.insert(*id) {
+                        let row = if let Some(project) = &self.similar.project {
+                            project
+                                .iter()
+                                .find(|(t, r)| *t == tab && r.id == *id)
+                                .map(|(_, r)| r)
+                        } else {
+                            self.object_list.rows.iter().find(|r| r.id == *id)
+                        };
+                        if let Some(r) = row {
+                            ids.push(*id);
+                            retained_hits.push((
+                                tab,
+                                *id,
+                                r.at,
+                                format!("{} · {} · retained", self.document_name(tab), r.name),
+                            ))
+                        }
+                    }
+                }
+            }
+            searches.retain(|s| {
+                s.expression != search.expression
+                    || (search.expression.contains("Selected") && s.selected != search.selected)
+            });
             searches.push(search.clone());
             if tab == self.tab {
                 current_search = searches;
+                retained = prior;
                 current = ids;
                 continue;
             }
+            ids.sort_unstable();
+            ids.dedup();
             let selection = self.documents.selections.entry(tab).or_default();
             if opts.clear {
                 selection.clear()
@@ -201,15 +263,21 @@ impl DesktopApp {
             }
             self.documents.filters.insert(
                 tab,
-                query_panel::Applied::similar(ids, revision, opts.display, searches),
+                query_panel::Applied::similar(ids, revision, opts.display, searches, prior),
             );
         }
+        hits.extend(retained_hits);
         self.apply_results(current, opts, None, None);
         let domain = if self.tab == Tab::Pcb {
             "PCB"
         } else {
             "Schematic"
         };
+        for t in &tabs {
+            if let Some(f) = self.documents.filters.get_mut(t) {
+                f.latest = latest.remove(t).unwrap_or_default()
+            }
+        }
         self.status = format!("{domain} search · {}", query_panel::match_count(hits.len()));
         if let Some(previous) = previous {
             for t in previous.tabs {
@@ -230,6 +298,7 @@ impl DesktopApp {
 
         if let Some(f) = self.documents.filters.get_mut(&self.tab) {
             f.search = Some(current_search);
+            f.retained = retained;
         }
     }
     pub(super) fn similar_dialog(&mut self, ctx: &egui::Context) {
@@ -264,7 +333,9 @@ impl DesktopApp {
                     .iter()
                     .map(|p| p.file.map_or(Tab::Schematic, |f| Tab::Child(f.0)))
                     .filter(|t| *t != self.tab),
-            )
+            );
+            let mut seen = HashSet::new();
+            tabs.retain(|t| seen.insert(*t));
         }
         let names = tabs
             .iter()
@@ -285,126 +356,180 @@ impl DesktopApp {
             self.status = "Choose a visible object included in the selection filter".into();
             return;
         };
-        let search = self.similar.search.get_or_insert_with(|| Search {
-            kind: seed.kind,
-            reference: seed.values.clone(),
-            references: seed.references,
-            values: seed.values.clone(),
-            rules: Default::default(),
-        });
+        let seed_title = format!("{} · {}", seed.kind, seed.name);
+        let mut selected = self.selection.ids.iter().copied().collect::<HashSet<_>>();
+        for t in tabs.iter().filter(|&&t| t != self.tab) {
+            if let Some(ids) = self.documents.selections.get(t) {
+                selected.extend(ids)
+            }
+        }
+        if self.similar.rows.is_empty() {
+            for &tab in &tabs {
+                let Some(doc) = self.document_id(tab) else {
+                    continue;
+                };
+                let sch = self
+                    .documents
+                    .full_schematic
+                    .as_ref()
+                    .unwrap_or(&state.schematic);
+                if let Err(e) = filter::visit(state, sch, doc, Some(&selected), |id, row| {
+                    self.similar.rows.insert((tab, id), row);
+                }) {
+                    self.status = e;
+                    self.similar = Default::default();
+                    return;
+                }
+            }
+        }
+        let rows = &mut self.similar.rows;
+        for ((_, id), r) in rows.iter_mut() {
+            if let Some((_, v)) = r.fields.iter_mut().find(|(k, _)| *k == "Selected") {
+                *v = filter::Value::Bool(selected.contains(id))
+            }
+        }
+        let Some(seed) = rows.get(&(self.tab, id)) else {
+            self.similar = Default::default();
+            return;
+        };
+        let criteria = self
+            .similar
+            .criteria
+            .get_or_insert_with(|| Criteria::new(seed, rows.values()));
         let opts = &mut self.similar.options;
         let mut applied = None;
         let mut follow = None;
+        let previous = self.documents.similar[usize::from(self.tab == Tab::Pcb)]
+            .as_ref()
+            .filter(|p| p.revision == revision)
+            .map(|p| p.hits.len());
         let dialog = surface::dialog(ctx, "similar_objects").show(ctx, |ui| {
-            ui.set_height((ctx.content_rect().height() - 110.).clamp(110., 430.));
-            surface::title(ui, "Find Similar Objects", surface::Size::Review);
-
-            egui::ScrollArea::both().show(ui, |ui| {
-                ui.label(format!("{} · {} · same kind", seed.kind, seed.name));
-                egui::Grid::new("match_fields").show(ui, |ui| {
-                    for title in ["Property", "Reference", "Search (* ?)", "Rule"] {
-                        ui.strong(title);
-                    }
-                    ui.end_row();
-                    for (index, field) in seed.fields.iter().enumerate() {
-                        ui.label(*field);
-                        ui.label(&seed.values[index]);
-                        ui.add(
-                            egui::TextEdit::singleline(&mut search.values[index])
-                                .desired_width(125.),
-                        );
-                        egui::ComboBox::from_id_salt(("match", index))
-                            .selected_text(search.rules[index].title())
+            let bounds = surface::title(ui, "Find Similar Objects", surface::Size::Review);
+            let mut matches = vec![];
+            let mut valid = None;
+            egui::ScrollArea::vertical()
+                .max_height((bounds.y - 91.).max(110.))
+                .show(ui, |ui| {
+                    ui.weak(&seed_title);
+                    criteria.show(ui);
+                    if self.tab.is_schematic() {
+                        let scopes = ["Current Document", "Open Documents", "Project Documents"];
+                        egui::ComboBox::from_label("Scope")
+                            .selected_text(scopes[self.similar.scope])
                             .show_ui(ui, |ui| {
-                                for rule in [MatchRule::Any, MatchRule::Same, MatchRule::Different]
-                                {
-                                    ui.selectable_value(
-                                        &mut search.rules[index],
-                                        rule,
-                                        rule.title(),
-                                    );
+                                for (i, label) in scopes.iter().enumerate() {
+                                    ui.selectable_value(&mut self.similar.scope, i, *label);
                                 }
                             });
-                        ui.end_row();
-                    }
-                });
-                if self.tab.is_schematic() {
-                    let scopes = ["Current Document", "Open Documents", "Project Documents"];
-                    egui::ComboBox::from_label("Scope")
-                        .selected_text(scopes[self.similar.scope])
-                        .show_ui(ui, |ui| {
-                            for (i, label) in scopes.iter().enumerate() {
-                                ui.selectable_value(&mut self.similar.scope, i, *label);
-                            }
+                        tabs.retain(|t| {
+                            *t == self.tab
+                                || self.similar.scope == 2
+                                || (self.similar.scope == 1 && self.documents.tabs.contains(t))
                         });
-                    tabs.retain(|t| {
-                        *t == self.tab
-                            || self.similar.scope == 2
-                            || (self.similar.scope == 1 && self.documents.tabs.contains(t))
-                    });
-                } else {
-                    ui.label("Current PCB Document");
-                }
-                let mut matches = vec![];
-                let mut add = |tab: Tab, r: &object_list::Row| {
-                    if tabs.contains(&tab) && available(r) && search.matches(r) {
-                        let label = format!("{} · {} · {}", owner, names[&tab], r.name);
-                        matches.push((tab, r.id, r.at, label));
+                    } else {
+                        ui.label("Current PCB Document");
                     }
-                };
-                if let Some(project) = &self.similar.project {
-                    for (tab, r) in project {
-                        add(*tab, r)
+                    if self.similar.scope == 2 {
+                        ui.weak("Closed sheets are review only. Filter uses open project sheets.");
                     }
-                } else {
-                    for r in &self.object_list.rows {
-                        add(self.tab, r)
+                    let expr = match criteria.expression() {
+                        Ok(expr) => expr,
+                        Err(e) => {
+                            ui.colored_label(ui.visuals().error_fg_color, e);
+                            return;
+                        }
+                    };
+                    let query = Query::parse(&expr, true).expect("validated");
+                    ui.monospace(&expr);
+                    if expr.contains("Selected") {
+                        ui.weak("Selected uses the selection before each Apply.");
                     }
-                }
-                ui.label(query_panel::match_count(matches.len()));
-                egui::ScrollArea::vertical()
-                    .id_salt("hits")
-                    .max_height(125.)
-                    .show(ui, |ui| {
-                        for (tab, id, position, label) in &matches {
-                            if ui
-                                .link(label)
-                                .on_hover_text(format!(
-                                    "{} · {} × {} mm",
-                                    root.display(),
-                                    selection::width_mm(position.x),
-                                    selection::width_mm(position.y)
-                                ))
-                                .clicked()
-                            {
-                                follow = Some((*tab, *id, *position));
-                            }
+                    valid = Some(expr);
+                    let mut add = |tab: Tab, r: &object_list::Row| {
+                        if tabs.contains(&tab)
+                            && available(r)
+                            && !self.object_list.excluded.contains(&r.id)
+                            && rows
+                                .get(&(tab, r.id))
+                                .is_some_and(|r| query.matches(r, state.manifest.exact_names()))
+                        {
+                            let label = format!("{} · {} · {}", owner, names[&tab], r.name);
+                            matches.push((tab, r.id, r.at, label));
+                        }
+                    };
+                    if let Some(project) = &self.similar.project {
+                        for (tab, r) in project {
+                            add(*tab, r)
+                        }
+                    } else {
+                        for r in &self.object_list.rows {
+                            add(self.tab, r)
+                        }
+                    }
+                    ui.horizontal_wrapped(|ui| {
+                        ui.strong(query_panel::match_count(matches.len()));
+                        if let Some(n) = previous {
+                            ui.weak(format!("Applied total · {n}"));
                         }
                     });
-                ui.horizontal_wrapped(|ui| {
-                    ui.checkbox(&mut opts.select, "Select Matches");
-                    ui.checkbox(&mut opts.clear, "Clear Existing");
-                    ui.checkbox(&mut opts.zoom, "Zoom");
-                    ui.checkbox(&mut self.similar.properties, "Open Properties");
-                    opts.display.controls(ui, self.tab == Tab::Pcb);
+                    egui::ScrollArea::vertical()
+                        .id_salt("hits")
+                        .max_height(78.)
+                        .show(ui, |ui| {
+                            for (tab, id, position, label) in &matches {
+                                if ui
+                                    .link(label)
+                                    .on_hover_text(format!(
+                                        "{} · {} × {} mm",
+                                        root.display(),
+                                        selection::width_mm(position.x),
+                                        selection::width_mm(position.y)
+                                    ))
+                                    .clicked()
+                                {
+                                    follow = Some((*tab, *id, *position));
+                                }
+                            }
+                        });
+                    ui.horizontal_wrapped(|ui| {
+                        ui.checkbox(&mut opts.select, "Select Matches");
+                        ui.checkbox(&mut opts.clear, "Clear Existing");
+                        ui.checkbox(&mut opts.zoom, "Zoom");
+                        ui.checkbox(&mut self.similar.create, "Create Expression");
+                        ui.checkbox(&mut self.similar.properties, "Open Properties");
+                        opts.display.controls(ui, self.tab == Tab::Pcb);
+                    });
                 });
-                ui.horizontal(|ui| {
-                    if ui.button("Apply").clicked() {
-                        applied = Some((matches, false));
-                    } else if ui.button("OK").clicked() {
-                        applied = Some((matches, true));
-                    }
-                    if ui.button("Cancel").clicked() {
-                        ui.close();
-                    }
-                });
+            ui.separator();
+            ui.horizontal(|ui| {
+                let apply = ui
+                    .add_enabled(valid.is_some(), egui::Button::new("Apply"))
+                    .clicked();
+                let ok = ui
+                    .add_enabled(valid.is_some(), egui::Button::new("OK"))
+                    .clicked();
+                if (apply || ok)
+                    && let Some(expression) = valid
+                {
+                    applied = Some((
+                        matches,
+                        ok,
+                        Search {
+                            expression,
+                            selected,
+                        },
+                    ));
+                }
+                if ui.button("Cancel").clicked() {
+                    ui.close();
+                }
             });
         });
         if let Some((tab, id, p)) = follow {
             self.similar = Default::default();
             self.follow_similar(tab, id, p);
-        } else if let Some((hits, close)) = applied {
-            let search = search.clone();
+        } else if let Some((hits, close, search)) = applied {
+            let expression = search.expression.clone();
             let opts = *opts;
             self.apply_similar(
                 Results {
@@ -418,6 +543,15 @@ impl DesktopApp {
             if self.similar.properties {
                 self.reveal(PanelTab::Properties);
             }
+            if self.similar.create {
+                let pcb = self.tab == Tab::Pcb;
+                self.queries[usize::from(pcb)].transfer(expression, opts, self.similar.scope);
+                self.reveal(if pcb {
+                    PanelTab::PcbFilter
+                } else {
+                    PanelTab::SchFilter
+                });
+            }
             if close {
                 self.similar = Default::default();
             }
@@ -425,33 +559,6 @@ impl DesktopApp {
             self.similar = Default::default();
         }
     }
-}
-
-#[test]
-fn selection_similarity_distinguishes_identity_from_edited_wildcards() {
-    let mut list = object_list::ObjectList::default();
-    let s = eda_engine::fixture::power_io();
-    let rev = ProjectRevision::new_session();
-    list.update(&s, rev, Tab::Schematic);
-    let row = list
-        .rows
-        .iter_mut()
-        .find(|r| r.kind == "Component")
-        .unwrap();
-    let mut search = Search {
-        kind: row.kind,
-        reference: row.values.clone(),
-        references: row.references,
-        values: row.values.clone(),
-        rules: [MatchRule::Same, MatchRule::Any, MatchRule::Any],
-    };
-    assert!(search.matches(row));
-    row.references[0] = None;
-    assert!(!search.matches(row));
-    search.values[0] = "?*".into();
-    assert!(search.matches(row));
-    search.rules[0] = MatchRule::Different;
-    assert!(!search.matches(row));
 }
 
 #[test]
@@ -474,11 +581,8 @@ fn board_search_never_reuses_or_clears_schematic_matches() {
         app.select_tab(tab);
         assert_eq!(app.tab, tab);
         let search = Search {
-            kind: "Component",
-            reference: Default::default(),
-            values: Default::default(),
-            references: Default::default(),
-            rules: [MatchRule::Any; 3],
+            expression: "All".into(),
+            selected: HashSet::new(),
         };
         let results = Results {
             tabs: vec![tab],
@@ -514,4 +618,90 @@ fn board_search_never_reuses_or_clears_schematic_matches() {
     app.select_tab(Tab::Schematic);
     assert_eq!(app.selection.single(), Some(schematic_id));
     assert!(app.documents.filters.contains_key(&Tab::Schematic));
+}
+
+#[test]
+fn accumulated_matches_and_latest_criteria_are_distinct() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("power_io.edaproj");
+    let state = eda_format::project_io::load_project(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/power_io_routed/power_io.edaproj"),
+    )
+    .unwrap();
+    eda_format::project_io::save_all(&path, &state).unwrap();
+    let host = Host::start(&path, SessionMode::Visible).unwrap();
+    let mut app = DesktopApp::new(Client::attach(&path).unwrap(), Some(host));
+    let doc = state.schematic.id;
+    let tab = Tab::Schematic;
+    let revision = app.revision.unwrap();
+    app.object_list.update(&state, revision, tab);
+    let d = filter::matching(&state, doc, "Designator = 'D1'").unwrap();
+    app.selection.regroup(d.clone());
+    app.documents
+        .filters
+        .insert(tab, query_panel::Applied::memory(d, revision, false));
+    let mut union =
+        filter::matching(&state, doc, "Designator Like 'C*' Or Designator = 'D1'").unwrap();
+    union.sort_unstable();
+    for (expression, n, refresh) in [
+        ("Designator Like 'C*'", 3, false),
+        ("Designator Like 'C*'", 3, false),
+        ("Designator = 'C2'", 1, false),
+        ("Designator = 'C2'", 1, true),
+    ] {
+        if refresh {
+            app.revision = app.revision.map(ProjectRevision::next);
+            app.refresh_selection();
+        }
+        let revision = app.revision.unwrap();
+        let latest = filter::matching(&state, doc, expression).unwrap();
+        let selected = app.selection.ids.iter().copied().collect();
+        let hits = latest
+            .iter()
+            .map(|&id| (tab, id, Point::default(), String::new()))
+            .collect();
+        app.apply_similar(
+            Results {
+                tabs: vec![tab],
+                hits,
+                revision,
+            },
+            Search {
+                expression: expression.into(),
+                selected,
+            },
+            query_panel::Options {
+                select: true,
+                clear: false,
+                display: query_panel::Display::Mask,
+                ..Default::default()
+            },
+        );
+        assert_eq!(app.selection.ids, union);
+        let f = &app.documents.filters[&tab];
+        assert_eq!(f.ids, union);
+        assert_eq!(f.latest, latest);
+        assert_eq!(
+            f.summary(app.selection.ids.len()),
+            format!("{n} matching · 4 accumulated · 4 selected")
+        );
+    }
+    app.revision = app.revision.map(ProjectRevision::next);
+    app.refresh_selection();
+    let expr = "Designator = 'C2'";
+    let f = &app.documents.filters[&tab];
+    assert_eq!(f.ids, union);
+    assert_eq!(app.selection.ids, union);
+    assert_eq!(f.latest, filter::matching(&state, doc, expr).unwrap());
+    app.queries[0].transfer(expr.into(), Default::default(), 0);
+    assert!(app.inspect_query(true));
+    assert_eq!(app.documents.filters[&tab].ids, union);
+    app.selection.replace(None);
+    assert!(app.inspect_query(false));
+    assert_eq!(app.selection.ids, union);
+    assert_eq!(
+        app.documents.filters[&tab].summary(4),
+        "1 matching · 4 accumulated · 4 selected"
+    );
 }

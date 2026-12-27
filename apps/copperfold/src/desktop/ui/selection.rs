@@ -441,7 +441,7 @@ impl PickGeometry {
     }
     // Keep the original pad, via and component rendering visible through the
     // tint. Stroke matches are redrawn along their paths, never their boxes.
-    fn shade(&self, painter: &egui::Painter, view: Rect, ids: &[Id], mask: bool) {
+    fn shade(&self, painter: &egui::Painter, view: Rect, ids: &[Id], alpha: u8) {
         let mut areas = vec![view];
         let mut divided = Vec::new();
         for &shape in ids.iter().filter_map(|id| self.0.get(id)).flatten() {
@@ -458,7 +458,7 @@ impl PickGeometry {
                 painter.rect_filled(
                     view,
                     0.,
-                    Color32::from_black_alpha(if mask { 98 } else { 52 }),
+                    Color32::from_black_alpha(alpha.saturating_sub(alpha / 4)),
                 );
                 return;
             }
@@ -481,11 +481,7 @@ impl PickGeometry {
             std::mem::swap(&mut areas, &mut divided);
         }
         for rect in areas {
-            painter.rect_filled(
-                rect,
-                0.,
-                Color32::from_black_alpha(if mask { 139 } else { 72 }),
-            );
+            painter.rect_filled(rect, 0., Color32::from_black_alpha(alpha));
         }
     }
     fn handles(&self, painter: &egui::Painter, ids: &[Id], color: Color32) {
@@ -810,7 +806,11 @@ impl DesktopApp {
                 painter,
                 view.rect,
                 &f.ids,
-                f.display == query_panel::Display::Mask,
+                if f.display == query_panel::Display::Mask {
+                    self.queries[usize::from(self.tab == Tab::Pcb)].levels.mask
+                } else {
+                    self.queries[1].levels.dim
+                },
             );
             for shape in f.ids.iter().filter_map(|id| geom.0.get(id)).flatten() {
                 let color = Color32::from_rgb(20, 220, 210);

@@ -305,12 +305,17 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-315 | Reproduce rapid Wayland selection | Desktop | Verification | Required | Medium | M22 · Workspace and input | - |
 | DC-032 | Edit list columns and cells | Desktop | Usability | Required | Large | M23 · Navigation and editing | - |
 | DC-033 | Apply grid formulas | Desktop | Advanced | Desirable | Large | M23 · Navigation and editing | - |
-| DC-035 | Extend filter expressions | Desktop | Advanced | Desirable | Large | M23 · Navigation and editing | - |
 | DC-036 | Cross-select pin groups | Desktop | Usability | Desirable | Large | M23 · Navigation and editing | - |
 | DC-037 | Reposition from cross-selection | Desktop | Usability | Desirable | Medium | M23 · Navigation and editing | - |
 | DC-483 | Select or deselect the active PCB layer | Desktop | Usability | Desirable | Medium | M23 · Navigation and editing | - |
 | DC-484 | Select free PCB primitives | Desktop | Usability | Desirable | Medium | M23 · Navigation and editing | - |
 | DC-485 | Select connections wholly inside a room | Desktop | Advanced | Desirable | Medium | M23 · Navigation and editing | - |
+| DC-486 | PCB Filter toolbar | Desktop | Advanced | Desirable | Medium | M23 · Navigation and editing | - |
+| DC-487 | Create Rule from PCB Filter | Desktop | Advanced | Desirable | Medium | M23 · Navigation and editing | - |
+| DC-488 | Extended query language | Desktop | Advanced | Desirable | Medium | M23 · Navigation and editing | - |
+| DC-489 | Library zoom and filter controls | Desktop | Advanced | Desirable | Medium | M23 · Navigation and editing | - |
+| DC-490 | Matrix and Builder organization | Desktop | Advanced | Desirable | Medium | M23 · Navigation and editing | - |
+| DC-491 | Shortcut for a favorite query | Desktop | Advanced | Desirable | Medium | M23 · Navigation and editing | - |
 | DC-475 | Configure clipboard monitoring | Desktop | Usability | Undecided | Medium | M23 · Navigation and editing | - |
 | DC-045 | Convert pasted content | Desktop | Advanced | Desirable | Medium | M23 · Navigation and editing | - |
 | DC-046 | Copy annotations as text | Desktop | Usability | Desirable | Medium | M23 · Navigation and editing | - |

@@ -1,6 +1,8 @@
 //! Selection queries over editable schematic and PCB objects.
 use eda_model::{Id, ProjectState, Unit, units::parse_length};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+mod rows;
+pub use rows::*;
 
 #[derive(Clone, Debug, PartialEq)]
 enum Token {
@@ -67,9 +69,13 @@ enum Expr {
     Not(Box<Self>),
     Flag(String),
     Text(String, String, String),
-    Length(String, String, i64),
+    Number(String, String, i64),
+    Present(String),
+    Boolean(String, bool),
 }
 struct Parser {
+    depth: usize,
+    interactive: bool,
     tokens: std::vec::IntoIter<Token>,
 }
 impl Parser {
@@ -118,6 +124,15 @@ impl Parser {
         Ok(expr)
     }
     fn term(&mut self) -> Result<Expr, String> {
+        if self.depth >= 32 {
+            return Err("Limit nesting to 32 levels".into());
+        }
+        self.depth += 1;
+        let expr = self.atom();
+        self.depth -= 1;
+        expr
+    }
+    fn atom(&mut self) -> Result<Expr, String> {
         if self.take(&Token::L) {
             let expr = self.or()?;
             self.expect(Token::R)?;
@@ -126,7 +141,38 @@ impl Parser {
         let key = self.word()?;
         match key.as_str() {
             "not" => Ok(Expr::Not(Box::new(self.term()?))),
+            "has" => {
+                self.expect(Token::L)?;
+                let field = self.word()?;
+                self.expect(Token::R)?;
+                self.check(&field)?;
+                Ok(Expr::Present(field))
+            }
+            "iscustompadshapeonlayer" | "innet" | "incomponent" | "onlayer" | "existsonlayer" => {
+                self.expect(Token::L)?;
+                let text = self.string()?;
+                self.expect(Token::R)?;
+                self.boolean(Expr::Text(key, "=".into(), text))
+            }
+            "asmils" | "asmm" => {
+                self.expect(Token::L)?;
+                let field = self.word()?;
+                self.expect(Token::R)?;
+                if !DIMENSIONS.contains(&field.as_str()) {
+                    return Err("Expected a dimension such as Width or HoleDiameter".into());
+                }
+                self.number(
+                    field,
+                    if key == "asmm" {
+                        Unit::Millimeter
+                    } else {
+                        Unit::Mil
+                    },
+                )
+            }
             "all"
+            | "true"
+            | "false"
             | "isjumpercomponent"
             | "iscomponent"
             | "ispart"
@@ -154,50 +200,40 @@ impl Parser {
             | "testpointassytop"
             | "testpointassybottom"
             | "testpointtop"
-            | "testpointbottom" => {
-                let flag = Expr::Flag(key);
-                if self.take(&Token::Op("=".into())) {
-                    let truth = match self.tokens.next() {
-                        Some(Token::Text(v) | Token::Word(v)) => v.to_ascii_lowercase(),
-                        _ => return Err("Expected True or False".into()),
-                    };
-                    match truth.as_str() {
-                        "true" => Ok(flag),
-                        "false" => Ok(Expr::Not(Box::new(flag))),
-                        _ => Err("Expected True or False".into()),
-                    }
-                } else {
-                    Ok(flag)
+            | "testpointbottom"
+            | "ispin"
+            | "isport"
+            | "isbus"
+            | "isbusentry"
+            | "issheetentry"
+            | "issheetsymbol"
+            | "ispowerport"
+            | "ispowerflag"
+            | "isarc"
+            | "isfill"
+            | "isregion"
+            | "isstring"
+            | "ispolygon"
+            | "ismountinghole"
+            | "iskeepout"
+            | "isdimension"
+            | "ismask"
+            | "ispaste"
+            | "isslot"
+            | "iscutout"
+            | "isteardrop"
+            | "inanycomponent" => self.boolean(Expr::Flag(key)),
+            _ => {
+                self.check(&key)?;
+                if BOOL.contains(&key.as_str()) {
+                    return self.boolean(Expr::Boolean(key, true));
                 }
-            }
-            "iscustompadshapeonlayer" | "innet" | "incomponent" | "onlayer" | "existsonlayer" => {
-                self.expect(Token::L)?;
-                let text = self.string()?;
-                self.expect(Token::R)?;
-                Ok(Expr::Text(key, "=".into(), text))
-            }
-            "asmils" | "asmm" => {
-                self.expect(Token::L)?;
-                let field = self.word()?;
-                self.expect(Token::R)?;
-                if !matches!(field.as_str(), "width" | "holediameter") {
-                    return Err("Supported dimensions are Width and HoleDiameter".into());
+                if NUMBERS.contains(&key.as_str()) {
+                    return self.number(key, Unit::Native);
                 }
-                let Some(Token::Op(op)) = self.tokens.next() else {
-                    return Err("Expected a numeric comparison".into());
-                };
-                let number = parse_length(
-                    &self.word()?,
-                    if key == "asmm" {
-                        Unit::Millimeter
-                    } else {
-                        Unit::Mil
-                    },
-                )
-                .map_err(|e| e.to_string())?;
-                Ok(Expr::Length(field, op, number))
-            }
-            "objectkind" | "net" | "name" | "footprint" | "layer" | "designator" | "comment" => {
+                if DIMENSIONS.contains(&key.as_str()) {
+                    return Err(format!("Specify AsMM({key}) or AsMils({key})"));
+                }
                 let op = match self.tokens.next() {
                     Some(Token::Op(v)) if matches!(v.as_str(), "=" | "<>") => v,
                     Some(Token::Word(v)) if v == "like" => v,
@@ -205,24 +241,108 @@ impl Parser {
                 };
                 Ok(Expr::Text(key, op, self.string()?))
             }
-            _ => Err(format!("Unsupported query keyword '{key}'")),
         }
     }
+    fn check(&self, key: &str) -> Result<(), String> {
+        if key == "selected" && !self.interactive {
+            return Err("Selected requires a desktop selection snapshot".into());
+        }
+        if [TEXT, DIMENSIONS, NUMBERS, BOOL]
+            .iter()
+            .any(|v| v.contains(&key))
+        {
+            Ok(())
+        } else {
+            Err(format!("Unsupported query keyword '{key}'"))
+        }
+    }
+    fn boolean(&mut self, expr: Expr) -> Result<Expr, String> {
+        let neq = self.take(&Token::Op("<>".into()));
+        if !neq && !self.take(&Token::Op("=".into())) {
+            return Ok(expr);
+        }
+        let truth = match self.tokens.next() {
+            Some(Token::Text(v) | Token::Word(v)) if v.eq_ignore_ascii_case("true") => !neq,
+            Some(Token::Text(v) | Token::Word(v)) if v.eq_ignore_ascii_case("false") => neq,
+            _ => return Err("Expected True or False".into()),
+        };
+        Ok(match expr {
+            Expr::Boolean(k, _) => Expr::Boolean(k, truth),
+            _ if truth => expr,
+            _ => Expr::Not(Box::new(expr)),
+        })
+    }
+    fn number(&mut self, field: String, unit: Unit) -> Result<Expr, String> {
+        let Some(Token::Op(op)) = self.tokens.next() else {
+            return Err("Expected a numeric comparison".into());
+        };
+        let n = self.word()?;
+        let number = if unit == Unit::Native {
+            let val = n.parse::<f64>().map_err(|_| "Expected decimal number")?;
+            if !val.is_finite()
+                || val.abs() > 1e10
+                || n.contains('e')
+                || n.split_once('.').is_some_and(|(_, s)| s.len() > 6)
+            {
+                return Err(
+                    "Use a decimal number up to 10¹⁰ with at most six fractional places".into(),
+                );
+            }
+            (val * 1e6).round() as i64
+        } else {
+            parse_length(&n, unit).map_err(|e| e.to_string())?
+        };
+        Ok(Expr::Number(field, op, number))
+    }
 }
-#[derive(Default)]
-struct Row<'a> {
-    custom: bool,
-    jumper: bool,
-    kind: &'static str,
-    name: Option<&'a str>,
-    net: Option<&'a str>,
-    owner: Option<&'a str>,
-    footprint: Option<&'a str>,
-    comment: Option<&'a str>,
-    layers: u64,
-    width: Option<i64>,
-    hole: Option<i64>,
-    test: [bool; 4],
+const DIMENSIONS: &[&str] = &[
+    "width",
+    "height",
+    "holediameter",
+    "diameter",
+    "x",
+    "y",
+    "clearance",
+    "gap",
+    "length",
+];
+const NUMBERS: &[&str] = &["rotation", "vertices", "priority"];
+const BOOL: &[&str] = &[
+    "locked",
+    "selected",
+    "mirrored",
+    "collapsed",
+    "custom",
+    "jumper",
+    "tentedtop",
+    "tentedbottom",
+];
+const TEXT: &[&str] = &[
+    "io",
+    "objectkind",
+    "designator",
+    "value",
+    "symbol",
+    "footprint",
+    "layer",
+    "net",
+    "name",
+    "comment",
+    "owner",
+    "sheet",
+    "source",
+    "shape",
+    "pinname",
+    "symbolid",
+    "footprintid",
+    "sheetid",
+    "netid",
+    "ownerid",
+    "layerid",
+    "pour",
+];
+pub fn quoted(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "''"))
 }
 pub fn like(value: &str, pattern: &str) -> bool {
     like_exact(&value.to_lowercase(), &pattern.to_lowercase())
@@ -249,17 +369,40 @@ pub(crate) fn like_exact(value: &str, pattern: &str) -> bool {
     }
     pattern[b..].iter().all(|c| *c == '*')
 }
+
+pub struct Query(Expr);
+impl Query {
+    pub fn parse(expression: &str, interactive: bool) -> Result<Self, String> {
+        let mut parser = Parser {
+            tokens: lex(expression)?.into_iter(),
+            depth: 0,
+            interactive,
+        };
+        let expr = parser.or()?;
+        if parser.tokens.next().is_some() {
+            return Err("Unexpected text after expression".into());
+        }
+        Ok(Self(expr))
+    }
+    pub fn matches(&self, r: &Row, exact: bool) -> bool {
+        self.0.matches(r, exact)
+    }
+}
 impl Expr {
-    fn matches(&self, r: &Row<'_>, exact: bool) -> bool {
+    fn matches(&self, r: &Row, exact: bool) -> bool {
         match self {
             Self::And(a, b) => a.matches(r, exact) && b.matches(r, exact),
             Self::Or(a, b) => a.matches(r, exact) || b.matches(r, exact),
             Self::Not(a) => !a.matches(r, exact),
+            Self::Present(k) => r.get(k).is_some(),
+            Self::Boolean(k, b) => r.get(k) == Some(&Value::Bool(*b)),
             Self::Flag(k) => match k.as_str() {
-                "all" => true,
-                "iscustomshapepad" => r.custom,
-                "isjumpercomponent" => r.jumper,
-                "inanynet" => r.net.is_some(),
+                "all" | "true" => true,
+                "false" => false,
+                "iscustomshapepad" => r.get("Custom") == Some(&Value::Bool(true)),
+                "isjumpercomponent" => r.get("Jumper") == Some(&Value::Bool(true)),
+                "inanynet" => r.get("Net").is_some(),
+                "inanycomponent" => r.get("Owner").is_some(),
                 "istestpoint" | "testpoint" => r.test.contains(&true),
                 "isfabtestpoint" | "testpointfab" => r.test[0] || r.test[1],
                 "isassytestpoint" | "testpointassy" => r.test[2] || r.test[3],
@@ -269,256 +412,76 @@ impl Expr {
                 "testpointassybottom" => r.test[3],
                 "testpointtop" => r.test[0] || r.test[2],
                 "testpointbottom" => r.test[1] || r.test[3],
-                "issmtpin" => r.kind == "Pad" && r.hole == Some(0),
-                "isthrupin" => r.kind == "Pad" && r.hole.is_some_and(|h| h > 0),
+                "issmtpin" => r.kind == "Pad" && r.get("HoleDiameter") == Some(&Value::Length(0)),
+                "isthrupin" => {
+                    r.kind == "Pad"
+                        && matches!(r.get("HoleDiameter"),Some(Value::Length(n)) if *n>0)
+                }
                 "isblanket" => matches!(r.kind, "Blanket" | "KiCad rule area"),
                 "isparameterset" => matches!(r.kind, "Parameter Set" | "Label parameters"),
-                "iscompilemask" => r.kind == "Compile Mask",
-                "isnetlabel" => r.kind == "Net Label",
                 _ => k
                     .strip_prefix("is")
-                    .is_some_and(|v| v.eq_ignore_ascii_case(r.kind)),
+                    .is_some_and(|v| v.eq_ignore_ascii_case(&r.kind.replace(' ', ""))),
             },
-            Self::Length(k, op, n) => {
-                let value = if k == "width" { r.width } else { r.hole };
-                value.is_some_and(|v| match op.as_str() {
-                    "=" => v == *n,
-                    "<>" => v != *n,
-                    "<" => v < *n,
-                    "<=" => v <= *n,
-                    ">" => v > *n,
-                    _ => v >= *n,
-                })
+            Self::Number(k, op, n) => {
+                let Some(Value::Length(v) | Value::Number(v)) = r.get(k) else {
+                    return false;
+                };
+                match op.as_str() {
+                    "=" => v == n,
+                    "<>" => v != n,
+                    "<" => v < n,
+                    "<=" => v <= n,
+                    ">" => v > n,
+                    _ => v >= n,
+                }
             }
             Self::Text(k, op, s) => {
-                if k == "iscustompadshapeonlayer" && !r.custom {
+                let key = match k.as_str() {
+                    "innet" => "net",
+                    "incomponent" => "owner",
+                    "onlayer" => "layer",
+                    "iscustompadshapeonlayer" if r.get("Custom") != Some(&Value::Bool(true)) => {
+                        return false;
+                    }
+                    "iscustompadshapeonlayer" => "layer",
+                    "existsonlayer" if r.spans.iter().any(|name| name.eq_ignore_ascii_case(s)) => {
+                        return true;
+                    }
+                    "existsonlayer" => "layer",
+                    _ => k,
+                };
+                let Some(Value::Text(v)) = r.get(key) else {
                     return false;
-                }
-                if k == "existsonlayer" {
-                    return match s.to_ascii_lowercase().as_str() {
-                        "top layer" => r.layers & 1 != 0,
-                        "bottom layer" => r.layers & 2 != 0,
-                        "multi-layer" => r.layers == 3,
-                        _ => false,
-                    };
-                }
-                let v = match k.as_str() {
-                    "innet" | "net" => r.net,
-                    "incomponent" => r.owner,
-                    "footprint" => r.footprint,
-                    "objectkind" => Some(r.kind),
-                    "name" => r.name,
-                    "designator" => r.name.filter(|_| matches!(r.kind, "Component" | "Part")),
-                    "comment" => r.comment,
-                    _ => match r.layers {
-                        1 => Some("Top Layer"),
-                        2 => Some("Bottom Layer"),
-                        3 => Some("Multi-Layer"),
-                        _ => None,
-                    },
                 };
                 if exact
-                    && (matches!(k.as_str(), "innet" | "net")
-                        || (k == "name" && matches!(r.kind, "Net Label" | "Power Port")))
+                    && (key == "net"
+                        || (key == "name" && matches!(r.kind, "Net Label" | "Power Port")))
                 {
-                    return v.is_some_and(|v| match op.as_str() {
+                    return match op.as_str() {
                         "like" => like_exact(v, s),
                         "<>" => v != s,
                         _ => v == s,
-                    });
+                    };
                 }
-                v.is_some_and(|v| match op.as_str() {
+                match op.as_str() {
                     "like" => like(v, s),
                     "<>" => !v.eq_ignore_ascii_case(s),
                     _ => v.eq_ignore_ascii_case(s),
-                })
+                }
             }
         }
     }
 }
 
 pub fn matching(s: &ProjectState, doc: Id, expression: &str) -> Result<Vec<Id>, String> {
-    let mut parser = Parser {
-        tokens: lex(expression)?.into_iter(),
-    };
-    let expr = parser.or()?;
-    if parser.tokens.next().is_some() {
-        return Err("Unexpected text after expression".into());
-    }
-    let mut ids = Vec::new();
-    let mut add = |id, r: Row<'_>| {
-        if expr.matches(&r, s.manifest.exact_names()) {
-            ids.push(id);
+    let query = Query::parse(expression, false)?;
+    let mut ids = vec![];
+    visit(s, &s.schematic, doc, None, |id, row| {
+        if query.matches(&row, s.manifest.exact_names()) {
+            ids.push(id)
         }
-    };
-    let footprints: HashMap<_, _> = s
-        .footprints
-        .footprints
-        .iter()
-        .map(|f| (f.id, f.name.as_str()))
-        .collect();
-    if let Some(sheet) = s.schematic.document(doc) {
-        for c in &sheet.components {
-            let display = s
-                .symbols
-                .symbols
-                .iter()
-                .find(|v| v.id == c.symbol_id)
-                .map(|v| v.part_designator(&c.designator));
-            add(
-                c.id,
-                Row {
-                    kind: "Part",
-                    name: display.as_deref(),
-                    owner: Some(&c.designator),
-                    footprint: c.footprint_id.and_then(|id| footprints.get(&id).copied()),
-                    comment: Some(&c.value),
-                    ..Default::default()
-                },
-            );
-        }
-        for d in sheet.sheets.iter().flat_map(|p| &p.directives) {
-            add(
-                d.id,
-                Row {
-                    kind: d.name(),
-                    ..Default::default()
-                },
-            );
-        }
-        for m in sheet.sheets.iter().flat_map(|p| &p.masks) {
-            add(
-                m.id,
-                Row {
-                    kind: "Compile Mask",
-                    ..Default::default()
-                },
-            );
-        }
-        for w in &sheet.wires {
-            add(
-                w.id,
-                Row {
-                    kind: "Wire",
-                    ..Default::default()
-                },
-            );
-        }
-        for j in &sheet.junctions {
-            add(
-                j.id,
-                Row {
-                    kind: "Junction",
-                    ..Default::default()
-                },
-            );
-        }
-        for l in &sheet.labels {
-            add(
-                l.id,
-                Row {
-                    kind: l.kind(),
-                    name: Some(&l.name),
-                    ..Default::default()
-                },
-            );
-        }
-    } else if doc == s.pcb.id {
-        let nets: HashMap<_, _> = s.pcb.nets.iter().map(|n| (n.id, n.name.as_str())).collect();
-        let comps: HashMap<_, _> = s.pcb.components.iter().map(|c| (c.id, c)).collect();
-        let lands: HashMap<_, _> = s
-            .footprints
-            .footprints
-            .iter()
-            .flat_map(|f| &f.pads)
-            .map(|p| (p.id, p))
-            .collect();
-        let values: HashMap<_, _> = s
-            .schematic
-            .components
-            .iter()
-            .map(|c| (c.physical_id(), c.value.as_str()))
-            .collect();
-        for c in &s.pcb.components {
-            add(
-                c.id,
-                Row {
-                    kind: "Component",
-                    jumper: c.connections.discrete,
-                    name: Some(&c.designator),
-                    footprint: footprints.get(&c.footprint_id).copied(),
-                    comment: c
-                        .connections
-                        .comment
-                        .as_deref()
-                        .or_else(|| values.get(&c.source_component_id).copied()),
-                    layers: if c.bottom { 2 } else { 1 },
-                    ..Default::default()
-                },
-            );
-        }
-        for p in &s.pcb.pads {
-            let owner = comps.get(&p.component_id);
-            let land = lands.get(&p.footprint_pad_id);
-            let mask = land.map_or(0, |l| l.layer_mask & 3);
-            add(
-                p.id,
-                Row {
-                    kind: "Pad",
-                    custom: land.is_some_and(|p| p.custom.is_some()),
-                    name: Some(&p.number),
-                    owner: owner.map(|c| c.designator.as_str()),
-                    net: p.net_id.and_then(|id| nets.get(&id).copied()),
-                    layers: if owner.is_some_and(|c| c.bottom) {
-                        ((mask & 1) << 1) | ((mask & 2) >> 1)
-                    } else {
-                        mask
-                    },
-                    hole: land.map(|l| l.drill),
-                    test: p.testpoints,
-                    ..Default::default()
-                },
-            );
-        }
-        for v in &s.pcb.vias {
-            add(
-                v.id,
-                Row {
-                    kind: "Via",
-                    net: nets.get(&v.net_id).copied(),
-                    layers: v.layer_mask,
-                    hole: Some(v.drill),
-                    test: v.testpoints,
-                    ..Default::default()
-                },
-            );
-        }
-        for t in &s.pcb.tracks {
-            add(
-                t.id,
-                Row {
-                    kind: "Track",
-                    net: nets.get(&t.net_id).copied(),
-                    layers: t.layer.bit(),
-                    width: Some(t.width),
-                    ..Default::default()
-                },
-            );
-        }
-        for h in &s.pcb.board.mounting_holes {
-            add(
-                h.id,
-                Row {
-                    kind: "Mounting Hole",
-                    hole: Some(h.diameter),
-                    layers: 3,
-                    ..Default::default()
-                },
-            );
-        }
-    } else {
-        return Err("Choose a schematic or PCB document".into());
-    }
+    })?;
     ids.sort_unstable();
     Ok(ids)
 }

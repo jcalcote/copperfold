@@ -293,6 +293,18 @@ impl Windows {
     pub fn destination(&self) -> ViewportId {
         viewport(self.focused())
     }
+    // Inactive tabs are open documents. A full-screen pane can explicitly
+    // hide sibling panes without closing their tabs.
+    pub(super) fn hidden_by_fullscreen(&self, view: ViewKey) -> bool {
+        self.hosts.iter().any(|host| {
+            self.fullscreen.contains(&host.id)
+                && host
+                    .tree
+                    .leaves()
+                    .iter()
+                    .any(|(region, tabs, _)| *region != host.current && tabs.contains(&view))
+        })
+    }
     pub fn visible(&self, v: ViewKey) -> bool {
         self.hosts.iter().any(|h| {
             h.tree

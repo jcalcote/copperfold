@@ -12,7 +12,7 @@ pub(super) struct Primitive<'a> {
     pub(super) layer: String,
     pub(super) name: String,
     pub(super) points: &'a [Point],
-    size: (i64, i64),
+    pub(super) size: (i64, i64),
     radius: i64,
     drill: (i64, i64),
     filled: bool,
@@ -429,20 +429,25 @@ impl Primitive<'_> {
         v: &View,
         selected: bool,
         mode: usize,
+        levels: &query_panel::Levels,
         pointer: Option<Pos2>,
     ) -> bool {
         let Some(&point) = self.points.first() else {
             return false;
         };
         let color = match mode {
-            1 => Color32::from_gray(47),
-            2 => Color32::from_gray(85),
+            1 => Color32::from_gray((255 - levels.mask) / 2),
             _ if selected => Color32::YELLOW,
             _ if self.layer.contains("Overlay") => Color32::WHITE,
             _ if self.layer == "Bottom" => Color32::LIGHT_BLUE,
             _ if self.layer == "Top" => Color32::LIGHT_RED,
             _ if self.kind == "Pad" => Color32::from_rgb(214, 146, 236),
             _ => Color32::LIGHT_GREEN,
+        };
+        let color = if mode == 2 {
+            color.gamma_multiply(1. - f32::from(levels.dim) / 255.)
+        } else {
+            color
         };
         let center = v.screen(point);
         let scale = v.camera.scale / NATIVE_PER_MM;
@@ -457,7 +462,9 @@ impl Primitive<'_> {
             return hit;
         }
         if self.kind == "Pin" {
-            if selected {
+            if mode == 1 {
+                p.circle_filled(center, 9., Color32::from_black_alpha(levels.mask));
+            } else if selected {
                 p.circle_stroke(center, 8., (3., Color32::from_rgb(233, 86, 0)));
             }
             return pointer.is_some_and(|x| x.distance(center) < 9.);
@@ -573,7 +580,7 @@ impl Primitive<'_> {
     }
 }
 impl Browser {
-    fn inspect(&mut self, items: &[Primitive<'_>], i: usize) {
+    pub(super) fn inspect(&mut self, items: &[Primitive<'_>], i: usize) {
         if self.filter.mode == 2 || self.filter.allowed(i) {
             self.inspection = Some(items[i].inspect());
         }
@@ -627,7 +634,11 @@ impl Browser {
                     ui.selectable_value(&mut self.filter.mode, i, *mode);
                 }
                 if ui.small_button("Clear").clicked() {
-                    self.filter.cleared = true;
+                    if self.filter.query {
+                        self.clear_query()
+                    } else {
+                        self.filter.cleared = true
+                    }
                 }
                 if ui.small_button("Apply").clicked() {
                     self.filter.cleared = false;
@@ -641,7 +652,10 @@ impl Browser {
         let mut rows: Vec<_> = items
             .iter()
             .enumerate()
-            .filter(|(_, p)| !self.filter.excluded.contains(p.kind))
+            .filter(|(i, p)| {
+                !self.filter.excluded.contains(p.kind)
+                    && (!self.filter.query || self.filter.mode != 1 || self.filter.allowed(*i))
+            })
             .map(|(i, p)| p.row(i))
             .collect();
         let keys = self.details.prepare(&mut rows);
@@ -674,6 +688,12 @@ impl Browser {
                     inspect = Some(row.key);
                 }
                 r.context_menu(|ui| {
+                    if ui.button("Clear Filter").clicked() {
+                        self.filter.query = false;
+                        self.filter.applied = None;
+                        self.locate.clear_applied();
+                        ui.close()
+                    }
                     if ui.button("Find Similar Objects…").clicked() {
                         self.locate.reference = Some(row.key);
                         ui.close()
@@ -732,7 +752,13 @@ impl Browser {
             }
         }
         for (i, item) in items.iter().enumerate() {
-            if self.zoom_to && !self.details.selected.contains(&i) {
+            if self.zoom_to
+                && !(if self.filter.query {
+                    self.filter.applied.as_ref().is_some_and(|s| s.contains(&i))
+                } else {
+                    self.details.selected.contains(&i)
+                })
+            {
                 continue;
             }
             if let Some(o) = item.string {
@@ -800,6 +826,7 @@ impl Browser {
                     view,
                     selected,
                     if allowed { 0 } else { self.filter.mode },
+                    &self.levels,
                     pointer,
                 ) && (allowed || self.filter.mode == 2)
                 {
@@ -934,6 +961,12 @@ impl Browser {
             .context_hit
             .filter(|&i| self.filter.mode == 2 || self.filter.allowed(i));
         r.context_menu(|ui| {
+            if ui.button("Clear Filter").clicked() {
+                self.filter.query = false;
+                self.filter.applied = None;
+                self.locate.clear_applied();
+                ui.close()
+            }
             if let Some(i) = context_hit
                 && ui.button("Find Similar Objects…").clicked()
             {

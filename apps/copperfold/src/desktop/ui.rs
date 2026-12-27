@@ -827,7 +827,7 @@ pub struct DesktopApp {
     view_comments: bool,
     drill_group: Option<holes::DrillGroup>,
     panel_mode: holes::PcbPanelMode,
-    queries: [query_panel::Editor; 2],
+    queries: [query_panel::Editor; 4],
     drill_preview: drill_plots::Preview,
     arrangement: Option<alignment::Draft>,
     probe_report: Option<probe_report::Report>,
@@ -1452,6 +1452,7 @@ impl DesktopApp {
                                 self.documents.focus = None;
                             }
                             self.documents.selections.retain(|t, _| present(t));
+                            self.documents.filters.retain(|t, _| present(t));
                             self.documents.nav.cameras.retain(|t, _| present(t));
                             self.documents
                                 .nav
@@ -3582,6 +3583,7 @@ impl DesktopApp {
             ui.separator();
             ui.heading("View Options");
         }
+        self.queries[1].levels.controls(ui, true);
         ui.checkbox(&mut self.show_pcb_grid, "Show Grid");
         ui.checkbox(&mut self.view_connections, "Connection lines");
         let mut show = !self.colors.hide_board;
@@ -9766,6 +9768,7 @@ impl eframe::App for DesktopApp {
                 {
                     self.print_active();
                 }
+                self.query_keys(ui);
                 self.document_keys(ui);
                 if !waiting_for_board && !self.documents.tabs.is_empty() && !self.closing() {
                     if matches!(self.tab, Tab::Drawing(_)) {
@@ -9972,6 +9975,7 @@ impl eframe::App for DesktopApp {
         self.jumper_dialog(ui.ctx());
         self.zoom_dialog(ui.ctx());
         self.similar_dialog(ui.ctx());
+        self.query_dialogs(ui.ctx());
         self.memory_dialog(ui.ctx());
         self.variant_manager(ui.ctx());
         self.testpoint_manager(ui.ctx());
