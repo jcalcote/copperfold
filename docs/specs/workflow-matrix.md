@@ -3561,3 +3561,10 @@ DC-373–376 retain table editing, generated schedules, controlled templates and
 | Q5 | Ground pads or vias 19 versus 43 without grouping. | PCB Builder, Add Condition, Or, missing net error, Shift range and Ctrl+Right, GND, OK, Apply to All. |
 | Q6 | Original search options and C* expression loaded after restart. | Add To Favorites, cancel and inspect empty manager, repeat with OK. Y loads favorite. Earlier strings available with generated names. |
 | Q2/Q4 snapshot | 17 unselected parts stayed in List Matches and Properties. Explicit reevaluation returned zero after selecting all 17. | Shift+F, C1, Selected false Same, Create Expression, OK. Compared both inspection buttons with Apply. |
+
+### 2026-12-26 · W11 W14 · M10 List and Properties
+
+[Editing multiple objects](https://www.altium.com/documentation/altium-designer/editing-multiple-design-objects) checked 2026-12-26. [L1–6](014-m10.md) · [Evidence](../verification/014-m10.md) · ENV-006/007.
+
+- Design result. Disposable routed Power IO. Pasted distinct values to C1 and C3, left C2 unchanged, inspected saved identities and unmodified PCB. Separate designator formula produced exactly two ECO proposals. Two GND width edits reopened at 275400 nm, no other geometry differences. Imported KiCad Dual exercised dependent teardrop retirement and restoration with Undo.
+- Interaction. KWin X11 and native Wayland. Shift+F12, Edit, text filter, cell and range selection, Ctrl exclusion, F2, Escape, header drag and restart, F11 and mixed Properties, Smart Edit, Ctrl+Shift+V, reversed column sort and identity rejection, Reset All, headerless pairing, narrow preview, Cancel, Undo, Redo and Save. DC-492–497 track adjacent spreadsheet work.

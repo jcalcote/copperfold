@@ -374,7 +374,7 @@ impl DockState {
             .collect();
         self.layout.hosts[i].tree.as_ref()?.visible(&allowed)
     }
-    fn showing(&self, t: PanelTab) -> bool {
+    pub(super) fn showing(&self, t: PanelTab) -> bool {
         let i = self.layout.index(t);
         let h = &self.layout.hosts[i];
         if h.hidden || i < 4 && !h.pinned && !self.popups[i].open {

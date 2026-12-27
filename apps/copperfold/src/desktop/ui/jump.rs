@@ -427,6 +427,7 @@ impl DesktopApp {
             || self.graphics.busy();
         let dirty = self.directive.pending()
             || self.selection.pending_edit()
+            || self.list_pending()
             || self.label_draft.as_ref().is_some_and(|d| d.pending_edit())
             || self.component_draft.as_ref().is_some_and(|d| {
                 state

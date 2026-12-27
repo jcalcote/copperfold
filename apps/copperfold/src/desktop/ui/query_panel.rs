@@ -16,7 +16,7 @@ pub(super) struct Editor {
     loaded: bool,
     pub(super) result: String,
     error: String,
-    options: Option<Options>,
+    pub(super) options: Option<Options>,
     scope: usize,
     subset: usize,
     hide_scope: bool,
@@ -135,6 +135,7 @@ pub(super) fn match_count(count: usize) -> String {
 }
 
 pub(super) struct Applied {
+    pub generation: Id,
     pub memory: bool,
     pub retained: Vec<Id>,
     pub latest: Vec<Id>,
@@ -165,6 +166,7 @@ impl Applied {
         retained: Vec<Id>,
     ) -> Self {
         Self {
+            generation: Id::new_v4(),
             latest: vec![],
             retained,
             snapshot: HashSet::new(),
@@ -183,6 +185,7 @@ impl Applied {
     }
     pub(super) fn memory(ids: Vec<Id>, revision: ProjectRevision, mask: bool) -> Self {
         Self {
+            generation: Id::new_v4(),
             latest: vec![],
             retained: vec![],
             snapshot: HashSet::new(),
@@ -230,6 +233,7 @@ impl DesktopApp {
             .is_none_or(|f| f.allows(id))
     }
     pub(super) fn clear_filter(&mut self) {
+        self.object_list.clear_limits();
         self.clear_navigation();
         if self.tab == Tab::Pcb {
             self.measurement.clear_marks();
@@ -284,6 +288,7 @@ impl DesktopApp {
         self.documents.filters.insert(
             self.tab,
             Applied {
+                generation: Id::new_v4(),
                 latest: vec![],
                 retained: vec![],
                 snapshot: HashSet::new(),
@@ -321,7 +326,7 @@ impl DesktopApp {
         }
         self.status = match_count(ids.len());
     }
-    fn prepare_eligibility(&mut self) {
+    pub(super) fn prepare_eligibility(&mut self) {
         let (Some(state), Some(rev)) = (&self.state, self.revision) else {
             return;
         };
@@ -490,6 +495,46 @@ impl DesktopApp {
             }
         }
         match command {
+            EditCells { edits, document_id } => {
+                if self.document_id(self.tab) == Some(*document_id) {
+                    return self.targets_allowed(edits.iter().map(|e| e.id));
+                }
+                // The List can edit another open source sheet. Eligibility and
+                // masking must come from that sheet, never the active canvas.
+                let Some(&tab) = self
+                    .documents
+                    .tabs
+                    .iter()
+                    .find(|&&t| t.is_schematic() && self.document_id(t) == Some(*document_id))
+                else {
+                    return false;
+                };
+                let Some(ids) = self.documents.selections.get(&tab) else {
+                    return false;
+                };
+                let Some(rev) = self.revision else {
+                    return false;
+                };
+                let selection: HashSet<_> = ids.iter().copied().collect();
+                self.tab.is_schematic()
+                    && !self.sch_filter.text.active()
+                    && edits.iter().all(|edit| {
+                        selection.contains(&edit.id)
+                            && self
+                                .documents
+                                .filters
+                                .get(&tab)
+                                .is_none_or(|f| f.revision_current(rev) && f.allows(edit.id))
+                            && match edit.field {
+                                eda_engine::commands::cells::Field::Name => self.sch_filter.labels,
+                                eda_engine::commands::cells::Field::Value
+                                | eda_engine::commands::cells::Field::Designator => {
+                                    self.sch_filter.components
+                                }
+                                eda_engine::commands::cells::Field::Width => false,
+                            }
+                    })
+            }
             DeleteSchematicSelection { object_ids }
                 if self
                     .selection

@@ -477,21 +477,22 @@ impl ComponentDraft {
         ui: &mut egui::Ui,
         session: Id,
         options: &mut eda_model::schematic::PartOptions,
-    ) -> (egui::Response, egui::Response) {
+    ) -> (egui::Response, egui::Response, Option<&'static str>) {
         if self.conflicted {
             ui.colored_label(
                 Color32::YELLOW,
                 "This part changed in another client. Review before applying.",
             );
         }
-        let compact = ui.available_width() < 218.;
-        let field = |ui: &mut egui::Ui,
-                     label: &str,
-                     text: &mut String,
-                     hide: &mut bool,
-                     locked: &mut bool,
-                     reference: bool,
-                     owner_locked: bool| {
+        let compact = ui.available_width() < 242.;
+        let mut browse = None;
+        let mut field = |ui: &mut egui::Ui,
+                         label: &str,
+                         text: &mut String,
+                         hide: &mut bool,
+                         locked: &mut bool,
+                         reference: bool,
+                         owner_locked: bool| {
             let title = if reference { "designator" } else { "value" };
             if compact {
                 ui.label(label);
@@ -505,7 +506,7 @@ impl ComponentDraft {
                     .add_enabled(
                         !owner_locked && !*locked,
                         egui::TextEdit::singleline(text)
-                            .desired_width((ui.available_width() - 67.).max(32.))
+                            .desired_width((ui.available_width() - 96.).max(32.))
                             .id_salt((title, session, self.id)),
                     )
                     .on_hover_text(if reference {
@@ -513,6 +514,13 @@ impl ComponentDraft {
                     } else {
                         "Component value"
                     });
+                if ui
+                    .add_enabled(!owner_locked && !*locked, egui::Button::new("…"))
+                    .on_hover_text("Smart Edit")
+                    .clicked()
+                {
+                    browse = Some(if reference { "Designator" } else { "Value" });
+                }
                 ui.add_enabled_ui(!owner_locked, |ui| {
                     let mut visible = !*hide;
                     footprint_layers::visibility_eye(ui, &mut visible, title);
@@ -551,7 +559,7 @@ impl ComponentDraft {
             false,
             options.locked,
         );
-        (name, value_edit)
+        (name, value_edit, browse)
     }
 }
 
@@ -1720,6 +1728,7 @@ impl DesktopApp {
         }
     }
     fn reset_editor_interaction(&mut self) {
+        self.object_list.cancel_transaction();
         self.end_tool_prompt();
         self.room_pick = None;
         self.jumpers = Default::default();
@@ -4575,11 +4584,24 @@ impl DesktopApp {
                     }
                     let effective = eda_engine::parameters::options(&state, component);
                     let mut captions = effective.clone();
-                    let (name, value_edit) = ui
+                    let (name, value_edit, browse) = ui
                         .add_enabled_ui(allow_caption_edit, |ui| {
                             draft.fields(ui, self.client.record.session_id, &mut captions)
                         })
                         .inner;
+                    if let Some(key) = browse {
+                        if draft.conflicted
+                            || draft.designator != component.designator
+                            || draft.value != component.value
+                            || draft.footprint_id != component.footprint_id
+                        {
+                            self.status =
+                                "Apply or cancel the component draft before Smart Edit".into();
+                        } else {
+                            self.single_smart(ui, Some(key));
+                        }
+                        return;
+                    }
                     if captions != effective {
                         self.execute(Command::SetPartOptions {
                             component_id: component.id,
@@ -9656,6 +9678,7 @@ impl eframe::App for DesktopApp {
         {
             self.refresh();
         }
+        self.list_keys(ui);
         let stack_decision = self.stack_decision(ui, self.free.windows.destination());
         self.poll_board();
         self.ensure_drawing();
@@ -13647,7 +13670,7 @@ mod workspace_tests {
                         ..Default::default()
                     },
                     |ui| {
-                        let (name, field) = draft.fields(ui, session, &mut Default::default());
+                        let (name, field, _) = draft.fields(ui, session, &mut Default::default());
                         let editing = if value { field } else { name };
                         if frame == 0 {
                             editing.request_focus()

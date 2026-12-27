@@ -1206,29 +1206,28 @@ impl DesktopApp {
             .filter(|p| selected.contains(&p.id))
             .collect();
         let legend_width = multiple && footprints.len() == ids.len();
-        if track_width || legend_width || (multiple && parts.len() == ids.len()) {
-            let (label, values): (_, Vec<_>) = if track_width {
-                (
-                    "Track width (mm)",
-                    tracks
-                        .iter()
-                        .map(|t| scalar_mm(t.width, t.width_nm))
-                        .collect(),
-                )
-            } else if legend_width {
-                (
-                    "Designator stroke width (mm)",
-                    footprints
-                        .iter()
-                        .map(|p| width_mm(eda_engine::legend::editable_style(p).stroke))
-                        .collect(),
-                )
-            } else {
-                (
-                    "Component value",
-                    parts.iter().map(|c| c.value.clone()).collect(),
-                )
-            };
+        let labels = multiple
+            && state
+                .schematic
+                .labels
+                .iter()
+                .filter(|l| l.power.is_none() && selected.contains(&l.id))
+                .count()
+                == ids.len();
+        if !multiple && self.tab.is_schematic() && self.object_list.single_dialog() {
+            self.single_smart(ui, None);
+            return false;
+        }
+        if track_width || labels || (multiple && parts.len() == ids.len()) {
+            self.list_properties(ui);
+            return multiple;
+        }
+        if legend_width {
+            let label = "Designator stroke width (mm)";
+            let values: Vec<_> = footprints
+                .iter()
+                .map(|p| width_mm(eda_engine::legend::editable_style(p).stroke))
+                .collect();
             let value = values[0].clone();
             let mixed = values.iter().any(|v| *v != value);
             let baseline = if mixed { String::new() } else { value.clone() };
@@ -1263,10 +1262,7 @@ impl DesktopApp {
                 }
             }
             ui.label(label);
-            let locked = track_width && tracks.iter().any(|t| t.locked)
-                || parts.iter().any(|p| p.part_options.locked);
-            let response = ui.add_enabled(
-                !locked,
+            let response = ui.add(
                 egui::TextEdit::singleline(&mut draft.text).hint_text(if mixed {
                     "Multiple values"
                 } else {
@@ -1278,52 +1274,26 @@ impl DesktopApp {
             } else {
                 draft.text != value
             };
-            let valid = (!track_width && !legend_width)
-                || eda_model::units::parse_length(&draft.text, Unit::Millimeter).is_ok_and(|v| {
+            let valid =
+                eda_model::units::parse_length(&draft.text, Unit::Millimeter).is_ok_and(|v| {
                     v > 0
-                        && (!legend_width
-                            || footprints
-                                .iter()
-                                .all(|p| eda_engine::legend::editable_style(p).height > v))
+                        && footprints
+                            .iter()
+                            .all(|p| eda_engine::legend::editable_style(p).height > v)
                 });
             if ui
                 .add_enabled(
-                    !locked && changed && valid && !draft.conflicted,
-                    egui::Button::new(if track_width || legend_width {
-                        "Apply Width"
-                    } else {
-                        "Apply Value"
-                    }),
+                    changed && valid && !draft.conflicted,
+                    egui::Button::new("Apply Width"),
                 )
                 .clicked()
-                || (!track_width
-                    && !legend_width
-                    && !locked
-                    && changed
-                    && valid
-                    && !draft.conflicted
-                    && response.lost_focus()
-                    && ui.input(|i| i.key_pressed(egui::Key::Enter)))
             {
-                let command = if track_width {
-                    Command::SetTrackWidths {
-                        track_ids: ids.clone(),
-                        width: draft.text.clone(),
-                        unit: Unit::Millimeter,
-                    }
-                } else if legend_width {
-                    Command::SetDesignatorStroke {
-                        component_ids: ids.clone(),
-                        width: draft.text.clone(),
-                        unit: Unit::Millimeter,
-                    }
-                } else {
-                    Command::SetComponentValues {
-                        component_ids: ids.clone(),
-                        value: draft.text.clone(),
-                    }
-                };
-                self.execute(command);
+                let width = draft.text.clone();
+                self.execute(Command::SetDesignatorStroke {
+                    component_ids: ids.clone(),
+                    width,
+                    unit: Unit::Millimeter,
+                });
                 return multiple;
             }
             if changed && !valid {

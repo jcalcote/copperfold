@@ -686,6 +686,16 @@ impl Command {
     pub(super) fn require_documents(&self, m: &eda_model::Manifest) -> Result<(), EngineError> {
         use Kind::*;
         m.require(match self {
+            Self::EditCells { edits, .. } => {
+                if edits
+                    .first()
+                    .is_some_and(|e| e.field == cells::Field::Width)
+                {
+                    &[Pcb]
+                } else {
+                    &[Schematic]
+                }
+            }
             Self::Connections { edit } => match edit {
                 crate::connections::Edit::Symbol { .. } => &[SymbolLibrary],
                 crate::connections::Edit::Footprint { .. } => &[FootprintLibrary],

@@ -1,7 +1,12 @@
 use super::*;
 use std::collections::BTreeSet;
 
+#[derive(Clone)]
 pub(super) struct Row {
+    tab: Tab,
+    document: Id,
+    file: String,
+    designator: Option<String>,
     pub id: Id,
     pub kind: &'static str,
     pub name: String,
@@ -28,6 +33,10 @@ impl Row {
     ) -> Self {
         let search = format!("{kind} {name} {}", values.join(" ")).to_lowercase();
         Self {
+            tab: Tab::Pcb,
+            document: Id::nil(),
+            file: String::new(),
+            designator: None,
             id,
             kind,
             name,
@@ -227,6 +236,7 @@ pub(super) fn pcb_rows(s: &ProjectState) -> Vec<Row> {
             ],
         ));
     }
+    qualify(&mut rows, s, pcb.id, Tab::Pcb);
     rows
 }
 fn schematic_rows(s: &ProjectState) -> Vec<Row> {
@@ -270,6 +280,9 @@ pub(super) fn sheet_objects(s: &ProjectState, sch: &eda_model::Schematic) -> Vec
             )
             .references([Some(c.symbol_id), None, c.footprint_id]),
         );
+    }
+    for (row, c) in rows.iter_mut().zip(&sch.components) {
+        row.designator = Some(c.designator.clone());
     }
     for page in &sch.sheets {
         for port in &page.ports {
@@ -444,8 +457,32 @@ pub(super) fn sheet_objects(s: &ProjectState, sch: &eda_model::Schematic) -> Vec
             .references([Some(l.sheet_id), None, None]),
         );
     }
+    qualify(&mut rows, s, sch.id, Tab::Schematic);
     rows
 }
+fn qualify(rows: &mut [Row], s: &ProjectState, id: Id, tab: Tab) {
+    let file = s
+        .manifest
+        .documents
+        .iter()
+        .find(|d| d.id == id)
+        .map_or_else(|| id.to_string(), |d| d.path.clone());
+    for row in rows {
+        row.document = id;
+        row.tab = tab;
+        row.file = file.clone();
+    }
+}
+mod columns;
+mod edit;
+mod expression;
+mod grid;
+mod paste;
+use columns::*;
+use eda_engine::commands::cells::{Edit, Field};
+use edit::*;
+use grid::*;
+use std::sync::Arc;
 
 #[derive(Default)]
 pub(super) struct ObjectList {
@@ -453,36 +490,27 @@ pub(super) struct ObjectList {
     pub(super) visibility: Option<selection::Visibility>,
     pub(super) excluded: HashSet<Id>,
     pub rows: Vec<Row>,
-    kind: String,
-    query: String,
-    selected_only: bool,
-    nonmasked: bool,
-    scope: Option<Vec<Id>>,
-    last: Vec<Id>,
-    anchor: Option<Id>,
+    grid: Grid,
+    matches_requested: bool,
 }
 impl ObjectList {
     pub(super) fn show_matches(&mut self) {
-        self.selected_only = false;
-        self.nonmasked = true;
-        self.scope = None;
-        self.kind.clear();
-        self.query.clear();
+        self.matches_requested = true;
+    }
+    pub(super) fn clear_limits(&mut self) {
+        self.matches_requested = false;
+        self.grid.trim = None;
+        self.grid.matches_only = false;
+    }
+    pub(super) fn single_dialog(&self) -> bool {
+        self.grid.property_dialog()
+    }
+    pub(super) fn cancel_transaction(&mut self) {
+        self.grid.cancel();
     }
     pub fn update(&mut self, s: &ProjectState, rev: ProjectRevision, tab: Tab) {
         if self.key == Some((rev, tab)) {
             return;
-        }
-        if self
-            .key
-            .is_some_and(|(r, t)| r.session_id != rev.session_id || t != tab)
-        {
-            self.query.clear();
-            self.kind.clear();
-            self.selected_only = false;
-            self.nonmasked = false;
-            self.scope = None;
-            self.anchor = None;
         }
         self.rows = match tab {
             Tab::Pcb => pcb_rows(s),
@@ -494,9 +522,9 @@ impl ObjectList {
             | Tab::OutputJob
             | Tab::Drawing(_) => Vec::new(),
         };
-        self.rows.sort_unstable_by(|a, b| {
-            (a.kind, &a.name, a.at.x, a.at.y, a.id).cmp(&(b.kind, &b.name, b.at.x, b.at.y, b.id))
-        });
+        for row in &mut self.rows {
+            row.tab = tab;
+        }
         self.key = Some((rev, tab));
         self.visibility = None;
     }
@@ -543,213 +571,6 @@ impl Row {
         }
     }
 }
-impl DesktopApp {
-    pub(super) fn list_panel(&mut self, ui: &mut egui::Ui) {
-        self.refresh_selection();
-        let visible = self.pick_mask();
-        let active = self.documents.filters.get(&self.tab);
-        let (Some(state), Some(revision)) = (&self.state, self.revision) else {
-            return;
-        };
-        let hidden = self.hidden_primitives(state);
-        let l = &mut self.object_list;
-        l.update(state, revision, self.tab);
-        ui.horizontal_wrapped(|ui| {
-            if ui
-                .selectable_label(!l.selected_only && !l.nonmasked, "All objects")
-                .clicked()
-            {
-                l.selected_only = false;
-                l.nonmasked = false;
-            }
-            if ui
-                .selectable_label(l.selected_only, "Selected objects")
-                .clicked()
-            {
-                l.selected_only = true;
-                l.nonmasked = false;
-                l.scope = None;
-            }
-            if ui.selectable_label(l.nonmasked, "Nonmasked").clicked() {
-                l.selected_only = false;
-                l.nonmasked = true;
-            }
-        });
-        if l.selected_only && (l.scope.is_none() || self.selection.ids != l.last) {
-            l.scope = Some(self.selection.ids.clone());
-        }
-        egui::ComboBox::from_id_salt("list_kind")
-            .selected_text(if l.kind.is_empty() {
-                "All types"
-            } else {
-                &l.kind
-            })
-            .show_ui(ui, |ui| {
-                ui.selectable_value(&mut l.kind, String::new(), "All types");
-                for k in l.rows.iter().map(|r| r.kind).collect::<BTreeSet<_>>() {
-                    ui.selectable_value(&mut l.kind, k.into(), k);
-                }
-            });
-        ui.add(egui::TextEdit::singleline(&mut l.query).hint_text("Filter by name or property"));
-        let query = l.query.to_lowercase();
-        let matches: Vec<_> = l
-            .rows
-            .iter()
-            .filter(|r| {
-                !hidden.contains(&r.id)
-                    && r.pickable(self.tab, self.pcb_ui.filter, self.sch_filter, visible)
-                    && active.is_none_or(|f| {
-                        f.allows(r.id) && (!l.nonmasked || f.ids.binary_search(&r.id).is_ok())
-                    })
-                    && (!l.selected_only || l.scope.as_ref().is_some_and(|s| s.contains(&r.id)))
-                    && (l.kind.is_empty() || l.kind == r.kind)
-                    && query.split_whitespace().all(|w| r.search.contains(w))
-            })
-            .collect();
-        ui.label(format!(
-            "{} object{}",
-            matches.len(),
-            if matches.len() == 1 { "" } else { "s" }
-        ));
-        let mut edit = false;
-        let mut subset = false;
-        let selected: Vec<_> = matches
-            .iter()
-            .filter(|r| self.selection.contains(r.id))
-            .map(|r| r.id)
-            .collect();
-        ui.horizontal_wrapped(|ui| {
-            if ui
-                .add_enabled(
-                    !matches.is_empty(),
-                    egui::Button::new(format!("Edit Matches ({})", matches.len())),
-                )
-                .clicked()
-            {
-                edit = true;
-            }
-            if ui
-                .add_enabled(
-                    !selected.is_empty(),
-                    egui::Button::new(format!("Edit Selected ({})", selected.len())),
-                )
-                .clicked()
-            {
-                subset = true;
-                edit = true;
-            }
-            if ui.button("Copy Table").clicked() {
-                let mut table = String::from("Type\tObject\tX (mm)\tY (mm)\tProperties\n");
-                for r in &matches {
-                    let props = r
-                        .fields
-                        .iter()
-                        .zip(&r.values)
-                        .map(|(k, v)| format!("{k}={v}"))
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    let clean = |v: &str| v.replace(['\r', '\n', '\t'], " ");
-                    use std::fmt::Write;
-                    writeln!(
-                        table,
-                        "{}\t{}\t{}\t{}\t{}",
-                        r.kind,
-                        clean(&r.name),
-                        selection::width_mm(r.at.x),
-                        selection::width_mm(r.at.y),
-                        clean(&props)
-                    )
-                    .unwrap();
-                }
-                ui.ctx().copy_text(table);
-            }
-        });
-        egui::ScrollArea::both()
-            .id_salt("list_objects")
-            .max_height(420.)
-            .show_rows(ui, 20., matches.len(), |ui, range| {
-                egui::Grid::new("object_list_grid")
-                    .striped(true)
-                    .show(ui, |ui| {
-                        if range.start == 0 {
-                            ui.strong("Object");
-                            ui.strong("Type");
-                            let fields = matches
-                                .first()
-                                .filter(|first| matches.iter().all(|r| r.kind == first.kind))
-                                .map_or(["Property 1", "Property 2", "Property 3"], |r| r.fields);
-                            for f in fields {
-                                ui.strong(f);
-                            }
-                            ui.strong("X (mm)");
-                            ui.strong("Y (mm)");
-                            ui.end_row();
-                        }
-                        for r in &matches[range] {
-                            let response = ui
-                                .add(
-                                    egui::Button::selectable(
-                                        self.selection.contains(r.id),
-                                        &r.name,
-                                    )
-                                    .sense(Sense::click_and_drag()),
-                                )
-                                .on_hover_text(format!("{} · {}", r.kind, r.id));
-                            let dragging = ui.input(|i| {
-                                i.pointer.primary_down()
-                                    && i.pointer.is_decidedly_dragging()
-                                    && i.pointer
-                                        .press_origin()
-                                        .is_some_and(|p| ui.clip_rect().contains(p))
-                            }) && response.contains_pointer();
-                            if response.clicked() || response.drag_started() || dragging {
-                                let mods = ui.input(|i| i.modifiers);
-                                let range = mods.shift || (dragging && !response.drag_started());
-                                if range
-                                    && let Some(a) = l
-                                        .anchor
-                                        .and_then(|id| matches.iter().position(|q| q.id == id))
-                                {
-                                    let b = matches.iter().position(|q| q.id == r.id).unwrap();
-                                    if !mods.command {
-                                        self.selection.replace(None);
-                                    }
-                                    self.selection
-                                        .ids
-                                        .extend(matches[a.min(b)..=a.max(b)].iter().map(|q| q.id));
-                                    self.selection.ids.sort_unstable();
-                                    self.selection.ids.dedup();
-                                } else {
-                                    l.anchor = Some(r.id);
-                                    self.selection.pick(Some(r.id), mods.command);
-                                }
-                                self.focused = Some((self.tab, r.at));
-                                self.jump_marker = self.focused;
-                            }
-                            ui.label(r.kind);
-                            for (k, v) in r.fields.iter().zip(&r.values) {
-                                ui.label(v).on_hover_text(*k);
-                            }
-                            ui.label(selection::width_mm(r.at.x));
-                            ui.label(selection::width_mm(r.at.y));
-                            ui.end_row();
-                        }
-                    });
-            });
-        l.last = self.selection.ids.clone();
-        if edit {
-            let mut ids: Vec<_> = if subset {
-                selected
-            } else {
-                matches.iter().map(|r| r.id).collect()
-            };
-            ids.sort_unstable();
-            self.selection.regroup(ids);
-            self.reveal(PanelTab::Properties);
-        }
-    }
-}
-
 impl DesktopApp {
     pub(super) fn select_off_grid_pads(&mut self) {
         let (Some(s), Some(rev)) = (&self.state, self.revision) else {

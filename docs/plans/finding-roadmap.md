@@ -303,8 +303,6 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-482 | Verify standalone window close after external drop | Desktop | Verification | Undecided | Medium | M22 · Workspace and input | - |
 | DC-255 | Verify chooser ownership | Desktop | Verification | Required | Medium | M22 · Workspace and input | - |
 | DC-315 | Reproduce rapid Wayland selection | Desktop | Verification | Required | Medium | M22 · Workspace and input | - |
-| DC-032 | Edit list columns and cells | Desktop | Usability | Required | Large | M23 · Navigation and editing | - |
-| DC-033 | Apply grid formulas | Desktop | Advanced | Desirable | Large | M23 · Navigation and editing | - |
 | DC-036 | Cross-select pin groups | Desktop | Usability | Desirable | Large | M23 · Navigation and editing | - |
 | DC-037 | Reposition from cross-selection | Desktop | Usability | Desirable | Medium | M23 · Navigation and editing | - |
 | DC-483 | Select or deselect the active PCB layer | Desktop | Usability | Desirable | Medium | M23 · Navigation and editing | - |
@@ -316,6 +314,12 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-489 | Library zoom and filter controls | Desktop | Advanced | Desirable | Medium | M23 · Navigation and editing | - |
 | DC-490 | Matrix and Builder organization | Desktop | Advanced | Desirable | Medium | M23 · Navigation and editing | - |
 | DC-491 | Shortcut for a favorite query | Desktop | Advanced | Desirable | Medium | M23 · Navigation and editing | - |
+| DC-492 | Library Lists | Desktop | Advanced | Desirable | Medium | M23 · Navigation and editing | - |
+| DC-493 | Smart Grid Insert | Desktop | Advanced | Desirable | Medium | M23 · Navigation and editing | - |
+| DC-494 | List Reports | Desktop | Advanced | Desirable | Medium | M23 · Navigation and editing | - |
+| DC-495 | Owner and child List navigation | Desktop | Advanced | Desirable | Medium | M23 · Navigation and editing | - |
+| DC-496 | Additional writable List attributes | Desktop | Advanced | Desirable | Medium | M23 · Navigation and editing | - |
+| DC-497 | Advanced column sets | Desktop | Advanced | Desirable | Medium | M23 · Navigation and editing | - |
 | DC-475 | Configure clipboard monitoring | Desktop | Usability | Undecided | Medium | M23 · Navigation and editing | - |
 | DC-045 | Convert pasted content | Desktop | Advanced | Desirable | Medium | M23 · Navigation and editing | - |
 | DC-046 | Copy annotations as text | Desktop | Usability | Desirable | Medium | M23 · Navigation and editing | - |

@@ -562,14 +562,30 @@ impl DesktopApp {
         if exact && (draft.name.contains('\t') || draft.name.trim() != draft.name) {
             ui.weak(format!("Whitespace · {:?}", draft.name));
         }
-        let field = ui
-            .add_enabled(
-                !label.is_power_flag(),
-                egui::TextEdit::singleline(&mut draft.name)
-                    .desired_width(ui.available_width())
-                    .id(egui::Id::unique(("net-label-name", label.id))),
-            )
-            .on_hover_text("Enter or Tab to apply. Esc cancels the name edit.");
+        let (field, browse) = ui
+            .horizontal(|ui| {
+                let reserve = if label.power.is_none() { 32. } else { 0. };
+                let field = ui
+                    .add_enabled(
+                        !label.is_power_flag(),
+                        egui::TextEdit::singleline(&mut draft.name)
+                            .desired_width((ui.available_width() - reserve).max(36.))
+                            .id(egui::Id::unique(("net-label-name", label.id))),
+                    )
+                    .on_hover_text("Enter or Tab to apply. Esc cancels the name edit.");
+                let browse =
+                    label.power.is_none() && ui.button("…").on_hover_text("Smart Edit").clicked();
+                (field, browse)
+            })
+            .inner;
+        if browse {
+            if draft.pending_edit() {
+                self.status = "Apply or cancel the label draft before Smart Edit".into();
+            } else {
+                self.single_smart(ui, Some("Name"));
+            }
+            return;
+        }
         if (field.has_focus() || field.lost_focus())
             && ui.input(|i| i.key_pressed(egui::Key::Escape))
         {

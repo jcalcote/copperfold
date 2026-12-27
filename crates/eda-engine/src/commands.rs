@@ -1,4 +1,5 @@
 pub mod attachments;
+pub mod cells;
 mod membership;
 pub mod rename;
 use crate::undo::{HistoryAction, Origin};
@@ -681,6 +682,10 @@ pub enum Command {
     },
     DeleteRoutedCopper {
         object_ids: Vec<Id>,
+    },
+    EditCells {
+        document_id: Id,
+        edits: Vec<cells::Edit>,
     },
     SetTrackWidths {
         track_ids: Vec<Id>,
@@ -5137,6 +5142,7 @@ fn apply_reporting(
             state.pcb.vias.retain(|v| !ids.contains(&v.id));
             Ok((object_ids, vec![state.pcb.id], vec![]))
         }
+        Command::EditCells { document_id, edits } => cells::apply(state, document_id, edits),
         Command::SetTrackWidths {
             track_ids,
             width,

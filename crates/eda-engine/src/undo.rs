@@ -117,6 +117,7 @@ impl Command {
             Self::UnrouteAll { .. } => "Unroute all",
             Self::UnrouteNet { .. } => "Unroute net",
             Self::DeleteRoutedCopper { .. } => "Delete routed copper",
+            Self::EditCells { .. } => "Edit object properties",
             Self::SetTrackWidths { .. } => "Set track widths",
             Self::SetComponentValues { .. } => "Set component values",
             Self::AcquireResistor { .. } => "Acquire manufacturer part",

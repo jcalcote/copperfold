@@ -303,3 +303,18 @@ Supplement checked 2026-12-26. [Visual Pick List](https://files.doc.altium.com/s
 - [EditFavoriteDlgCombo.webp](https://files.doc.altium.com/sites/default/files/wiki_attachments/323198/EditFavoriteDlgCombo.webp)
 - [FilterPopup1.webp](https://files.doc.altium.com/sites/default/files/wiki_attachments/323198/FilterPopup1.webp)
 - [List_QueryResults1.webp](https://files.doc.altium.com/sites/default/files/wiki_attachments/323198/List_QueryResults1.webp)
+
+## REF-97 · Editing related objects
+
+2026-12-26. [Altium group editing](https://www.altium.com/documentation/altium-designer/editing-multiple-design-objects). AD23 List scope links, compact gray grid with blue selected rows, footer counts. Columns Setup has separate available and visible panes. Batch Replace and Formula are sibling tabs, with a preview or examples at the bottom. Older grid mappings show clipboard above proposed rows, individual and automatic actions below, OK and Cancel lower right. Static examples do not establish keyboard focus order.
+- [Columns_Setup_AD20.webp](https://files.doc.altium.com/sites/default/files/wiki_attachments/321049/Columns_Setup_AD20.webp)
+- [Dlg_SmartEdit_BatchReplace_AD23.webp](https://files.doc.altium.com/sites/default/files/wiki_attachments/321049/Dlg_SmartEdit_BatchReplace_AD23.webp)
+- [Dlg_SmartEdit_Formula_AD23.webp](https://files.doc.altium.com/sites/default/files/wiki_attachments/321049/Dlg_SmartEdit_Formula_AD23.webp)
+- [Pnl_List_AD23.webp](https://files.doc.altium.com/sites/default/files/wiki_attachments/321049/Pnl_List_AD23.webp)
+- [Pnl_List_ObjectTypes_AD23.webp](https://files.doc.altium.com/sites/default/files/wiki_attachments/321049/Pnl_List_ObjectTypes_AD23.webp)
+- [Pnl_List_ScopeControls_AD23.webp](https://files.doc.altium.com/sites/default/files/wiki_attachments/321049/Pnl_List_ScopeControls_AD23.webp)
+- [Pnl_PCBList_FilteringResults_AD23.webp](https://files.doc.altium.com/sites/default/files/wiki_attachments/321049/Pnl_PCBList_FilteringResults_AD23.webp)
+- [Pnl_SCHList_ObjectSelection_AD23.webp](https://files.doc.altium.com/sites/default/files/wiki_attachments/321049/Pnl_SCHList_ObjectSelection_AD23.webp)
+- [Smart_Grid_Insert_AD181.webp](https://files.doc.altium.com/sites/default/files/wiki_attachments/321049/Smart_Grid_Insert_AD181.webp)
+- [Smart_Grid_Paste_AD181.webp](https://files.doc.altium.com/sites/default/files/wiki_attachments/321049/Smart_Grid_Paste_AD181.webp)
+- [Pnl_Properties_PolygonPour_AD23.webp](https://files.doc.altium.com/sites/default/files/wiki_attachments/321049/Pnl_Properties_PolygonPour_AD23.webp) · multiple selection, grouped properties, mixed values and selection footer. Compare selection cues for capacitors and tracks, not polygon controls.
