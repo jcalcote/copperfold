@@ -37,7 +37,7 @@ Reviewed 2026-12-18, revisited for [T11](retro-t11-coverage.md) on 2026-12-22 us
 | PCB25 | Legend versus exposed areas | Partial | DRC_SILK_MASK compares openings including filled artwork. Exposed-copper mode pending (DC-173) |
 | PCB26 | Stencil sizing | Partial | DRC_PROCESS_OPENING and DRC_PASTE_BRIDGE check collapsed component land openings and touching stencil owners. Confirm variants separately |
 | PCB27 | Mask sizing | Partial | DRC_PROCESS_OPENING checks collapsed land apertures. Explicit closed windows remain intentional |
-| PCB28 | Package separation | Partial | DRC_PLACEMENT on same-side courtyard or fallback bounding boxes |
+| PCB28 | Package separation | Partial | DRC_PLACEMENT on same-side courtyard or fallback bounding boxes. Separate [assembly fit checks](../../crates/eda-engine/tests/assembly_fit.rs) cover scoped body clearance in PCB 3D. Batch DRC alone does not verify fit |
 | PCB29 | Allowed orientation | Deferred | Altium placement reference explicitly says DRC does not observe this rule |
 | PCB30 | Package height | Partial | DRC_PLACEMENT compares explicit heights against room limits |
 | PCB31 | Placement net exclusions | Deferred | Placement alternatives lack a net exclusion rule for scoring |
@@ -53,7 +53,7 @@ Reviewed 2026-12-18, revisited for [T11](retro-t11-coverage.md) on 2026-12-22 us
 | PCB41 | Via dimensions | Partial | Scoped routing diameter and drill limits, profile, hole and rim checks. Templates remain open |
 | PCB42 | Trace dimensions | Partial | DRC_TRACK_WIDTH and DRC_TRACK_WIDTH_MAX with scoped widths. Preferred width guides routing |
 | PCB43 | Wire bonds | Deferred | No die bonding editor |
-| PCB44 | Pour attachment | Partial | DRC_THERMAL_SPOKES checks requested centerlines against rebuilt contours. No minimum post-etch spoke width |
+| PCB44 | Pour attachment | Partial | DRC_THERMAL_SPOKES checks requested centerlines against rebuilt contours. DRC_HATCH_CONNECTION and DRC_HATCH_RELIEF check local hatch contact and relief. No minimum post-etch spoke width |
 | PCB45 | Negative plane spacing | Deferred | Positive pours only |
 | PCB46 | Negative plane attachment | Deferred | Positive pours only |
 | PCB47 | Falling signal delay | Deferred | No board SI solver |
@@ -168,6 +168,8 @@ Tests live in crates/eda-engine/tests except for the pours unit test. It injects
 | `DRC_PROCESS_OPENING` | `fabrication_rules::mask_and_paste_process_faults_recover_without_changing_copper` |
 | `DRC_PASTE_BRIDGE` | `fabrication_rules::mask_and_paste_process_faults_recover_without_changing_copper` |
 | `DRC_THERMAL_SPOKES` | `polygons::thermal_spokes_detect_clipped_arm_after_repours` |
+| `DRC_HATCH_CONNECTION` | `polygons::hatch_obstruction_rejects_only_blocked_links_and_reports_local_failures` |
+| `DRC_HATCH_RELIEF` | `polygons::hatch_oversized_spokes_cannot_short_the_relief` |
 | `DRC_DAISY_STUB` | `planning::daisy_branch_length_follows_bends_and_stops_at_first_junction` |
 | `DRC_DIFFERENTIAL_PAIR` | `signals::partial_pair_gap_excess_is_not_masked_by_a_good_run` |
 | `ERC_PACKAGE_CONFLICT` | `rule_coverage::multipart_units_keep_distinct_slots_and_consistent_bindings` |
@@ -303,7 +305,7 @@ Linux CI compares the reference row sets, registry, quoted ERC and DRC identifie
 
 | Declaration | Reviewed members |
 | --- | --- |
-| `Board` | `location_marks drops stack_details timing signals placement primitives fixed_copper graphics legend id outline routing stack copper_layers pours via_tenting mounting_holes allow_soldermask_bridges_in_footprints drawings land_policies parameters patterns via_process` |
+| `Board` | `assembly location_marks drops stack_details timing signals placement primitives fixed_copper graphics legend id outline routing stack copper_layers pours via_tenting mounting_holes allow_soldermask_bridges_in_footprints drawings land_policies parameters patterns via_process` |
 | `NetClass` | `name nets` |
 | `Policy` | `via_ring_um import_notes planning generated classes rules profiles active component_classes generated_classes kicad_default user_classes` |
 | `Rule` | `laser name disabled class net exclude_nets component layer width diameter drill clearance pair_um opposing_net class_default manufacturing ordered_clearance` |
