@@ -11,6 +11,8 @@
 
 [0.10.0 audit](../verification/0.10.0-audit.md) · [0.14.0 chapter comparison and follow-up schedule](../verification/0.14.0-audit.md) · 2026-12-26.
 
+[0.15 M4 track navigation](../verification/015-m04.md) · LAY-003/007 · Paired gestures and dense CPU measurements.
+
 ## Tasks
 
 | ID and user task | Altium source and date | Required for 1.0 | Status | Counterpart | Design evidence | Interaction evidence | Gap, next release or deferral reason |

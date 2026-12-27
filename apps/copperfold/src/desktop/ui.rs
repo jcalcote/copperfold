@@ -10824,11 +10824,23 @@ fn track_hits<'a>(
             .vertices
             .windows(2)
             .enumerate()
-            .map(|(i, p)| {
+            .filter_map(|(i, p)| {
                 let a = view.screen(p[0]);
                 let ab = view.screen(p[1]) - a;
-                let t = ((pos - a).dot(ab) / ab.length_sq().max(f32::EPSILON)).clamp(0., 1.);
-                (i, (pos - (a + ab * t)).length())
+                // Bound the actual f32 projection, including cancellation at t=1.
+                // Leave a point of slack for rounding at the tolerance boundary.
+                let end = a + ab;
+                let margin = tolerance * 1.000_001 + 1.;
+                let delta = pos - a;
+                if (delta.x > margin && pos.x - end.x > margin)
+                    || (delta.x < -margin && end.x - pos.x > margin)
+                    || (delta.y > margin && pos.y - end.y > margin)
+                    || (delta.y < -margin && end.y - pos.y > margin)
+                {
+                    return None;
+                }
+                let t = (delta.dot(ab) / ab.length_sq().max(f32::EPSILON)).clamp(0., 1.);
+                Some((i, (pos - (a + ab * t)).length()))
             })
             .filter(|(_, gap)| *gap <= tolerance)
             .min_by(|a, b| a.1.total_cmp(&b.1))
@@ -12241,6 +12253,11 @@ fn draw_pcb(
         );
     }
     primitive::draw(painter, state, view, options);
+    // Painter clips can be smaller than the viewport, e.g. in a split pane.
+    // Preserve two physical pixels for antialiasing and pixel alignment.
+    let clip = painter
+        .clip_rect()
+        .expand(2. / painter.ctx().pixels_per_point());
     for layer in stack::paint_order(state, options) {
         for track in state.pcb.tracks.iter().filter(|track| track.layer == layer) {
             let color = if selected.contains(track.id) {
@@ -12249,13 +12266,12 @@ fn draw_pcb(
                 options.color(layer, options.net_color(layer, Some(track.net_id)))
             };
             let width = (track.width as f32 / NATIVE_PER_MM * view.camera.scale).max(1.0);
+            let bounds = clip.expand(width * 0.5);
             for pair in track.vertices.windows(2) {
-                draw_track_segment(
-                    painter,
-                    [view.screen(pair[0]), view.screen(pair[1])],
-                    width,
-                    color,
-                );
+                let segment = [view.screen(pair[0]), view.screen(pair[1])];
+                if bounds.intersects(Rect::from_two_pos(segment[0], segment[1])) {
+                    draw_track_segment(painter, segment, width, color);
+                }
             }
         }
     }
@@ -12870,6 +12886,9 @@ fn pcb_copper_color(layer: Layer) -> Color32 {
 }
 
 use eda_engine::planning::ratsnest;
+
+#[cfg(test)]
+mod dense_copper;
 
 #[cfg(test)]
 mod workspace_tests {

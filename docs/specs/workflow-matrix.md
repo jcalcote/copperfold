@@ -3630,3 +3630,10 @@ DC-373–376 retain table editing, generated schedules, controlled templates and
 
 - Design · Typed and opaque data survived warm series, PCB-only publication protected siblings. Changed predecessor after selection rejected, including resume. Dirty external changes before selection and full interruption handling continue in M6.
 - Interaction · Linux KWin X11 and native Wayland, disposable Power IO. Drag C1 down, Ctrl+S, Ctrl+Z, open PCB and File → Save All. Quit and reopen, all design bytes match. No new control or alternate entry observation. The file change does not imply cross-platform parity.
+
+### 2026-12-27 · 0.15 M4 · LAY-003/007 and ENV-003/006
+
+[Scope](015-m04.md) · [Public references, results and limitations](../verification/015-m04.md)
+
+- Design · Original and clipped track shapes and hits compared on generated copper. Undo restored unchanged Power IO design on disk. Carrier navigation left native conversion untouched.
+- Interaction · KWin X11 and Wayland. Power IO overlay click, Esc, double-click candidate previews, yellow selection, track slide and Ctrl+Z, Ctrl+S, reopen. CM5 IO PgUp, right pan, PgDn. Full controls unchanged. No new tutorial or cross-platform claim.
