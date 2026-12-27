@@ -143,7 +143,7 @@ pub fn save_checked(
         (path, document_id_from_dir(dir)?),
         path,
         dir,
-        previous_revision,
+        Previous::Reviewed(previous_revision),
         bytes,
         validate,
         check,
@@ -159,11 +159,20 @@ fn document_id_from_dir(dir: &Path) -> Result<Id, FormatError> {
         .ok_or_else(|| FormatError::Invalid("history ID".into()))
 }
 
+pub(crate) enum Previous<'a> {
+    // Restore and other callers supply their own final review check.
+    Reviewed(u64),
+    Selected {
+        revision: u64,
+        hash: Option<&'a str>,
+    },
+}
+
 pub(crate) fn save_member_checked(
     owner: (&Path, Id),
     path: &Path,
     dir: &Path,
-    previous_revision: u64,
+    previous: Previous<'_>,
     bytes: &[u8],
     validate: impl FnOnce(&Path) -> Result<(), FormatError>,
     check: impl FnOnce() -> Result<(), FormatError>,
@@ -183,81 +192,107 @@ pub(crate) fn save_member_checked(
     } else {
         parent.join(format!(".{leaf}.{suffix}"))
     };
-    let operation = (|| {
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temp)?;
-        file.write_all(bytes)?;
-        #[cfg(test)]
-        crate::save_crash_tests::boundary("before_temp_flush");
-        #[cfg(test)]
-        crate::save_crash_tests::before_sync()?;
-        file.sync_all()?;
-        drop(file);
-        #[cfg(test)]
-        crate::save_crash_tests::boundary("after_temp_flush");
-        validate(&temp)?;
-        let mut predecessor = None;
-        if path.try_exists()? {
-            fs::create_dir_all(dir)?;
-            // Persist every new directory entry leading to this backup.
-            for ancestor in dir.ancestors() {
-                sync_parent(ancestor)?;
-                if ancestor.file_name().is_some_and(|n| n == ".eda") {
-                    break;
-                }
+    let temp = std::path::absolute(temp)?;
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temp)?;
+    // Only own cleanup after exclusive creation. Both persist paths consume
+    // the guard on success, leaving a later occupant of this name alone.
+    let temp = tempfile::TempPath::try_from_path(temp)?;
+    file.write_all(bytes)?;
+    #[cfg(test)]
+    crate::save_crash_tests::boundary("before_temp_flush");
+    #[cfg(test)]
+    crate::save_crash_tests::before_sync()?;
+    file.sync_all()?;
+    drop(file);
+    #[cfg(test)]
+    crate::save_crash_tests::boundary("after_temp_flush");
+    validate(&temp)?;
+    let mut predecessor = None;
+    let conflict = || FormatError::Invalid(format!("Changed during save: {}", path.display()));
+    let exists = path.try_exists()?;
+    let previous_revision = match previous {
+        Previous::Reviewed(revision) => revision,
+        Previous::Selected { revision, hash } => {
+            if path.is_symlink() || exists != hash.is_some() {
+                return Err(conflict());
             }
-            let old = fs::read(path)?;
-            let digest = Sha256::digest(&old);
-            let short_hash = digest[..6]
-                .iter()
-                .map(|b| format!("{b:02x}"))
-                .collect::<String>();
-            let nanos = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_err(|_| FormatError::Invalid("clock".into()))?
-                .as_nanos();
-            let archived = dir.join(format!("{nanos}-{previous_revision}-{short_hash}.bak"));
-            publish_bytes(&archived, &old)?;
-            if fs::read(&archived)? != old {
-                return Err(FormatError::Integrity(archived.display().to_string()));
-            }
-            predecessor = Some((archived, old));
-            #[cfg(test)]
-            crate::save_crash_tests::boundary("after_archive");
+            revision
         }
-        #[cfg(test)]
-        crate::save_crash_tests::boundary("before_replace");
-        if let Some((archived, old)) = &predecessor
-            && (fs::read(path)? != *old || fs::read(archived)? != *old || archived.is_symlink())
+    };
+    if exists {
+        fs::create_dir_all(dir)?;
+        // Persist every new directory entry leading to this backup.
+        for ancestor in dir.ancestors() {
+            sync_parent(ancestor)?;
+            if ancestor.file_name().is_some_and(|n| n == ".eda") {
+                break;
+            }
+        }
+        let old = fs::read(path)?;
+        let digest = Sha256::digest(&old);
+        if let Previous::Selected {
+            hash: Some(expected),
+            ..
+        } = previous
+            && format!("{digest:x}") != expected
         {
-            return Err(FormatError::Invalid(
-                "Predecessor changed before replacement".into(),
-            ));
+            return Err(conflict());
         }
-        check()?;
-        fs::rename(&temp, path)?;
-        sync_parent(path)?;
+        let short_hash = digest[..6]
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>();
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|_| FormatError::Invalid("clock".into()))?
+            .as_nanos();
+        let archived = dir.join(format!("{nanos}-{previous_revision}-{short_hash}.bak"));
+        publish_bytes(&archived, &old)?;
+        if fs::read(&archived)? != old {
+            return Err(FormatError::Integrity(archived.display().to_string()));
+        }
+        predecessor = Some((archived, old));
         #[cfg(test)]
-        crate::save_crash_tests::boundary("after_replace");
-        Ok(predecessor.map(|(native, old)| {
-            crate::recovery::Ticket::queue(
-                crate::recovery::Source {
-                    project: Some(owner.0.to_owned()),
-                    id: owner.1,
-                    path: path.to_owned(),
-                    revision: previous_revision,
-                },
-                native,
-                &old,
-            )
-        }))
-    })();
-    if operation.is_err() {
-        let _ = fs::remove_file(&temp);
+        crate::save_crash_tests::boundary("after_archive");
     }
-    operation
+    #[cfg(test)]
+    crate::save_crash_tests::boundary("before_replace");
+    #[cfg(test)]
+    crate::save_crash_tests::intervene("before_replace", path);
+    if let Some((archived, old)) = &predecessor
+        && (fs::read(path)? != *old || fs::read(archived)? != *old || archived.is_symlink())
+    {
+        return Err(FormatError::Invalid(
+            "Predecessor changed before replacement".into(),
+        ));
+    }
+    check()?;
+    match previous {
+        Previous::Selected { hash: None, .. } => {
+            // An absent predecessor must stay absent up to publication.
+            temp.persist_noclobber(path).map_err(|e| e.error)?;
+        }
+        Previous::Selected { .. } if path.is_symlink() => return Err(conflict()),
+        _ => temp.persist(path).map_err(|e| e.error)?,
+    }
+    sync_parent(path)?;
+    #[cfg(test)]
+    crate::save_crash_tests::boundary("after_replace");
+    Ok(predecessor.map(|(native, old)| {
+        crate::recovery::Ticket::queue(
+            crate::recovery::Source {
+                project: Some(owner.0.to_owned()),
+                id: owner.1,
+                path: path.to_owned(),
+                revision: previous_revision,
+            },
+            native,
+            &old,
+        )
+    }))
 }
 
 pub fn retained_versions(path: &Path, document_id: Id) -> Result<Vec<PathBuf>, FormatError> {

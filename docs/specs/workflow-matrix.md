@@ -3623,3 +3623,10 @@ DC-373–376 retain table editing, generated schedules, controlled templates and
 ### 2026-12-27 · 0.15 M2 · PRJ-001/003/005
 
 [Benchmark contract](015-m02.md) · [Workloads and evidence](../verification/015-m02.md). Native changed-save and selected-document checks use synthetic additions. Power IO and CM5 IO compare real CLI no-edit writes, reopened MCP data and unchanged file bytes. This measurement adds no desktop interactions. M1 covers existing controls. No crash, electrical, hosted or visual parity inference.
+
+### 2026-12-27 · 0.15 M3 · PRJ-001/003/005
+
+[Contract](015-m03.md) · [Review](../verification/015-m03.md)
+
+- Design · Typed and opaque data survived warm series, PCB-only publication protected siblings. Changed predecessor after selection rejected, including resume. Dirty external changes before selection and full interruption handling continue in M6.
+- Interaction · Linux KWin X11 and native Wayland, disposable Power IO. Drag C1 down, Ctrl+S, Ctrl+Z, open PCB and File → Save All. Quit and reopen, all design bytes match. No new control or alternate entry observation. The file change does not imply cross-platform parity.

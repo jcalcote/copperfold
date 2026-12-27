@@ -79,11 +79,36 @@ fn put_u64(out: &mut Vec<u8>, v: u64) {
     out.extend_from_slice(&v.to_le_bytes());
 }
 
+// Native fields usually fit in the low word. Sparse extension IDs use
+// a set so duplicate checks stay linear even for a full u16 namespace.
+#[derive(Default)]
+struct FieldIds {
+    low: u128,
+    high: HashSet<u16>,
+}
+
+impl FieldIds {
+    fn insert(&mut self, id: u16) -> bool {
+        if id >= 128 {
+            return self.high.insert(id);
+        }
+        let bit = 1u128 << id;
+        let fresh = self.low & bit == 0;
+        self.low |= bit;
+        fresh
+    }
+}
+
 fn encode_records(records: &[Record]) -> Result<Vec<u8>, FormatError> {
     let mut out = Vec::new();
     for record in records {
-        let mut payload = Vec::new();
-        let mut seen = HashSet::new();
+        put_u16(&mut out, record.tag);
+        put_u16(&mut out, u16::from(record.required));
+        out.extend_from_slice(record.id.as_bytes());
+        let length_at = out.len();
+        put_u32(&mut out, 0);
+        let start = out.len();
+        let mut seen = FieldIds::default();
         for field in &record.fields {
             if !seen.insert(field.id) {
                 return Err(FormatError::Invalid("duplicate field ID".into()));
@@ -91,30 +116,21 @@ fn encode_records(records: &[Record]) -> Result<Vec<u8>, FormatError> {
             if !(1..=9).contains(&field.wire_type) {
                 return Err(FormatError::Invalid("unknown wire type".into()));
             }
-            put_u16(&mut payload, field.id);
-            payload.push(field.wire_type);
-            payload.push(u8::from(field.required));
+            put_u16(&mut out, field.id);
+            out.push(field.wire_type);
+            out.push(u8::from(field.required));
             put_u32(
-                &mut payload,
+                &mut out,
                 field
                     .bytes
                     .len()
                     .try_into()
                     .map_err(|_| FormatError::TooLarge)?,
             );
-            payload.extend_from_slice(&field.bytes);
+            out.extend_from_slice(&field.bytes);
         }
-        put_u16(&mut out, record.tag);
-        put_u16(&mut out, u16::from(record.required));
-        out.extend_from_slice(record.id.as_bytes());
-        put_u32(
-            &mut out,
-            payload
-                .len()
-                .try_into()
-                .map_err(|_| FormatError::TooLarge)?,
-        );
-        out.extend_from_slice(&payload);
+        let len = u32::try_from(out.len() - start).map_err(|_| FormatError::TooLarge)?;
+        out[length_at..start].copy_from_slice(&len.to_le_bytes());
     }
     Ok(out)
 }
@@ -173,7 +189,7 @@ fn decode_records(data: &[u8]) -> Result<Vec<Record>, FormatError> {
             .map_err(|_| FormatError::TooLarge)?;
         let mut fields_cursor = Cursor::new(cursor.take(len)?);
         let mut fields = Vec::new();
-        let mut seen = HashSet::new();
+        let mut seen = FieldIds::default();
         while !fields_cursor.done() {
             let field_id = fields_cursor.u16()?;
             let wire_type = fields_cursor.u8()?;
@@ -237,6 +253,7 @@ pub fn write(path: &Path, document: &NativeDocument) -> Result<(), FormatError> 
         return Err(FormatError::Invalid("document kind".into()));
     }
     let mut streams = BTreeMap::<String, Vec<u8>>::new();
+    let mut digests = BTreeMap::new();
     let mut record_count = 0_u32;
     for name in expected_streams(document.kind) {
         let records = document
@@ -265,7 +282,9 @@ pub fn write(path: &Path, document: &NativeDocument) -> Result<(), FormatError> 
                 &mut header,
                 data.len().try_into().map_err(|_| FormatError::TooLarge)?,
             );
-            header.extend_from_slice(&hash(&data));
+            let digest = hash(&data);
+            header.extend_from_slice(&digest);
+            digests.insert(name, digest);
             streams.insert(format!("{prefix}/Header"), header);
         }
         streams.insert(name.to_owned(), data);
@@ -305,7 +324,12 @@ pub fn write(path: &Path, document: &NativeDocument) -> Result<(), FormatError> 
             &mut integrity,
             data.len().try_into().map_err(|_| FormatError::TooLarge)?,
         );
-        integrity.extend_from_slice(&hash(data));
+        integrity.extend_from_slice(
+            &digests
+                .get(name.as_str())
+                .copied()
+                .unwrap_or_else(|| hash(data)),
+        );
     }
     streams.insert("Integrity".into(), integrity);
     let mut file = cfb::create(path)?;
@@ -338,6 +362,7 @@ fn read_compound<T: Read + std::io::Seek>(
         .read_to_end(&mut integrity)?;
     let mut cursor = Cursor::new(&integrity);
     let mut streams = BTreeMap::<String, Vec<u8>>::new();
+    let mut digests = BTreeMap::new();
     while !cursor.done() {
         let len = cursor.u16()? as usize;
         let name = std::str::from_utf8(cursor.take(len)?)
@@ -354,6 +379,7 @@ fn read_compound<T: Read + std::io::Seek>(
         if data.len() != size || hash(&data).as_slice() != digest {
             return Err(FormatError::Integrity(name));
         }
+        digests.insert(name.clone(), digest);
         if streams.insert(name.clone(), data).is_some() {
             return Err(FormatError::Invalid("duplicate stream".into()));
         }
@@ -408,7 +434,7 @@ fn read_compound<T: Read + std::io::Seek>(
             let mut sh = Cursor::new(stream_header);
             if sh.u32()? != decoded.len() as u32
                 || sh.u64()? != data.len() as u64
-                || sh.take(32)? != hash(data)
+                || sh.take(32)? != digests[name]
                 || !sh.done()
             {
                 return Err(FormatError::Integrity(header_name));
@@ -442,3 +468,7 @@ fn read_compound<T: Read + std::io::Seek>(
         extra_streams: streams,
     })
 }
+
+#[cfg(test)]
+#[path = "cfb_tests.rs"]
+mod tests;

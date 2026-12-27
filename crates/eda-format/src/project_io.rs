@@ -80,7 +80,11 @@ fn validate_bom(d: &eda_model::bom::Document) -> Result<(), FormatError> {
     d.settings.validate().map_err(FormatError::Invalid)
 }
 fn read_drawing(path: &Path) -> Result<eda_model::project::DrawingFile, FormatError> {
-    serde_json::from_slice(&fs::read(path)?).map_err(|e| FormatError::Invalid(e.to_string()))
+    parse_drawing(&fs::read(path)?)
+}
+
+fn parse_drawing(bytes: &[u8]) -> Result<eda_model::project::DrawingFile, FormatError> {
+    serde_json::from_slice(bytes).map_err(|e| FormatError::Invalid(e.to_string()))
 }
 pub fn load_project(manifest_path: &Path) -> Result<ProjectState, FormatError> {
     preview_member(manifest_path, None)
@@ -1332,15 +1336,17 @@ fn save_bytes(
     owner: (&Path, Id),
     path: &Path,
     archive: &Path,
-    previous_revision: u64,
+    previous: history::Previous<'_>,
     bytes: &[u8],
     binary: bool,
 ) -> Result<(), FormatError> {
+    #[cfg(test)]
+    crate::save_crash_tests::intervene("before_archive", path);
     if let Some(ticket) = history::save_member_checked(
         owner,
         path,
         archive,
-        previous_revision,
+        previous,
         bytes,
         |temp| {
             if binary {
@@ -1544,14 +1550,26 @@ pub fn prior_revision(path: &Path, kind: Option<DocumentKind>) -> Result<Option<
     if !path.exists() {
         return Ok(None);
     }
-    match kind {
-        Some(DocumentKind::ActiveBom) => Ok(Some(parse_bom(&fs::read(path)?)?.revision)),
-        Some(DocumentKind::Drawing) => Ok(Some(read_drawing(path)?.revision)),
-        Some(DocumentKind::OutputJob) => {
-            Ok(Some(parse_output_job(&fs::read_to_string(path)?)?.revision))
+    revision_from_bytes(&fs::read(path)?, kind).map(Some)
+}
+
+fn revision_from_bytes(bytes: &[u8], kind: Option<DocumentKind>) -> Result<u64, FormatError> {
+    let text = || std::str::from_utf8(bytes).map_err(|_| FormatError::Invalid("UTF-8".into()));
+    Ok(match kind {
+        Some(DocumentKind::ActiveBom) => parse_bom(bytes)?.revision,
+        Some(DocumentKind::Drawing) => parse_drawing(bytes)?.revision,
+        Some(DocumentKind::OutputJob) => parse_output_job(text()?)?.revision,
+        None => parse_project(text()?)?.revision,
+        _ => cfb::read_bytes(bytes)?.revision,
+    })
+}
+
+impl SaveEntry {
+    fn previous(&self) -> history::Previous<'_> {
+        history::Previous::Selected {
+            revision: self.prior_revision.unwrap_or_default(),
+            hash: self.prior_hash.as_deref(),
         }
-        None => Ok(Some(parse_project(&fs::read_to_string(path)?)?.revision)),
-        _ => Ok(Some(cfb::read(path)?.revision)),
     }
 }
 
@@ -1653,12 +1671,52 @@ fn retry_documents(
             (manifest_path, item.id),
             &item.path,
             &history::member_dir(root, project, item.id)?,
-            entry.prior_revision.unwrap_or_default(),
+            entry.previous(),
             &item.bytes,
             item.binary,
         )?;
     }
     Ok(())
+}
+
+// A changed member is selected against one snapshot. Never reopen the
+// destination to infer a different predecessor for the journal or archive.
+struct Selection {
+    revision: Option<u64>,
+    hash: Option<String>,
+}
+
+fn select_change(
+    path: &Path,
+    target: &[u8],
+    kind: Option<DocumentKind>,
+    new: bool,
+) -> Result<Option<Selection>, FormatError> {
+    let exists = path.try_exists()?;
+    if path.is_symlink() || (new && exists) {
+        return Err(FormatError::Invalid(format!(
+            "Destination occupied: {}",
+            path.display()
+        )));
+    }
+    let selected = if exists {
+        let bytes = fs::read(path)?;
+        if bytes == target {
+            return Ok(None);
+        }
+        Selection {
+            revision: Some(revision_from_bytes(&bytes, kind)?),
+            hash: Some(digest(&bytes)),
+        }
+    } else {
+        Selection {
+            revision: None,
+            hash: None,
+        }
+    };
+    #[cfg(test)]
+    crate::save_crash_tests::intervene("selected", path);
+    Ok(Some(selected))
 }
 
 struct Pending {
@@ -1886,47 +1944,35 @@ fn replace_group(
     }
     prepare_save(manifest_path)?;
     let mut changed = Vec::new();
+    let mut entries = Vec::new();
     for item in pending {
-        if new.contains(&item.id) && (item.path.try_exists()? || item.path.is_symlink()) {
-            return Err(FormatError::Invalid(format!(
-                "Destination occupied: {}",
-                item.path.display()
-            )));
-        }
-        if !item.path.try_exists()? || fs::read(&item.path)? != item.bytes {
-            changed.push(item);
-        }
+        let Some(Selection {
+            revision: prior_revision,
+            hash: prior_hash,
+        }) = select_change(&item.path, &item.bytes, item.kind, new.contains(&item.id))?
+        else {
+            continue;
+        };
+        let path = item
+            .path
+            .strip_prefix(root)
+            .map_err(|_| FormatError::Invalid("intent path".into()))?
+            .to_string_lossy()
+            .replace('\\', "/");
+        entries.push(SaveEntry {
+            document_id: item.id,
+            path,
+            prior_revision,
+            target_revision: item.revision,
+            prior_hash,
+            target_hash: digest(&item.bytes),
+        });
+        changed.push(item);
     }
     let pending = changed;
     if pending.is_empty() {
         return Ok(());
     }
-    let entries = pending
-        .iter()
-        .map(|item| {
-            let old = if item.path.exists() {
-                Some(fs::read(&item.path)?)
-            } else {
-                None
-            };
-            let prior_hash = old.as_deref().map(digest);
-            let prior_revision = prior_revision(&item.path, item.kind)?;
-            let path = item
-                .path
-                .strip_prefix(root)
-                .map_err(|_| FormatError::Invalid("intent path".into()))?
-                .to_string_lossy()
-                .replace('\\', "/");
-            Ok(SaveEntry {
-                document_id: item.id,
-                path,
-                prior_revision,
-                target_revision: item.revision,
-                prior_hash,
-                target_hash: digest(&item.bytes),
-            })
-        })
-        .collect::<Result<Vec<_>, FormatError>>()?;
     let intent = SaveIntent {
         operation: Id::new_v4(),
         entries,
@@ -2000,7 +2046,7 @@ fn replace_group(
                     (manifest_path, item.id),
                     &item.path,
                     &history::member_dir(root, &state.manifest, item.id)?,
-                    entry.prior_revision.unwrap_or(0),
+                    entry.previous(),
                     &item.bytes,
                     item.binary,
                 )?;
@@ -2105,10 +2151,13 @@ fn replace_one(
         let (path, _, bytes, _) = render_member(root, reference, state, &state.manifest, session)?;
         (path, bytes, Some(reference.kind))
     };
-    if path.try_exists()? && fs::read(&path)? == bytes {
+    let Some(selected) = select_change(&path, &bytes, kind, false)? else {
         return Ok(());
-    }
-    let previous = prior_revision(&path, kind)?.unwrap_or(0);
+    };
+    let previous = history::Previous::Selected {
+        revision: selected.revision.unwrap_or_default(),
+        hash: selected.hash.as_deref(),
+    };
     let binary = kind.is_some_and(|k| {
         !matches!(
             k,

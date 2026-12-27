@@ -17,6 +17,8 @@
 
 [0.15 M2 persistence workloads](../verification/015-m02.md) · PRJ-001/003/005 · Size and correctness controls separately from recovery and interactive checks.
 
+[0.15 M3 incremental persistence](../verification/015-m03.md) · PRJ-001/003/005 · Changed member selection, prior bytes and timings.
+
 ## Tasks
 
 | ID and user task | Altium source and date | Required for 1.0 | Status | Counterpart | Design evidence | Interaction evidence | Gap, next release or deferral reason |

@@ -350,3 +350,128 @@ fn forged_complete_intent_never_retires() {
     }
     fs::remove_dir_all(root).unwrap();
 }
+
+struct Intervention {
+    stage: &'static str,
+    path: std::path::PathBuf,
+    replacement: Option<Vec<u8>>,
+}
+thread_local! {
+    static INTERVENTION: std::cell::Cell<Option<Intervention>> = const { std::cell::Cell::new(None) };
+}
+
+pub(super) fn intervene(stage: &str, path: &Path) {
+    if let Some(change) = INTERVENTION.take() {
+        if change.stage != stage || path != change.path {
+            INTERVENTION.set(Some(change));
+        } else if let Some(bytes) = change.replacement {
+            fs::write(path, bytes).unwrap();
+        } else {
+            fs::remove_file(path).unwrap();
+        }
+    }
+}
+
+#[test]
+fn saves_bind_archive_to_selected_predecessor_even_on_retry() {
+    use crate::project_io::{resume_documents, save_documents};
+    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/power_io_routed/power_io.edaproj");
+    let original = load_project(&source).unwrap();
+    let ids = [original.schematic.id, original.pcb.id];
+    let mut edited = original.clone();
+    edited.schematic.revision += 1;
+    edited.pcb.revision += 1;
+    let mut foreign = crate::cfb::read(&source.with_extension("edapcb")).unwrap();
+    // A different valid version with exactly the same revision.
+    foreign.extra_streams.insert("External".into(), vec![7]);
+    for (mode, stage) in [
+        ("one", "selected"),
+        ("one", "before_archive"),
+        ("group", "selected"),
+        ("group", "before_archive"),
+        ("retry", "before_archive"),
+        ("group", "before_replace"),
+        ("one", "before_replace"),
+    ] {
+        for change in ["replace", "delete", "occupy"] {
+            if stage == "before_replace" && change != "occupy" {
+                continue;
+            }
+            // Retrying a prior-file replacement requires an existing prior.
+            if mode == "retry" && change == "occupy" {
+                continue;
+            }
+            let root = env::temp_dir().join(format!("eda-conflict-{}", Id::new_v4()));
+            let project = root.join("power_io.edaproj");
+            let path = root.join("power_io.edapcb");
+            save_all(&project, &original).unwrap();
+            if mode == "retry" {
+                FAIL_WRITE.set(Some((1, std::io::ErrorKind::StorageFull)));
+                save_documents(&project, &edited, Some(&ids)).unwrap_err();
+            }
+            if change == "occupy" {
+                fs::remove_file(&path).unwrap();
+            }
+            let replacement = (change != "delete")
+                .then(|| crate::project_io::cfb_bytes(&foreign, &root).unwrap());
+            INTERVENTION.set(Some(Intervention {
+                stage,
+                path: path.clone(),
+                replacement: replacement.clone(),
+            }));
+            let error = match mode {
+                "one" => save_one(&project, &edited, ids[1]),
+                "group" => save_documents(&project, &edited, Some(&ids)),
+                _ => resume_documents(&project, &edited, &ids),
+            }
+            .unwrap_err();
+            assert!(INTERVENTION.take().is_none());
+            if stage == "before_replace" {
+                assert!(
+                    matches!(error, crate::FormatError::Io(ref e) if e.kind() == std::io::ErrorKind::AlreadyExists)
+                );
+                assert!(
+                    !root
+                        .read_dir()
+                        .unwrap()
+                        .flatten()
+                        .any(|e| e.path().extension().is_some_and(|x| x == "tmp"))
+                );
+            } else {
+                assert!(
+                    error.to_string().contains("Changed during save"),
+                    "{mode} {stage} {change}: {error}"
+                );
+            }
+            assert_eq!(fs::read(&path).ok(), replacement);
+            assert!(retained_versions(&path, ids[1]).unwrap().is_empty());
+            let intent = inspect_save_intent(&project).unwrap();
+            if mode == "one" {
+                assert!(intent.is_none());
+                if change != "delete" {
+                    assert_eq!(load_project(&project).unwrap(), original);
+                } else {
+                    assert!(load_project(&project).is_err());
+                }
+            } else {
+                let rows = intent.unwrap();
+                assert_eq!(rows[0].state, "target");
+                assert_eq!(
+                    rows[1].state,
+                    if change == "delete" {
+                        "missing"
+                    } else {
+                        "changed"
+                    }
+                );
+                assert_eq!(
+                    rows[1].prior_revision,
+                    (change != "occupy").then_some(original.pcb.revision)
+                );
+                assert!(load_project(&project).is_err());
+            }
+            fs::remove_dir_all(root).unwrap();
+        }
+    }
+}
