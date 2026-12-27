@@ -312,6 +312,16 @@ pub(crate) fn save_member_checked(
             temp.persist_noclobber(path).map_err(|e| e.error)?;
         }
         Previous::Selected { .. } if path.is_symlink() => return Err(conflict()),
+        // A project identity handle may still be open with delete sharing.
+        // Windows needs std's extended rename fallback in that case. Our
+        // staging file was created with ordinary attributes above.
+        #[cfg(windows)]
+        _ => {
+            let mut staged = temp;
+            fs::rename(&staged, path)?;
+            staged.disable_cleanup(true);
+        }
+        #[cfg(not(windows))]
         _ => temp.persist(path).map_err(|e| e.error)?,
     }
     sync_parent(path)?;

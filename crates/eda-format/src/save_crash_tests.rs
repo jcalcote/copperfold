@@ -640,3 +640,18 @@ fn relative_save_retries_private_marker_after_restart() -> anyhow::Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn replace_while_reviewed_identity_is_held() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sheet.cfsch");
+    fs::write(&path, b"prior").unwrap();
+    let id = Id::new_v4();
+    let held = same_file::Handle::from_path(&path).unwrap();
+    crate::history::save_document(&path, id, 1, b"next", |_| Ok(())).unwrap();
+    assert_ne!(held, same_file::Handle::from_path(&path).unwrap());
+    assert_eq!(fs::read(&path).unwrap(), b"next");
+    let backups = retained_versions(&path, id).unwrap();
+    assert_eq!(backups.len(), 1);
+    assert_eq!(fs::read(&backups[0]).unwrap(), b"prior");
+}
