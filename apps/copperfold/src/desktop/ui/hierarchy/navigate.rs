@@ -75,6 +75,42 @@ impl DesktopApp {
                 return;
             }
         }
+        // Automatic flat connectivity joins same-name ports, even on pages
+        // that have sheet symbols without active entries.
+        if let Some(t) = sheet.ports.iter().find(|t| t.id == id)
+            && self
+                .state
+                .as_ref()
+                .is_some_and(|s| s.manifest.automatic_root().is_some())
+            && !full.sheets.iter().any(|p| {
+                full.instances(p.id).next().is_none()
+                    && p.symbols.iter().any(|s| !s.entries.is_empty())
+            })
+        {
+            if let Some(other) = full
+                .sheets
+                .iter()
+                .cycle()
+                .take(full.sheets.len() * 2)
+                .skip_while(|p| p.id != sheet.id)
+                .skip(1)
+                .take(full.sheets.len().saturating_sub(1))
+                .flat_map(|p| &p.ports)
+                .find(|p| p.name.to_lowercase() == t.name.to_lowercase())
+            {
+                let (tab, target, at) = (self.tab_for_object(other.id), other.id, other.position);
+                self.select_tab(tab);
+                if self.tab == tab {
+                    self.set_hierarchy_channel(None);
+                    self.selection.replace(Some(target));
+                    self.focused = Some((tab, at));
+                    self.jump_marker = self.focused;
+                }
+            } else {
+                self.status = "No matching port on another sheet".into();
+            }
+            return;
+        }
         if let Some(t) = sheet.ports.iter().find(|t| t.id == id)
             && let Some((_, sym, parent_instance)) = parent_link(full, sheet.id, instance)
         {
@@ -266,7 +302,7 @@ impl DesktopApp {
         }
     }
 }
-pub(super) fn entry_hit<'a>(
+pub(in crate::desktop::ui) fn entry_hit<'a>(
     p: &egui::Painter,
     view: &View,
     sym: &'a SheetSymbol,

@@ -5,11 +5,13 @@ use eda_engine::library::authoring as lib;
 use eda_model::{Footprint, Symbol};
 use egui::{Key, Modifiers, vec2};
 mod geometry;
+mod locate;
 use geometry::Primitive;
 const TITLES: [&str; 2] = ["SCH Library", "PCB Library"];
 
 #[derive(Default)]
 pub(super) struct Browser {
+    locate: locate::Locate,
     toolbar: graphical::Toolbar,
     readonly: bool,
     loose: bool,
@@ -827,6 +829,9 @@ fn footprint_tools(
     }
 }
 impl Browser {
+    pub(super) fn current_id(&self) -> Option<Id> {
+        self.entries.active
+    }
     pub(super) fn select(&mut self, id: Id) {
         self.entries.click(id, &[id], Modifiers::NONE, false);
         self.owner = None;
@@ -1033,6 +1038,9 @@ impl Browser {
                 .map(|r| r.cells[0].as_str())
                 .unwrap_or_default();
             ui.horizontal_wrapped(|ui| {
+                if self.loose {
+                    ui.menu_button("Edit", |ui| self.locate_menu(ui));
+                }
                 ui.strong(name);
                 if ui.small_button("Fit").clicked() {
                     self.camera = None;
@@ -1058,6 +1066,10 @@ impl Browser {
                 {
                     ui.small("2D preview only · 3D and physical models, text sources and drawing text are not rendered separately.");
                 }
+            }
+            self.locate_controls(ui, s, id, &items, pcb, keyboard);
+            if self.entries.active != Some(id) {
+                return None;
             }
             let editor = symbol.map(graphical::library_view);
             let (next, a) = self.canvas(ui, editor.as_deref(), &items, keyboard);
@@ -1087,12 +1099,14 @@ impl Browser {
         );
         if self.owner != Some(owner) {
             self.owner = Some(owner);
+            self.locate.reset_item();
             self.context_hit = None;
             self.filter = Default::default();
             self.camera = None;
             self.details = Default::default();
             self.zoom_to = false;
             self.magnify = None;
+            self.restore_results(id, owner.1);
         }
         geometry::items(s, id, pcb)
     }

@@ -288,7 +288,7 @@ pub(super) fn match_count(count: usize) -> String {
 
 pub(super) struct Applied {
     visibility: Option<(SelectionFilter, SchematicFilter, u64)>,
-    pub search: Option<similar::Search>,
+    pub search: Option<Vec<similar::Search>>,
     pub ids: Vec<Id>,
     pub display: Display,
     raw: Vec<Id>,
@@ -297,6 +297,23 @@ pub(super) struct Applied {
     revision: ProjectRevision,
 }
 impl Applied {
+    pub(super) fn similar(
+        raw: Vec<Id>,
+        revision: ProjectRevision,
+        display: Display,
+        search: Vec<similar::Search>,
+    ) -> Self {
+        Self {
+            visibility: None,
+            search: Some(search),
+            ids: vec![],
+            raw,
+            display,
+            expr: None,
+            scope: None,
+            revision,
+        }
+    }
     pub(super) fn allows(&self, id: Id) -> bool {
         self.display != Display::Mask || self.ids.binary_search(&id).is_ok()
     }
@@ -309,12 +326,22 @@ impl DesktopApp {
             .is_none_or(|f| f.allows(id))
     }
     pub(super) fn clear_filter(&mut self) {
+        self.clear_navigation();
         if self.tab == Tab::Pcb {
             self.measurement.clear_marks();
             self.highlight_net = None;
             self.board_net_search.clear();
             self.pcb_ui.net_class.clear();
             self.pcb_ui.terminal.clear();
+        }
+        let slot = &mut self.documents.similar[usize::from(self.tab == Tab::Pcb)];
+        if let Some(results) = slot
+            && results.tabs.contains(&self.tab)
+        {
+            self.documents
+                .filters
+                .retain(|tab, f| !results.tabs.contains(tab) || f.search.is_none());
+            *slot = None;
         }
         self.documents.filters.remove(&self.tab);
         self.queries[usize::from(self.tab == Tab::Pcb)]
@@ -415,7 +442,7 @@ impl DesktopApp {
                     f.raw = list
                         .rows
                         .iter()
-                        .filter(|r| search.matches(r))
+                        .filter(|r| search.iter().any(|s| s.matches(r)))
                         .map(|r| r.id)
                         .collect();
                 }

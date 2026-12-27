@@ -625,6 +625,10 @@ pub enum Command {
     SetPolygons {
         polygons: Vec<eda_model::pcb::Polygon>,
     },
+    SetLocationMark {
+        slot: u8,
+        position: Point,
+    },
     SetBoardOutline {
         vertices: Vec<Coordinate>,
     },
@@ -4970,6 +4974,18 @@ fn apply_reporting(
             {
                 return Err(EngineError::InvalidGeometry);
             }
+            Ok((vec![state.pcb.board.id], vec![state.pcb.id], vec![]))
+        }
+        Command::SetLocationMark { slot, position } => {
+            if slot >= 10
+                || [position.x, position.y]
+                    .iter()
+                    .any(|v| v.unsigned_abs() >= i64::MAX as u64 / 2)
+            {
+                return Err(EngineError::InvalidGeometry);
+            }
+            state.pcb.board.location_marks.get_or_insert([None; 10])[slot as usize] =
+                Some(position);
             Ok((vec![state.pcb.board.id], vec![state.pcb.id], vec![]))
         }
         Command::SetBoardOutline { vertices } => {

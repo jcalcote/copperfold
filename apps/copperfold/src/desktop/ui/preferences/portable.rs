@@ -114,8 +114,8 @@ pages!(
  General=> [reopen_group,manage_missing,manager,migration] [directional_selection,numeric_unit_suffix] [],
  View=> [restore_documents] [panels.autosave,panels.delay,panels.hide_delay,panels.speed,panels.animate,panels.disable_fractal,panels.hide,last_tab,previous_close,middle_close,bar] [],
  Transparency=> [] [panels.fade,panels.near,panels.far,panels.distance,panels.proximity] [],
- Navigation=> [] [navigation_dim,cross_select,probe_zoom,probe_dim] [],
- Insight=> [] [previews] [],
+ Navigation=> [] [highlight,navigation_dim,cross_select,probe_zoom,probe_dim] [],
+ Insight=> [] [previews,hints] [],
  Projects=> [] [click_mode,files] [],
  Locations=> [] [] [document_path],
  Wheel=> [] [wheel] [],
@@ -168,7 +168,12 @@ impl Preferences {
             "Invalid View or Transparency settings"
         );
         ensure!(
-            self.navigation_dim <= 100 && self.click_mode <= 2 && self.files.valid(),
+            self.hints.delay <= 40
+                && self.highlight.close <= 100
+                && self.highlight.opacity <= 100
+                && self.navigation_dim <= 100
+                && self.click_mode <= 2
+                && self.files.valid(),
             "Invalid Navigation or Projects Panel settings"
         );
         self.recovery.validate()?;
@@ -212,7 +217,7 @@ const FORMAT: &str = "Copperfold Preferences";
 pub(super) fn encode(draft: &Preferences, startup: bool) -> Result<Vec<u8>> {
     let file = File {
         format: FORMAT.into(),
-        version: if startup { 1 } else { 3 },
+        version: if startup { 1 } else { 4 },
         scope: if startup {
             HostScope::Startup
         } else {
@@ -234,10 +239,21 @@ pub(super) fn decode(bytes: &[u8]) -> Result<(Preferences, bool, u32)> {
     ensure!(
         file.format == FORMAT
             && (file.version == 1
-                || matches!(file.version, 2 | 3) && file.scope == HostScope::Project),
-        "Choose Copperfold Preferences version 1, 2 or 3"
+                || matches!(file.version, 2..=4) && file.scope == HostScope::Project),
+        "Choose Copperfold Preferences versions 1 through 4"
     );
     let startup = file.scope == HostScope::Startup;
+    if file.version < 4 && !startup {
+        let mut defaults = Preferences::default().fields(false)?;
+        for key in ["hints", "highlight"] {
+            ensure!(
+                file.settings
+                    .insert(key.into(), defaults.remove(key).unwrap())
+                    .is_none(),
+                "Unexpected navigation settings before version 4"
+            );
+        }
+    }
     let legacy = file.version == 1;
     if file.version < 3 && !startup {
         for (name, pcb) in [("sheet_mouse", false), ("pcb_mouse", true)] {
@@ -450,7 +466,7 @@ mod tests {
         let text = String::from_utf8(encode(&fixture(), false)?)?;
         let file: Value = serde_json::from_str(&text)?;
         for (key, val) in [
-            ("version", json!(4)),
+            ("version", json!(5)),
             ("scope", json!("Startup")),
             ("format", json!("DXPPrf")),
             ("other", json!(1)),
@@ -512,7 +528,7 @@ fn mouse_page_transfer_legacy_and_validation() -> Result<()> {
     assert_eq!(loaded, Preferences::default());
     let mut old: Value = serde_json::from_slice(&bytes)?;
     old["version"] = 2.into();
-    for key in ["sheet_mouse", "pcb_mouse"] {
+    for key in ["sheet_mouse", "pcb_mouse", "hints", "highlight"] {
         old["settings"].as_object_mut().unwrap().remove(key);
     }
     assert_eq!(

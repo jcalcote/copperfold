@@ -381,6 +381,10 @@ impl DesktopApp {
             self.zoom_open = true;
         } else if free::exact_key(ui, Key::J, |m| m.is_none()) {
             self.open_jump();
+        } else if self.tab.is_schematic()
+            && free::exact_key(ui, Key::Home, |m| m.ctrl && !m.shift && !m.alt)
+        {
+            self.jump_origin();
         } else if free::exact_key(ui, Key::Home, |m| m.is_none()) {
             self.navigation.home = true;
         } else {
@@ -549,6 +553,9 @@ impl DesktopApp {
             {
                 camera.scale = camera.scale.max(if pcb { 55. } else { 12. });
             }
+            if self.sch_nets.consume_focus(tab, p) {
+                camera.scale = 3. + self.preferences.highlight.close as f32 * 0.32;
+            }
             let jump = self.jump_marker == Some((tab, p));
             if jump && !pcb && self.selection.single().is_some() {
                 camera.scale = camera.scale.max(10.);
@@ -576,6 +583,17 @@ impl DesktopApp {
             && !self.command_help
             && !egui::Popup::is_any_open(ui.ctx())
             && ui.memory(|m| m.is_above_modal_layer(ui.layer_id()));
+        if active && let Some(pos) = pointer {
+            self.jump.cursor = Some((
+                self.tab,
+                View {
+                    rect,
+                    camera: *camera,
+                    pcb_origin: None,
+                }
+                .native_at_step(pos, 1),
+            ));
+        }
         let region = nav.region.is_some();
         if region && active {
             if r.secondary_clicked() {

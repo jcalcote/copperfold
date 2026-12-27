@@ -248,6 +248,7 @@ impl DesktopApp {
             self.drc_batch(None);
             return;
         }
+        self.clear_project_navigation();
         self.documents.nav.validated = Default::default();
         let check = Check::Erc;
         match self.client.request(operation) {
@@ -334,6 +335,7 @@ impl DesktopApp {
         }
         self.simulation.model_messages(ui);
         self.jump_messages(ui);
+        self.similar_messages(ui);
         for &(a, b) in &self.measurement.readings {
             let row = ui.link(format!(
                 "Distance {}",

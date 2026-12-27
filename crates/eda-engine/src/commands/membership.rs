@@ -822,6 +822,7 @@ impl Command {
             | Self::SetStack { .. }
             | Self::RepourPolygons { .. }
             | Self::SetPolygons { .. }
+            | Self::SetLocationMark { .. }
             | Self::SetBoardOutline { .. }
             | Self::MoveBoard { .. }
             | Self::SetViaDrills { .. }

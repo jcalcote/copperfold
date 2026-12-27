@@ -1,6 +1,12 @@
 use super::*;
+mod graph;
+mod inspect;
+mod model;
+mod panel;
 use eda_engine::channels;
 use eda_engine::connectivity::{CompiledNet, compile};
+pub(super) use model::Key;
+use model::Model;
 
 struct DocumentRow<'a> {
     page: &'a eda_model::schematic::Sheet,
@@ -58,6 +64,9 @@ fn document_rows(full: &eda_model::Schematic, tree: bool) -> Vec<DocumentRow<'_>
 
 #[derive(Default)]
 pub(super) struct NetNavigator {
+    inspect: inspect::State,
+    model: Model,
+    panel: panel::Panel,
     revision: Option<ProjectRevision>,
     nets: Vec<CompiledNet>,
     selected: Option<Id>,
@@ -144,15 +153,29 @@ impl NetNavigator {
                 self.channel = None;
                 self.selected = None;
             }
-            self.nets = if let Some(full) = full {
-                let mut project = state.clone();
-                project.schematic = full.clone();
-                compile(&project)
+            let mut project;
+            let project = if let Some(full) = full {
+                project = state.clone();
+                project.schematic.clone_from(full);
+                &project
             } else {
-                compile(state)
+                state
             };
+            self.nets = compile(project);
             self.nets
                 .sort_by_cached_key(|net| net.names.first().cloned());
+            self.model = Model::build(project, &self.nets);
+            let valid = |key: &Key| self.model.sites.contains_key(&key.base());
+            if self.panel.validated.is_some() && self.panel.validated != revision {
+                self.panel.highlighted.clear();
+                self.panel.active = None;
+                self.panel.validated = None;
+                self.selected = None;
+            }
+            self.panel.active = self.panel.active.filter(valid);
+            self.panel.highlighted.retain(valid);
+            self.panel.expanded.retain(valid);
+            self.panel.board = None;
             self.revision = revision;
         }
     }
@@ -347,204 +370,12 @@ impl DesktopApp {
             self.reveal(PanelTab::Navigator);
         }
     }
-    pub(super) fn schematic_nets_panel(&mut self, ui: &mut egui::Ui) {
-        let Some(state) = &self.state else {
-            return;
-        };
-        self.sch_nets
-            .update(state, self.documents.full_schematic.as_ref(), self.revision);
-        let full = self
-            .documents
-            .full_schematic
-            .as_ref()
-            .unwrap_or(&state.schematic);
-        let mut open = None;
-        ui.strong("Compiled Documents");
-        ui.add_enabled(
-            self.tool == Tool::Select
-                && !self.documents.hierarchy.gesture()
-                && !self.documents.hierarchy.navigate
-                && !self.block_editor.busy()
-                && !self.dragging,
-            egui::Checkbox::new(&mut self.sch_nets.interactive, "Interactive Navigation"),
-        );
-        ui.horizontal_wrapped(|ui| {
-            for (i, name) in ["Full Tree", "Flattened", "Individual"].iter().enumerate() {
-                if ui
-                    .selectable_value(&mut self.sch_nets.scope, i as u8, *name)
-                    .clicked()
-                {
-                    self.sch_nets.channel = None;
-                    self.sch_nets.selected = None;
-                    self.sch_nets.page = None;
-                }
-            }
-        });
-        for row in document_rows(full, self.sch_nets.scope == 0) {
-            let tab = row.page.file.map_or(Tab::Schematic, |f| Tab::Child(f.0));
-            let selected =
-                self.sch_nets.page == Some(row.page.id) && self.sch_nets.channel == row.channel;
-            let pad = "   ".repeat(row.depth);
-            let response = if let Some((_, name)) = row.channel.zip(row.name) {
-                ui.selectable_label(selected, format!("{pad}{name} · compiled"))
-                    .on_hover_text(format!(
-                        "{} · switch to Editor to edit the shared source",
-                        row.page.name
-                    ))
-            } else {
-                ui.selectable_label(selected, format!("{pad}{}", row.page.name))
-                    .on_hover_text("Click to filter compiled objects · double-click for source")
-            };
-            if response.clicked() {
-                self.sch_nets.page = Some(row.page.id);
-                self.sch_nets.channel = row.channel;
-                self.sch_nets.selected = None;
-                if row.channel.is_some() || response.double_clicked() {
-                    open = Some((tab, row.channel));
-                }
-            }
-        }
-        if let Some((tab, compiled)) = open {
-            self.select_tab(tab);
-            if self.tab != tab {
-                return;
-            }
-            self.selection.replace(None);
-            self.documents.hierarchy.compiled = compiled;
-            self.show_trace();
-            return;
-        }
-        if self.sch_nets.scope == 2 && self.sch_nets.page.is_none() {
-            self.sch_nets.page = state.schematic.sheets.first().map(|p| p.id);
-            self.sch_nets.channel = self.documents.hierarchy.compiled;
-        }
-        if self.sch_nets.scope != 2 && ui.link("All documents").clicked() {
-            self.sch_nets.channel = None;
-            self.sch_nets.selected = None;
-            self.sch_nets.page = None;
-        }
-        ui.strong("Nets");
-        for net in &self.sch_nets.nets {
-            if let Some(page) = self.sch_nets.page
-                && !net.pins.iter().any(|pin| {
-                    self.sch_nets
-                        .parts
-                        .get(&pin.component_id)
-                        .is_some_and(|(id, tab, _)| {
-                            self.sch_nets.channel.is_none_or(|t| *tab == Some(t))
-                                && full
-                                    .components
-                                    .iter()
-                                    .any(|part| part.id == *id && part.sheet_id == page)
-                        })
-                })
-                && !net.drawing_ids.iter().any(|id| {
-                    self.sch_nets
-                        .drawings
-                        .get(id)
-                        .is_some_and(|(_, sheet, tab)| {
-                            *sheet == page && self.sch_nets.channel.is_none_or(|t| *tab == Some(t))
-                        })
-                })
-            {
-                continue;
-            }
-            let Some(&id) = net.drawing_ids.first() else {
-                continue;
-            };
-            let name = net
-                .names
-                .first()
-                .cloned()
-                .unwrap_or_else(|| format!("Unnamed · {} pins", net.pins.len()));
-            let selected = self
-                .sch_nets
-                .selected
-                .is_some_and(|old| net.drawing_ids.contains(&old));
-            if ui.selectable_label(selected, name).clicked() {
-                self.sch_nets.selected = Some(id);
-                self.selection.replace(None);
-                self.selection.ids = self.net_selection(net);
-                if let Some(active) = &self.state {
-                    selection::retain_present(&mut self.selection.ids, active, self.tab);
-                }
-            }
-        }
-        if let Some(net) = self.sch_nets.nets.iter().find(|n| {
-            self.sch_nets
-                .selected
-                .is_some_and(|id| n.drawing_ids.contains(&id))
-        }) {
-            ui.strong(format!("Pins on net ({})", net.pins.len()));
-            let mut rows: Vec<_> = net
-                .pins
-                .iter()
-                .filter_map(|pin| {
-                    self.sch_nets
-                        .parts
-                        .get(&pin.component_id)
-                        .map(|(part, instance, name)| {
-                            (
-                                format!("{}-{}", name, pin.number),
-                                *part,
-                                *instance,
-                                pin.position,
-                            )
-                        })
-                })
-                .collect();
-            rows.sort_by(|a, b| a.0.cmp(&b.0));
-            let mut jump = None;
-            for (name, id, instance, at) in rows {
-                if ui.link(name).clicked() {
-                    jump = Some((id, instance, at));
-                }
-            }
-            if let Some((id, instance, at)) = jump {
-                let tab = self.tab_for_object(id);
-                self.select_tab(tab);
-                if self.tab != tab {
-                    return;
-                }
-                self.documents.hierarchy.compiled = instance;
-                self.selection.replace(Some(id));
-                self.focused = Some((tab, at));
-                self.jump_marker = self.focused;
-            }
-        }
-    }
-}
-
-impl DesktopApp {
     pub(super) fn net_tooltip(&mut self, ui: &mut egui::Ui, state: &ProjectState, id: Id) {
         self.sch_nets
             .update(state, self.documents.full_schematic.as_ref(), self.revision);
-        let physical = self.compiled_drawing(id);
-        if let Some(net) = self
-            .sch_nets
-            .nets
-            .iter()
-            .find(|n| n.drawing_ids.contains(&physical))
-        {
-            ui.strong(if net.names.is_empty() {
-                "Unnamed".into()
-            } else {
-                net.names.join(" / ")
-            });
-            ui.label(format!(
-                "Logical net · {} pins · {} objects",
-                net.pins.len(),
-                net.drawing_ids.len()
-            ));
-            ui.label(format!(
-                "Physical connection · {} objects",
-                eda_engine::connectivity::connected_drawing(state, id).len()
-            ));
-            ui.weak("Alt+click to highlight in Navigator");
-        }
+        ui.label(self.sch_nets.names(Key::Drawing(self.compiled_drawing(id))));
     }
 }
-
 #[test]
 fn navigator_preserves_channel_across_net_selection_and_board_return() {
     let dir = tempfile::tempdir().unwrap();
@@ -607,6 +438,39 @@ fn navigator_preserves_channel_across_net_selection_and_board_return() {
         .iter()
         .find(|c| c.designator == "U2")
         .unwrap();
+    let occurrences = [
+        Key::Part(part.id),
+        Key::Part(channels::scoped(second, part.id)),
+    ];
+    app.navigate_project_object(occurrences[1], false, occurrences.into_iter());
+    assert_eq!(app.documents.hierarchy.compiled, Some(second));
+    assert_eq!(app.sch_nets.panel.highlighted, occurrences);
+    let groups = inspect::sheet_groups(&state.schematic, &app.sch_nets.model, &occurrences);
+    assert_eq!(
+        groups,
+        [
+            (
+                Key::Document(child, Some(original)),
+                1,
+                vec![occurrences[0]]
+            ),
+            (Key::Document(child, Some(second)), 1, vec![occurrences[1]])
+        ]
+    );
+    let label_key = Key::Drawing(channels::scoped(second, label.id));
+    let pin = app
+        .sch_nets
+        .model
+        .related(label_key)
+        .into_iter()
+        .find(|k| matches!(k,Key::Pin(id,_) if Key::Part(*id)==occurrences[1]))
+        .unwrap();
+    app.navigate_project_object(pin, true, std::iter::once(pin));
+    assert_eq!(app.sch_nets.panel.highlighted, [pin.net()]);
+    assert!(app.selection.contains(label.id));
+    assert_eq!(app.documents.hierarchy.compiled, Some(second));
+    app.clear_filter();
+    assert!(!app.navigation_highlighted());
     for (tab, name, package) in [
         (
             second,
@@ -626,6 +490,18 @@ fn navigator_preserves_channel_across_net_selection_and_board_return() {
             .find(|n| n.drawing_ids.contains(&app.sch_nets.selected.unwrap()))
             .unwrap();
         assert_eq!(net.names, [name]);
+        let model = &app.sch_nets.model;
+        let part_key = Key::Part(app.compiled_drawing(part.id));
+        assert_eq!(model.sites[&part_key].instance, Some(tab));
+        let key = Key::Drawing(app.compiled_drawing(label.id));
+        assert!(app.sch_nets.names(key).contains(name));
+        let pin = model
+            .related(key)
+            .into_iter()
+            .find(|k| matches!(k, Key::Pin(id, _) if Key::Part(*id) == part_key))
+            .unwrap();
+        assert_eq!(model.net_key(pin), pin);
+        assert_eq!(model.sites[&pin].instance, Some(tab));
         assert!(net.pins.iter().any(|p| {
             app.sch_nets
                 .parts

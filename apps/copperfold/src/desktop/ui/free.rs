@@ -1761,10 +1761,15 @@ impl Files {
             _ => 0,
         };
         let revision = tab.draft.as_ref().map_or(0, Draft::generation);
+        let item = if let Content::Library(lib) = &tab.data {
+            lib.browser.current_id()
+        } else {
+            None
+        };
         insight::trigger(
             r,
             rect,
-            (id, index, &tab.lease.path),
+            (id, index, item, &tab.lease.path),
             revision,
             &tab.lease.path.display().to_string(),
             1,
@@ -1778,11 +1783,15 @@ impl Files {
                             .get(index)
                             .map(|p| insight::Drawing::Sheet(&s.schematic, p)),
                         1 => Some(insight::Drawing::Board(&s.pcb)),
+                        2 | 3 => insight::library(s, item, tab.kind == 3),
                         _ => None,
                     }
                 });
                 insight::Tile {
-                    name: self.short_label(id),
+                    name: drawing.as_ref().and_then(|d| d.name()).map_or_else(
+                        || self.short_label(id),
+                        |name| format!("{} · {name}", self.short_label(id)),
+                    ),
                     file: None,
                     view: drawing.is_some().then_some(Free(id)),
                     message: if drawing.is_none() {

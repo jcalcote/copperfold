@@ -40,6 +40,7 @@ fn empty_project() -> (ProjectState, Id, Id) {
         bindings: vec![],
     };
     let board = Board {
+        location_marks: None,
         land_policies: Default::default(),
         patterns: vec![],
         allow_soldermask_bridges_in_footprints: false,
@@ -295,5 +296,49 @@ fn automatic_wire_dots_follow_tees_on_the_same_sheet() {
     assert_eq!(
         eda_engine::connectivity::wire_junctions(&[trunk, branch, crossing, other_sheet]),
         vec![(sheet, tee)]
+    );
+}
+
+#[test]
+fn numbered_board_marks_are_optional_and_share_board_history() {
+    use eda_format::model_codec::{decode_pcb, encode_pcb};
+    let s = eda_engine::fixture::power_io();
+    let board = s.pcb.clone();
+    let legacy = encode_pcb(&board).unwrap();
+    assert_eq!(decode_pcb(&legacy).unwrap().board.location_marks, None);
+    let mut engine = Engine::new(s);
+    let (p, q) = (Point::new(-113, 7501), Point::new(84027, -19));
+    let mut set = |slot, position| {
+        engine.execute(
+            engine.revision(),
+            Command::SetLocationMark { slot, position },
+        )
+    };
+    set(9, p).unwrap();
+    set(0, q).unwrap();
+    set(9, q).unwrap();
+    assert!(set(10, p).is_err());
+    let transaction_id = engine.undo_tip().unwrap();
+    engine
+        .execute(engine.revision(), Command::Undo { transaction_id })
+        .unwrap();
+    let edited = &engine.snapshot().pcb;
+    assert_eq!(
+        engine.dirty_documents().iter().copied().collect::<Vec<_>>(),
+        vec![board.id]
+    );
+    let marks = edited.board.location_marks.unwrap();
+    assert_eq!(marks[0], Some(q));
+    assert_eq!(marks[9], Some(p));
+    let mut reopened = decode_pcb(&encode_pcb(edited).unwrap()).unwrap();
+    assert_eq!(reopened.board.location_marks.take(), Some(marks));
+    reopened.revision = board.revision;
+    assert_eq!(reopened, board);
+    engine
+        .execute(engine.revision(), Command::Redo { transaction_id })
+        .unwrap();
+    assert_eq!(
+        engine.snapshot().pcb.board.location_marks.unwrap()[9],
+        Some(q)
     );
 }

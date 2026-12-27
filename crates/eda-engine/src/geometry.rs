@@ -933,7 +933,7 @@ fn interpolate(p: P, q: P, t: f64) -> P {
         y: p.y + (q.y - p.y) * t,
     }
 }
-pub(crate) fn closest(p: P, a: P, b: P) -> P {
+pub fn closest(p: P, a: P, b: P) -> P {
     let length = sq(b.x - a.x) + sq(b.y - a.y);
     if length == 0. {
         return a;

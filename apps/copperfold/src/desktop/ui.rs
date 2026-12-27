@@ -1422,6 +1422,7 @@ impl DesktopApp {
                                     }
                             };
                             self.documents.tabs.retain(present);
+                            self.documents.marks.retain(|tab, _| present(tab));
                             self.reconcile_sheet_pane();
                             if !present(&self.tab) {
                                 if self.state.is_none() && self.documents.tabs.is_empty() {
@@ -1657,11 +1658,13 @@ impl DesktopApp {
             if self.documents.tabs.contains(&self.tab) {
                 self.documents
                     .selections
-                    .insert(self.tab, self.selection.ids.clone());
+                    .insert(self.tab, self.selection.in_pick_order());
             }
             self.reset_editor_interaction();
-            self.selection.ids = linked
-                .unwrap_or_else(|| self.documents.selections.remove(&tab).unwrap_or_default());
+            self.selection.restore_ids(
+                linked
+                    .unwrap_or_else(|| self.documents.selections.remove(&tab).unwrap_or_default()),
+            );
         }
         if !self.documents.tabs.contains(&tab) {
             self.documents.tabs.push(tab);
@@ -2212,6 +2215,9 @@ impl DesktopApp {
         use shortcuts::Fixed;
         egui::MenuBar::new().ui(ui, |ui| {
             ui.menu_button("File", |ui| self.fixed_contents(ui, Fixed::File));
+            if active && let Some(i) = self.tab.library() {
+                ui.menu_button("Edit", |ui| self.libraries[i].locate_menu(ui));
+            }
             if active && self.tab == Tab::Stackup {
                 ui.menu_button("Edit", |ui| {
                     ui.add_enabled_ui(self.stack_writable(), |ui| self.stack_ui.controls(ui, true));
@@ -4969,6 +4975,7 @@ impl DesktopApp {
                     .find(|wire| Some(wire.id) == self.selection.single())
                 {
                     ui.strong("Wire");
+                    self.net_tooltip(ui, &state, wire.id);
                     self.primitive_color(ui, wire.id, wire.color, self.preferences.palette.wire);
                     let mut width = wire.width_um.unwrap_or(250);
                     if ui
@@ -6287,27 +6294,18 @@ impl DesktopApp {
                 self.paint_net_tool(ui, &response, &state, &view, color);
                 return;
             }
-            if self.sch_nets.interactive || self.documents.hierarchy.navigate {
-                if response.secondary_clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                    self.sch_nets.interactive = false;
-                    self.documents.hierarchy.navigate = false;
-                    self.status = "Navigation ended".into();
-                    return;
+            if self.inspection_gesture(ui, &response, &view, &state, channel.as_ref()) {
+                if let Some(ch) = channel {
+                    state.schematic = ch;
                 }
-                if self.sch_nets.interactive
-                    && response.clicked()
-                    && let Some(pos) = response.interact_pointer_pos()
-                {
-                    if ui.input(|i| i.modifiers.alt) {
-                        self.probe_at(&state, &view, pos, true);
-                    } else if let Some(id) = wire_at(&state, &view, pos) {
-                        self.navigate_wire(&state, id);
-                    } else if let Some(id) = schematic_component_at(&state, &view, pos, 8.) {
-                        self.selection.replace(Some(id));
-                        self.reveal(PanelTab::Navigator);
-                    }
-                    return;
-                }
+                let painter = ui.painter_at(rect);
+                self.paint_sheet(&painter, &state, &view, &self.selection);
+                return;
+            }
+            if self.documents.hierarchy.navigate && response.secondary_clicked() {
+                self.documents.hierarchy.navigate = false;
+                self.status = "Navigation ended".into();
+                return;
             }
             if self.documents.hierarchy.compiled.is_none()
                 && (self.directive_canvas(ui, &response, &view, &state, virtual_cursor)
@@ -6329,7 +6327,10 @@ impl DesktopApp {
             if self.documents.hierarchy.compiled.is_some() {
                 if let Some(view) = channel {
                     if !self.simulation.is_placing() && !self.simulation.source_hit(&response) {
-                        response.context_menu(|ui| self.clear_validated(ui));
+                        response.context_menu(|ui| {
+                            self.hyperlink_context(ui);
+                            self.clear_validated(ui)
+                        });
                     }
                     state.schematic = view;
                 }
@@ -6340,6 +6341,18 @@ impl DesktopApp {
                     return;
                 }
                 let hits = self.paint_sheet(&ui.painter_at(rect), &state, &view, &self.selection);
+                if self.inspect_sheet(ui, &response, &view, &state, &hits) {
+                    return;
+                }
+                if let Some((tab, p)) = self.jump_marker
+                    && tab == self.tab
+                {
+                    ui.painter_at(rect).circle_stroke(
+                        view.screen(p),
+                        9.,
+                        (2., Color32::from_rgb(218, 109, 24)),
+                    );
+                }
                 if self.simulation_markers(ui, &response, &view, &state) {
                     return;
                 }
@@ -6348,22 +6361,6 @@ impl DesktopApp {
                     if self.tool == Tool::Probe && response.clicked() {
                         self.probe_at(&state, &view, pos, ui.input(|i| i.modifiers.ctrl));
                         return;
-                    }
-                    if let Some(id) = hits
-                        .labels
-                        .iter()
-                        .rev()
-                        .find(|(_, r)| r.contains(pos))
-                        .map(|(id, _)| *id)
-                        .or_else(|| wire_at(&state, &view, pos))
-                    {
-                        if response.clicked() && ui.input(|i| i.modifiers.alt) {
-                            self.navigate_wire(&state, id);
-                            return;
-                        }
-                        response
-                            .clone()
-                            .on_hover_ui(|ui| self.net_tooltip(ui, &state, id));
                     }
                     if self.tool == Tool::Select && response.clicked() {
                         let hit = schematic_component_at(&state, &view, pos, 8.).filter(|id| {
@@ -6441,6 +6438,7 @@ impl DesktopApp {
                     }
                 }
                 response.context_menu(|ui| {
+                    self.hyperlink_context(ui);
                     self.clear_validated(ui);
                     if self.sch_filter.text.active() || !self.selection.captions.is_empty() {
                         if ui.button("Properties").clicked() {
@@ -7611,6 +7609,9 @@ impl DesktopApp {
         {
             self.drawing_overlay(&painter, &view, s);
         }
+        if self.inspect_sheet(ui, &response, &view, &state, &sheet_hits) {
+            return;
+        }
         self.prepare_selection(&painter, &state, &view, &sheet_hits, &response);
         if self.caption_inline(ui, &response, &state, &sheet_hits.captions)
             || self.inline_editor(ui, &response, &state, &sheet_hits)
@@ -7775,26 +7776,6 @@ impl DesktopApp {
             painter.circle_stroke(at, 9., Stroke::new(1.5, Color32::from_rgb(218, 109, 24)));
         }
         self.check_markers(ui, &response, &view, &painter);
-        if self.tab.is_schematic()
-            && self.tool == Tool::Select
-            && !self.dragging
-            && let Some(pos) = response.hover_pos()
-            && let Some(id) = sheet_hits
-                .labels
-                .iter()
-                .rev()
-                .find(|(id, r)| r.contains(pos) && self.sch_filter.labels && self.allows(*id))
-                .map(|(id, _)| *id)
-                .or_else(|| wire_at(&state, &view, pos).filter(|id| self.wire_allowed(*id)))
-        {
-            if response.clicked() && ui.input(|i| i.modifiers.alt) {
-                self.navigate_wire(&state, id);
-                return;
-            }
-            response
-                .clone()
-                .on_hover_ui(|ui| self.net_tooltip(ui, &state, id));
-        }
         if matches!(self.tool, Tool::MoveOutline | Tool::MoveBoard) {
             self.move_board_shape(ui, &response, &painter, &view);
             return;
@@ -8827,6 +8808,9 @@ impl DesktopApp {
     }
 
     fn editor_keys(&mut self, ui: &mut egui::Ui) {
+        if self.cancel_inspection(ui) {
+            return;
+        }
         if self.interrupt_primary(ui) {
             return;
         }
@@ -9029,7 +9013,8 @@ impl DesktopApp {
             && !self.zoom_open
             && !self.block_editor.busy()
             && self.similar.seed.is_none()
-            && !ui.ctx().egui_wants_keyboard_input()
+            && (!ui.ctx().egui_wants_keyboard_input()
+                || self.sch_nets.keyboard_focus(ui) && ui.input(|i| i.key_pressed(egui::Key::X)))
             && !egui::Popup::is_any_open(ui.ctx())
             && ui.memory(|m| m.is_above_modal_layer(ui.layer_id()))
         {

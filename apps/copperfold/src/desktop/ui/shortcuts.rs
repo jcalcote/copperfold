@@ -526,9 +526,13 @@ impl DesktopApp {
         false
     }
     pub(super) fn general_keys(&mut self, ui: &mut egui::Ui) -> bool {
+        // A dock can retain focus after following a link. Preserve the user's
+        // configured Clear Filter chord while the Navigator highlight is active.
+        let panel_input =
+            ui.ctx().egui_wants_keyboard_input() || self.free.docks.has_keyboard_focus();
         if !ui.is_enabled()
-            || ui.ctx().egui_wants_keyboard_input()
-            || self.free.docks.has_keyboard_focus()
+            || ui.ctx().text_edit_focused()
+            || (panel_input && !self.navigation_highlighted())
             || egui::Popup::is_any_open(ui.ctx())
             || !ui.memory(|m| m.is_above_modal_layer(ui.layer_id()))
             || !ui.input(|i| i.focused)
@@ -545,6 +549,20 @@ impl DesktopApp {
             return false;
         }
         if !self.shortcut_idle() {
+            return false;
+        }
+        if panel_input {
+            let editor = self.shortcut_editor();
+            if press(ui, |k, m| {
+                editor
+                    .chord(k, m)
+                    .ok()
+                    .and_then(|ch| editor.owner(editor.table(&self.preferences), &ch))
+                    == Some(ClearFilter)
+            }) {
+                self.invoke(ClearFilter);
+                return true;
+            }
             return false;
         }
         if press(ui, |k, m| k == Key::B && m.is_none()) {

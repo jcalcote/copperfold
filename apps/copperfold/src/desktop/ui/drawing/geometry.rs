@@ -206,7 +206,12 @@ pub(super) fn set_frame(t: &mut SymbolText, a: Point, b: Point) {
         Point::new(size.y, size.x)
     };
 }
-pub(super) fn text_rect(p: &egui::Painter, v: &View, s: &Sheet, t: &SymbolText) -> Rect {
+pub(in crate::desktop::ui) fn text_rect(
+    p: &egui::Painter,
+    v: &View,
+    s: &Sheet,
+    t: &SymbolText,
+) -> Rect {
     render::note(
         &p.with_clip_rect(Rect::NOTHING),
         v,

@@ -3519,3 +3519,17 @@ DC-373–376 retain table editing, generated schedules, controlled templates and
 | W3 | Valid free peers in order with last active and named missing file. Failed batch retained previous draft and invalidated generation. | GTK URI source over editor and Footprints Batch Generator list. Miss, same names in separate folders, repeat, missing path and corrected retry. Separate hosts and unusual transports excluded. |
 | W4 | Board and schematic retained, project unchanged. | Split Vertical, Ctrl+Tab and reverse, tile, merge, horizontal split, panel preview and F4. Focus main window to close. No new physical display-loss, mixed DPI or separate-host results. |
 | W5 | Distinct successor served DRC and persisted new sheet, fresh opener saw it. | Nested and virtual KWin, successor started during 200 ms lock, client presented buffers. Earlier timeout not reproduced. |
+
+### 0.14.0 M7 · Project navigation · 2026-12-26
+
+[Contract and public sources](014-m07.md) · [KWin X11 and native Wayland](../verification/014-m07.md) · [Storage](../adr/0191-location-marks.md). Disposable Power IO fixtures.
+
+| Check | Design outcome | Entry and recovery |
+| --- | --- | --- |
+| N1 | Drawing and two library types showed the inactive page or item without edits. | System → Design Insight, hover inactive tab icon, traverse to preview and click library item. |
+| N2 | IO child and +5V map appeared with logical and physical details. | Hover after hyperlink, Esc and Ctrl+Alt. Alt+double-click probe with ordinary hover disabled. |
+| N3 | No invocation on preview, one expected HTTP(S) destination on request. Invalid scheme explained. | Hover Datasheet, bare URL and invalid target. With preview off, right-click Datasheet → Hyperlink → Open URL to local browser substitute. |
+| N4 | IO2 read-only, correct history targets and power links. | Navigator tab, hierarchy click and double-click, expand component, Show Graph, Back, Forward, Show Signals, Shift+C. System → Navigation, Alt+click C1 before and after including power. |
+| N5 | Board slot overwrite preserved other slot through restart. Schematic same-number slot independent. Fabrication bytes unchanged. | J, Set Location Marks, Location Marks, Ctrl+Z, Ctrl+Y, Ctrl+S, reopen, recall. |
+| N6 | Mask io* returned four physical targets. String J3 at (48, 10) mm. U2_IO2 protected from Delete. | J, Net or String, ?, Enter, type mask and dismiss. Origins coincident in fixture. Empty Error Marker list. Ctrl+Shift+wheel synthetic X11 caveat in DC-025. |
+| N7 | Current and open gave 15, project 17, footprint library 25 pads and symbol library 35 pins. | Shift+F on C1, Apply Open, Cancel Project, repeat and follow U2 through Messages. Repeat from pad and symbol pin using whole library scopes. |

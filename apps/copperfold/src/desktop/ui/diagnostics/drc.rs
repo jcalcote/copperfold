@@ -1444,6 +1444,30 @@ impl DesktopApp {
             }
         });
     }
+    pub(in crate::desktop::ui) fn jump_errors(&self) -> Vec<(String, Point)> {
+        let Some(s) = &self.state else { return vec![] };
+        let Some(report) = self.panel_report().filter(|r| {
+            r.current(self.revision, Some(s)) && self.diagnostics.board.reset != self.revision
+        }) else {
+            return vec![];
+        };
+        let mut rows = vec![];
+        for f in &report.findings {
+            let label = if report.review.applied.contains_key(&finding_key(f)) {
+                format!("Waived · {}", f.rule_id)
+            } else {
+                f.rule_id.clone()
+            };
+            if let Some(p) = f.position {
+                rows.push((label, p))
+            } else {
+                rows.extend(f.object_ids.iter().filter_map(|id| {
+                    object_position(s, Tab::Pcb, *id).map(|p| (label.clone(), p))
+                }));
+            }
+        }
+        rows
+    }
     pub(in crate::desktop::ui) fn drc_markers(&self, v: &View, p: &egui::Painter) {
         if self.tab != Tab::Pcb {
             return;

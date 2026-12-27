@@ -193,3 +193,4 @@ Each dated ADR records a decision, its reason, consequences, and the specificati
 | [0188](0188-shortcut-ownership.md) | Resolve general shortcut ownership within an editor while protecting active tools. |
 | [0189](0189-command-resources.md) | Share command definitions across menu and toolbar occurrences and validate them together with editor shortcuts. |
 | [0190](0190-linux-drop-delivery.md) | Deliver full native Linux file lists to the intended editor or batch dialog. |
+| [0191](0191-location-marks.md) | Keep board locations across reopen and scope transient schematic marks to the document. |

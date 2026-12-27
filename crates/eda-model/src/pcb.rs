@@ -71,6 +71,9 @@ pub struct LandPolicy {
 
 #[derive(Default, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Board {
+    /// Editor bookmarks in native world coordinates, independent of the user origin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location_marks: Option<[Option<Point>; 10]>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub land_policies: std::collections::BTreeMap<Id, LandPolicy>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

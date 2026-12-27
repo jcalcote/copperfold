@@ -22,6 +22,8 @@ pub(super) struct Documents {
     pub hierarchy: super::hierarchy::HierarchyUi,
     pub tabs: Vec<Tab>,
     pub focus: Option<Tab>,
+    pub similar: [Option<similar::Results>; 2],
+    pub marks: HashMap<Tab, [Option<Point>; 10]>,
     pub filters: HashMap<Tab, query_panel::Applied>,
     pub selections: HashMap<Tab, Vec<Id>>,
     pub dirty: HashSet<Id>,
@@ -38,6 +40,8 @@ impl Default for Documents {
             hierarchy: Default::default(),
             tabs: vec![Tab::Schematic],
             focus: Some(Tab::Schematic),
+            similar: Default::default(),
+            marks: Default::default(),
             filters: Default::default(),
             selections: Default::default(),
             dirty: Default::default(),
@@ -222,6 +226,15 @@ impl DesktopApp {
         if tab == Tab::Pcb {
             self.suspend_online();
         }
+        if let Some(i) = tab.library() {
+            // Keep the exact preview item while clearing document-lived tools and marks.
+            let item = self.libraries[i].current_id();
+            self.libraries[i] = Default::default();
+            if let Some(id) = item {
+                self.libraries[i].select(id)
+            }
+        }
+        self.documents.marks.remove(&tab);
         self.documents.selections.remove(&tab);
         self.documents.nav.cameras.remove(&tab);
         if let Tab::Drawing(id) = tab {

@@ -24,6 +24,8 @@ same-file = "1.0.6"
 anyhow.workspace = true
 bytemuck = "1.25"
 form_urlencoded = "1.2.3"
+url = "2.5.9"
+webbrowser = "1.2.8"
 eframe = { workspace = true, features = ["links"] }
 rmcp.workspace = true
 rfd = "=0.18.0"

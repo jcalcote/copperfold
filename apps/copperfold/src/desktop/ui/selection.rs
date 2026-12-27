@@ -5,6 +5,8 @@ use std::collections::BTreeMap;
 #[derive(Default)]
 pub(super) struct Selection {
     pub ids: Vec<Id>,
+    // ids stays sorted for paint-time binary searches.
+    acquisition: Vec<Id>,
     pub antenna: Option<(ProjectRevision, bool)>,
     pub segments: Vec<eda_engine::wire_edit::Span>,
     pub wire_context: Option<Pos2>,
@@ -23,6 +25,7 @@ impl Selection {
     pub(super) fn membership(&self) -> Self {
         Self {
             ids: self.ids.clone(),
+            acquisition: self.acquisition.clone(),
             segments: self.segments.clone(),
             captions: self.captions.clone(),
             all_captions: self.all_captions,
@@ -176,6 +179,7 @@ impl Selection {
         self.segments.clear();
         self.held_vertex = None;
         self.ids.clear();
+        self.acquisition.clear();
         self.antenna = None;
         self.draft = None;
         self.narrowed = None;
@@ -185,6 +189,22 @@ impl Selection {
         self.all_captions = false;
         self.captions.clear();
         self.ids.extend(id);
+        self.acquisition.extend(id);
+    }
+    pub(super) fn in_pick_order(&self) -> Vec<Id> {
+        let mut pending = self.ids.iter().copied().collect::<HashSet<_>>();
+        self.acquisition
+            .iter()
+            .chain(&self.ids)
+            .copied()
+            .filter(|id| pending.remove(id))
+            .collect()
+    }
+    pub(super) fn restore_ids(&mut self, ids: Vec<Id>) {
+        self.acquisition = ids;
+        self.ids.clone_from(&self.acquisition);
+        self.ids.sort_unstable();
+        self.ids.dedup();
     }
     pub fn pick(&mut self, hit: Option<Id>, toggle: bool) {
         self.all_captions = false;
@@ -193,7 +213,10 @@ impl Selection {
             if let Some(id) = hit {
                 if self.ids.contains(&id) {
                     self.ids.retain(|&i| i != id);
+                    self.acquisition.retain(|&i| i != id);
                 } else {
+                    self.acquisition = self.in_pick_order();
+                    self.acquisition.push(id);
                     self.ids.push(id);
                     self.ids.sort_unstable();
                 }
@@ -1391,6 +1414,20 @@ impl DesktopApp {
         self.refresh_selection();
     }
     pub(super) fn selection_choices(&mut self, ui: &mut egui::Ui, select: bool) {
+        if !select
+            && self.tab.is_schematic()
+            && (ui.button("All Sheets    X, D").clicked()
+                || (egui::Popup::is_id_open(ui.ctx(), egui::Id::unique("area_selection"))
+                    && free::exact_key(ui, egui::Key::D, |m| m.is_none())))
+        {
+            self.selection.replace(None);
+            self.documents
+                .selections
+                .retain(|tab, _| !tab.is_schematic());
+            self.clear_navigation();
+            ui.close();
+            return;
+        }
         if ui
             .button(if select { "All    Ctrl+A" } else { "All" })
             .clicked()
@@ -1518,6 +1555,7 @@ impl DesktopApp {
         state: &ProjectState,
         view: &View,
     ) {
+        self.jump_menu(ui);
         self.command_button(ui, EditorAction::ClearFilter);
         if let Some(rev) = self.revision {
             self.object_list.update(state, rev, self.tab);

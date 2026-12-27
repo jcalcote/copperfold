@@ -71,7 +71,6 @@ impl DesktopApp {
             );
         }
         let channel = self.color_channel();
-        self.highlight_validated(painter, view, state);
         let exact = state.manifest.exact_names();
         if exact {
             self.draw_sheet_interfaces(painter, state, view);
@@ -128,6 +127,7 @@ impl DesktopApp {
         }
         directives::paint(painter, view, state, selection);
         compile_mask::paint(painter, view, state, selection);
+        self.paint_navigation(painter, view, state);
         rects
     }
     pub(super) fn paint_board(
@@ -362,6 +362,7 @@ impl DesktopApp {
         let painter = ui.painter_at(rect);
         if tab == Tab::Pcb {
             self.paint_static_board(&painter, s, &view, &selection);
+            self.paint_board_navigation(&painter, &view, s);
         } else {
             painter.rect_filled(rect, 0., Color32::from_rgb(188, 196, 201));
             self.paint_sheet(&painter, s, &view, &selection);

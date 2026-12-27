@@ -1,7 +1,7 @@
 use crate::desktop::surface;
 mod compare;
 mod editing;
-mod navigate;
+pub(super) mod navigate;
 mod placement;
 use compare::Comparison;
 use eda_engine::hierarchy::Edit;
@@ -146,6 +146,8 @@ impl DesktopApp {
                     .iter()
                     .find(|p| {
                         p.id == id
+                            || p.directives.iter().any(|d| d.id == id)
+                            || p.masks.iter().any(|m| m.id == id)
                             || p.ports.iter().any(|t| t.id == id)
                             || p.symbols
                                 .iter()
@@ -418,6 +420,44 @@ impl DesktopApp {
         if choices.is_empty() {
             self.documents.hierarchy.channel_strip = None;
             return None;
+        }
+        if ui.rect_contains_pointer(ui.available_rect_before_wrap())
+            && !ui.ctx().egui_wants_keyboard_input()
+            && !self.snapshot_busy()
+            && !egui::Popup::is_any_open(ui.ctx())
+        {
+            ui.input_mut(|i| {
+                i.events.retain(|event| {
+                    if let egui::Event::MouseWheel {
+                        delta, modifiers, ..
+                    } = event
+                        && modifiers.ctrl
+                        && modifiers.shift
+                        && !modifiers.alt
+                        && *delta != Vec2::ZERO
+                    {
+                        let n = choices.len();
+                        let forward = if delta.y != 0. {
+                            delta.y < 0.
+                        } else {
+                            delta.x < 0.
+                        };
+                        let index = choices.iter().position(|c| Some(c.0) == selected).map_or(
+                            if forward { 0 } else { n - 1 },
+                            |j| {
+                                if forward {
+                                    (j + 1) % n
+                                } else {
+                                    (j + n - 1) % n
+                                }
+                            },
+                        );
+                        selected = Some(choices[index].0);
+                        return false;
+                    }
+                    true
+                })
+            });
         }
         egui::Panel::bottom("compiled channels")
             .resizable(false)
@@ -878,6 +918,13 @@ impl DesktopApp {
         }
         if self.documents.hierarchy.gesture() || self.documents.hierarchy.navigate {
             return true;
+        }
+        // X opens Deselect for inspected ports. Never attempt a flip in a
+        // read-only occurrence, even after Shift+C has cleared highlighting.
+        if self.documents.hierarchy.compiled.is_some()
+            || self.navigation_highlighted() && ui.input(|i| i.key_pressed(egui::Key::X))
+        {
+            return false;
         }
         let Some(state) = &self.state else {
             return false;

@@ -707,47 +707,7 @@ impl DesktopApp {
             Components => self.component_browser(ui),
             Manufacturer => self.manufacturer_panel(ui),
             Pcb => self.board_panel_modes(ui),
-            Navigator => {
-                if self.tab.is_schematic() {
-                    self.schematic_nets_panel(ui)
-                }
-                if let Some(state) = &self.state {
-                    ui.strong("Components");
-                    let sch = self
-                        .documents
-                        .full_schematic
-                        .as_ref()
-                        .unwrap_or(&state.schematic);
-                    let mut chosen = None;
-                    for (c, _, channel, name) in eda_engine::channels::physical_occurrences(sch)
-                        .filter(|(c, _, tab, _)| {
-                            self.sch_nets.page.is_none_or(|p| p == c.sheet_id)
-                                && self.sch_nets.channel.is_none_or(|id| *tab == Some(id))
-                        })
-                    {
-                        if ui
-                            .selectable_label(
-                                self.selection.ids.contains(&c.id)
-                                    && self.documents.hierarchy.compiled == channel,
-                                name,
-                            )
-                            .clicked()
-                        {
-                            chosen = Some((c.id, c.position, channel))
-                        }
-                    }
-                    if let Some((id, p, channel)) = chosen {
-                        let tab = self.tab_for_object(id);
-                        self.select_tab(tab);
-                        if self.tab != tab {
-                            return;
-                        }
-                        self.documents.hierarchy.compiled = channel;
-                        self.selection.replace(Some(id));
-                        self.focused = Some((tab, p))
-                    }
-                }
-            }
+            Navigator => self.schematic_nets_panel(ui),
         }
     }
 }

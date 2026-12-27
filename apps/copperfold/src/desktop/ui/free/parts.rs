@@ -6,7 +6,7 @@ use project_library::Action as Request;
 
 #[derive(Default)]
 pub(super) struct Library {
-    browser: project_library::Browser,
+    pub(super) browser: project_library::Browser,
     editor: Option<(Id, component_editor::Editor)>,
     pub(super) place: Option<Id>,
     dragging: bool,

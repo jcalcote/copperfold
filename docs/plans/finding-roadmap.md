@@ -303,16 +303,9 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-482 | Verify standalone window close after external drop | Desktop | Verification | Undecided | Medium | M22 · Workspace and input | - |
 | DC-255 | Verify chooser ownership | Desktop | Verification | Required | Medium | M22 · Workspace and input | - |
 | DC-315 | Reproduce rapid Wayland selection | Desktop | Verification | Required | Medium | M22 · Workspace and input | - |
-| DC-004 | Preview inactive tabs | Desktop | Usability | Desirable | Medium | M23 · Navigation and editing | - |
-| DC-005 | Inspect related connectivity | Desktop | Usability | Desirable | Large | M23 · Navigation and editing | - |
-| DC-006 | Inspect link destinations | Desktop | Usability | Desirable | Small | M23 · Navigation and editing | - |
-| DC-007 | Configure navigation highlighting | Desktop | Usability | Desirable | Large | M23 · Navigation and editing | - |
-| DC-023 | Save navigation marks | Desktop | Usability | Desirable | Small | M23 · Navigation and editing | - |
-| DC-024 | Jump to additional targets | Desktop | Usability | Desirable | Medium | M23 · Navigation and editing | - |
 | DC-029 | Recall selections and lasso objects | Desktop | Usability | Desirable | Medium | M23 · Navigation and editing | - |
 | DC-032 | Edit list columns and cells | Desktop | Usability | Required | Large | M23 · Navigation and editing | - |
 | DC-033 | Apply grid formulas | Desktop | Advanced | Desirable | Large | M23 · Navigation and editing | - |
-| DC-034 | Search across documents | Desktop | Usability | Desirable | Large | M23 · Navigation and editing | - |
 | DC-035 | Extend filter expressions | Desktop | Advanced | Desirable | Large | M23 · Navigation and editing | - |
 | DC-036 | Cross-select pin groups | Desktop | Usability | Desirable | Large | M23 · Navigation and editing | - |
 | DC-037 | Reposition from cross-selection | Desktop | Usability | Desirable | Medium | M23 · Navigation and editing | - |

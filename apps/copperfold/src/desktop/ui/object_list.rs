@@ -176,6 +176,9 @@ fn pcb_rows(s: &ProjectState) -> Vec<Row> {
     rows
 }
 fn schematic_rows(s: &ProjectState) -> Vec<Row> {
+    sheet_objects(s, &s.schematic)
+}
+pub(super) fn sheet_objects(s: &ProjectState, sch: &eda_model::Schematic) -> Vec<Row> {
     let mut rows = Vec::new();
     let fp: HashMap<_, _> = s
         .footprints
@@ -184,9 +187,9 @@ fn schematic_rows(s: &ProjectState) -> Vec<Row> {
         .map(|f| (f.id, &f.name))
         .collect();
     let symbols: HashMap<_, _> = s.symbols.symbols.iter().map(|f| (f.id, &f.name)).collect();
-    let sheets: HashMap<_, _> = s.schematic.sheets.iter().map(|f| (f.id, &f.name)).collect();
+    let sheets: HashMap<_, _> = sch.sheets.iter().map(|f| (f.id, &f.name)).collect();
     let sheet = |id| sheets.get(&id).map_or("", |v| v.as_str()).to_owned();
-    for c in &s.schematic.components {
+    for c in &sch.components {
         rows.push(
             Row::new(
                 c.id,
@@ -214,7 +217,7 @@ fn schematic_rows(s: &ProjectState) -> Vec<Row> {
             .references([Some(c.symbol_id), None, c.footprint_id]),
         );
     }
-    for d in s.schematic.sheets.iter().flat_map(|p| &p.directives) {
+    for d in sch.sheets.iter().flat_map(|p| &p.directives) {
         rows.push(
             Row::new(
                 d.id,
@@ -241,7 +244,7 @@ fn schematic_rows(s: &ProjectState) -> Vec<Row> {
             .references([Some(d.sheet_id), None, None]),
         );
     }
-    for m in s.schematic.sheets.iter().flat_map(|p| &p.masks) {
+    for m in sch.sheets.iter().flat_map(|p| &p.masks) {
         rows.push(
             Row::new(
                 m.id,
@@ -259,10 +262,9 @@ fn schematic_rows(s: &ProjectState) -> Vec<Row> {
             .references([Some(m.sheet_id), None, None]),
         );
     }
-    for b in s.schematic.sheets.iter().flat_map(|p| &p.buses) {
+    for b in sch.sheets.iter().flat_map(|p| &p.buses) {
         let kind = if b.entry { "Bus Entry" } else { "Bus" };
-        let name = s
-            .schematic
+        let name = sch
             .labels
             .iter()
             .find(|l| {
@@ -289,7 +291,7 @@ fn schematic_rows(s: &ProjectState) -> Vec<Row> {
             .references([Some(b.sheet_id), None, None]),
         );
     }
-    for w in &s.schematic.wires {
+    for w in &sch.wires {
         if let Some(&p) = w.vertices.first() {
             let length: f64 = w
                 .vertices
@@ -317,7 +319,7 @@ fn schematic_rows(s: &ProjectState) -> Vec<Row> {
             );
         }
     }
-    for j in &s.schematic.junctions {
+    for j in &sch.junctions {
         rows.push(
             Row::new(
                 j.id,
@@ -335,7 +337,7 @@ fn schematic_rows(s: &ProjectState) -> Vec<Row> {
             .references([Some(j.sheet_id), None, None]),
         );
     }
-    for l in &s.schematic.labels {
+    for l in &sch.labels {
         rows.push(
             Row::new(
                 l.id,

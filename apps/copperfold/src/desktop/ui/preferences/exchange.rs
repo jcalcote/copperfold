@@ -226,6 +226,10 @@ impl Exchange {
                 let (mut source, limited, version) = portable::decode(&file.bytes)?;
                 let legacy = version == 1;
                 // The two existing pages in older files carried no gestures.
+                if version < 4 {
+                    source.highlight.clone_from(&draft.highlight);
+                    source.hints.clone_from(&draft.hints);
+                }
                 if version < 3 {
                     source.sheet_mouse.clone_from(&draft.sheet_mouse);
                     source.pcb_mouse.clone_from(&draft.pcb_mouse);
@@ -413,8 +417,24 @@ mod tests {
         fields.remove("pcb_shortcuts");
         fields.remove("sheet_mouse");
         fields.remove("pcb_mouse");
+        fields.remove("hints");
+        fields.remove("highlight");
         assert!(portable::decode(&serde_json::to_vec(&file)?).is_err());
         file["version"] = 1.into();
+        for key in ["hints", "highlight"] {
+            let mut invalid = file.clone();
+            let current: serde_json::Value = serde_json::from_slice(&bytes)?;
+            invalid["settings"][key] = current["settings"][key].clone();
+            assert!(portable::decode(&serde_json::to_vec(&invalid)?).is_err());
+        }
+        // Version 1 includes preview and cross-selection settings but cannot
+        // override newer navigation options in the current draft.
+        draft.previews[0] = !source.previews[0];
+        draft.cross_select = !source.cross_select;
+        draft.hints.delay = 27;
+        draft.highlight.graph = true;
+        source.hints.clone_from(&draft.hints);
+        source.highlight.clone_from(&draft.highlight);
         fs::write(&path, serde_json::to_vec(&file)?)?;
         let mut load = Exchange::new(false);
         load.path = path.to_str().unwrap().into();

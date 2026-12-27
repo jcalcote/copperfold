@@ -2,12 +2,13 @@
 //! addressed by editable file plus optional compiled channel, never by name.
 use super::*;
 use eda_engine::{channels, connectivity};
+use schematic_nets::Key;
 use std::collections::BTreeMap;
 
 #[derive(Clone, PartialEq)]
 struct Hit {
     tab: Tab,
-    channel: Option<Id>,
+    key: Key,
     sheet: String,
     object: Id,
     position: Point,
@@ -22,7 +23,7 @@ pub(super) struct Index {
     revision: Option<ProjectRevision>,
     parts: Vec<Entry>,
     nets: Vec<Entry>,
-    filter: Vec<Hit>,
+
     grouping: Option<u8>,
     preference: u8,
 }
@@ -63,7 +64,7 @@ impl Index {
                 let mut record = |object, position| {
                     let hit = Hit {
                         tab,
-                        channel,
+                        key: Key::Drawing(physical(object)),
                         sheet: name.clone(),
                         object,
                         position,
@@ -78,7 +79,8 @@ impl Index {
                     {
                         continue;
                     }
-                    let hit = record(c.id, c.position);
+                    let mut hit = record(c.id, c.position);
+                    hit.key = Key::Part(physical(c.id));
                     let entry = parts.entry(c.physical_id()).or_insert_with(|| Entry {
                         name: c.designator.clone(),
                         comment: c.value.clone(),
@@ -119,6 +121,7 @@ impl Index {
                 .collect::<Vec<_>>();
             for p in net.pins {
                 if let Some(mut hit) = objects.get(&p.component_id).cloned() {
+                    hit.key = Key::Pin(p.component_id, p.symbol_pin_id);
                     hit.position = p.position;
                     hits.push(hit)
                 }
@@ -282,6 +285,7 @@ impl DesktopApp {
             menu(&r.header_response, &mut group);
             index.grouping = (group != f.grouping).then_some(group);
         }
+        let net = selected.is_none();
         if f.nets {
             egui::CollapsingHeader::new(format!("Nets ({})", index.nets.len())).show(ui, |ui| {
                 for (i, e) in index.nets.iter().enumerate() {
@@ -289,65 +293,17 @@ impl DesktopApp {
                 }
             });
         }
-        if let Some((hits, i)) = selected {
-            let h = hits[i].clone();
-            if self.activate(EditorView::Document(h.tab)) {
-                self.show_owner();
-                self.documents.hierarchy.compiled = h.channel;
-                self.focused = Some((h.tab, h.position));
-                self.documents.nav.validated.filter = hits;
-            }
+        if let Some((hits, i)) = selected
+            && self.activate(EditorView::Document(hits[i].tab))
+        {
+            self.show_owner();
+            self.navigate_project_object(hits[i].key, net, hits.iter().map(|h| h.key));
         }
     }
     pub(super) fn clear_validated(&mut self, ui: &mut egui::Ui) {
-        let index = &mut self.documents.nav.validated;
-        if !index.filter.is_empty()
-            && self.revision == index.revision
-            && ui.button("Clear Filter").clicked()
-        {
-            index.filter.clear();
+        if self.navigation_highlighted() && ui.button("Clear Filter").clicked() {
+            self.clear_navigation();
             ui.close();
-        }
-    }
-    pub(super) fn highlight_validated(
-        &self,
-        painter: &egui::Painter,
-        view: &View,
-        state: &ProjectState,
-    ) {
-        let index = &self.documents.nav.validated;
-        if self.revision != index.revision || index.filter.is_empty() {
-            return;
-        }
-        let Some(page) = state.schematic.sheets.first() else {
-            return;
-        };
-        let tab = page.file.map_or(Tab::Schematic, |f| Tab::Child(f.0));
-        let mut ids = HashSet::new();
-        let base = self.documents.full_schematic.as_ref().and_then(|s| {
-            s.instances(page.id)
-                .find(|sym| sym.channel.is_none())
-                .map(|sym| sym.id)
-        });
-        for h in &index.filter {
-            if h.tab == tab
-                && self
-                    .documents
-                    .hierarchy
-                    .compiled
-                    .is_none_or(|c| h.channel.or(base) == Some(c))
-            {
-                ids.insert(h.object);
-                painter.circle_stroke(view.screen(h.position), 10., (4., Color32::GOLD));
-            }
-        }
-        for w in &state.schematic.wires {
-            if ids.contains(&w.id) {
-                painter.add(egui::Shape::line(
-                    w.vertices.iter().map(|p| view.screen(*p)).collect(),
-                    (6., Color32::GOLD),
-                ));
-            }
         }
     }
 }
@@ -370,6 +326,24 @@ mod tests {
                 .iter()
                 .all(|n| index.nets.iter().any(|e| e.name == n.name))
         );
+        for net in connectivity::compile(&s) {
+            if net.names.is_empty() {
+                continue;
+            }
+            let row = index
+                .nets
+                .iter()
+                .find(|e| e.name == net.names.join(" / "))
+                .unwrap();
+            for pin in &net.pins {
+                assert!(
+                    row.hits
+                        .iter()
+                        .any(|h| h.key == Key::Pin(pin.component_id, pin.symbol_pin_id)
+                            && h.position == pin.position)
+                );
+            }
+        }
         assert!(index.nets.iter().any(|e| e.hits.len() > 1));
     }
 }

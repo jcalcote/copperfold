@@ -104,6 +104,7 @@ impl Command {
             Self::PublishStack { .. } | Self::SetStack { .. } => "Edit layer stack",
             Self::RepourPolygons { .. } => "Repour polygons",
             Self::SetPolygons { .. } => "Edit polygons",
+            Self::SetLocationMark { .. } => "Set Location Mark",
             Self::SetBoardOutline { .. } => "Edit board shape",
             Self::MoveBoard { .. } => "Move board",
             Self::SetViaDrills { .. } => "Set via drills",

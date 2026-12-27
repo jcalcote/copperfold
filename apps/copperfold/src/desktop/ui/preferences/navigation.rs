@@ -61,12 +61,12 @@ impl PreferencePage {
             Navigation => (
                 0,
                 "Navigation",
-                "cross select mode probe zoom dim differences",
+                "cross select mode probe zoom dim differences graph power pins display labels ports",
             ),
             Insight => (
                 0,
                 "Design Insight",
-                "project insight document insight preview",
+                "project insight document insight preview connectivity hyperlink delay hints",
             ),
             Projects => (
                 0,
@@ -641,5 +641,148 @@ mod tests {
             app.preferences_dialog.page = visit;
             app.preferences_dialog.visited.remember(visit);
         }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(in crate::desktop::ui) struct Hints {
+    pub connection: bool,
+    pub link: bool,
+    pub delay: u8,
+    pub launch: [[bool; 2]; 4],
+}
+impl Default for Hints {
+    fn default() -> Self {
+        Self {
+            connection: true,
+            link: true,
+            delay: 10,
+            launch: [[false, true], [false, true], [true, true], [true, true]],
+        }
+    }
+}
+impl Hints {
+    pub(super) fn controls(&mut self, ui: &mut egui::Ui) {
+        ui.checkbox(&mut self.connection, "Connectivity Insight");
+        ui.checkbox(&mut self.link, "Hyperlink Insight");
+        ui.horizontal(|ui| {
+            ui.label("Mouse Hover Delay");
+            ui.add(egui::Slider::new(&mut self.delay, 0..=40).show_value(false));
+            ui.label(format!("{:.1} s", self.delay as f32 / 10.));
+        });
+        band(ui, "Connectivity Insight Options");
+        egui::Grid::new("launch").striped(true).show(ui, |ui| {
+            ui.strong("Insight Content to Show");
+            ui.label("Mouse Hover");
+            ui.label("Alt+Double Click");
+            ui.end_row();
+            for (i, label) in [
+                "Document Tree",
+                "Document Preview",
+                "Object Hints",
+                "Hyperlink",
+            ]
+            .iter()
+            .enumerate()
+            {
+                ui.label(*label);
+                for j in 0..2 {
+                    let enabled = if i == 3 {
+                        self.link
+                    } else {
+                        self.connection && (i != 1 || self.launch[0][j])
+                    };
+                    ui.add_enabled(
+                        enabled,
+                        egui::Checkbox::without_text(&mut self.launch[i][j]),
+                    )
+                    .on_hover_text(*label);
+                }
+                ui.end_row();
+            }
+        });
+    }
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(in crate::desktop::ui) struct Highlight {
+    pub select: bool,
+    pub zoom: bool,
+    pub close: u8,
+    pub dim: bool,
+    pub opacity: u8,
+    pub graph: bool,
+    pub power: bool,
+    pub show: [bool; 7],
+}
+impl Default for Highlight {
+    fn default() -> Self {
+        Self {
+            select: true,
+            zoom: true,
+            close: 60,
+            dim: true,
+            opacity: 70,
+            graph: false,
+            power: false,
+            show: [true, true, true, true, true, true, false],
+        }
+    }
+}
+impl Highlight {
+    pub(in crate::desktop::ui) fn display(&mut self, ui: &mut egui::Ui) {
+        egui::Grid::new("objects").num_columns(2).show(ui, |ui| {
+            for (i, label) in [
+                "Pins",
+                "Net Labels",
+                "Ports",
+                "Sheet Entries",
+                "Sheet Connectors",
+                "Sheet Symbols",
+                "Graphical Lines",
+            ]
+            .iter()
+            .enumerate()
+            {
+                ui.checkbox(&mut self.show[i], *label);
+                if i % 2 == 1 {
+                    ui.end_row()
+                }
+            }
+        });
+    }
+    pub(super) fn controls(&mut self, ui: &mut egui::Ui) {
+        band(ui, "Highlight Methods");
+        ui.checkbox(&mut self.select, "Selecting");
+        egui::Grid::new("methods").show(ui, |ui| {
+            for (enabled, label, value, a, b) in [
+                (&mut self.zoom, "Zooming", &mut self.close, "Far", "Close"),
+                (
+                    &mut self.dim,
+                    "Dimming",
+                    &mut self.opacity,
+                    "None",
+                    "Invisible",
+                ),
+            ] {
+                ui.checkbox(enabled, label);
+                ui.label(a);
+                ui.add_enabled(
+                    *enabled,
+                    egui::Slider::new(value, 0..=100).show_value(false),
+                );
+                ui.label(b);
+                ui.end_row();
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.checkbox(&mut self.graph, "Connective Graph");
+            ui.add_enabled(
+                self.graph,
+                egui::Checkbox::new(&mut self.power, "Include Power Parts"),
+            );
+        });
+        band(ui, "Objects to Display");
+        self.display(ui);
+        band(ui, "Cross Select Mode");
     }
 }

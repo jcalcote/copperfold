@@ -8,17 +8,17 @@ pub(super) struct Primitive<'a> {
         eda_engine::geometry::Shape,
         Option<eda_engine::geometry::Shape>,
     )>,
-    kind: &'static str,
-    layer: String,
-    name: String,
-    points: &'a [Point],
+    pub(super) kind: &'static str,
+    pub(super) layer: String,
+    pub(super) name: String,
+    pub(super) points: &'a [Point],
     size: (i64, i64),
     radius: i64,
     drill: (i64, i64),
     filled: bool,
     record: String,
 }
-fn xy(p: Point) -> String {
+pub(super) fn xy(p: Point) -> String {
     format!("{:.5}, {:.5}", lib::length(p.x), lib::length(p.y))
 }
 fn primitive<'a>(
@@ -574,7 +574,7 @@ impl Primitive<'_> {
 }
 impl Browser {
     fn inspect(&mut self, items: &[Primitive<'_>], i: usize) {
-        if self.filter.allowed(i) {
+        if self.filter.mode == 2 || self.filter.allowed(i) {
             self.inspection = Some(items[i].inspect());
         }
     }
@@ -674,6 +674,10 @@ impl Browser {
                     inspect = Some(row.key);
                 }
                 r.context_menu(|ui| {
+                    if ui.button("Find Similar Objects…").clicked() {
+                        self.locate.reference = Some(row.key);
+                        ui.close()
+                    }
                     if ui.button("Properties").clicked() {
                         inspect = Some(row.key);
                         ui.close();
@@ -797,7 +801,7 @@ impl Browser {
                     selected,
                     if allowed { 0 } else { self.filter.mode },
                     pointer,
-                ) && allowed
+                ) && (allowed || self.filter.mode == 2)
                 {
                     hit = Some(i);
                 }
@@ -845,14 +849,31 @@ impl Browser {
         } else if zoom != 1. {
             camera.zoom_at(rect, pointer.unwrap_or(rect.center()), zoom);
         }
-        self.camera = Some(camera);
-        let view = View {
+        let mut view = View {
             pcb_origin: None,
             rect,
             camera,
         };
+        let pointer = self.locate.position(ui, &r, &mut view);
+        self.camera = Some(view.camera);
         let p = ui.painter_at(rect);
         let hit = self.paint(&p, &view, sym, items, pointer);
+        if let Some(at) = self.locate.marker {
+            p.circle_stroke(view.screen(at), 10., (2., Color32::from_rgb(241, 128, 10)));
+        }
+        if self.locate.picking {
+            r.clone().on_hover_cursor(egui::CursorIcon::Crosshair);
+            if r.secondary_clicked() {
+                self.locate.picking = false
+            }
+            if r.clicked()
+                && let Some(i) = hit
+            {
+                self.locate.reference = Some(i);
+                self.locate.picking = false
+            }
+            return (None, None);
+        }
         if let Some(f) = self.magnify {
             if let Some(at) = pointer {
                 let lens = Rect::from_center_size(at, vec2(190., 154.));
@@ -909,8 +930,20 @@ impl Browser {
         if r.secondary_clicked() {
             self.context_hit = hit;
         }
-        let context_hit = self.context_hit.filter(|&i| self.filter.allowed(i));
+        let context_hit = self
+            .context_hit
+            .filter(|&i| self.filter.mode == 2 || self.filter.allowed(i));
         r.context_menu(|ui| {
+            if let Some(i) = context_hit
+                && ui.button("Find Similar Objects…").clicked()
+            {
+                self.locate.reference = Some(i);
+                ui.close()
+            }
+            if ui.button("Jump…    J").clicked() {
+                self.locate.begin_jump();
+                ui.close()
+            }
             ui.menu_button("Tools", |ui| {
                 if sym.is_none() {
                     footprint_tools(ui, &mut self.tools, self.loose, self.readonly);

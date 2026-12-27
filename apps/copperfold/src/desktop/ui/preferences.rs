@@ -15,6 +15,8 @@ pub(super) struct Preferences {
     pub libraries: eda_engine::simulation::discovery::Libraries,
     pub probe_reports: std::collections::BTreeMap<String, eda_model::outputs::Report>,
     pub erc_defaults: Option<std::collections::BTreeMap<String, eda_engine::reporting::ReportMode>>,
+    pub hints: navigation::Hints,
+    pub highlight: navigation::Highlight,
     pub previews: [bool; 2],
     pub files: file_view::Options,
     pub panels: PanelSettings,
@@ -95,6 +97,8 @@ impl Default for Preferences {
             libraries: Default::default(),
             probe_reports: Default::default(),
             erc_defaults: None,
+            hints: Default::default(),
+            highlight: Default::default(),
             previews: Default::default(),
             files: Default::default(),
             panels: Default::default(),
@@ -720,6 +724,9 @@ impl DesktopApp {
     pub(super) fn open_preferences(&mut self) {
         self.open_page(PreferencePage::General);
     }
+    pub(super) fn navigation_preferences(&mut self) {
+        self.open_page(PreferencePage::Navigation)
+    }
     fn open_page(&mut self, page: PreferencePage) {
         // Another desktop may have applied a template location meanwhile.
         if let Ok(saved) = Preferences::load() {
@@ -770,7 +777,7 @@ impl DesktopApp {
                     );
                 }
                 Navigation => {
-                    band(ui, "Navigation");
+                    draft.highlight.controls(ui);
                     ui.checkbox(&mut draft.cross_select, "Cross Select Mode");
                     ui.checkbox(&mut draft.probe_zoom, "Zoom to probed objects");
                     ui.checkbox(&mut draft.probe_dim, "Dim other objects when probing");
@@ -798,6 +805,7 @@ impl DesktopApp {
                     band(ui, "Design Insight");
                     ui.checkbox(&mut draft.previews[0], "Project Insight");
                     ui.checkbox(&mut draft.previews[1], "Document Insight");
+                    draft.hints.controls(ui);
                 }
                 Transparency => {
                     draft.panels.transparency(ui);

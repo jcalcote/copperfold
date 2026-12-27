@@ -1,12 +1,89 @@
 //! A popup owns one bounded page. Rendering advances in slices using the
-//! live immutable model. No snapshot copy, worker queue, file load or lease.
+//! live immutable model. One drawing export can run at a time against a
+//! revision snapshot prepared on refresh, never by reopening a file.
 use super::*;
 use egui::{pos2, vec2};
 use navigation::EditorView;
 
+use eda_engine::publishing::{Book, preview};
+use std::sync::Arc;
 pub(super) enum Drawing<'a> {
+    Symbol(&'a eda_model::Symbol),
+    Footprint(&'a eda_model::Footprint),
+    Paper(&'a Arc<ProjectState>, Id, Option<Id>),
     Board(&'a eda_model::Pcb),
     Sheet(&'a eda_model::Schematic, &'a eda_model::Sheet),
+}
+pub(super) fn library(s: &ProjectState, id: Option<Id>, pcb: bool) -> Option<Drawing<'_>> {
+    let id = id?;
+    if pcb {
+        s.footprints
+            .footprints
+            .iter()
+            .find(|f| f.id == id)
+            .map(Drawing::Footprint)
+    } else {
+        s.symbols
+            .symbols
+            .iter()
+            .find(|f| f.id == id)
+            .map(Drawing::Symbol)
+    }
+}
+impl Drawing<'_> {
+    pub(super) fn name(&self) -> Option<&str> {
+        match self {
+            Self::Symbol(s) => Some(&s.name),
+            Self::Footprint(f) => Some(&f.name),
+            _ => None,
+        }
+    }
+    fn path(&self, i: usize) -> Option<(&[Point], Color32, i32)> {
+        use std::slice::from_ref;
+        match self {
+            Self::Symbol(s) => {
+                if let Some(p) = s.pins.get(i) {
+                    return Some((from_ref(&p.position), Color32::GOLD, 3));
+                }
+                let i = i - s.pins.len();
+                if let Some(line) = s.artwork.get(i) {
+                    return Some((&line.vertices, Color32::LIGHT_BLUE, 0));
+                }
+                s.annotations
+                    .get(i - s.artwork.len())
+                    .map(|a| (from_ref(&a.position), Color32::WHITE, 1))
+            }
+            Self::Footprint(f) => {
+                if let Some(p) = f.pads.get(i) {
+                    return Some((from_ref(&p.position), Color32::GOLD, 4));
+                }
+                let i = i - f.pads.len();
+                if let Some(line) = f.legend.get(i) {
+                    return Some((&line.vertices, Color32::WHITE, 0));
+                }
+                let i = i - f.legend.len();
+                if let Some(h) = f.holes.get(i) {
+                    return Some((from_ref(&h.position), Color32::LIGHT_BLUE, 2));
+                }
+                let i = i - f.holes.len();
+                if let Some(line) = f.details.drawings.get(i) {
+                    return Some((&line.points, Color32::LIGHT_BLUE, 0));
+                }
+                let i = i - f.details.drawings.len();
+                if let Some(line) = f.details.captions.get(i) {
+                    return Some((&line.points, Color32::WHITE, 1));
+                }
+                let i = i - f.details.captions.len();
+                if let Some(line) = f.mask_artwork.get(i) {
+                    return Some((&line.vertices, Color32::LIGHT_GREEN, 0));
+                }
+                f.paste_artwork
+                    .get(i - f.mask_artwork.len())
+                    .map(|line| (line.vertices.as_slice(), Color32::LIGHT_BLUE, 0))
+            }
+            _ => None,
+        }
+    }
 }
 pub(super) struct Tile<'a> {
     pub name: String,
@@ -24,10 +101,18 @@ struct Raster {
     item: usize,
     vertex: usize,
     texture: Option<egui::TextureHandle>,
+    fitting: bool,
+    bounds: Option<(Point, Point)>,
+    paper: Option<std::sync::mpsc::Receiver<Option<egui::ColorImage>>>,
+    problem: Option<&'static str>,
+    pad: Vec<Point>,
 }
 impl Raster {
     fn new(d: &Drawing<'_>) -> Self {
         let (lo, hi) = match d {
+            Drawing::Paper(..) | Drawing::Footprint(_) | Drawing::Symbol(_) => {
+                (Point::default(), Point::default())
+            }
             Drawing::Sheet(_, p) => (Point::default(), Point::new(p.width, p.height)),
             Drawing::Board(b) => {
                 let points = &b.board.outline;
@@ -53,17 +138,126 @@ impl Raster {
             scale,
             item: 0,
             vertex: 0,
+            pad: vec![],
             texture: None,
+            fitting: d.name().is_some(),
+            bounds: None,
+            paper: None,
+            problem: None,
             image: egui::ColorImage::filled([W, H], Color32::from_rgb(19, 29, 39)),
         }
     }
     fn advance(&mut self, d: &Drawing<'_>, budget: &mut usize) -> bool {
+        if let Drawing::Paper(s, id, page) = d {
+            use std::sync::atomic::{AtomicBool, Ordering};
+            static RENDERING: AtomicBool = AtomicBool::new(false);
+            if let Some(rx) = &self.paper {
+                match rx.try_recv() {
+                    Ok(Some(image)) => self.image = image,
+                    Err(std::sync::mpsc::TryRecvError::Empty) => return false,
+                    _ => self.problem = Some("Drawing preview unavailable"),
+                }
+                return true;
+            }
+            if !RENDERING.swap(true, Ordering::AcqRel) {
+                let (tx, rx) = std::sync::mpsc::channel();
+                let (s, id, page) = (Arc::clone(s), *id, *page);
+                self.paper = Some(rx);
+                std::thread::spawn(move || {
+                    struct End;
+                    impl Drop for End {
+                        fn drop(&mut self) {
+                            RENDERING.store(false, Ordering::Release)
+                        }
+                    }
+                    let _end = End;
+                    let _ = tx.send((|| {
+                        let book = Book::read(&s).ok()?;
+                        let doc = book.documents.iter().find(|v| v.id == id)?;
+                        let index = if let Some(p) = page {
+                            doc.sheets.iter().position(|v| v.id == p)?
+                        } else {
+                            0
+                        };
+                        doc.sheets.get(index)?;
+                        let (w, h, bytes) = preview(&doc.render(&s, index).ok()?, 600).ok()?;
+                        Some(egui::ColorImage::from_rgba_unmultiplied(
+                            [w as usize, h as usize],
+                            &bytes,
+                        ))
+                    })());
+                });
+            }
+            return false;
+        }
         while *budget > 0 {
             *budget -= 1;
             let mut i = self.item;
             use std::slice::from_ref as point;
             let mut frame = [Point::default(); 5];
             let (path, color, radius, close): (&[Point], _, _, _) = match d {
+                Drawing::Paper(..) => unreachable!(),
+                Drawing::Symbol(_) | Drawing::Footprint(_) => {
+                    let Some((line, color, width)) = d.path(i) else {
+                        if !self.fitting {
+                            return true;
+                        }
+                        let Some((a, b)) = self.bounds else {
+                            self.problem = Some("Empty item");
+                            return true;
+                        };
+                        let size = [
+                            (b.x as f64 - a.x as f64).max(1.),
+                            (b.y as f64 - a.y as f64).max(1.),
+                        ];
+                        self.scale = ((W - 16) as f64 / size[0]).min((H - 16) as f64 / size[1]);
+                        self.base = [
+                            W as f64 / 2. - (a.x as f64 + b.x as f64) * 0.5 * self.scale,
+                            H as f64 / 2. - (a.y as f64 + b.y as f64) * 0.5 * self.scale,
+                        ];
+                        self.fitting = false;
+                        self.item = 0;
+                        continue;
+                    };
+                    let (line, width) = if let Drawing::Footprint(f) = d
+                        && let Some(pad) = f.pads.get(i)
+                    {
+                        if self.vertex == 0 {
+                            self.pad = eda_engine::geometry::placed_land(
+                                pad,
+                                pad.position.into(),
+                                0,
+                                false,
+                            )
+                            .outline(16)
+                            .into_iter()
+                            .map(|q| Point::new(q.x.round() as i64, q.y.round() as i64))
+                            .collect();
+                            if let Some(&first) = self.pad.first() {
+                                self.pad.push(first)
+                            }
+                        }
+                        (self.pad.as_slice(), 1)
+                    } else {
+                        (line, width)
+                    };
+                    if self.fitting {
+                        if let Some(&v) = line.get(self.vertex) {
+                            let (a, b) = self.bounds.get_or_insert((v, v));
+                            a.x = a.x.min(v.x);
+                            a.y = a.y.min(v.y);
+                            b.x = b.x.max(v.x);
+                            b.y = b.y.max(v.y);
+                            self.vertex += 1;
+                        }
+                        if self.vertex >= line.len() {
+                            self.vertex = 0;
+                            self.item += 1
+                        }
+                        continue;
+                    }
+                    (line, color, width, false)
+                }
                 Drawing::Board(b) => {
                     if i == 0 {
                         (&b.board.outline, Color32::WHITE, 0, true)
@@ -139,7 +333,7 @@ impl Raster {
                 let y = self.base[1] + self.scale * p.y as f64;
                 [
                     self.base[0] + self.scale * p.x as f64,
-                    if matches!(d, Drawing::Board(_)) {
+                    if matches!(d, Drawing::Board(_) | Drawing::Footprint(_)) {
                         H as f64 - y
                     } else {
                         y
@@ -389,18 +583,47 @@ pub(super) fn trigger<'a>(
                                         Default::default(),
                                     ))
                                 }
-                                if let Some(texture) = &raster.texture {
-                                    let scale = (caption.width() / W as f32)
-                                        .min((caption.height() - 18.).max(1.) / H as f32);
-                                    painter.image(
-                                        texture.id(),
-                                        Rect::from_center_size(
-                                            caption.center() + vec2(0., 9.),
-                                            vec2(W as f32, H as f32) * scale,
-                                        ),
-                                        Rect::from_min_max(Pos2::ZERO, pos2(1., 1.)),
-                                        Color32::WHITE,
-                                    );
+                                if let Some(error) = raster.problem {
+                                    message = error;
+                                } else if let Some(texture) = &raster.texture {
+                                    if let Drawing::Symbol(sym) = d
+                                        && sym.artwork.is_empty()
+                                        && sym.pins.len() <= 512
+                                    {
+                                        let rect = Rect::from_min_max(
+                                            caption.min + vec2(0., 18.),
+                                            caption.max,
+                                        )
+                                        .shrink(5.);
+                                        let p = painter.with_clip_rect(rect);
+                                        p.rect_filled(rect, 0., Color32::from_rgb(248, 247, 235));
+                                        let [lo, _, hi, _] = symbol_body_corners(sym);
+                                        let (mut a, mut b) = raster.bounds.unwrap_or((lo, hi));
+                                        a.x = a.x.min(lo.x);
+                                        a.y = a.y.min(lo.y);
+                                        b.x = b.x.max(hi.x);
+                                        b.y = b.y.max(hi.y);
+                                        let view = View {
+                                            rect,
+                                            camera: Camera::fit(rect, (a, b)),
+                                            pcb_origin: None,
+                                        };
+                                        symbol_fields::draw_preview(&p, &view, sym);
+                                    } else {
+                                        let scale = (caption.width() / texture.size_vec2().x).min(
+                                            (caption.height() - 18.).max(1.)
+                                                / texture.size_vec2().y,
+                                        );
+                                        painter.image(
+                                            texture.id(),
+                                            Rect::from_center_size(
+                                                caption.center() + vec2(0., 9.),
+                                                texture.size_vec2() * scale,
+                                            ),
+                                            Rect::from_min_max(Pos2::ZERO, pos2(1., 1.)),
+                                            Color32::WHITE,
+                                        );
+                                    }
                                 } else {
                                     message = "Rendering…";
                                     ctx.request_repaint()
@@ -460,6 +683,7 @@ pub(super) struct Index {
     pub parents: HashMap<Id, Id>,
     docs: HashMap<EditorView, usize>,
     sheets: HashMap<Id, usize>,
+    source: Option<Arc<ProjectState>>,
 }
 impl Index {
     pub fn member<'a>(
@@ -524,6 +748,11 @@ impl Index {
             }
         }
         Self {
+            source: m
+                .documents
+                .iter()
+                .any(|v| v.kind == DocumentKind::Drawing)
+                .then(|| Arc::new(state.clone())),
             parents,
             positions,
             display,
@@ -553,10 +782,19 @@ impl DesktopApp {
             path.display()
         );
         let index = &self.documents.nav.insight;
+        let item = match single {
+            Some(EditorView::Document(Tab::Drawing(id))) => {
+                self.documents.nav.drawing_views.get(&id).map(|v| v.0)
+            }
+            Some(EditorView::Document(tab)) => {
+                tab.library().and_then(|i| self.libraries[i].current_id())
+            }
+            _ => None,
+        };
         trigger(
             r,
             rect,
-            (self.session(), path, single),
+            (self.session(), path, single, item),
             revision.sequence,
             &owner,
             if single.is_some() {
@@ -591,7 +829,9 @@ impl DesktopApp {
                     return tile;
                 }
                 if let EditorView::Document(tab) = v
-                    && (tab.is_schematic() || tab == Tab::Pcb)
+                    && (tab.is_design()
+                        || tab.library().is_some()
+                        || matches!(tab, Tab::Drawing(_)))
                 {
                     if single.is_some()
                         && !self.documents.nav.opened.contains(&doc.id)
@@ -605,7 +845,13 @@ impl DesktopApp {
                             .full_schematic
                             .as_ref()
                             .unwrap_or(&s.schematic);
-                        tile.drawing = if tab == Tab::Pcb {
+                        tile.drawing = if let Tab::Drawing(id) = tab {
+                            index.source.as_ref().map(|s| Drawing::Paper(s, id, item))
+                        } else if let Some(i) = tab.library() {
+                            tile.view = Some(v);
+                            tile.message = "Empty library or no item selected".into();
+                            library(s, item, i == 1)
+                        } else if tab == Tab::Pcb {
                             Some(Drawing::Board(&s.pcb))
                         } else {
                             index
@@ -614,7 +860,10 @@ impl DesktopApp {
                                 .and_then(|&i| sch.sheets.get(i))
                                 .map(|p| Drawing::Sheet(sch, p))
                         };
-                        if tile.drawing.is_some() {
+                        if let Some(d) = &tile.drawing {
+                            if let Some(name) = d.name() {
+                                tile.name = format!("{name} · {}", tile.name);
+                            }
                             tile.view = Some(v);
                             tile.message.clear();
                         }
@@ -629,6 +878,29 @@ impl DesktopApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn eligible_closed_libraries_remember_the_preview_item() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("closed.edaproj");
+        let s = eda_engine::fixture::power_io();
+        eda_format::project_io::save_all(&path, &s).unwrap();
+        let host = Host::start(&path, SessionMode::Visible).unwrap();
+        let mut app = DesktopApp::new(Client::attach(&path).unwrap(), Some(host));
+        for (tab, id) in [
+            (Tab::Symbols, s.symbols.symbols.last().unwrap().id),
+            (Tab::Footprints, s.footprints.footprints.last().unwrap().id),
+        ] {
+            let i = tab.library().unwrap();
+            app.select_tab(tab);
+            app.libraries[i].select(id);
+            app.select_tab(Tab::Schematic);
+            app.finish_close(tab);
+            assert!(!app.documents.tabs.contains(&tab));
+            let item = app.libraries[i].current_id();
+            assert_eq!(item, Some(id));
+            assert!(library(&s, item, i == 1).is_some());
+        }
+    }
     #[test]
     fn insight_only_materializes_visible_tiles() {
         let page = visible_page(100, 10000, 4, |i| {

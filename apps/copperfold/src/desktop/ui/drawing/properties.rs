@@ -192,8 +192,10 @@ fn fields(panel: &mut panel::Panel, ui: &mut egui::Ui, item: &mut Item, placing:
                         if let Some(face) = &d.face {
                             ui.label(format!("{face} · Ubuntu substitute"));
                         }
-                        if let Some(link) = &d.hyperlink {
-                            ui.label(format!("Link · {link}"));
+                        let mut url = d.hyperlink.clone().unwrap_or_default();
+                        ui.label("URL");
+                        if ui.text_edit_singleline(&mut url).changed() {
+                            d.hyperlink = (!url.is_empty()).then_some(url)
                         }
                         ui.horizontal_wrapped(|ui| {
                             let mut color = d.color.unwrap_or([0, 0, 194]);

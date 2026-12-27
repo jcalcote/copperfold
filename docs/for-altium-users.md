@@ -33,6 +33,16 @@ Right-click a missing document and choose **Update File Path…**. A file inside
 
 For Git projects, **Revert Missing File** restores the indexed version without staging other files. **Revert Local Modifications** replaces an existing saved file with its indexed version. Inspect the staged changes and HEAD first.
 
+## Trace a design (current source build)
+
+Open **Preferences → System → Design Insight** to choose what appears on hover and on **Alt+double-click**. Enable Document Tree before Document Preview in the same column. Hover a document icon to inspect its contents. On a schematic, inspect a sheet symbol, part, pin or wire and follow a row to its source. **Ctrl+Alt** during hover brings up the enabled tree without waiting. Press **Esc** to dismiss it. A link preview shows its address locally. Click the address or use **Hyperlink → Open URL** to send a valid web link to the system browser.
+
+Use **View → Panels → Navigator** to filter by sheet, expand a component or net and follow a related object. Select **All** for the whole project. Back and Forward retrace navigation events. **Alt+click** on the sheet follows connectivity. To include a visible board, Alt+click in the panel or during **Interactive Navigation**. Right-click or press **Esc** to end that mode. Configure selection, zoom, dimming and the connective graph in **System → Navigation**. **Shift+C** clears the filter.
+
+Press **J** to jump. Set a numbered mark with the pointer over the intended position, then recall it from **Location Marks**. Save the PCB to keep board marks. Sheet marks expire when you close the document. Choose **Physical** to find a compiled designator. **Ctrl+Shift+wheel** cycles repeated instances. Select **Editor** to edit the shared sheet. On the PCB, enter **?** in Net or String to browse targets.
+
+Press **Shift+F** and pick a reference to find similar objects. Compare Current, Open and Project documents, or narrow a library search to its current definition. **Apply** updates your selection and filtering. **Cancel** discards subsequent changes to the dialog. Follow a result to work on that individual object. Use **Shift+C** to release a mask before editing unrelated objects.
+
 ## Move or reset preferences (current source build)
 
 Open the gear at startup or in a project. In the schematic or PCB editor, **T** then **P** returns to that editor’s last preferences page. Search by page or setting. An asterisk marks a page with pending changes.
@@ -46,7 +56,7 @@ The Copperfold file omits paths, templates, sheet title text, credentials, saved
 
 ## Configure selection and edge panning (current source build)
 
-Open **Preferences → Schematic → Graphical Editing** or **PCB Editor → General**. The settings apply separately to each editor across projects. Older local profiles start with both editors clearing on blank clicks and no Shift requirement. Project preferences files now use version 3. Loading a version 1 or 2 file keeps your current mouse options.
+Open **Preferences → Schematic → Graphical Editing** or **PCB Editor → General**. The settings apply separately to each editor across projects. Older local profiles start with both editors clearing on blank clicks and no Shift requirement. Project preferences files now use version 4. Loading versions 1 through 3 keeps your current navigation highlighting and hover settings. Versions 1 and 2 also preserve your mouse options.
 
 - Turn off **Click Clears Selection** to keep the selection when you click empty space. A plain pick still replaces the previous selection. Shift-click adds or removes one member. Click the sole selected object again to deselect it.
 - Turn on **Shift Click To Select**, choose **Primitives…**, then **All Off**. Check **Wire** on the schematic or **Track** on the PCB. Click **OK**, then **Apply**. Clicking a protected object or dragging it accidentally leaves it in place. Shift-click to select it first. You can still drag a selected member or its handles. Window selection, explicit commands and panel selections keep their own scope. Shift does not bypass a selection filter or unlock copper.
