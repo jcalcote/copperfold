@@ -20,7 +20,7 @@ The [0.11.0 review](0.11.0.md) covered connected editing and project windows. [0
 
 The [0.14.0 audit](../verification/0.14.0-audit.md) records Linux shortcut, navigation, bulk edit and upgrade exercises. See [preview qualification](../verification/014-m15.md) for package and platform checks. The release verification key is provisioned. Public delivery remains unverified. Confirm file chooser ownership and physical input timing on actual desktops.
 
-In 0.15.0 test platform printing, installation and rollback, edited older projects, interrupted saves, large layer stacks and enclosure clearance. Recheck hatch contacts before relying on plotted copper. In 0.16.0 revise and renumber repeated sheets through print, revisit component and drawing edits, constraint transfer, validation, report templates, CAM and local collaboration, and decide remaining single-board scope questions. Repeat the [comprehensive review](../parity/README.md#reports-and-recurring-reviews) in 0.17.0 or 0.18.0.
+In 0.15.0 simplify successful updates (DC-507 in the [register](deferred-capabilities.md)) and test platform printing, installation and rollback, edited older projects, interrupted saves, large layer stacks and enclosure clearance. Recheck hatch contacts before relying on plotted copper. In 0.16.0 revise and renumber repeated sheets through print, revisit component and drawing edits, constraint transfer, validation, report templates, CAM and local collaboration, and decide remaining single-board scope questions. Repeat the [comprehensive review](../parity/README.md#reports-and-recurring-reviews) in 0.17.0 or 0.18.0.
 
 ## Development releases
 
