@@ -113,6 +113,10 @@ def check_versions(live=None):
     parts = read("start/parts")
     assert 'href="../../atlas/"' in parts and 'href="../../atlas/#wizard"' in parts
     assert 'href="start/projects/"' in read("")
+    assert f'href="releases/{live}/"' in read("")
+    assert 'id="desktop-audit"' in read("progress") and "014-m15.md" in read("progress")
+    assert "Help → Check for Updates…" in read("download")
+    assert "Help → Installation &amp; Recovery…" in read("guide")
     assert 'id="migration"' in read("progress")
     assert "013-m12.md" in read("progress")
     projects = read("start/projects")

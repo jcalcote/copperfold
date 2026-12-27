@@ -3607,3 +3607,8 @@ DC-373–376 retain table editing, generated schedules, controlled templates and
 
 - Design result · On prior Power IO copies, U1 X changed from 17 to 18 mm with cancel, apply, undo, redo and restart. Independent document reads agreed. CM5 IO 210 groups matched, no ECO, origin guard blocked output. See DC-506 for the unresolved hatch case.
 - Interaction · KWin X11 and native Wayland. Missing project notice, recent recovery, Projects, cross selection in both directions, Properties, save, reopen and Tools → Design Rule Check passed with the limits recorded in A3. No native Windows or macOS or live Altium comparison. Other paths retain their milestone-specific status.
+
+### 2026-12-26 · 0.14.0 M15 · [Qualification contract](014-m15.md) · [Source inventory](../verification/014-m15-discovery.md) · [Evidence](../verification/014-m15.md)
+
+- Design · Installed Linux archive and disposable 0.13 Power IO. Bulk C1/C3 rename, C2 unchanged, two proposed PCB changes without execution, joint undo/redo and independent saved-state reads. Fresh packaged design unchanged after checks. Solver recovery, package integrity and offline guide controls in Q4.
+- Interaction · KWin X11 and native Wayland. Preferences → View, F12 filter, List Matches, widen SCH List, Edit, Ctrl selection, F2 cancellation and invalid batch, Smart Edit preview, Design → Update PCB Document, Close, undo and save. Tutorial substitutions and replay details in Q1–2. No native Windows/macOS or public update delivery claim.

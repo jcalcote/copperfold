@@ -59,6 +59,25 @@ def verify_guide_links(folder, guide):
             raise ValueError(f"Missing offline guide target: {target}")
 
 
+def verify_documents(folder, version):
+    guide = (folder / "Copperfold for Altium users.md").read_text(encoding="utf-8")
+    if "https://www.altium.com/documentation/altium-designer" not in guide:
+        raise ValueError("Missing Altium documentation reference")
+    if "](filter-expressions.md)" not in guide:
+        raise ValueError("Missing relative filter-expressions.md link")
+    verify_guide_links(folder, guide)
+    filters = (folder / "filter-expressions.md").read_text(encoding="utf-8")
+    anchor = "find-similar-objects-and-reuse-filters"
+    if (f"](Copperfold%20for%20Altium%20users.md#{anchor})" not in filters
+            or "## Find similar objects and reuse filters" not in guide.splitlines()):
+        raise ValueError("Missing return link to Find similar objects")
+    verify_guide_links(folder, filters)
+    notes = (folder / "Release notes.md").read_text(encoding="utf-8")
+    if not notes.startswith(f"# Copperfold {version} "):
+        raise ValueError("Incorrect release notes version")
+    verify_guide_links(folder, notes)
+
+
 def verify(archive):
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
     checksum = archive.with_name(archive.name + ".sha256").read_text().strip()
@@ -68,17 +87,15 @@ def verify(archive):
         folder = Path(tmp)
         shutil.unpack_archive(archive, folder)
         verify_notices((folder / "Third-party notices.txt").read_text(encoding="utf-8"))
-        guide = (folder / "Copperfold for Altium users.md").read_text(encoding="utf-8")
-        assert "https://www.altium.com/documentation/altium-designer" in guide
-        verify_guide_links(folder, guide)
-        verify_guide_links(folder, (folder / "filter-expressions.md").read_text(encoding="utf-8"))
         index, = folder.rglob("COPPERFOLD.json")
         inventory = json.loads(index.read_text(encoding="utf-8"))
         assert archive.name.startswith(f"copperfold-{inventory['version']}-{inventory['target']}.")
         for name, expected in inventory["files"].items():
             assert hashlib.sha256((folder / name).read_bytes()).hexdigest() == expected, name
+        version = inventory["version"].split("-")[0]
+        verify_documents(folder, version)
         if index.parent != folder:
-            verify_guide_links(index.parent, (index.parent / "Copperfold for Altium users.md").read_text(encoding="utf-8"))
+            verify_documents(index.parent, version)
         exe, = [p for p in folder.rglob("*") if p.name in ("copperfold", "copperfold.exe") and p.is_file()]
         build = (folder / "BUILD.txt").read_text(encoding="utf-8")
         assert hashlib.sha256(exe.read_bytes()).hexdigest() in build
@@ -87,7 +104,9 @@ def verify(archive):
             raise ValueError("Disposable build cannot be a CI release artifact")
         if not fixture:
             trust = (Path(__file__).resolve().parents[1] / "apps/copperfold/update-key.hex").read_text().strip()
-            assert build.splitlines()[-1] == f"Update trust {trust or 'unprovisioned'}"
+            if not re.fullmatch("[0-9a-f]{64}", trust) or trust.encode("ascii") not in exe.read_bytes():
+                raise ValueError("Missing embedded release verification key")
+            assert build.splitlines()[-1] == f"Update trust {trust}"
         # No system solver or developer override can mask a broken installation.
         env = dict(os.environ, PATH="")
         env.pop("COPPERFOLD_NGSPICE", None)
@@ -106,7 +125,7 @@ def verify(archive):
         assert abs(volts["values"][30] - 0.84673) < 0.00001
         print("Bundled ngspice passed the Power IO AC sweep.")
         atlas = (folder / "Generic Components.html").read_text(encoding="utf8")
-        version = (folder / "BUILD.txt").read_text().split()[1].split("-")[0]
+        assert build.splitlines()[0] == f"Copperfold {inventory['version']}"
         assert f"COPPERFOLD / {version}<" in atlas
         catalog = Atlas()
         catalog.feed(atlas)

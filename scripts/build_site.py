@@ -238,7 +238,7 @@ def main():
     subprocess.run([sys.executable, ROOT / "scripts/generic_catalog.py", OUT / "atlas/index.html"], check=True)
     resource("atlas/")
     resource("progress/")
-    shell("", "Open-source PCB design", (SITE / "home.html").read_text(encoding="utf-8"))
+    shell("", "Open-source PCB design", (SITE / "home.html").read_text(encoding="utf-8").replace("{{preview}}", LIVE))
 
     versions = sorted((p.stem for p in (ROOT / "docs/releases").glob("*.md")
                        if re.fullmatch(r"\d+\.\d+\.\d+", p.stem) and version(p.stem) <= version(LIVE)),

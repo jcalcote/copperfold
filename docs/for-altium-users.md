@@ -8,15 +8,15 @@ This guide focuses on where Copperfold differs, how to complete common tasks and
 
 ## Install, update and recover
 
-This guide describes the 0.14.0 development build. If you have 0.13.0 or earlier, install the next available version manually. Those versions cannot update themselves. Keep a backup of your entire project directory before saving with a new version.
+This guide describes the 0.14.0 developer preview. If you have 0.13.0 or earlier, download and install 0.14.0 manually. Those versions cannot update themselves. Keep a backup of your entire project directory before saving with a new version.
 
 The managed update walkthrough has been tested on Linux with locally signed packages. Public delivery still needs verification against a published update. Native Windows and macOS installation and recovery remain unverified.
 
-Download the [complete release](https://github.com/jcalcote/copperfold/releases/latest) for your machine. On Windows x64 extract the ZIP and open `copperfold.exe`. On Linux x86-64 extract the GNU tarball and run `./copperfold`. On Apple silicon drag `Copperfold.app` from the extracted tarball to your own Applications folder and open it there. Follow your OS security prompts. Leave policy restrictions in place if launch is denied.
+Download the [complete release](https://github.com/jcalcote/copperfold/releases/latest) for your machine. On Windows x64 extract the ZIP and open `copperfold.exe`. On Linux x86-64 extract the GNU tarball and run `./copperfold`. On Apple silicon drag `Copperfold.app` from the extracted tarball to your own Applications folder and open it there. The Windows executable is unsigned and the Mac app lacks Developer ID signing and notarization. Follow your OS security prompts. Leave policy restrictions in place if launch is denied.
 
 You can stay portable. To register a per-user copy choose **Help → Install Copperfold… → Install for me → Finish installation**. Use the new desktop entry, Start menu shortcut or **Copperfold Managed.app** from then on. Old shortcuts still run the original copy. **Help → Installation & Recovery…** shows the active paths. Point CLI and MCP tools at the stable Installation path. Keep each project and its related files together outside the application directory. Copy the entire example folder before editing.
 
-**Updates.** Release builds check GitHub when the desktop opens. Change **Preferences → System → Installation → Automatic checking → Check frequency** to set another interval or **Never**. A check sends no project details. Choose **Cancel** to keep working. **Help → Check for Updates…** works at any time, including without a project. Review the version, size, installation path and notes. **Update now** downloads and verifies the matching package in the background. From a portable release this also prepares a managed copy of your current version. If you changed the extracted example files, use a freshly extracted package for installation and keep your edited files.
+**Updates.** Release builds check GitHub when the desktop opens. Change **Preferences → System → Installation → Automatic checking → Check frequency** to set another interval or **Never**. A check sends no project details. Choose **Cancel** to keep working. **Help → Check for Updates…** works at any time, including without a project. Review the version, size, installation path and notes. **Update now** downloads the matching package in the background and checks it against a release manifest signed by the owner. This check is separate from OS code signing. From a portable release this also prepares a managed copy of your current version. If you changed the extracted example files, use a freshly extracted package for installation and keep your edited files.
 
 Close other Copperfold windows, background owners and MCP clients before choosing **Restart now**. Review unsaved work normally. Cancelling the review keeps your session open. After restart check that the expected projects and tabs reopened. If a file moved, use **File → Open Project**. A failed startup leaves the last healthy installation active. If checking fails, retry later or download and unpack a fresh portable release separately.
 
@@ -34,7 +34,7 @@ Open **Power IO/power_io.cfproj** from a writable copy of the extracted download
 - **Local templates.** Set **Preferences → Data Management → Templates → Local Templates folder** and choose **Apply**. Put a closed Copperfold project in its own folder there, or use **Add → Local PCB Project** to copy one. A document named `[ProjectName]_Main.cfsch` becomes `Filter_Main.cfsch` when you create Filter. Select the template under **PCB → Local**, review parameters and choose any supporting files you need. **Delete** removes only the selected project manifest. Its design documents remain on disk.
 - **New schematic defaults.** Open **Preferences → Data Management → Templates → Defaults → Add → From File → Schematic**. Select a page template or saved native schematic. Check the preview, then **Confirm default → Apply**. A new sheet gets its own copy of the layout and any sheet notes and drawings, including literal notes. Check them for private information. Circuit objects stay behind. **Revoke** stops using that default and keeps the file registered. To change an existing page use **Load Template**.
 - **New PCB defaults.** In **Preferences → Data Management → Templates → Defaults**, choose **Add → From File → PCB**. Review the shape, stack, holes and restrictions. The new board starts without the original circuit, artwork or source rules. Use a project template to reuse a complete design. Check the Output Job after adding a multilayer board. A complete copper selection expands to the new layers. A deliberate subset stays a subset.
-- **Footprint defaults (current source build).** Choose **File → New → Library → PCB Library** in a project. Press **L** on the canvas. Under **Layers & Colors**, click an eye to toggle visibility or a swatch to change color. Right-click a layer name to add a mechanical layer or component layer pair. For a library with several footprints, choose **Use current settings as library default**. Save the library outside the project. Choose **Preferences → Data Management → Templates → Defaults → Add → From File → Footprint**. This reuses the designated layer settings for manual and wizard creation. Selecting another footprint does not change the library default.
+- **Footprint defaults.** Choose **File → New → Library → PCB Library** in a project. Press **L** on the canvas. Under **Layers & Colors**, click an eye to toggle visibility or a swatch to change color. Right-click a layer name to add a mechanical layer or component layer pair. For a library with several footprints, choose **Use current settings as library default**. Save the library outside the project. Choose **Preferences → Data Management → Templates → Defaults → Add → From File → Footprint**. This reuses the designated layer settings for manual and wizard creation. Selecting another footprint does not change the library default.
 - **Symbol defaults.** In **File → New → Library → Schematic Library** use **Tools → Document Options**. Save a local .cfschlib, then select it under **Preferences → Data Management → Templates → Defaults → Add → From File → Symbol**. New libraries take the grid and display settings. Project components keep separate settings. Inspect hidden pins with both **View → Show Hidden Pins** and **Show All Pins**.
 - **Output Job defaults.** Choose a saved .cfoutjob under **Defaults → Add → From File**. When adding the file to a project, review each job’s layer mapping. **All destination copper** follows stack changes. **Explicit list only** keeps deliberate subsets. A file with project-specific references may need a portable copy first. Copperfold stores several named jobs in one file. Use **Add Job** for another configuration.
 - **Moving a project.** Copy the project directory, including its libraries and setups. The `.cfproj` manifest refers to separate files. A spreadsheet, PDF or model linked by web address still needs network access.
@@ -49,7 +49,7 @@ Right-click a missing document and choose **Update File Path…**. A file inside
 
 For Git projects, **Revert Missing File** restores the indexed version without staging other files. **Revert Local Modifications** replaces an existing saved file with its indexed version. Inspect the staged changes and HEAD first.
 
-## Select related circuitry and place components in order (current source build)
+## Select related circuitry and place components in order
 
 Use **Tools → Cross Probe** to inspect one pin or pad at a time. Click or press **Enter** over the next terminal to move the highlight. Hold **Ctrl** to jump to the related document. End the tool with **Esc** or a right-click.
 
@@ -63,7 +63,7 @@ In a managed project choose **Design → Constraint Manager → Physical**. Clic
 
 For automatic pickup enable Cross Select Mode and press **Ctrl+Shift+Y** in a design editor. A new schematic component selection starts placement on the open PCB. Use a marquee for a group. Pin and net transfer pauses until you toggle automatic pickup off. Keep automatic pickup off when building a group one click at a time.
 
-## Trace a design (current source build)
+## Trace a design
 
 Open **Preferences → System → Design Insight** to choose what appears on hover and on **Alt+double-click**. Enable Document Tree before Document Preview in the same column. Hover a document icon to inspect its contents. On a schematic, inspect a sheet symbol, part, pin or wire and follow a row to its source. **Ctrl+Alt** during hover brings up the enabled tree without waiting. Press **Esc** to dismiss it. A link preview shows its address locally. Click the address or use **Hyperlink → Open URL** to send a valid web link to the system browser.
 
@@ -73,7 +73,7 @@ Press **J** to jump. Set a numbered mark with the pointer over the intended posi
 
 Press **Shift+F** and pick a reference to find similar objects. Compare Current, Open and Project documents, or narrow a library search to its current definition. **Apply** updates your selection and filtering. **Cancel** discards subsequent changes to the dialog. Follow a result to work on that individual object. Use **Shift+C** to release a mask before editing unrelated objects.
 
-## Move or reset preferences (current source build)
+## Move or reset preferences
 
 Open the gear at startup or in a project. In the schematic or PCB editor, **T** then **P** returns to that editor’s last preferences page. Search by page or setting. An asterisk marks a page with pending changes.
 
@@ -84,7 +84,7 @@ Open the gear at startup or in a project. In the schematic or PCB editor, **T** 
 
 The Copperfold file omits paths, templates, sheet title text, credentials, saved layouts, object placement defaults and project data. Check local folders before enabling automatic backups or global history. Copperfold reads its earlier local settings automatically. Altium DXPPrf files are unsupported.
 
-## Configure selection and edge panning (current source build)
+## Configure selection and edge panning
 
 Open **Preferences → Schematic → Graphical Editing** or **PCB Editor → General**. The settings apply separately to each editor across projects. Older local profiles start with both editors clearing on blank clicks and no Shift requirement. Project preferences files now use version 5. Loading versions 1 through 4 keeps your current popup and memory confirmation preferences. Loading versions 1 through 3 keeps your current navigation highlighting and hover settings. Versions 1 and 2 also preserve your mouse options.
 
@@ -99,7 +99,7 @@ During placement or movement, hold the pointer within 14 logical points of a can
 - **Adaptive** defaults to 1200 physical pixels per second. Choose **Mils/Sec** to set a board distance per second. Copperfold estimates vacant space with a 96-point square at the pointer. If it misses component and via centers, track segment bounds and outline segment bounds, motion slows to one quarter.
 - PCB **Re-Center** brings the board location under the pointer to the middle of the view. Both centering modes show an orange target without moving the operating system pointer. Check the preview before placing. Bring the pointer back inside the edge band’s inner boundary to resume ordinary movement.
 
-## Select and recall objects (current source build)
+## Select and recall objects
 
 Use **Edit → Select**, **S** or the selection menu on the Active Bar. Drag a window from left to right for enclosure or right to left for crossing. To trace an irregular group choose **Lasso Select**, hold the left button, draw around whole objects and release. **Shift** adds to the selection. **X → Lasso Deselect** subtracts. **Esc** or right-click cancels. On a PCB, hold **Ctrl** at the start of a rectangle or lasso to pick pads. Start the ordinary rectangle in blank space. **Ctrl**-dragging the body of a selected fill copies it. With **ActiveRoute** open, **Ctrl**-drag selects the connections attached to enclosed pads. Press **Space** to switch to Polyline, click corners and press **Enter** or double-click to finish. Press **Space** again to continue freehand.
 
@@ -117,7 +117,7 @@ Use **Edit → Selection Memory** or **Ctrl+Q**. Each open project keeps eight s
 
 **Mask** dims and protects outsiders. **Select** picks the result and **Zoom** fits it in the active document. Turn off **Clear Existing** to include the existing filter results. Hidden, disabled, masked or missing members are skipped. Clear the filter with **Shift+C** or the lower **Clear** button, then recall again. The **Clear** button in a row erases that slot. **Lock** protects a slot from changes. Configure **Confirm Selection Memory Clear** separately on the two editing preferences pages. Store whole objects with stable IDs. Caption and wire segment selections and sheet decorations do not have separate memory entries.
 
-## Find similar objects and reuse filters (current source build)
+## Find similar objects and reuse filters
 
 1. On Power IO, press **Shift+F** or choose **Edit → Find Similar Objects**, then pick C1. You can also right-click a visible object and choose **Find Similar Objects**. Use the chooser for overlapping items. On a board you can pick a pad independently. A polygon must be on the active layer.
 2. Keep **ObjectKind** on **Same**, enter `C*` beside **Designator**, and switch it to **Same**. The **\* ?** checkbox enables wildcards for edited text. Clear it for literal characters. **Different** requires a value on the candidate. **Any** ignores the row.
@@ -130,7 +130,7 @@ Use **Edit → Selection Memory** or **Ctrl+Q**. Each open project keeps eight s
 
 **Highlighting.** **Mask** mutes and protects outsiders. **Dim** leaves them editable. **Normal** leaves their appearance unchanged. Adjust the schematic mask in Filter or use **View Configuration → View Options → Mask and Dim Settings** on the board. The **[** and **]** keys darken and lighten Dim when idle. [Supported expressions and field limits](filter-expressions.md) include examples for comparing saved data with editor results.
 
-## Revise a selection in SCH List or PCB List (current source build)
+## Revise a selection in SCH List or PCB List
 
 Press **Shift+F12**, use **View → Panels** or open **Panels** on the status bar. The List and canvas share a selection. Start with **F12**, enter `IsPart And Designator Like 'C*'`, apply with Mask and choose **List Matches**. The default scope excludes masked rows. **All objects** shows them dimmed and protected. **Dim** alone leaves outsiders available. Click the scope links to change document or object type. A closed sheet is available for inspection. Open it to edit, and select objects in only one document per transaction.
 
@@ -155,7 +155,7 @@ For selected rows or disjoint rows with the same selected columns use **Smart Gr
 
 For library items use the library editor and Filter (DC-492). Create new pins individually (DC-493). Use Copy Table in a spreadsheet for printing (DC-494), query children separately (DC-495), open closed sheets and use object Properties for additional supported fields (DC-496), and configure columns individually (DC-497). List has no multi-project scope. Use canvas editing for wire spans (DC-188).
 
-## Reuse schematic objects and text (current source build)
+## Reuse schematic objects and text
 
 Select whole objects and use **Edit** or the canvas context menu. **Cut**, **Copy**, **Paste** and **Duplicate** use **Ctrl+X**, **Ctrl+C**, **Ctrl+V** and **Ctrl+R**. Paste once into any editable schematic of the same open project. Duplicate stamps the selection repeatedly on the current sheet. Click or press Enter to place, use Space or Shift+Space to turn, and finish with Esc or right-click. Each stamp has its own Undo. Canceling a destination after Cut leaves the cut undoable. For a sheet transfer that should preserve a PCB link, review the refactoring workflow before cutting. New copies have new identities. Review annotation and the ECO before updating the PCB.
 
@@ -179,7 +179,7 @@ Paste, Duplicate and Smart Paste check the whole connected wire for conflicting 
 
 This schematic command does not provide PCB Paste Special. Flat off-sheet connectors (DC-500), collapsible Notes (DC-318), external tables and images (DC-501), parts from text and library pin numbering (DC-502), and harness generation (DC-503) remain separate work.
 
-## Menus and editor shortcuts (current source build)
+## Menus and editor shortcuts
 
 On an idle schematic or PCB, press **Alt** plus an underlined heading letter or use its plain popup key. Follow the underlined letters one at a time. Try **P, W** for Wire, **P, T** for Interactive Routing, **V, D** for Fit Document, **V, F** for Fit All Objects or **T, P** for editor Preferences. **S** opens Select and **Alt+S** opens Simulate on a schematic. **X, A** clears the selection. Arrow keys and Enter work in open menus. **Esc** backs out.
 
@@ -221,7 +221,7 @@ The Components panel uses local definitions and independent catalogs. Your Altiu
 
 ### Try a drawing on two copies of Power IO
 
-These steps follow the current source build. Earlier downloads may use **Review Changes** where this guide says **Finish**. Use the guide bundled with your download for its controls.
+Earlier downloads may use **Review Changes** where this guide says **Finish**. Use the guide bundled with your download for its controls.
 
 1. In the first schematic, choose a generic polarized electrolytic capacitor in **Components**, then **Radial package from dimensions**. Try 470 µF, 25 V and a 10 mm case on 5 mm centers. Open **Review datasheet dimensions**. For practice enter document `RG`, revision `B`, drawing `Case C`, page 4, units mm and the row `height = 12 ± 0.5`. A person or agent reads the drawing and maps each row.
 2. Choose **Preview dimensions** and check the 11.5 to 12.5 mm range and every retained default. Correct any errors and preview again. Choose **Use in draft**. Editing a mapped dimension detaches its source. Check polarity, pad numbers, hole size and clearance. Enable **Produce 3D / STEP model** and inspect the leads and body. This is an approximation. An attached STEP takes precedence on the board. Cancel to discard the draft or choose **Place** and click on the sheet. Right-click to end placement.
@@ -252,7 +252,7 @@ Check the observation date, currency, board count and order multiples before exp
 ## Edit and synchronize
 
 - **Wires.** To move a connected section, box-select it and drag a selected object. Dragging empty space begins another selection. With **Always Drag** enabled, hold **Ctrl** at pickup to reverse the mode. A red rejected preview means the proposed change would break the connection checks. Try including the attached labels and junctions.
-- **Net labels (current source build).** Turn on **Preferences → Schematic → General → Enable in-place editing**. Select one label, pause and click its name again, or select it and press **F2**. Type to replace the selected name or use the arrow keys to edit part of it. **Enter** or a click outside applies the change. Correct an invalid name in the field or press **Esc** to discard it. Check **Properties → Net Name** for scope and case sensitivity before renaming an imported signal.
+- **Net labels.** Turn on **Preferences → Schematic → General → Enable in-place editing**. Select one label, pause and click its name again, or select it and press **F2**. Type to replace the selected name or use the arrow keys to edit part of it. **Enter** or a click outside applies the change. Correct an invalid name in the field or press **Esc** to discard it. Check **Properties → Net Name** for scope and case sensitivity before renaming an imported signal.
 - **Power.** Power ports connect by exact global name. Keep distinct returns such as GND and AGND separate. A **PWR_FLAG** marks only its connected net as driven for the optional ERC check. It creates no board part.
 - **Buses.** Open **Bus Demo/bus.cfproj** and trace `D[0..3]` from J1 to J2. The trunk carries indexed member names. Group aliases are unsupported.
 - **Signal harnesses.** For unrelated scalar names, choose **Place → Harness → Signal Harness**. Enter the link, type and member list. Wire individual labeled members to the trunk. To reuse the type across a sheet boundary, select the trunk and choose **Edit Harness Connector → Use project harness**. Check matching ports and sheet entries separately. The connector lives on the trunk.
@@ -274,7 +274,7 @@ Open **Interfaces.cfsch** and compare the four numbered signals with the four SP
 
 ## Route and inspect the board
 
-### Edit on the board (current source build)
+### Edit on the board
 
 - Select the component body and press **F11**. White corner marks identify the component. If a pad or track wins the pick, double-click and choose **Component**. Use **General → Location** for X and Y, then **Apply Location**. Use **Cancel Location** to restore both fields. The lock covers location, rotation and layer together.
 - **Search** filters the displayed properties. Clear it with the **×** in the field. **General** counts components, **Parameters** counts matching rows, and the footer counts selected objects. Use **Types** to isolate components in a mixed selection. Use the adjacent **Clear** to restore the original group before changing the selection or project.
@@ -342,15 +342,15 @@ For a full-size PCB print in the 0.9.0 and 0.10.0 previews, select the layers an
 1. Open **Power IO/power_io.cfproj**. Choose **File → New → Draftsman Document**. Select **Board documentation** and click **OK**. Review the fabrication, assembly and parts sheets. For a blank A4 sheet instead, choose **[Default]** and use **Place → Board Assembly View**, then click on the paper.
 2. On the assembly sheet, choose **Place → Linear Dimension**. Pick two features in one view, then click to position the line. Press **Esc** to leave placement, then drag the number to adjust the line’s offset.
 3. Use **Save All** to keep the project manifest, PCB and drawing together. Reopen the project and double-click the drawing under **Source Documents**. Choose **File → Export to PDF** to export the active drawing. Check page orientation, dimensions, captions, drill keys and quantities. Section views show nominal stack construction.
-4. After revising the PCB, open each affected drawing and choose **Tools → Import Changes From PCB**. In the development build, the command shows the board filename in place of **PCB**. Inspect the updated views and repair missing references before publishing. **Ctrl+S** saves the active drawing in its own `.cfdwf` file. Use **Save All** to keep the board changes too.
+4. After revising the PCB, open each affected drawing and choose **Tools → Import Changes From PCB**. The command shows the board filename in place of **PCB**. Inspect the updated views and repair missing references before publishing. **Ctrl+S** saves the active drawing in its own `.cfdwf` file. Use **Save All** to keep the board changes too.
 
-### Print controls in the development build
+### Print controls
 
 - **Schematics.** Use **File → Print Preview** or right-click the document in **Projects** and choose **Print Preview**. **Current Page** means the sheet you started from, even after browsing. Use **Pages From** for an inclusive range. A shared child prints once.
 - **PCBs.** Open **Pages → Visibility** to choose layers for one composite. Clear the search before using **Layer Order**. Check the frontmost layer, **Show Holes** and **Mirror Layers**. On **General**, choose **Actual Size** and set **Scale** to 1×. If the artwork would clip, choose larger paper to keep that scale. **Fit On Page** can change physical dimensions.
 - **Drawings.** **Ctrl+P** previews the current sheet. Choose **All Pages** or set both ends of **Pages From** to the same number for one sheet. Browsing leaves the range unchanged. Direct print settings are temporary. If the source changes, reload and check the settings again.
 
-### Revise drawings in the development build
+### Revise drawings
 
 On the original Power IO assembly sheet, choose **Place → Linear Dimension**. Pick the top edge of the assembly outline away from the corners. Move onto empty paper to preview its length. Hover over the bottom edge to see the distance between the edges. Click that edge, then click to the left of the view. Check for **30 mm** regardless of view scale. Right-click to leave placement.
 
@@ -374,7 +374,7 @@ In the Output Job, select **Folder Structure**. Enable the **Schematic Prints, P
 
 1. Select the PDF. Add **Report → Bill of Materials** and **Documentation → Draftsman → All Draftsman Documents** if absent. Enable them in that order. Double-click a link number to change its position. Use **Configure** or **Alt+Enter** on a row to review its source. **Preview PDF** on the BOM shows the saved report choices.
 2. Add **Schematic Prints** or **PCB Prints** as needed. Choose all sheets to include future additions or pick sheets in order. For a drawing extract, first select one drawing. Include every page of a continued table. Extracts carry a printed EXTRACT label in clear space along a sheet edge. Leave room for this label. Use **Add Page**, edit the page name and use the arrows to order pages and layers. Choose the paper, scale, color, mirror and holes separately for each PCB page. Copper is positive, including inner planes. Mask pages show openings. Use **Refresh** or **F5** to redraw the preview. **Apply** saves settings in the job. **Cancel** discards edits.
-3. Match the Draftsman row's variant to each linked drawing. For different BOM and drawing populations choose **Choose variants separately for each output**. After changing a drawing's variant or its source, open that drawing and use **Tools → Import Changes From PCB** (the board filename in the development build). Inspect the entire drawing, including sheets omitted from an extract. Repair missing targets and clipped views. Save All.
+3. Match the Draftsman row's variant to each linked drawing. For different BOM and drawing populations choose **Choose variants separately for each output**. After changing a drawing's variant or its source, open that drawing and use **Tools → Import Changes From PCB** (the board filename). Inspect the entire drawing, including sheets omitted from an extract. Repair missing targets and clipped views. Save All.
 4. Double-click the PDF container or press **Ctrl+Shift+O**. Enter `Assembly.PDF` for a collated book or choose separate files for `Bill of Materials.pdf` and `Draftsman.pdf`. Separate mode groups all pages of each output. To give each file a custom name, use one collated container per output. Select a portable subfolder under the destination or leave it blank. Use `{ProjectName}` and `{ContainerName}` in the subfolder or collated filename. A separate-file subfolder can also use `{VariantName}` for a single population.
 5. Check the proposed paths. Choose **Generate Content** or **F9**. Either management setting allows direct generation. A later run uses a revision directory to preserve previous results. Review the listed files and populations. A PDF by itself cannot satisfy release checks.
 
@@ -405,7 +405,7 @@ The CLI publishes without interactive review. For staged MCP use `eda.release_pr
 
 An MCP client can attach to the same project session as the desktop. Review changes on screen and use ordinary Undo when needed. If a client reports a stale revision, read the latest design before retrying the edit.
 
-For scripts upgrading to the current source build, compare with `eda.library_compare_revision` before `eda.library_use_revision`. Include the exact entry and placement or edit target in both requests. For batches and mapped replacements, use `eda.library_preview_updates` before `eda.library_apply_updates` with the identical plan. Pass the returned `review` and use `project_revision` as `expected_revision` in the same MCP process. Repeat the comparison or preview after changes, reconnection or an apply attempt. A new batch preview supersedes the old one even if it fails.
+For scripts upgrading to 0.14.0, compare with `eda.library_compare_revision` before `eda.library_use_revision`. Include the exact entry and placement or edit target in both requests. For batches and mapped replacements, use `eda.library_preview_updates` before `eda.library_apply_updates` with the identical plan. Pass the returned `review` and use `project_revision` as `expected_revision` in the same MCP process. Repeat the comparison or preview after changes, reconnection or an apply attempt. A new batch preview supersedes the old one even if it fails.
 
 ## Report a difference
 

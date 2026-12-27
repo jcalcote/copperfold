@@ -34,9 +34,9 @@ Know a workflow that behaves differently? Choose **Report a discrepancy** on the
 
 ## What’s in the download?
 
-[0.13.0 developer preview](https://github.com/jcalcote/copperfold/releases/tag/v0.13.0) focuses on KiCad migration. Open **File → Import Wizard** to convert a project, standalone document, library or batch. Review connections, layer assignments and missing dependencies before working on the new copy.
+[0.14.0 developer preview](https://github.com/jcalcote/copperfold/releases/tag/v0.14.0) focuses on desktop editing. Customize shortcuts and toolbars, recall a selection, trace connections and change related parts together.
 
-Follow the [import walkthrough](docs/releases/0.13.0.md#try-an-import) or explore one of the included projects below. The [verification report](docs/verification/013-m12.md) describes the seven public designs we tested and the differences we found.
+[Try a bulk edit](docs/releases/0.14.0.md#try-a-bulk-edit) on a copy of Power IO. Rename two capacitors in SCH List, inspect the proposed PCB changes and undo both edits at once. For KiCad designs see the [0.13.0 import walkthrough](docs/releases/0.13.0.md#try-an-import).
 
 ## Get started
 
@@ -46,7 +46,13 @@ Already have a KiCad design? Start with [the Import Wizard](https://jcalcote.git
 
 ### Run a download
 
-Choose the archive for Windows x86-64, Linux x86-64 or Apple silicon macOS. Extract the entire archive into a writable folder and open Copperfold. Keep the bundled ngspice simulator with the application. The Windows executable is unsigned and Windows 11 Smart App Control may block it.
+**Upgrading from 0.13.0 or earlier?** Download 0.14.0 manually. Keep your existing installation, back up the whole project and extract the new archive into a fresh folder. Keep the bundled ngspice simulator with the application.
+
+- On Linux x86-64 run `./copperfold`. On Windows x86-64 open `copperfold.exe`. On Apple silicon move **Copperfold.app** to your own Applications folder and open it there.
+- Stay portable or choose **Help → Install Copperfold…** for a per-user copy. Use the new shortcut and keep working copies of the examples outside the installation.
+- Starting with 0.14.0, the desktop checks GitHub at startup by default. Cancel and use **Help → Check for Updates…** later. **Update now** verifies the matching download against a signed manifest. After restart choose **Keep previous**. **Help → Installation & Recovery…** can roll back the program. Your documents keep their saved changes.
+
+Linux tests used locally signed update packages. Public delivery and native Windows and macOS installation remain unverified. Windows Smart App Control may block the unsigned executable. The Mac app lacks Developer ID signing and notarization. Respect OS restrictions. See [installation and recovery](docs/for-altium-users.md) for the manual fallback.
 
 Choose **New Project…** to start from scratch. The location you select is the parent folder for the new project directory. Choose **Open Project…** to open an existing `.cfproj` or legacy `.edaproj`.
 
@@ -74,7 +80,7 @@ Install ngspice on your `PATH` for simulation. On Linux, `python3 scripts/instal
 
 ### Work with multiple projects
 
-In the source build, choose **File → Open Project** again or drop several local `.cfproj` files into the window. The Projects panel lists them under **Project Group 1**. Press **Ctrl+Alt+O**, choose **All Projects**, and Ctrl-click sheets from different projects. The last selected sheet becomes active. Use **Ctrl+Tab** to switch between open documents.
+Choose **File → Open Project** again or drop several local `.cfproj` files into the window. The Projects panel lists them under **Project Group 1**. Press **Ctrl+Alt+O**, choose **All Projects**, and Ctrl-click sheets from different projects. The last selected sheet becomes active. Use **Ctrl+Tab** to switch between open documents.
 
 **Ctrl+S** saves the active document. To save another project’s settings, right-click its name and choose **Save Project**. **Save All** covers every project and free document. **Window → Close Documents** keeps the projects loaded. **Window → Close All** closes the projects too. Review the checked items before confirming. Unchecked changes are discarded when the close succeeds, except for changes retained by a separate owning window.
 
@@ -181,7 +187,7 @@ To reproduce the header, search for `header`, select **Pin header**, open **Foot
 
 Use **Configure Generic → Review datasheet dimensions** to check a package against a drawing. Use **Tools → Footprints Batch Generator** for related sizes. Save reusable generic designs as `.cfrev` files and browse them in **Components → Manage, create and import → Component revisions**.
 
-On the current source build, **Tools → Update From Libraries** compares revisions across sheets. To substitute another project device, right-click the symbol, choose **Replace Component** and map the pins. In either case choose **Finish** to validate, then **Back** to revise or **Apply Changes** to update the schematic. Review the PCB ECO separately. [Try a drawing on two projects](docs/for-altium-users.md)
+**Tools → Update From Libraries** compares revisions across sheets. To substitute another project device, right-click the symbol, choose **Replace Component** and map the pins. In either case choose **Finish** to validate, then **Back** to revise or **Apply Changes** to update the schematic. Review the PCB ECO separately. [Try a drawing on two projects](docs/for-altium-users.md)
 
 **Project → ActiveBOM** lets you review manufacturer alternatives, supplier offers and order quantities for the selected variant. Stock and price observations need manual refresh. See the [component workflow](docs/specs/component-management.md) and [package calculations](docs/specs/parametric-packaging.md).
 
@@ -217,7 +223,7 @@ Use an Output Job to generate Gerbers, NC drill files, BOM, pick-and-place and a
 
 Open **Power IO/power_io.cfproj** (or **power_io.edaproj** in 0.9.0 and 0.10.0) and choose **File → New → Draftsman Document → Board documentation**. Review the fabrication, assembly and parts sheets. Use **Save All** to keep the drawing and project together. Choose **File → Export to PDF** for the active drawing or configure Draftsman PDF in the Output Job. See the [printing and drawing guide](https://jcalcote.github.io/copperfold/guide/#print-and-prepare-drawings).
 
-In the development build, use **Ctrl+P → Pages** to order the layers of a PCB print. For 1:1 output choose **General → Actual Size** with a scale of 1×. The [source guide](docs/for-altium-users.md#print-and-prepare-drawings) covers dimension repair, multi-leader callouts and table reflow. [Linux verification and remaining gaps](docs/specs/workflow-matrix.md#z01--direct-schematic-print)
+Use **Ctrl+P → Pages** to order the layers of a PCB print. For 1:1 output choose **General → Actual Size** with a scale of 1×. The [transition guide](docs/for-altium-users.md#print-and-prepare-drawings) covers dimension repair, multi-leader callouts and table reflow. [Linux verification and remaining gaps](docs/specs/workflow-matrix.md#z01--direct-schematic-print)
 
 ## Track revisions with Git
 

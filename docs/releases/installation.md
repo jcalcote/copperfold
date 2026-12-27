@@ -18,6 +18,16 @@ The stable program reads `current.json` in the installation directory next to it
 
 **Manual uninstall.** Quit all clients. Compare the shortcut destination with the stable path and remove only the matching desktop entry or shortcut, or the managed application on macOS. Remove only Copperfold icons you registered yourself. Inspect each version, including older retained copies and abandoned stages. Move edited examples, recovery files and other user material to a safe location before removing the verified program files. Keep a backup until the projects reopen. Leave user preferences in place. To reset them separately, quit Copperfold and move just `preferences.json` to a backup outside the profile. Look in `$XDG_CONFIG_HOME/copperfold` (default `~/.config/copperfold`), `%APPDATA%\Copperfold\Copperfold\config` or `~/Library/Application Support/org.Copperfold.Copperfold`. Do not delete settings directories, credential stores, project history or backups.
 
+## 0.14.0 release checklist
+
+The [qualification record](../verification/014-m15.md) covers an unpublished local candidate. The [notes](0.14.0.md), README and [website](../website.md) stage the intended preview version. The public 0.13.0 application needs a manual upgrade. Only the disposable test build with a 0.13.0 label can exercise the in-app move to 0.14.0.
+
+- [ ] Reconcile the workspace version, lockfile, release notes, download names, progress page, guide and prior release links. Verify the [Pages gate](../../.github/workflows/pages.yml) holds deployment while the advertised tag differs from the latest stable release.
+- [ ] After authorization to push, require green [CI](../../.github/workflows/ci.yml) and Pages checks on the exact main commit before tagging. Retain all three native archive and checksum pairs from that run. Compare BUILD.txt, executable digest, embedded public key, notices, offline documents, sample projects and solver on every target. Exclude private material and rehearsal builds.
+- [ ] Rehearse installation and recovery on clean native profiles. Record blocked OS launches and outstanding tests separately. The update manifest provides no Windows or Apple trust approval.
+- [ ] The owner signs final archive manifests offline using the procedure below. Never sign a local candidate. Check all three sets of four files before any authorized tag and publication.
+- [ ] After authorized publication, verify each download, digest and signature, run Pages and check live links. Verify manual installation from 0.13.0. Check public in-app upgrade and rollback when a later signed stable release exists. Keep announcements subject to separate approval.
+
 ## Provision and sign
 
 Use OpenSSL 3 and a dedicated owner-controlled Ed25519 key. Generate and protect the private key on an offline signing system outside the checkout. Use encrypted storage and a protected backup. Never put private bytes or passphrases in commands, build settings, logs or CI. Only the exported PEM public key goes to the build maintainer. Confirm its fingerprint with the owner independently. The following command writes only the raw public key in hexadecimal.

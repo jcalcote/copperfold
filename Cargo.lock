@@ -430,7 +430,7 @@ dependencies = [
 
 [[package]]
 name = "copperfold"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -795,7 +795,7 @@ dependencies = [
 
 [[package]]
 name = "eda-engine"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -832,7 +832,7 @@ dependencies = [
 
 [[package]]
 name = "eda-format"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "anyhow",
  "cfb",
@@ -849,7 +849,7 @@ dependencies = [
 
 [[package]]
 name = "eda-model"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -866,7 +866,7 @@ dependencies = [
 
 [[package]]
 name = "eda-session"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "anyhow",
  "directories",

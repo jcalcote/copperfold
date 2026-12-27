@@ -13,7 +13,7 @@ import unittest
 from unittest.mock import patch
 
 from package_preview import ROOT, validate_solver, write_notices
-from smoke_package import verify, verify_guide_links, verify_notices
+from smoke_package import verify, verify_documents, verify_guide_links, verify_notices
 
 
 class Preview(unittest.TestCase):
@@ -49,6 +49,31 @@ class Preview(unittest.TestCase):
             (folder / "layers.png").unlink()
             with self.assertRaisesRegex(ValueError, "layers.png"):
                 verify_guide_links(folder, guide)
+
+    def test_packaged_documents(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            guide = folder / "Copperfold for Altium users.md"
+            filters = folder / "filter-expressions.md"
+            notes = folder / "Release notes.md"
+            guide_text = ("[Docs](https://www.altium.com/documentation/altium-designer)\n"
+                          "## Find similar objects and reuse filters\n"
+                          "[Fields](filter-expressions.md)")
+            guide.write_text(guide_text, encoding="utf-8")
+            notes.write_text("# Copperfold 0.14.0 developer preview", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "filter-expressions.md"):
+                verify_documents(folder, "0.14.0")
+            filters.write_text("[Guide](Copperfold%20for%20Altium%20users.md#obsolete)", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "return link"):
+                verify_documents(folder, "0.14.0")
+            filters.write_text("[Guide](Copperfold%20for%20Altium%20users.md#find-similar-objects-and-reuse-filters)",
+                               encoding="utf-8")
+            verify_documents(folder, "0.14.0")
+            with self.assertRaisesRegex(ValueError, "release notes version"):
+                verify_documents(folder, "0.15.0")
+            guide.write_text(guide_text.replace("(filter-", "(https://example.org/filter-"), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "relative filter-expressions.md"):
+                verify_documents(folder, "0.14.0")
 
     def test_vendored_notices(self):
         vendor = ROOT / "vendor/egui-winit"
