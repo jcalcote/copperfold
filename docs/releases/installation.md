@@ -26,7 +26,8 @@ The [qualification record](../verification/014-m15.md) covers an unpublished loc
 - [ ] After authorization to push, require green [CI](../../.github/workflows/ci.yml) and Pages checks on the exact main commit before tagging. Retain all three native archive and checksum pairs from that run. Compare BUILD.txt, executable digest, embedded public key, notices, offline documents, sample projects and solver on every target. Exclude private material and rehearsal builds.
 - [ ] Rehearse installation and recovery on clean native profiles. Record blocked OS launches and outstanding tests separately. The update manifest provides no Windows or Apple trust approval.
 - [ ] The owner signs final archive manifests offline using the procedure below. Never sign a local candidate. Check all three sets of four files before any authorized tag and publication.
-- [ ] After authorized publication, verify each download, digest and signature, run Pages and check live links. Verify manual installation from 0.13.0. Check public in-app upgrade and rollback when a later signed stable release exists. Keep announcements subject to separate approval.
+- [ ] After authorized publication, verify each download, digest and signature, run Pages and check live links. Verify manual installation from 0.13.0. Check public in-app upgrade and rollback when a later signed stable release exists.
+- [ ] Announce the verified release in Copperfold **#announcements** as part of publication unless the owner opts out. Run the [Discord workflow](../../.github/workflows/announce.yml) on main with the published tag, highlights and upgrade instructions. Preview first, then send once. Record the returned Discord message ID and check the channel before retrying an uncertain delivery. Preparing a candidate alone does not authorize publication or an announcement.
 
 ## Provision and sign
 
