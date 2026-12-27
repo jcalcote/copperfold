@@ -465,7 +465,16 @@ impl DesktopApp {
             .position(|&x| x == l)
             .map_or_else(
                 || self.layer_title(l),
-                |n| format!("{} · {}", n + 1, self.layer_title(l)),
+                |n| {
+                    let title = self.layer_title(l);
+                    if let Some(depth) = self.board_layers().iter().position(|&x| x == l)
+                        && depth != n
+                    {
+                        format!("{} · L{} · {title}", n + 1, depth + 1)
+                    } else {
+                        format!("{} · {title}", n + 1)
+                    }
+                },
             )
     }
     pub(super) fn keypad_layer(&mut self, ui: &egui::Ui) -> bool {
@@ -1037,15 +1046,26 @@ impl DesktopApp {
                 .collapsible(false)
                 .resizable(false)
                 .show(ctx, |ui| {
-                    for layer in self.visible_signals() {
-                        if ui
-                            .selectable_label(self.layer == layer, self.numbered_title(layer))
-                            .clicked()
-                        {
-                            self.activate_layer(layer);
-                            self.pcb_ui.layer_list = false;
-                        }
-                    }
+                    ui.set_width((ctx.content_rect().width() - 60.).clamp(180., 270.));
+                    ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
+                    egui::ScrollArea::vertical()
+                        .auto_shrink([false, true])
+                        .max_height((ctx.content_rect().height() - 120.).clamp(80., 440.))
+                        .show(ui, |ui| {
+                            for layer in self.visible_signals() {
+                                if ui
+                                    .selectable_label(
+                                        self.layer == layer,
+                                        self.numbered_title(layer),
+                                    )
+                                    .on_hover_text(self.layer_title(layer))
+                                    .clicked()
+                                {
+                                    self.activate_layer(layer);
+                                    self.pcb_ui.layer_list = false;
+                                }
+                            }
+                        });
                 });
             self.pcb_ui.layer_list &= open;
         }

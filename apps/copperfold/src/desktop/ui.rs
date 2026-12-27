@@ -9268,6 +9268,11 @@ impl DesktopApp {
             return;
         }
         if ui.input(|input| input.key_pressed(egui::Key::Escape)) {
+            if self.tab == Tab::Pcb && self.pcb_ui.layer_list {
+                self.pcb_ui.layer_list = false;
+                ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+                return;
+            }
             // The directive canvas closes an unfinished polygon on the first
             // Escape and clears the entire placement on the next.
             if matches!(self.tool, Tool::ParameterSet | Tool::Blanket) {

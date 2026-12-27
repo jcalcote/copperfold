@@ -3658,3 +3658,10 @@ DC-373–376 retain table editing, generated schedules, controlled templates and
 
 - Design · Open edited historical designs with original paths retired. Check dependency refusal and restore, isolated forward save and predecessor, fresh compiled nets, physical layout and manufacturing outputs.
 - Interaction · On both Linux desktops open each edited sample, drag C1, close the schematic tab and cancel. Alt+F4 then Escape, undo, revise, Ctrl+S, exit, reopen through Recent Projects and resize. Compare read-only missing-library recovery. Empty workspace X11 exit remains DC-482.
+
+### R15M09
+
+LAY-002/009/011 · [Public sources, scope and expected steps](015-m09.md) · [Evidence](../verification/015-m09.md) · 2026-12-27.
+
+- Design result · Power IO 2→4 reopens with both internal layers. L59 retains its new name on the correct film across disk save and reopen. Physical drill spans and actual plotted copper checked independently on 64 foils. CAM electrical extraction and IPC-2581 retain two-layer limits.
+- Interaction · X11 and native Wayland. Design → Layer Stack Manager, Stackup row editing and history, Via Types paging and selection, Save to PCB, close stack tab, Ctrl+S and separate output job decision. Idle Ctrl+L high layer selection and Escape. Physical reach schematic replaces textual inspection alone. Copperfold uses a paged diagram on narrow desktops. Other V08 paths retain prior status. No live comparison.

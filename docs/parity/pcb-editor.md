@@ -13,6 +13,8 @@
 
 [0.15 M4 track navigation](../verification/015-m04.md) · LAY-003/007 · Paired gestures and dense CPU measurements.
 
+[M9 · LAY-002/009/011](../specs/015-m09.md) · [Deep stack evidence](../verification/015-m09.md) · [Matrix](../specs/workflow-matrix.md#r15m09). Copperfold supports 64 total copper foils. DC-511 tracks higher capacity.
+
 ## Tasks
 
 | ID and user task | Altium source and date | Required for 1.0 | Status | Counterpart | Design evidence | Interaction evidence | Gap, next release or deferral reason |

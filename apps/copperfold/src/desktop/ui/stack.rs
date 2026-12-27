@@ -3,6 +3,7 @@ use crate::desktop::surface;
 use eda_model::stack::{StackLayer, ViaType, estimate, preset};
 
 mod draft;
+mod section;
 use anyhow::{Context, ensure};
 pub(super) use draft::Editor;
 use draft::*;
@@ -310,9 +311,15 @@ impl DesktopApp {
                 );
             }
             let mut bottom = ui.available_rect_before_wrap();
-            bottom.min.y = (bottom.max.y - 28.).max(bottom.min.y);
+            bottom.min.y = (bottom.max.y
+                - if ui.available_width() < 340. {
+                    54.
+                } else {
+                    28.
+                })
+            .max(bottom.min.y);
             let mut tabs = ui.new_child(egui::UiBuilder::new().max_rect(bottom));
-            tabs.horizontal(|ui| {
+            tabs.horizontal_wrapped(|ui| {
                 for (i, t) in ["Stackup", "Via Types", "Impedance"].iter().enumerate() {
                     ui.selectable_value(&mut e.tab, i, *t);
                 }
@@ -330,17 +337,17 @@ impl DesktopApp {
                     e.presets(ui);
                 });
             });
+            let height = (bottom.top() - ui.cursor().top() - 4.).max(20.);
+            if e.tab == 1 {
+                section::show(ui, e, s, height);
+            }
             egui::ScrollArea::both()
+                .id_salt(("stack-editor", e.tab))
                 .max_height((bottom.top() - ui.cursor().top() - 4.).max(20.))
                 .show(ui, |ui| {
                     ui.add_enabled_ui(writable, |ui| match e.tab {
                         0 => e.grid(ui, s),
                         1 => {
-                            ui.label(format!(
-                                "Thru 1:{} · through capability · {} placed vias",
-                                e.draft.rows.len(),
-                                s.pcb.vias.len()
-                            ));
                             lamination(ui, s, &e.draft.rows);
                             types(ui, e)
                         }
@@ -398,18 +405,23 @@ fn types(ui: &mut egui::Ui, e: &mut Editor) {
         ui.push_id(i, |ui| {
             if i + 1 < names.len() {
                 ui.menu_button(format!("Add via from {}", row.name), |ui| {
-                    for (end, name) in &names[i + 1..] {
-                        if !row.via_types.iter().any(|v| v.end == *end) && ui.button(name).clicked()
-                        {
-                            e.via = Some((i, row.via_types.len()));
-                            row.via_types.push(ViaType {
-                                end: *end,
-                                micro: false,
-                                lands_um: vec![],
-                            });
-                            ui.close()
-                        }
-                    }
+                    egui::ScrollArea::vertical()
+                        .max_height(260.)
+                        .show(ui, |ui| {
+                            for (end, name) in &names[i + 1..] {
+                                if !row.via_types.iter().any(|v| v.end == *end)
+                                    && ui.button(name).clicked()
+                                {
+                                    e.via = Some((i, row.via_types.len()));
+                                    row.via_types.push(ViaType {
+                                        end: *end,
+                                        micro: false,
+                                        lands_um: vec![],
+                                    });
+                                    ui.close()
+                                }
+                            }
+                        });
                 });
             }
             let mut remove = None;

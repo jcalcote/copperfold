@@ -168,6 +168,9 @@ pub(in crate::desktop::ui) struct Editor {
     dialog: Option<Pending>,
     selected: Role,
     pub(super) nets: Vec<(Id, String)>,
+    pub(super) first_column: usize,
+    pub(super) section_capacity: usize,
+    pub(super) last_section_selection: Option<(usize, usize)>,
     pub(super) via: Option<(usize, usize)>,
 }
 fn native_scale(unit: usize, dk: bool) -> f64 {
@@ -654,7 +657,13 @@ impl Editor {
             Role::Gap(_) => format!("Gap below L{}", i + 1),
             _ => format!("L{} Copper", i + 1),
         };
-        let sel = ui.selectable_label(self.selected == r, label);
+        let color = section::color(r, &self.draft.rows);
+        let sel = ui.selectable_label(
+            self.selected == r,
+            egui::RichText::new(label)
+                .background_color(color)
+                .color(Color32::WHITE),
+        );
         if sel.clicked() || sel.secondary_clicked() {
             self.selected = r
         }
