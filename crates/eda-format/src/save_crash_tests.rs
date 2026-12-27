@@ -38,7 +38,7 @@ fn interrupted_replacements_preserve_readable_versions() {
         ("after_replace", "target", "prior", true),
         ("before_intent_removal", "target", "target", true),
     ] {
-        let root = env::temp_dir().join(format!("eda-crash-{}", Id::new_v4()));
+        let root = env::temp_dir().join(format!("eda Ω crash-{}", Id::new_v4()));
         fs::create_dir(&root).unwrap();
         let manifest = root.join("power_io.edaproj");
         fs::copy(source.join("power_io.edaproj"), &manifest).unwrap();
@@ -48,7 +48,11 @@ fn interrupted_replacements_preserve_readable_versions() {
         let status = Command::new(env::current_exe().unwrap())
             .args(["--exact", "save_crash_tests::crash_child"])
             .env("EDA_TEST_CRASH_STAGE", stage)
-            .env("EDA_TEST_CRASH_PROJECT", &manifest)
+            .current_dir(root.parent().unwrap())
+            .env(
+                "EDA_TEST_CRASH_PROJECT",
+                manifest.strip_prefix(root.parent().unwrap()).unwrap(),
+            )
             .output()
             .unwrap();
         assert_eq!(status.status.code(), Some(86), "{stage}: {status:?}");
@@ -474,4 +478,165 @@ fn saves_bind_archive_to_selected_predecessor_even_on_retry() {
             fs::remove_dir_all(root).unwrap();
         }
     }
+}
+
+#[test]
+fn reviewed_source_changes_during_render_preserve_foreign_bytes() -> anyhow::Result<()> {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/power_io_routed/power_io.edaproj");
+    let state = load_project(&source)?;
+    let mut edit = state.clone();
+    edit.pcb.revision += 1;
+    for single in [true, false] {
+        for (stage, suffix) in [
+            ("rendered", "edapcb"),
+            ("rendered", "edasch"),
+            ("published", "edasch"),
+        ] {
+            let root = tempfile::tempdir()?;
+            let manifest = root.path().canonicalize()?.join("power_io.edaproj");
+            save_all(&manifest, &state)?;
+            let mut hashes = std::collections::BTreeMap::new();
+            for path in state
+                .manifest
+                .documents
+                .iter()
+                .map(|d| manifest.with_file_name(&d.path))
+                .chain([manifest.clone()])
+            {
+                hashes.insert(path.clone(), crate::recovery::digest(&fs::read(path)?));
+            }
+            let mut saves = crate::project_io::SessionSaves::default();
+            saves.swap_review(Some(hashes.clone()));
+            let path = manifest.with_extension(suffix);
+            let mut native = crate::cfb::read(&path)?;
+            native
+                .extra_streams
+                .insert("External".into(), vec![1, 2, 3]);
+            let bytes = crate::project_io::cfb_bytes(&native, root.path())?;
+            INTERVENTION.set(Some(Intervention {
+                stage,
+                path: path.clone(),
+                replacement: Some(bytes.clone()),
+            }));
+            let error = saves
+                .publish(&manifest, &edit, &[state.pcb.id], single, false)
+                .unwrap_err();
+            assert!(error.to_string().contains("Changed during save"));
+            assert!(INTERVENTION.take().is_none());
+            assert_eq!(fs::read(&path)?, bytes);
+            assert_eq!(saves.swap_review(None).unwrap()[&path], hashes[&path]);
+            if stage == "rendered" {
+                assert!(inspect_save_intent(&manifest)?.is_none());
+                assert!(
+                    retained_versions(&manifest.with_extension("edapcb"), state.pcb.id)?.is_empty()
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn parent_and_linked_roots_fail_before_save() -> anyhow::Result<()> {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/power_io_routed/power_io.edaproj");
+    let state = load_project(&source)?;
+    let root = tempfile::tempdir()?;
+    let parent = root.path().join("other/../unsafe.edaproj");
+    assert!(save_all(&parent, &state).is_err());
+    assert!(save_one(&parent, &state, state.pcb.id).is_err());
+    assert_eq!(root.path().read_dir()?.count(), 0);
+    #[cfg(unix)]
+    {
+        let actual = root.path().join("actual");
+        fs::create_dir(&actual)?;
+        let alias = root.path().join("alias");
+        std::os::unix::fs::symlink(&actual, &alias)?;
+        assert!(save_all(&alias.join("project.edaproj"), &state).is_err());
+        assert_eq!(actual.read_dir()?.count(), 0);
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn relative_history_child() -> anyhow::Result<()> {
+    use crate::recovery::{Source, profile, timeline::Review};
+    let Ok(mode) = env::var("COPPERFOLD_TEST_RELATIVE_HISTORY") else {
+        return Ok(());
+    };
+    let original = load_project(
+        &Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/power_io_routed/power_io.edaproj"),
+    )?;
+    let relative = Path::new("Power Ω/power_io.edaproj");
+    let manifest = std::path::absolute(relative)?;
+    let member = manifest.with_extension("edapcb");
+    let mut source = Source {
+        project: Some(manifest.clone()),
+        path: member.clone(),
+        id: original.pcb.id,
+        revision: original.pcb.revision,
+    };
+    let mut state = original.clone();
+    if mode == "relative" {
+        save_all(relative, &state)?;
+        let key = profile()?.join("HistoryIndex").join(source.key());
+        fs::create_dir_all(&key)?;
+        let lock = fs::File::create_new(key.join("lock"))?;
+        lock.try_lock()?;
+        state.pcb.revision += 1;
+        state.pcb.components[0].position.x += 1;
+        save_one(relative, &state, state.pcb.id)?;
+        let versions = retained_versions(&member, state.pcb.id)?;
+        assert_eq!(versions.len(), 1);
+        assert!(versions[0].with_extension("retry").exists());
+        assert_eq!(load_project(relative)?, state);
+    } else {
+        state = load_project(&manifest)?;
+        state.pcb.revision += 1;
+        state.schematic.revision += 1;
+        save_all(&manifest, &state)?;
+        source.revision = state.pcb.revision;
+        let review = Review::read(source, Some(&state.manifest))?;
+        assert_eq!(review.events.len(), 2);
+        for e in &review.events {
+            assert!(
+                e.paths()
+                    .any(|p| p.starts_with(manifest.with_file_name("History")))
+            );
+            assert!(!e.native.as_ref().unwrap().with_extension("retry").exists());
+        }
+        let first = review
+            .events
+            .iter()
+            .position(|e| e.revision == original.pcb.revision)
+            .unwrap();
+        let bytes = review.events[first].bytes()?;
+        review.revert(first, || Ok(()))?;
+        assert_eq!(fs::read(&member)?, bytes);
+        assert_eq!(load_project(&manifest)?.pcb, original.pcb);
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn relative_save_retries_private_marker_after_restart() -> anyhow::Result<()> {
+    let root = tempfile::tempdir()?;
+    for mode in ["relative", "absolute"] {
+        let child = Command::new(env::current_exe()?)
+            .args([
+                "--exact",
+                "save_crash_tests::relative_history_child",
+                "--nocapture",
+            ])
+            .current_dir(root.path())
+            .env("XDG_CONFIG_HOME", root.path().join("profile"))
+            .env("COPPERFOLD_TEST_RELATIVE_HISTORY", mode)
+            .output()?;
+        assert!(child.status.success(), "{child:?}");
+    }
+    Ok(())
 }

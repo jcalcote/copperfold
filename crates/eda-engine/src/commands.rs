@@ -1655,6 +1655,13 @@ impl Engine {
         Ok(())
     }
 
+    pub fn swap_save_review(
+        &mut self,
+        review: Option<std::collections::BTreeMap<std::path::PathBuf, String>>,
+    ) -> Option<std::collections::BTreeMap<std::path::PathBuf, String>> {
+        self.saves.swap_review(review)
+    }
+
     /// Publish from the live owner. Only the saved snapshot adopts an
     /// earlier file's revision. Undo and optimistic edits use the live stamps.
     pub fn publish_documents(
@@ -1664,9 +1671,31 @@ impl Engine {
         single: bool,
         resume: bool,
     ) -> Result<(), eda_format::FormatError> {
-        let restored = self
-            .saves
-            .publish(manifest, &self.state, ids, single, resume)?;
+        // A documentation edit (including a legacy job migration) can create
+        // named members without going through the new-document dialog. Only
+        // the linked manifest save may authorize those first publications.
+        let mut new = Vec::new();
+        if !resume && ids.contains(&self.state.manifest.id) {
+            for doc in &self.state.manifest.documents {
+                if ids.contains(&doc.id)
+                    && !self
+                        .saved
+                        .manifest
+                        .documents
+                        .iter()
+                        .any(|old| old.id == doc.id)
+                {
+                    new.push(doc.id);
+                }
+            }
+        }
+        let restored = if new.is_empty() {
+            self.saves
+                .publish(manifest, &self.state, ids, single, resume)?
+        } else {
+            self.saves
+                .publish_additions(manifest, &self.state, ids, &new)?
+        };
         self.mark_saved(ids);
         self.apply_saved_revisions(&restored);
         Ok(())

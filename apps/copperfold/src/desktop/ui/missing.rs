@@ -252,7 +252,13 @@ impl DesktopApp {
             self.missing.checked = Some(Instant::now());
             self.documents.nav.insight.checked = self.missing.checked;
             self.documents.nav.insight.missing = host.missing_files();
-            self.missing.issue = host.source_issue();
+            let issue = host.source_issue();
+            if issue.is_some() && issue != self.missing.issue {
+                // Reuse the asynchronous status worker when the repair guard
+                // first observes a replacement, even inside a large Git tree.
+                self.git.refresh = true;
+            }
+            self.missing.issue = issue;
         }
         let names = self.documents.nav.insight.missing.clone();
         if names.is_empty() && !self.missing.open {

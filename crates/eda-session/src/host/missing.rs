@@ -57,31 +57,53 @@ pub(super) struct Baseline {
     missing_attachments: BTreeSet<String>,
 }
 impl Baseline {
-    pub(super) fn read(path: &Path, state: &ProjectState) -> Self {
-        let mut b = Self {
-            manifest_hash: fs::read(path)
-                .map(|v| recovery::digest(&v))
-                .unwrap_or_default(),
-            ..Default::default()
-        };
-        for d in &state.manifest.documents {
-            let p = path.with_file_name(&d.path);
+    pub(super) fn reviewed(&self, path: &Path) -> BTreeMap<PathBuf, String> {
+        let mut map = BTreeMap::from([(path.to_owned(), self.manifest_hash.clone())]);
+        map.extend(
+            self.hashes
+                .iter()
+                .map(|(name, h)| (path.with_file_name(name), h.clone())),
+        );
+        map
+    }
+
+    // Build the project fingerprint and all member hashes from the same
+    // bytes. A second pass is a check against this stamp, never its source.
+    pub(super) fn read(path: &Path, state: &ProjectState) -> Result<(Self, String)> {
+        use sha2::{Digest, Sha256};
+        let mut stamp = Sha256::new();
+        let mut b = Self::default();
+        for name in vcs::files(state, path)? {
+            let p = path.with_file_name(&name);
             let before = p.symlink_metadata().ok().as_ref().and_then(generation);
-            if let Ok(bytes) = fs::read(&p) {
-                if let Some(stamp) = before
-                    && p.symlink_metadata()
-                        .ok()
-                        .as_ref()
-                        .and_then(generation)
-                        .as_ref()
-                        == Some(&stamp)
-                {
-                    b.generations.insert(d.path.clone(), stamp);
+            stamp.update(name.as_bytes());
+            stamp.update([0]);
+            let bytes = match fs::read(&p) {
+                Ok(bytes) => bytes,
+                Err(e) if p != path && e.kind() == io::ErrorKind::NotFound => {
+                    stamp.update([0]);
+                    b.lost.insert(name);
+                    continue;
                 }
-                b.hashes.insert(d.path.clone(), recovery::digest(&bytes));
-            } else {
-                b.lost.insert(d.path.clone());
+                Err(e) => return Err(e.into()),
+            };
+            stamp.update([1]);
+            stamp.update(&bytes);
+            if p == path {
+                b.manifest_hash = recovery::digest(&bytes);
+                continue;
             }
+            if let Some(stamp) = before
+                && p.symlink_metadata()
+                    .ok()
+                    .as_ref()
+                    .and_then(generation)
+                    .as_ref()
+                    == Some(&stamp)
+            {
+                b.generations.insert(name.clone(), stamp);
+            }
+            b.hashes.insert(name, recovery::digest(&bytes));
         }
         for name in state.manifest.attachments.values() {
             let p = path.with_file_name(name);
@@ -91,7 +113,7 @@ impl Baseline {
                 b.missing_attachments.insert(name.clone());
             }
         }
-        b
+        Ok((b, format!("{:x}", stamp.finalize())))
     }
 }
 
@@ -126,9 +148,8 @@ fn repair_path(project: &Path, name: &str) -> Result<()> {
 }
 
 impl Disk {
-    pub(super) fn update_baseline(&self, path: &Path, state: &ProjectState) {
+    pub(super) fn update_baseline(&self, mut next: Baseline) {
         let mut previous = self.missing.lock().unwrap();
-        let mut next = Baseline::read(path, state);
         for name in &previous.missing_attachments {
             if next.attachments.contains_key(name) {
                 next.missing_attachments.insert(name.clone());

@@ -27,6 +27,8 @@ pub(super) struct Preferences {
     pub navigation_dim: u8,
     pub recovery: eda_format::recovery::Policy,
     pub reopen_group: bool,
+    pub reload: Reload,
+    pub modified_only: bool,
     pub updates: crate::update::Frequency,
     pub restore_documents: bool,
     pub templates: templates::Settings,
@@ -95,6 +97,29 @@ fn read_profiles<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Profiles, D::
     }
     d.deserialize_map(Unique)
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) enum Reload {
+    Never,
+    Ask,
+    Always,
+}
+
+impl Preferences {
+    fn reload_controls(&mut self, ui: &mut egui::Ui) {
+        band(ui, "Reload Documents Modified Outside of Copperfold");
+        ui.radio_value(&mut self.reload, Reload::Never, "Never");
+        ui.radio_value(&mut self.reload, Reload::Ask, "Ask User");
+        ui.indent("ask modified", |ui| {
+            ui.add_enabled(
+                self.reload == Reload::Ask,
+                egui::Checkbox::new(&mut self.modified_only, "Only If Document Is Modified"),
+            );
+        });
+        ui.radio_value(&mut self.reload, Reload::Always, "Always");
+        ui.add(egui::Label::new("Reload replaces the whole project and clears undo and redo. Even Always asks before clearing history or backing up unsaved edits.").wrap());
+    }
+}
+
 impl Default for Preferences {
     fn default() -> Self {
         Self {
@@ -116,6 +141,8 @@ impl Default for Preferences {
             probe_zoom: true,
             probe_dim: false,
             reopen_group: false,
+            reload: Reload::Ask,
+            modified_only: true,
             restore_documents: false,
             templates: Default::default(),
             manage_missing: true,
@@ -567,6 +594,7 @@ impl StartupPreferences {
                         General => {
                             band(ui, "Startup");
                             ui.checkbox(&mut self.draft.reopen_group, "Reopen Last Project Group");
+                            self.draft.reload_controls(ui);
                             self.draft.advanced(ui);
                         }
                         View => {
@@ -997,6 +1025,7 @@ impl DesktopApp {
                     band(ui, "General");
                     ui.checkbox(&mut draft.numeric_unit_suffix, "Numeric part suffix (U1:1)");
                     ui.checkbox(&mut draft.directional_selection, "Use Left/Right Selection");
+                    draft.reload_controls(ui);
                     draft.advanced(ui);
                 }
                 Wheel => {
@@ -1690,5 +1719,28 @@ fn s5_manufacturer_preference_persists() -> anyhow::Result<()> {
     assert!(Preferences::load_at(&path)?.generate_symbol);
     saved.save_at(&path, &applied)?;
     assert!(!Preferences::load_at(&path)?.generate_symbol);
+    Ok(())
+}
+
+#[test]
+fn reload_preferences_keep_dependent_choice_and_reset_with_general() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("preferences.json");
+    std::fs::write(&path, b"{}")?;
+    let original = Preferences::load_at(&path)?;
+    assert_eq!(original.reload, Reload::Ask);
+    assert!(original.modified_only);
+    let mut draft = original.clone();
+    draft.modified_only = false;
+    draft.reload = Reload::Always;
+    assert!(draft.modified(&original, PreferencePage::General));
+    draft.save_at(&path, &original)?;
+    draft = Preferences::load_at(&path)?;
+    assert!(!draft.modified_only);
+    assert_eq!(draft.reload, Reload::Always);
+    draft.restore_page(PreferencePage::View);
+    assert_eq!(draft.reload, Reload::Always);
+    draft.restore_page(PreferencePage::General);
+    assert_eq!(draft, original);
     Ok(())
 }

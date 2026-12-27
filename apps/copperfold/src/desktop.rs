@@ -108,7 +108,16 @@ pub fn choose_and_open() -> Result<()> {
 }
 
 pub fn run(path: &Path) -> Result<()> {
-    run_window(Box::new(ui::startup::Startup::opening(path.to_owned())))
+    let path = if path.is_relative()
+        && path
+            .extension()
+            .is_some_and(|ext| eda_format::native::PROJECT.matches(ext))
+    {
+        eda_format::history::publication_path(path)?
+    } else {
+        path.to_owned()
+    };
+    run_window(Box::new(ui::startup::Startup::opening(path)))
 }
 
 pub fn run_bound(client: Client, host: Option<Host>) -> Result<()> {

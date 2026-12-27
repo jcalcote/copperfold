@@ -277,7 +277,7 @@ impl DesktopApp {
     pub(in crate::desktop::ui) fn finished_edits(&self) -> Result<()> {
         ensure!(
             !self.stack_ui.editing(),
-            "Save to PCB or close and discard the Layer Stack Manager draft before copying or renaming."
+            "Save to PCB or close and discard the Layer Stack Manager draft before continuing."
         );
         ensure!(
             self.simulation.copy_ready(),
@@ -304,7 +304,15 @@ impl DesktopApp {
         let component_changed = self.component_draft.as_ref().is_some_and(|d| {
             self.state
                 .as_ref()
-                .and_then(|s| s.schematic.components.iter().find(|c| c.id == d.id))
+                .and_then(|s| {
+                    self.documents
+                        .full_schematic
+                        .as_ref()
+                        .unwrap_or(&s.schematic)
+                        .components
+                        .iter()
+                        .find(|c| c.id == d.id)
+                })
                 .is_some_and(|c| {
                     d.designator != c.designator
                         || d.value != c.value
@@ -327,7 +335,7 @@ impl DesktopApp {
                     .pad_masks
                     .as_ref()
                     .is_some_and(pad_masks::PadMasks::pending_edit),
-            "Apply or discard pending Properties edits before copying or renaming."
+            "Apply or discard pending Properties edits before continuing."
         );
         ensure!(
             !self.snapshot_busy()
@@ -363,7 +371,7 @@ impl DesktopApp {
                     .is_some_and(sheet_page::PageDraft::dirty)
                 && !self.pcb_ui.click_to_place
                 && self.pcb_ui.picker.is_none(),
-            "Finish or cancel the active edit before copying or renaming."
+            "Finish or cancel the active edit before continuing."
         );
         Ok(())
     }

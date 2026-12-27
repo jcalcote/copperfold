@@ -188,8 +188,8 @@ impl DesktopApp {
                 app.refresh();
             }
             app.poll_board();
-            if self.preferences.files.vcs && !app.git.dialog_open() {
-                app.git_dialog(ui.ctx());
+            if !app.git.dialog_open() {
+                app.poll_status(ui.ctx(), false);
             }
             app.preferences = self.preferences.clone();
             app.panel_keys(ui);

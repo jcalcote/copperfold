@@ -419,6 +419,20 @@ fn external_edits_block_overwrites_without_losing_the_editor_copy() {
             .value,
         "EXTERNAL"
     );
+    let editor_before = client.snapshot().unwrap();
+    let recovery = folder.join(".eda/recovery");
+    std::fs::write(&recovery, b"blocked").unwrap();
+    let failed = client
+        .request(Operation::VersionControl {
+            action: Action::Reload,
+            stamp: report.status.stamp.clone(),
+            expected_revision: r.project_revision,
+        })
+        .unwrap();
+    assert_eq!(failed.error_code.as_deref(), Some("ReloadFailed"));
+    assert_eq!(client.snapshot().unwrap(), editor_before);
+    assert_eq!(std::fs::read(&recovery).unwrap(), b"blocked");
+    std::fs::remove_file(&recovery).unwrap();
     let r = client
         .request(Operation::VersionControl {
             action: Action::Reload,
@@ -678,5 +692,114 @@ fn production_owner_grants_only_identity_and_receipts() -> anyhow::Result<()> {
     assert_eq!(receipts[0]["completed"], true);
     drop(host);
     std::fs::remove_dir_all(folder)?;
+    Ok(())
+}
+
+#[test]
+fn reviewed_reload_fences_saved_history_stale_disk_and_invalid_sources() -> anyhow::Result<()> {
+    use eda_engine::vcs::{Action, Report};
+    use std::fs;
+    let folder = std::env::temp_dir().join(format!("reviewed-reload-{}", Id::new_v4()));
+    let path = folder.join("Power.edaproj");
+    let mut state = fixture::power_io();
+    save_all(&path, &state)?;
+    let host = Host::start(&path, SessionMode::Visible)?;
+    let client = Client::attach_as(&path, eda_engine::undo::Origin::Desktop)?;
+    let rev = || host.engine.lock().unwrap().revision();
+    let status = || -> anyhow::Result<Report> {
+        Ok(serde_json::from_value(
+            client
+                .request(Operation::VersionControl {
+                    action: Action::Status,
+                    stamp: String::new(),
+                    expected_revision: rev(),
+                })?
+                .result
+                .unwrap(),
+        )?)
+    };
+    let reload = |r: &Report, automatic| {
+        client.request(Operation::VersionControl {
+            action: Action::ReviewedReload {
+                automatic,
+                review: r.status.reload.clone(),
+            },
+            stamp: r.status.stamp.clone(),
+            expected_revision: rev(),
+        })
+    };
+    let edit = || {
+        client.execute(
+            rev(),
+            Command::PlaceNetLabel {
+                sheet_id: state.schematic.sheets[0].id,
+                position: Coordinate {
+                    x: "10".into(),
+                    y: "10".into(),
+                    unit: Unit::Millimeter,
+                },
+                name: "M6".into(),
+            },
+        )
+    };
+    assert!(edit()?.error_code.is_none());
+    assert!(client.request(Operation::SaveAll)?.error_code.is_none());
+    let transaction_id = host.engine.lock().unwrap().undo_tip().unwrap();
+    assert!(
+        client
+            .execute(rev(), Command::Undo { transaction_id })?
+            .error_code
+            .is_none()
+    );
+    assert!(
+        client
+            .execute(rev(), Command::Redo { transaction_id })?
+            .error_code
+            .is_none()
+    );
+    state.schematic.components[0].value = "External".into();
+    save_all(&path, &state)?;
+    let review = status()?;
+    assert!(review.status.reload.history && !review.status.reload.dirty);
+    assert!(reload(&review, true)?.error_code.is_some());
+    assert_eq!(host.engine.lock().unwrap().undo_tip(), Some(transaction_id));
+    state.schematic.components[0].value = "Newer".into();
+    save_all(&path, &state)?;
+    assert!(reload(&review, false)?.error_code.is_some());
+    let member = folder.join("power_io.cfsch");
+    let good = fs::read(&member)?;
+    fs::write(&member, b"broken")?;
+    assert!(reload(&status()?, false)?.error_code.is_some());
+    fs::remove_file(&member)?;
+    assert!(reload(&status()?, false)?.error_code.is_some());
+    #[cfg(unix)]
+    {
+        let linked = folder.join("linked");
+        fs::write(&linked, &good)?;
+        std::os::unix::fs::symlink(&linked, &member)?;
+        assert!(reload(&status()?, false)?.error_code.is_some());
+        fs::remove_file(&member)?;
+    }
+    fs::write(&member, good)?;
+    assert_eq!(host.engine.lock().unwrap().undo_tip(), Some(transaction_id));
+    assert!(reload(&status()?, false)?.error_code.is_none());
+    assert_eq!(client.snapshot()?, state);
+    assert_eq!(host.engine.lock().unwrap().undo_tip(), None);
+    assert!(edit()?.error_code.is_none());
+    let transaction_id = host.engine.lock().unwrap().undo_tip().unwrap();
+    assert!(
+        client
+            .execute(rev(), Command::Undo { transaction_id })?
+            .error_code
+            .is_none()
+    );
+    assert!(client.request(Operation::SaveAll)?.error_code.is_none());
+    assert_eq!(eda_format::project_io::load_project(&path)?, state);
+    state.schematic.components[0].value = "Again".into();
+    save_all(&path, &state)?;
+    assert!(reload(&status()?, true)?.error_code.is_some());
+    assert_eq!(host.engine.lock().unwrap().redo_tip(), Some(transaction_id));
+    drop(host);
+    fs::remove_dir_all(folder)?;
     Ok(())
 }

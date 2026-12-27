@@ -111,7 +111,7 @@ macro_rules! pages {
 pages!(
  SchShortcuts=> [] [schematic_shortcuts] [],
  PcbShortcuts=> [] [pcb_shortcuts] [],
- General=> [reopen_group,manage_missing,manager,migration] [directional_selection,numeric_unit_suffix] [],
+ General=> [reopen_group,manage_missing,manager,migration] [directional_selection,numeric_unit_suffix] [reload,modified_only],
  View=> [restore_documents] [panels.autosave,panels.delay,panels.hide_delay,panels.speed,panels.animate,panels.disable_fractal,panels.hide,last_tab,previous_close,middle_close,bar] [],
  Transparency=> [] [panels.fade,panels.near,panels.far,panels.distance,panels.proximity] [],
  Navigation=> [] [highlight,navigation_dim,cross_select,cross,probe_zoom,probe_dim] [],

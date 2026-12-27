@@ -7,6 +7,8 @@ type Worker = JoinHandle<Result<(Report, ProjectRevision), String>>;
 #[derive(Default)]
 pub(super) struct Panel {
     status: Status,
+    notified: Option<String>,
+    prompt: bool,
     failed: bool,
     open: bool,
     tab: usize,
@@ -28,10 +30,11 @@ pub(super) struct Panel {
 const TABS: [&str; 4] = ["Commit", "Show History", "Branches & Remotes", "Release"];
 impl Panel {
     pub(super) fn dialog_open(&self) -> bool {
-        self.open
+        self.open || self.prompt
     }
     pub(super) fn show(&mut self, index: usize) {
         self.tab = index;
+        self.prompt = false;
         self.open = true;
         self.refresh = true;
         self.confirmation = None;
@@ -103,7 +106,7 @@ impl Panel {
     pub(super) fn changed_on_disk(&self) -> bool {
         self.status.changed_on_disk
     }
-    fn review(&mut self, ui: &mut egui::Ui, dirty: bool) -> Option<Action> {
+    fn review(&mut self, ui: &mut egui::Ui, dirty: bool, blocker: Option<&str>) -> Option<Action> {
         let mut action = None;
         ui.horizontal(|ui| {
             ui.strong(self.summary_text());
@@ -122,18 +125,17 @@ impl Panel {
         }
         if self.status.changed_on_disk {
             ui.colored_label(egui::Color32::ORANGE,"Files changed outside Copperfold. Save is blocked. Reload will preserve unsaved edits in .eda/recovery.");
-            if ui
-                .button(if dirty {
+            if let Some(reason) = blocker.or(self.status.reload.problem.as_deref()) {
+                ui.colored_label(egui::Color32::ORANGE, reason);
+            } else if ui
+                .button(if self.status.reload.dirty {
                     "Back Up Edits & Reload…"
                 } else {
                     "Reload Project…"
                 })
                 .clicked()
             {
-                self.confirmation = Some((
-                    "Reload from disk and clear undo history?".into(),
-                    Action::Reload,
-                ));
+                self.prompt = true;
             }
         }
         if self.status.root.is_empty() {
@@ -440,8 +442,62 @@ fn draw_diff(ui: &mut egui::Ui, d: &Diff, page: &mut String) {
             }
         });
 }
+impl Panel {
+    fn policy(&mut self, p: &preferences::Preferences) -> Option<Action> {
+        use preferences::Reload;
+        let r = &self.status.reload;
+        if !self.status.changed_on_disk
+            || self.failed
+            || self.reviewed.is_none()
+            || self.refresh
+            || self.worker.is_some()
+            || self.open
+            || self.prompt
+            || p.reload == Reload::Never
+            || r.problem.is_some()
+            || r.stamp.is_empty()
+            || self.notified.as_ref() == Some(&r.stamp)
+        {
+            return None;
+        }
+        self.notified = Some(r.stamp.clone());
+        if r.dirty || r.history || (p.reload == Reload::Ask && !p.modified_only) {
+            self.prompt = true;
+            None
+        } else {
+            Some(Action::ReviewedReload {
+                automatic: true,
+                review: r.clone(),
+            })
+        }
+    }
+}
+
 impl DesktopApp {
+    fn reload_blocker(&self) -> Option<String> {
+        if self._host.is_none() {
+            return Some("Reload in the owning project window.".into());
+        }
+        if self.inline_label.is_some()
+            || self.list_pending()
+            || self.label_draft.as_ref().is_some_and(|d| d.pending_edit())
+            || self.caption_edit.pending_edit()
+            || self.bom.as_ref().is_some_and(|b| b.pending_edit())
+            || self.component_draft.as_ref().is_some_and(|d| d.conflicted)
+            || self.preparing.is_some()
+            || self.placement_paused
+            || self.preferences_dialog.draft.is_some()
+        {
+            return Some("Finish or cancel the pending edit or dialog before reloading.".into());
+        }
+        self.finished_edits().err().map(|e| e.to_string())
+    }
+
     pub(super) fn git_dialog(&mut self, ctx: &egui::Context) {
+        self.poll_status(ctx, true);
+    }
+
+    pub(super) fn poll_status(&mut self, ctx: &egui::Context, active: bool) {
         let Some(expected_revision) = self.revision else {
             return;
         };
@@ -503,6 +559,11 @@ impl DesktopApp {
                     }
                     g.failed = false;
                     g.status = r.status;
+                    if !g.status.changed_on_disk {
+                        g.notified = None;
+                    } else if let Some(problem) = &g.status.reload.problem {
+                        g.message = problem.clone();
+                    }
                     if pull
                         && g.open
                         && let Action::Fetch(remote) = &a
@@ -525,17 +586,56 @@ impl DesktopApp {
                 }
             }
         }
+        let blocker = (active && self.git.status.changed_on_disk)
+            .then(|| self.reload_blocker())
+            .flatten();
         let g = &mut self.git;
         let mut action = None;
         if g.reviewed.is_some_and(|rev| Some(rev) != self.revision) {
             g.comparison = None;
+            g.prompt = false;
             if g.confirmation.take().is_some() {
                 g.message = "Editor changed. Review again.".into();
             }
             g.refresh = true;
             g.reviewed = None;
         }
-        if g.open {
+        if active
+            && blocker.is_none()
+            && !ctx.text_edit_focused()
+            && !ctx.input(|i| i.pointer.any_down())
+            && !egui::Popup::is_any_open(ctx)
+            && ctx.memory(|m| m.top_modal_layer().is_none())
+        {
+            action = g.policy(&self.preferences);
+        }
+        if active && g.prompt {
+            let r = &g.status.reload;
+            g.notified = Some(r.stamp.clone());
+            let modal = surface::dialog(ctx, "external project change").show(ctx, |ui| {
+                ui.set_width((ctx.content_rect().width() - 54.).clamp(240., 470.));
+                ui.horizontal(|ui|{
+                    ui.strong("Project files changed outside Copperfold");
+                    if ui.button("×").on_hover_text("Keep editor").clicked() {ui.close();}
+                });
+                ui.separator();
+                ui.add(egui::Label::new(self.client.record.manifest_path.display().to_string()).wrap());
+                ui.label("Reload replaces the whole project and clears all undo and redo history. Keeping the editor leaves saving blocked until you review the disk changes.");
+                if r.dirty {ui.label("Unsaved edits will be backed up under .eda/recovery before reload.");}
+                if let Some(reason) = &blocker {ui.colored_label(egui::Color32::ORANGE,reason);}
+                ui.horizontal_wrapped(|ui| {
+                    let text = if r.dirty {"Back Up Edits & Reload"} else {"Reload Project"};
+                    if ui.add_enabled(blocker.is_none(),egui::Button::new(text)).clicked() {
+                        action = Some(Action::ReviewedReload {automatic:false,review:r.clone()});
+                        ui.close();
+                    }
+                    if ui.button("Keep Editor").clicked() || ui.button("Cancel").clicked() {ui.close();}
+                });
+            });
+            if modal.should_close() {
+                g.prompt = false;
+            }
+        } else if active && g.open {
             if g.confirmation.is_none()
                 && !ctx.text_edit_focused()
                 && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F5))
@@ -551,7 +651,7 @@ impl DesktopApp {
                     if g.worker.is_some() || g.reviewed.is_none() && g.refresh {
                         ui.horizontal(|ui| {
                             ui.spinner();
-                            ui.label("Reading Git repository…");
+                            ui.label("Reading project status…");
                         });
                     } else if let Some((text, a)) = &g.confirmation {
                         ui.label(text);
@@ -569,7 +669,7 @@ impl DesktopApp {
                             g.confirmation = None;
                         }
                     } else {
-                        action = g.review(ui, !self.documents.dirty.is_empty());
+                        action = g.review(ui, !self.documents.dirty.is_empty(), blocker.as_deref());
                     }
                 });
             g.open &= open;
@@ -581,11 +681,15 @@ impl DesktopApp {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
             return;
         }
+        ctx.request_repaint_after(Duration::from_secs(2));
         if action.is_none()
+            && !g.prompt
             && g.confirmation.is_none()
             && (g.refresh
                 || g.last.is_none()
-                || (!g.open && g.last.is_some_and(|t| t.elapsed().as_secs() >= 15)))
+                || g.last.is_some_and(|t| {
+                    t.elapsed().as_secs() >= if g.status.root.is_empty() { 2 } else { 15 }
+                }))
         {
             action = Some(Action::Status);
         }
@@ -599,6 +703,53 @@ impl DesktopApp {
                 stamp,
                 expected_revision,
             };
+            if matches!(a, Action::ReviewedReload { .. }) {
+                // Execute at the editor boundary. No new local draft can begin
+                // while the owner revalidates the review and adopts the files.
+                let backed_up = g.status.reload.dirty;
+                g.prompt = false;
+                g.refresh = true;
+                let result = client.request(op).map_err(|e| e.to_string()).and_then(|r| {
+                    let v = r
+                        .result
+                        .ok_or_else(|| r.error_message.unwrap_or_else(|| "Reload failed".into()))?;
+                    serde_json::from_value::<Report>(v).map_err(|e| e.to_string())
+                });
+                match result {
+                    Ok(r) if r.reloaded => {
+                        g.open = false;
+                        g.reviewed = None;
+                        g.comparison = None;
+                        g.status = r.status;
+                        g.notified = None;
+                        g.message = r.message.clone();
+                        self.reset_editor_interaction();
+                        self.documents.selections.clear();
+                        self.eco = None;
+                        self.focused = None;
+                        self.draftsman = None;
+                        self.refresh();
+                        self.status = r.message;
+                        if let Err(error) = self.reserve_members() {
+                            self.open_feedback(format!(
+                                "{} · Refresh file reservations failed · {error:#}",
+                                self.status
+                            ));
+                        } else if backed_up {
+                            self.open_feedback(self.status.clone());
+                        }
+                    }
+                    other => {
+                        g.message = other
+                            .err()
+                            .unwrap_or_else(|| "Review disk changes and try again.".into());
+                        self.status = g.message.clone();
+                        self.open_feedback(self.status.clone());
+                    }
+                }
+                ctx.request_repaint();
+                return;
+            }
             g.worker = Some((
                 a,
                 std::thread::spawn(move || {
@@ -644,4 +795,61 @@ fn project_tree_disk_marks_require_positive_tracking_evidence() {
     panel.status.files.clear();
     panel.failed = true;
     assert_eq!(panel.badge(name), "Unknown");
+}
+
+#[test]
+fn reload_notice_is_version_specific_and_respects_history() {
+    use preferences::Reload;
+    let mut p = preferences::Preferences::default();
+    let mut panel = Panel {
+        reviewed: Some(eda_engine::Engine::new(eda_engine::fixture::power_io()).revision()),
+        ..Default::default()
+    };
+    panel.status.changed_on_disk = true;
+    panel.status.reload.stamp = "one".into();
+    p.reload = Reload::Never;
+    assert!(panel.policy(&p).is_none() && !panel.prompt);
+    p.reload = Reload::Ask;
+    p.modified_only = false;
+    assert!(panel.policy(&p).is_none() && panel.prompt);
+    panel.prompt = false;
+    p.reload = Reload::Always;
+    assert!(panel.policy(&p).is_none() && !panel.prompt);
+    panel.status.reload.stamp = "two".into();
+    assert!(matches!(
+        panel.policy(&p),
+        Some(Action::ReviewedReload {
+            automatic: true,
+            ..
+        })
+    ));
+    panel.status.reload.stamp = "three".into();
+    panel.status.reload.history = true;
+    assert!(panel.policy(&p).is_none() && panel.prompt);
+    panel.prompt = false;
+    panel.status.reload.stamp = "four".into();
+    panel.status.reload.history = false;
+    panel.status.reload.dirty = true;
+    assert!(panel.policy(&p).is_none() && panel.prompt);
+}
+
+#[test]
+fn reload_blocks_stackup_in_active_and_inactive_tabs() -> anyhow::Result<()> {
+    let root = tempfile::tempdir()?;
+    let path = root.path().join("P.edaproj");
+    eda_format::project_io::save_all(&path, &eda_engine::fixture::power_io())?;
+    let host = Host::start(&path, eda_session::owner::SessionMode::Visible)?;
+    let mut a = DesktopApp::new(
+        Client::attach_as(&path, eda_engine::undo::Origin::Desktop)?,
+        Some(host),
+    );
+    a.select_tab(Tab::Pcb);
+    assert_eq!(a.reload_blocker(), None);
+    a.open_stack();
+    a.stack_ui.change_thickness();
+    assert!(a.reload_blocker().unwrap().contains("Stack"));
+    a.select_tab(Tab::Schematic);
+    assert_eq!(a.tab, Tab::Schematic);
+    assert!(a.reload_blocker().unwrap().contains("Stack"));
+    Ok(())
 }

@@ -2,6 +2,8 @@
 
 Run both backends on the same build for Linux desktop changes. Keep the two results separate. A Wayland login running Copperfold through XWayland counts as X11. A missing backend is unverified. Neither smoke result certifies mouse behavior.
 
+Use a disposable profile for each test process group, including focused Rust tests and CLI checks. Saving even a temporary project can update the current profile’s History Index. On Linux, set `XDG_CONFIG_HOME` to a private temporary directory **before** running Cargo tests. For desktop exercises also isolate the home, data, cache and state directories. Use the same temporary profile for restarts within a scenario.
+
 ## Grouped smoke
 
 Build with the pinned toolchain. The Linux CI job installs Xvfb, xauth, KWin Wayland, dbus-daemon and Mesa Vulkan. Use a virtual X server and a private KWin compositor. The Wayland wrapper removes inherited displays, supplies no X11 display and runs its own temporary D-Bus session without service activation. Do not start desktop portal services in this session.

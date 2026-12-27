@@ -418,6 +418,18 @@ pub(super) struct Editor {
     last_click: Option<(Key, f64)>,
     inline: Option<(Key, String)>,
 }
+impl Editor {
+    pub(super) fn pending_edit(&self) -> bool {
+        self.inline.is_some()
+            || self.draft.as_ref().is_some_and(|d| {
+                self.hits.iter().find(|h| h.key() == d.key).is_none_or(|h| {
+                    d.x != selection::width_mm(h.center.x)
+                        || d.y != selection::width_mm(h.center.y)
+                        || d.degrees != (360 - h.angle) % 360
+                })
+            })
+    }
+}
 struct Draft {
     key: Key,
     x: String,

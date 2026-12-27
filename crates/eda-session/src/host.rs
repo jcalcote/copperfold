@@ -164,10 +164,11 @@ impl Host {
         let accepting = Arc::new(AtomicBool::new(active));
         let gate = accepting.clone();
         let owner = ProjectOwner::open(manifest_path, mode, manage, advertise)?;
-        let baseline = missing::Baseline::read(
+        let (baseline, stamp) = missing::Baseline::read(
             owner.manifest_path(),
             owner.engine.lock().unwrap().saved_snapshot(),
-        );
+        )
+        .map_err(io::Error::other)?;
         let disk = Arc::new(Disk {
             assets: Default::default(),
             production_token,
@@ -177,13 +178,7 @@ impl Host {
             interrupted: Mutex::new(None),
             manifest: Mutex::new(Some(same_file::Handle::from_path(owner.manifest_path())?)),
             members: owner.members.clone(),
-            stamp: Mutex::new(
-                vcs::fingerprint(
-                    owner.manifest_path(),
-                    owner.engine.lock().unwrap().snapshot(),
-                )
-                .map_err(io::Error::other)?,
-            ),
+            stamp: Mutex::new(stamp),
         });
         let live = disk.clone();
         let record = owner.record.clone();
@@ -331,14 +326,15 @@ impl Disk {
             );
             next.push(lease.clone());
         }
+        let (baseline, stamp) = missing::Baseline::read(manifest_path, saved)?;
         anyhow::ensure!(
             same_file::Handle::from_path(manifest_path)? == publication.parent
-                && vcs::fingerprint(manifest_path, saved)? == publication.stamp,
+                && stamp == publication.stamp,
             "Published files changed before adoption"
         );
         *self.manifest.lock().unwrap() = Some(publication.parent);
         *self.members.lock().unwrap() = next;
-        self.update_baseline(manifest_path, saved);
+        self.update_baseline(baseline);
         *self.stamp.lock().unwrap() = publication.stamp;
         if !self.current(manifest_path, saved) {
             self.stamp.lock().unwrap().clear();
@@ -347,18 +343,42 @@ impl Disk {
         Ok(())
     }
     fn published(&self, path: &Path, engine: &eda_engine::Engine) {
-        *self.manifest.lock().unwrap() = same_file::Handle::from_path(path).ok();
+        let _ = self.publish_checked(path, engine.saved_snapshot(), None);
+    }
+    fn publish_checked(
+        &self,
+        path: &Path,
+        saved: &eda_model::ProjectState,
+        expected: Option<&SaveReview>,
+    ) -> anyhow::Result<()> {
+        self.stamp.lock().unwrap().clear();
         // Acquire before retiring the previous set. Atomic replacements
         // change physical identity even though the path remains the same.
-        if let Ok(next) = crate::owner::reserve_members(path, &engine.saved_snapshot().manifest) {
-            self.update_baseline(path, engine.saved_snapshot());
-            *self.members.lock().unwrap() = next;
-            *self.stamp.lock().unwrap() =
-                vcs::fingerprint(path, engine.saved_snapshot()).unwrap_or_default();
-        } else {
-            // Keep the old reservations and force external-change review.
+        let handle = same_file::Handle::from_path(path)?;
+        let next = crate::owner::reserve_members(path, &saved.manifest)?;
+        let (baseline, stamp) = missing::Baseline::read(path, saved)?;
+        anyhow::ensure!(
+            expected.is_none_or(|map| &baseline.reviewed(path) == map),
+            "Published files differ from reviewed save"
+        );
+        *self.manifest.lock().unwrap() = Some(handle);
+        *self.members.lock().unwrap() = next;
+        self.finish_publication(path, saved, baseline, stamp)
+    }
+    fn finish_publication(
+        &self,
+        path: &Path,
+        saved: &eda_model::ProjectState,
+        baseline: missing::Baseline,
+        stamp: String,
+    ) -> anyhow::Result<()> {
+        *self.stamp.lock().unwrap() = stamp;
+        if !self.current(path, saved) {
             self.stamp.lock().unwrap().clear();
+            anyhow::bail!("Files changed during publication");
         }
+        self.update_baseline(baseline);
+        Ok(())
     }
 }
 fn serve(
@@ -608,6 +628,13 @@ fn dispatch(
         )
     {
         return Response::error(request.request_id, revision, "Recovery", e.to_string());
+    }
+    let mut reload_request = None;
+    if let Operation::VersionControl { action, .. } = &mut request.operation
+        && let vcs::Action::ReviewedReload { automatic, review } = action
+    {
+        reload_request = Some((*automatic, review.clone()));
+        *action = vcs::Action::Reload;
     }
     // Inspection and reviewed reload must remain available after an external
     // edit. Other clients may not evaluate or publish stale engineering data.
@@ -1038,8 +1065,14 @@ fn dispatch(
                     return Response::error(request.request_id, revision, "Disk", e.to_string());
                 }
             };
+            let changed_on_disk = !disk.current(manifest_path, engine.saved_snapshot());
             let status = vcs::Status {
-                changed_on_disk: !disk.current(manifest_path, engine.saved_snapshot()),
+                changed_on_disk,
+                reload: if changed_on_disk {
+                    repo.reload_review(&engine)
+                } else {
+                    Default::default()
+                },
                 stamp,
                 ..Default::default()
             };
@@ -1065,17 +1098,79 @@ fn dispatch(
             action,
             Action::Fetch(_) | Action::Compare(_) | Action::Status
         ) {
+            let reload =
+                (external && matches!(action, Action::Status)).then(|| repo.reload_review(&engine));
             let mut snapshot = eda_engine::Engine::new(engine.snapshot().clone());
             drop(engine);
             return match repo.run(action, &mut snapshot, &stamp, external, request.origin) {
-                Ok(report) => Response::ok(request.request_id, revision, report),
+                Ok(mut report) => {
+                    if let Some(review) = reload {
+                        report.status.reload = review;
+                    }
+                    Response::ok(request.request_id, revision, report)
+                }
                 Err(e) => Response::error(request.request_id, revision, "Git", format!("{e:#}")),
             };
         }
-        let reload = matches!(
-            action,
-            Action::Reload | Action::Switch(_) | Action::FastForward(_)
-        );
+        if matches!(action, Action::Reload) {
+            let outcome = (|| -> anyhow::Result<_> {
+                live.lock().unwrap().verify()?;
+                let (automatic, review) =
+                    reload_request.unwrap_or_else(|| (false, repo.reload_review(&engine)));
+                anyhow::ensure!(
+                    !automatic
+                        || (record.mode == SessionMode::Visible
+                            && request.origin == eda_engine::undo::Origin::Desktop
+                            && external
+                            && !review.dirty
+                            && !review.history),
+                    "Automatic reload cancelled. Review edits and undo history."
+                );
+                let mut status = repo.status(engine.snapshot())?;
+                if status.root.is_empty() {
+                    status.stamp = vcs::fingerprint(manifest_path, engine.saved_snapshot())?;
+                }
+                anyhow::ensure!(
+                    status.stamp == stamp,
+                    "Disk changed. Refresh and review again."
+                );
+                let (next, message) = repo.prepare_reload(&engine, &review)?;
+                let leases = crate::owner::reserve_members(manifest_path, &next.manifest)?;
+                let handle = same_file::Handle::from_path(manifest_path)?;
+                let (baseline, stamp) = missing::Baseline::read(manifest_path, &next)?;
+                live.lock().unwrap().verify()?;
+                anyhow::ensure!(
+                    repo.reload_review(&engine) == review
+                        && stamp == vcs::fingerprint(manifest_path, &next)?
+                        && handle == same_file::Handle::from_path(manifest_path)?
+                        && leases.iter().all(|l| l.identity.is_some()
+                            && l.identity.as_deref()
+                                == same_file::Handle::from_path(&l.path).ok().as_ref()),
+                    "Files changed during reload. Refresh and review again."
+                );
+                engine.reopen_project(next);
+                *disk.members.lock().unwrap() = leases;
+                *disk.manifest.lock().unwrap() = Some(handle);
+                *disk.missing.lock().unwrap() = baseline;
+                *disk.stamp.lock().unwrap() = stamp;
+                Ok(vcs::Report {
+                    message,
+                    reloaded: true,
+                    status,
+                    ..Default::default()
+                })
+            })();
+            return match outcome {
+                Ok(report) => Response::ok(request.request_id, engine.revision(), report),
+                Err(e) => Response::error(
+                    request.request_id,
+                    revision,
+                    "ReloadFailed",
+                    format!("Editor retained. {e:#}"),
+                ),
+            };
+        }
+        let reload = matches!(action, Action::Switch(_) | Action::FastForward(_));
         return match repo.run(action, &mut engine, &stamp, external, request.origin) {
             Ok(mut report) => {
                 if reload {
@@ -1097,10 +1192,11 @@ fn dispatch(
         request.operation,
         Operation::SaveAll | Operation::PrepareClose { .. }
     );
-    let resume = reviewed
-        && interrupted
-        && verified_prior(manifest_path, engine.saved_snapshot())
-            .is_some_and(|h| h == *disk.stamp.lock().unwrap());
+    let retry = (reviewed && interrupted)
+        .then(|| verified_prior(manifest_path, engine.saved_snapshot()))
+        .flatten()
+        .filter(|(h, _)| h == &*disk.stamp.lock().unwrap());
+    let resume = retry.is_some();
     if (saving || matches!(request.operation, Operation::BomSnapshot))
         && !resume
         && !disk.files(manifest_path, &engine).current
@@ -1278,7 +1374,23 @@ fn dispatch(
             ),
         };
     }
+    let save_request = request.request_id;
+    let ordinary = saving
+        && matches!(
+            request.operation,
+            Operation::SaveDocument { .. }
+                | Operation::SaveAll
+                | Operation::PrepareClose { .. }
+                | Operation::ResolveDocuments { .. }
+        );
+    if ordinary {
+        let baseline = retry
+            .map(|(_, hashes)| hashes)
+            .unwrap_or_else(|| disk.missing.lock().unwrap().reviewed(manifest_path));
+        engine.swap_save_review(Some(baseline));
+    }
     let mut response = dispatch_editor(&mut engine, manifest_path, request, resume, &disk.assets);
+    let expected = engine.swap_save_review(None);
     if reviewed
         && response.error_code.as_deref() == Some("SaveFailed")
         && let Ok(Some(items)) = eda_format::project_io::inspect_save_intent(manifest_path)
@@ -1306,7 +1418,17 @@ fn dispatch(
     }
     if saving && response.error_code.is_none() {
         *disk.interrupted.lock().unwrap() = None;
-        disk.published(manifest_path, &engine);
+        if disk
+            .publish_checked(manifest_path, engine.saved_snapshot(), expected.as_ref())
+            .is_err()
+        {
+            return Response::error(
+                save_request,
+                engine.revision(),
+                "ExternalChange",
+                "Files changed during save. Review disk contents before continuing.",
+            );
+        }
     }
     response
 }
@@ -2152,7 +2274,12 @@ struct Review {
 /// history only for journal targets already published. Unrelated documents
 /// remain covered by the normal disk guard. The format writer checks every
 /// rendered target against the same intent before resuming.
-fn verified_prior(manifest: &Path, saved: &eda_model::ProjectState) -> Option<String> {
+type SaveReview = std::collections::BTreeMap<std::path::PathBuf, String>;
+fn verified_prior(
+    manifest: &Path,
+    saved: &eda_model::ProjectState,
+) -> Option<(String, SaveReview)> {
+    let mut review = SaveReview::new();
     use sha2::{Digest, Sha256};
     use std::fs;
     let root = manifest.parent()?;
@@ -2163,6 +2290,7 @@ fn verified_prior(manifest: &Path, saved: &eda_model::ProjectState) -> Option<St
     for name in vcs::files(saved, manifest).ok()? {
         let path = root.join(&name);
         let mut bytes = fs::read(&path).ok()?;
+        review.insert(path.clone(), digest(&bytes));
         if let Some(e) = journal.entries.iter().find(|e| e.path == name) {
             let prior = e.prior_hash.as_ref()?;
             let actual = digest(&bytes);
@@ -2182,7 +2310,7 @@ fn verified_prior(manifest: &Path, saved: &eda_model::ProjectState) -> Option<St
         hash.update([0, 1]);
         hash.update(bytes);
     }
-    Some(format!("{:x}", hash.finalize()))
+    Some((format!("{:x}", hash.finalize()), review))
 }
 
 #[cfg(test)]
@@ -2253,6 +2381,50 @@ fn failed_snapshot_adoption_does_not_rebase_onto_a_changed_destination() -> anyh
             drop(disk);
             fs::remove_dir_all(root)?;
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn no_op_publication_never_adopts_a_later_manifest_or_untouched_member() -> anyhow::Result<()> {
+    use std::fs;
+    for name in ["power_io.edaproj", "power_io.cfsch"] {
+        let root = std::env::temp_dir().join(format!("save-adoption-{}", eda_model::Id::new_v4()));
+        let path = root.join("power_io.edaproj");
+        eda_format::project_io::save_all(&path, &eda_engine::fixture::power_io())?;
+        let host = Host::start(&path, SessionMode::Visible)?;
+        let path = &host.record.manifest_path;
+        let client = crate::ipc::Client::attach_as(path, eda_engine::undo::Origin::Desktop)?;
+        assert_eq!(client.request(Operation::SaveAll)?.error_message, None);
+        {
+            let engine = host.engine.lock().unwrap();
+            let saved = engine.saved_snapshot();
+            let (baseline, stamp) = missing::Baseline::read(path, saved)?;
+            assert_eq!(stamp, vcs::fingerprint(path, saved)?);
+            let reviewed = baseline.reviewed(path);
+            let changed = path.with_file_name(name);
+            fs::OpenOptions::new()
+                .append(true)
+                .open(&changed)?
+                .write_all(b"# foreign\n")?;
+            assert!(
+                host.disk
+                    .finish_publication(path, saved, baseline, stamp)
+                    .is_err()
+            );
+            assert!(!host.disk.current(path, saved));
+            assert!(
+                host.disk
+                    .publish_checked(path, saved, Some(&reviewed))
+                    .is_err()
+            );
+            assert_eq!(host.disk.missing.lock().unwrap().reviewed(path), reviewed);
+            assert!(fs::read(changed)?.ends_with(b"# foreign\n"));
+        }
+        assert!(!host.desktop_files().current);
+        assert!(client.request(Operation::SaveAll)?.error_code.is_some());
+        drop(host);
+        fs::remove_dir_all(root)?;
     }
     Ok(())
 }

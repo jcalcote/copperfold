@@ -1262,6 +1262,46 @@ mod tests {
         );
     }
     #[test]
+    fn first_drawing_save_refuses_occupied_name_then_retries_and_removes_membership()
+    -> anyhow::Result<()> {
+        let (dir, mut app) = project();
+        let path = dir.path().join("drawing.edaproj");
+        let state = app.client.snapshot()?;
+        let drawing = state
+            .manifest
+            .documents
+            .iter()
+            .find(|d| state.drawings.contains_key(&d.id))
+            .unwrap();
+        let member = path.with_file_name(&drawing.path);
+        let manifest = std::fs::read(&path)?;
+        // Even a valid drawing with the expected ID isn't part of this project yet.
+        let foreign = serde_json::to_vec(&state.drawings[&drawing.id])?;
+        std::fs::write(&member, &foreign)?;
+        assert!(app.client.request(Operation::SaveAll)?.error_code.is_some());
+        assert_eq!(std::fs::read(&member)?, foreign);
+        assert_eq!(std::fs::read(&path)?, manifest);
+        assert!(eda_format::project_io::inspect_save_intent(&path)?.is_none());
+        std::fs::remove_file(&member)?;
+        assert_eq!(app.client.request(Operation::SaveAll)?.error_message, None);
+        assert_eq!(
+            eda_format::project_io::load_project(&path)?.drawings,
+            state.drawings
+        );
+        let prior = std::fs::read(&member)?;
+        app.refresh();
+        app.remove_drawing(0);
+        assert_eq!(app.client.request(Operation::SaveAll)?.error_message, None);
+        assert_eq!(
+            eda_format::project_io::load_project(&path)?.drawings.len(),
+            1
+        );
+        assert_eq!(std::fs::read(&member)?, prior);
+        assert!(app._host.as_ref().unwrap().desktop_files().current);
+        Ok(())
+    }
+
+    #[test]
     fn active_drawing_print_is_a_read_only_snapshot_and_save_reopens() {
         let (dir, mut app) = project();
         let editor = app.active_drawing().unwrap();

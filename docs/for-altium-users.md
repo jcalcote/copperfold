@@ -401,6 +401,12 @@ The CLI publishes without interactive review. For staged MCP use `eda.release_pr
 
 ## Work with others
 
+**Files changed outside Copperfold.** Choose **Tools → Preferences → System → General**. The default **Ask User** with **Only If Document Is Modified** checked reloads a clean project automatically. Clear the checkbox to review every change. **Never** leaves reload to you. Use **Files changed · Reload…** in Projects even without Git. Finish or cancel pending edits first, including edits in other tabs.
+
+Reload replaces the whole project and clears undo and redo. Even **Always** asks before clearing history or replacing unsaved work. **Keep Editor** leaves saving blocked so you can inspect the differences. **Back Up Edits & Reload** saves your edits and attachments in a separate project under `.eda/recovery`. Open the project at the reported path to recover those edits. This preference stays on this workstation.
+
+If Save All stops partway, preserve the files and fix the write error. Retry Save All in the same session. After a restart, use `copperfold recover prior-copy` to restore the verified pre-save files in a new directory. Unsaved edits may have been lost.
+
 **Project → History & Version Control** uses your installed Git and local working tree. Save All before committing. Use **Show History** to compare revisions. A hosted Workspace is unnecessary. Object-linked review comments and simultaneous managed editing are unavailable.
 
 An MCP client can attach to the same project session as the desktop. Review changes on screen and use ordinary Undo when needed. If a client reports a stale revision, read the latest design before retrying the edit.

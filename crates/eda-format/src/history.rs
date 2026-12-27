@@ -111,6 +111,40 @@ pub fn binding(project: &Manifest, id: Id) -> Option<&str> {
         .map(String::as_str)
 }
 
+/// Resolve the caller's file without following user-selected links or '..'.
+pub fn publication_path(input: &Path) -> Result<PathBuf, FormatError> {
+    // Reject traversal before Windows absolute path normalization can erase it.
+    if input.file_name().is_none()
+        || input
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err(FormatError::Invalid("Use a filename without '..'".into()));
+    }
+    let path = if input.is_absolute() {
+        input.to_owned()
+    } else {
+        std::path::absolute(input)?
+    };
+    #[cfg(target_os = "macos")]
+    let path = {
+        let mut path = path;
+        // macOS standard temporary roots are system aliases.
+        for alias in ["/tmp", "/var"] {
+            if let Ok(tail) = path.strip_prefix(alias) {
+                let real = Path::new("/private").join(&alias[1..]);
+                if Path::new(alias).canonicalize()? == real {
+                    path = real.join(tail);
+                }
+                break;
+            }
+        }
+        path
+    };
+    crate::recovery::safe(&path).map_err(|e| FormatError::Invalid(e.to_string()))?;
+    Ok(path)
+}
+
 /// Writes a full replacement document. The caller validates the temporary
 /// native file before the old working file is replaced.
 pub fn save_document(
@@ -139,10 +173,12 @@ pub fn save_checked(
     validate: impl FnOnce(&Path) -> Result<(), FormatError>,
     check: impl FnOnce() -> Result<(), FormatError>,
 ) -> Result<(), FormatError> {
+    let path = publication_path(path)?;
+    let dir = publication_path(dir)?;
     if let Some(ticket) = save_member_checked(
-        (path, document_id_from_dir(dir)?),
-        path,
-        dir,
+        (&path, document_id_from_dir(&dir)?),
+        &path,
+        &dir,
         Previous::Reviewed(previous_revision),
         bytes,
         validate,

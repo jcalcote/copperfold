@@ -21,6 +21,8 @@
 
 [0.15 M5 long sessions](../verification/015-m05.md) · PRJ-001/003/005 · Retained library contents across project history.
 
+[0.15 M6 recovery](../verification/015-m06.md) · PRJ-001/003/005 · External file changes, reload preferences, undo protection and recovery copies. [Contract](../specs/015-m06.md).
+
 ## Tasks
 
 | ID and user task | Altium source and date | Required for 1.0 | Status | Counterpart | Design evidence | Interaction evidence | Gap, next release or deferral reason |

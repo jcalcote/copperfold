@@ -234,6 +234,8 @@ Properties has search, Net Information, Target and Pattern. Three adjacent patte
 
 2026-12-26 · [AD26 composite, 960 × 820](https://files.doc.altium.com/sites/default/files/wiki_attachments/320501/Prefs_DlgAccess_AD26.webp) · [Scope and file commands](https://www.altium.com/documentation/altium-designer/preferences). From the upper-right gear compare System – General with a child selected. The arrow is explanatory. Check the tree, group bands, split commands, right-aligned commit controls and visibility of the footer on a smaller screen. Transfer and reset menu behavior comes from the text. The frame shows additional installation-dependent controls and provides no evidence of focus order, file content or transactional semantics.
 
+2026-12-27 · [Reload detail](../specs/015-m06.md). The same AD26 image shows Startup, General and a reload group with three radios and one dependent checkbox. Compare the checkbox indent, selected Ask User and relative order. Polling, confirmation and dirty project recovery are local policies.
+
 REF-89b · [Historical Best Practices, p.23](https://files.resources.altium.com/sites/default/files/uberflip_docs/file_532.pdf#page=23), reviewed 2026-12-26. Secondary comparison for filtered search and expanded local restore. Check page hierarchy against the Apply column, all/none and unavailable choices. Current [reset guidance](https://www.altium.com/documentation/knowledge-base/altium-designer/reset-the-altium-designer-configuration-to-the-installation-defaults) confirms selection. Treat exact highlighting and layout as provisional.
 
 ## REF-90 · Commands and shortcut tables

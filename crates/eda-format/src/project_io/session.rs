@@ -6,6 +6,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 
 #[derive(Default)]
 pub struct SessionSaves {
+    pub(super) reviewed: Option<Reviewed>,
     members: HashMap<Id, Member>,
     restored: HashMap<Id, u64>,
 }
@@ -27,7 +28,51 @@ fn content(doc: &cfb::NativeDocument) -> u64 {
     h.finish()
 }
 
+pub type Reviewed = std::collections::BTreeMap<PathBuf, String>;
+
+pub(super) fn conflict(path: &Path) -> FormatError {
+    FormatError::Invalid(format!(
+        "Changed during save: {}. Review disk files before retrying.",
+        path.display()
+    ))
+}
+
+pub(super) fn check(
+    session: Option<&SessionSaves>,
+    path: &Path,
+    bytes: &[u8],
+) -> Result<(), FormatError> {
+    if let Some(map) = session.and_then(|s| s.reviewed.as_ref())
+        && map.get(path) != Some(&digest(bytes))
+    {
+        return Err(conflict(path));
+    }
+    Ok(())
+}
+
+pub(super) fn target(session: Option<&mut SessionSaves>, path: &Path, bytes: &[u8]) {
+    if let Some(map) = session.and_then(|s| s.reviewed.as_mut()) {
+        map.insert(path.to_owned(), digest(bytes));
+    }
+}
+
+pub(super) fn verify(session: Option<&SessionSaves>, _stage: &str) -> Result<(), FormatError> {
+    if let Some(map) = session.and_then(|s| s.reviewed.as_ref()) {
+        for path in map.keys() {
+            #[cfg(test)]
+            crate::save_crash_tests::intervene(_stage, path);
+            crate::recovery::safe(path).map_err(|_| conflict(path))?;
+            check(session, path, &fs::read(path)?)?;
+        }
+    }
+    Ok(())
+}
+
 impl SessionSaves {
+    pub fn swap_review(&mut self, review: Option<Reviewed>) -> Option<Reviewed> {
+        std::mem::replace(&mut self.reviewed, review)
+    }
+
     pub fn forget(&mut self, id: Id) {
         self.members.remove(&id);
     }
@@ -49,7 +94,7 @@ impl SessionSaves {
         } else {
             save_group(manifest, state, Some(ids), &[], resume, Some(self))?;
         }
-        Ok(std::mem::take(&mut self.restored))
+        self.finish(manifest, state, ids)
     }
 
     /// A first publication can also replace existing, edited members.
@@ -62,6 +107,29 @@ impl SessionSaves {
     ) -> Result<HashMap<Id, u64>, FormatError> {
         self.restored.clear();
         replace_additions(manifest, state, ids, new, Some(self))?;
+        self.finish(manifest, state, ids)
+    }
+
+    fn finish(
+        &mut self,
+        manifest: &Path,
+        state: &ProjectState,
+        ids: &[Id],
+    ) -> Result<HashMap<Id, u64>, FormatError> {
+        // Verify departing members too. Only a successful manifest publication
+        // retires them from the next session baseline.
+        verify(Some(self), "published")?;
+        if ids.contains(&state.manifest.id)
+            && let Some(map) = &mut self.reviewed
+        {
+            let members = state
+                .manifest
+                .documents
+                .iter()
+                .map(|d| manifest.with_file_name(&d.path))
+                .collect::<HashSet<_>>();
+            map.retain(|path, _| path == manifest || members.contains(path));
+        }
         Ok(std::mem::take(&mut self.restored))
     }
 

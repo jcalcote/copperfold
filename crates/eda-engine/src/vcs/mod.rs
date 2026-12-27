@@ -27,6 +27,8 @@ pub struct Status {
     pub tags: Vec<String>,
     pub history: Vec<(String, String)>,
     pub changed_on_disk: bool,
+    #[serde(default)]
+    pub reload: ReloadReview,
     pub stamp: String,
     pub upstream: String,
     #[serde(default)]
@@ -38,12 +40,24 @@ pub struct Status {
     #[serde(default)]
     pub ignored: BTreeSet<String>,
 }
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub struct ReloadReview {
+    pub stamp: String,
+    pub dirty: bool,
+    pub history: bool,
+    pub problem: Option<String>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Action {
     Status,
     Init,
     Commit(String),
     Reload,
+    ReviewedReload {
+        automatic: bool,
+        review: ReloadReview,
+    },
     Compare(String),
     Restore(String),
     Branch(String),
@@ -52,8 +66,14 @@ pub enum Action {
     Fetch(String),
     FastForward(String),
     Push(String),
-    Release { tag: String, destination: PathBuf },
-    Resolve { path: String, theirs: bool },
+    Release {
+        tag: String,
+        destination: PathBuf,
+    },
+    Resolve {
+        path: String,
+        theirs: bool,
+    },
     MergePreview(String),
     ApplyMerge(String),
 }
@@ -595,6 +615,7 @@ impl<'a> Repo<'a> {
             tracking,
             tags: list(&["tag", "--list"])?,
             changed_on_disk: false,
+            reload: Default::default(),
         })
     }
     fn commit(&self, state: &ProjectState, s: &Status, msg: &str) -> Result<String> {

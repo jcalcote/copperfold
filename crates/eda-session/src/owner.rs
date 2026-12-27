@@ -67,8 +67,17 @@ pub fn runtime_dir() -> Result<PathBuf, OwnerError> {
     Ok(directory)
 }
 
+fn owner_path(manifest_path: &Path) -> Result<PathBuf, OwnerError> {
+    let path = if manifest_path.is_relative() {
+        eda_format::history::publication_path(manifest_path)?
+    } else {
+        manifest_path.to_owned()
+    };
+    Ok(path.canonicalize()?)
+}
+
 fn record_path(manifest_path: &Path) -> Result<PathBuf, OwnerError> {
-    let path = manifest_path.canonicalize()?;
+    let path = owner_path(manifest_path)?;
     let digest = Sha256::digest(path.to_string_lossy().as_bytes());
     let short = digest[..12]
         .iter()
@@ -153,7 +162,7 @@ impl ProjectOwner {
         manage: bool,
         advertise: bool,
     ) -> Result<Self, OwnerError> {
-        let manifest_path = manifest_path.canonicalize()?;
+        let manifest_path = owner_path(manifest_path)?;
         let lock = lock_project(&manifest_path)?;
         eda_engine::commands::rename::check_intent(&manifest_path)
             .map_err(std::io::Error::other)?;

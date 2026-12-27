@@ -51,7 +51,7 @@ impl PreferencePage {
             General => (
                 0,
                 "General",
-                "startup reopen last project group advanced missing files constraint manager migration",
+                "startup reopen last project group reload documents modified outside Copperfold never ask user only if document is modified always advanced missing files constraint manager migration",
             ),
             View => (0, "View", "restore open documents"),
             Transparency => (

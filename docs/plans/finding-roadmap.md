@@ -410,7 +410,6 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-373 | Edit tables as cells | Drawings | Usability | Desirable | Large | M30 · Drawing editing | - |
 | DC-374 | Configure and paginate schedules | Drawings | Advanced | Desirable | Large | M30 · Drawing editing | - |
 | DC-376 | Validate archival PDF and job variants | Drawings | Advanced | Post-1.0 | Large | M30 · Drawing editing | - |
-| DC-377 | Verify history with relative project paths | Project | Verification | Undecided | Medium | M31 · Automation and version history | - |
 | DC-383 | Compare membership order after adding a sheet | Project | Verification | Undecided | Medium | M31 · Automation and version history | - |
 | DC-106 | Verify MCP setup and permissions | Project | Advanced | Undecided | Medium | M31 · Automation and version history | - |
 | DC-107 | Switch active agent sessions | Project | Advanced | Desirable | Medium | M31 · Automation and version history | - |
@@ -440,7 +439,6 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-038 | Publish managed libraries | Library | Specialized | Post-1.0 | Architectural | M35 · Managed collaboration | - |
 | DC-105 | Release to a managed workspace | Project | Specialized | Post-1.0 | Architectural | M35 · Managed collaboration | - |
 | DC-110 | Review hosted revisions | Project | Specialized | Post-1.0 | Large | M35 · Managed collaboration | - |
-| DC-471 | Review external reload policy | Desktop | Verification | Undecided | Large | M31 · Automation and version history | - |
 | DC-152 | Manage shared designs | Project | Specialized | Post-1.0 | Architectural | M35 · Managed collaboration | - |
 | DC-158 | Apply managed part templates | Library | Specialized | Post-1.0 | Large | M35 · Managed collaboration | - |
 | DC-191 | Reuse managed symbol templates | Library | Specialized | Post-1.0 | Large | M35 · Managed collaboration | - |

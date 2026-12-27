@@ -1304,6 +1304,7 @@ fn native_bytes(
 ) -> Result<(u64, Vec<u8>), FormatError> {
     if path.exists() {
         let bytes = fs::read(path)?;
+        session::check(session.as_deref(), path, &bytes)?;
         let old = cfb::read_bytes(&bytes)?;
         preserve_unknown(&old, &mut doc)?;
         if doc.kind == 1 {
@@ -1504,7 +1505,9 @@ fn render_member(
         {
             let source = document_path(root, peer, false)?;
             if source.exists() {
-                let native = cfb::read(&source)?;
+                let bytes = fs::read(&source)?;
+                session::check(session.as_deref(), &source, &bytes)?;
+                let native = cfb::read_bytes(&bytes)?;
                 if native.id != peer.id {
                     return Err(FormatError::Invalid("peer schematic ID mismatch".into()));
                 }
@@ -1615,15 +1618,15 @@ fn prepare_save(path: &Path) -> Result<(), FormatError> {
     Ok(())
 }
 
-fn retry_documents(
+fn retry_documents<'a>(
     tickets: &mut Vec<crate::recovery::Ticket>,
     manifest_path: &Path,
     root: &Path,
     project: &eda_model::Manifest,
     journal: &Path,
-    pending: &[Pending],
+    pending: &'a [Pending],
     required: &[Id],
-) -> Result<(), FormatError> {
+) -> Result<Vec<&'a Pending>, FormatError> {
     let snapshot = crate::recovery::timeline::Artifact::read(&std::path::absolute(journal)?)
         .map_err(intent::interrupted)?
         .0;
@@ -1635,7 +1638,7 @@ fn retry_documents(
         .iter()
         .all(|id| intent.entries.iter().any(|e| e.document_id == *id))
     {
-        return Ok(());
+        return Ok(Vec::new());
     }
     let mut remaining = Vec::new();
     for entry in &intent.entries {
@@ -1643,24 +1646,24 @@ fn retry_documents(
             .iter()
             .find(|p| p.id == entry.document_id && p.path == root.join(&entry.path))
         else {
-            return Ok(());
+            return Ok(Vec::new());
         };
         if item.path.is_symlink()
             || entry.target_hash != digest(&item.bytes)
             || entry.target_revision != item.revision
         {
-            return Ok(());
+            return Ok(Vec::new());
         }
         let current = digest(&fs::read(&item.path)?);
         if current == entry.target_hash {
             continue;
         }
         if entry.prior_hash.as_ref() != Some(&current) {
-            return Ok(());
+            return Ok(Vec::new());
         }
         remaining.push((item, entry));
     }
-    for (item, entry) in remaining {
+    for &(item, entry) in &remaining {
         if fs::read(journal)? != bytes || Some(digest(&fs::read(&item.path)?)) != entry.prior_hash {
             return Err(FormatError::InterruptedSave(
                 "Save changed during retry".into(),
@@ -1676,7 +1679,7 @@ fn retry_documents(
             item.binary,
         )?;
     }
-    Ok(())
+    Ok(remaining.into_iter().map(|(item, _)| item).collect())
 }
 
 // A changed member is selected against one snapshot. Never reopen the
@@ -1691,6 +1694,7 @@ fn select_change(
     target: &[u8],
     kind: Option<DocumentKind>,
     new: bool,
+    session: Option<&SessionSaves>,
 ) -> Result<Option<Selection>, FormatError> {
     let exists = path.try_exists()?;
     if path.is_symlink() || (new && exists) {
@@ -1699,8 +1703,12 @@ fn select_change(
             path.display()
         )));
     }
+    if !new && !exists && session.is_some_and(|s| s.reviewed.is_some()) {
+        return Err(session::conflict(path));
+    }
     let selected = if exists {
         let bytes = fs::read(path)?;
+        session::check(session, path, &bytes)?;
         if bytes == target {
             return Ok(None);
         }
@@ -1726,6 +1734,22 @@ struct Pending {
     bytes: Vec<u8>,
     binary: bool,
     kind: Option<DocumentKind>,
+}
+
+// Resolve before creating even a temporary file or a history ticket. Keep
+// lexical paths so a link or parent component cannot silently retarget a save.
+fn publication_path(manifest: &Path, state: &ProjectState) -> Result<PathBuf, FormatError> {
+    let path = history::publication_path(manifest)?;
+    let safe = |p: &Path| crate::recovery::safe(p).map_err(|e| FormatError::Invalid(e.to_string()));
+    safe(&path)?;
+    safe(&path.with_file_name(".eda"))?;
+    for d in &state.manifest.documents {
+        if Path::new(&d.path).is_absolute() {
+            return Err(FormatError::Invalid("Absolute document path".into()));
+        }
+        safe(&path.with_file_name(&d.path))?;
+    }
+    Ok(path)
 }
 
 pub fn save_all(manifest_path: &Path, state: &ProjectState) -> Result<(), FormatError> {
@@ -1845,15 +1869,8 @@ fn save_group(
     session: Option<&mut SessionSaves>,
 ) -> Result<(), FormatError> {
     let mut tickets = vec![];
-    let result = replace_group(
-        &mut tickets,
-        manifest_path,
-        state,
-        ids,
-        new,
-        resume,
-        session,
-    );
+    let path = publication_path(manifest_path, state)?;
+    let result = replace_group(&mut tickets, &path, state, ids, new, resume, session);
     // Each successful replacement has a durable private predecessor. Finish
     // the optional work even after a partial group, outside its write loop.
     for ticket in tickets {
@@ -1913,6 +1930,7 @@ fn replace_group(
             kind: None,
         });
     }
+    session::verify(session.as_deref(), "rendered")?;
     // A live session can retry the exact interrupted library save. Re-render
     // every intended document and check the whole group before writing any
     // remaining member. Unknown bytes still require normal crash recovery.
@@ -1921,7 +1939,7 @@ fn replace_group(
     if paired || resume {
         let journal = root.join(".eda/save-all.intent");
         if journal.try_exists()? {
-            retry_documents(
+            let retried = retry_documents(
                 tickets,
                 manifest_path,
                 root,
@@ -1930,6 +1948,11 @@ fn replace_group(
                 &pending,
                 if resume { &[] } else { &pair },
             )?;
+            // Advance only the hashes actually replaced by the matched retry.
+            for item in retried {
+                session::target(session.as_deref_mut(), &item.path, &item.bytes);
+            }
+            session::verify(session.as_deref(), "retried")?;
         }
     }
     if paired {
@@ -1949,7 +1972,13 @@ fn replace_group(
         let Some(Selection {
             revision: prior_revision,
             hash: prior_hash,
-        }) = select_change(&item.path, &item.bytes, item.kind, new.contains(&item.id))?
+        }) = select_change(
+            &item.path,
+            &item.bytes,
+            item.kind,
+            new.contains(&item.id),
+            session.as_deref(),
+        )?
         else {
             continue;
         };
@@ -1968,6 +1997,10 @@ fn replace_group(
             target_hash: digest(&item.bytes),
         });
         changed.push(item);
+    }
+    session::verify(session.as_deref(), "selected_group")?;
+    for item in &changed {
+        session::target(session.as_deref_mut(), &item.path, &item.bytes);
     }
     let pending = changed;
     if pending.is_empty() {
@@ -2123,8 +2156,10 @@ fn replace_one(
     manifest_path: &Path,
     state: &ProjectState,
     document_id: Id,
-    session: Option<&mut SessionSaves>,
+    mut session: Option<&mut SessionSaves>,
 ) -> Result<(), FormatError> {
+    let absolute = publication_path(manifest_path, state)?;
+    let manifest_path = absolute.as_path();
     if !state.valid_drop_hosts() {
         return Err(FormatError::Invalid(
             "Invalid teardrop host geometry".into(),
@@ -2148,10 +2183,17 @@ fn replace_one(
             .iter()
             .find(|reference| reference.id == document_id)
             .ok_or_else(|| FormatError::Invalid("unknown document ID".into()))?;
-        let (path, _, bytes, _) = render_member(root, reference, state, &state.manifest, session)?;
+        let (path, _, bytes, _) = render_member(
+            root,
+            reference,
+            state,
+            &state.manifest,
+            session.as_deref_mut(),
+        )?;
         (path, bytes, Some(reference.kind))
     };
-    let Some(selected) = select_change(&path, &bytes, kind, false)? else {
+    session::verify(session.as_deref(), "rendered")?;
+    let Some(selected) = select_change(&path, &bytes, kind, false, session.as_deref())? else {
         return Ok(());
     };
     let previous = history::Previous::Selected {
@@ -2165,6 +2207,7 @@ fn replace_one(
         )
     });
     let dir = history::member_dir(root, &state.manifest, document_id)?;
+    session::target(session, &path, &bytes);
     let mut tickets = vec![];
     save_bytes(
         &mut tickets,

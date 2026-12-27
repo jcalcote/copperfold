@@ -3644,3 +3644,10 @@ DC-373–376 retain table editing, generated schedules, controlled templates and
 
 - Design · Check historical bindings, changed and inactive libraries, retained payloads, redo branches, rejected stale actions and restored bytes. The saved project reopens with fresh session history.
 - Interaction · Disposable Power IO C1 move and Ctrl+S, Edit menu, Ctrl+Z, Ctrl+Y, Ctrl+Z, board then File → Save All. Compare attachment, dirty feedback and clean reopened design across both Linux backends. Quick Access and context routes separate.
+
+### 2026-12-27 · 0.15 M6 · PRJ-001/003/005 and ENV-003
+
+[Contract and references](015-m06.md) · [Recovery checks and independent reviews](../verification/015-m06.md)
+
+- Design · Check path and history equivalence for relative and absolute saves, detect mixed writes on restart, recheck pending retries and refuse stale changes. Reopen both the backed-up editor and externally changed files. Pending work must survive a declined reload.
+- Interaction · Compare gear and Tools → Preferences → System → General, defaults, mode changes, disabled checkbox, Cancel, Apply and reopen. On Power IO replace the schematic while clean, dirty and clean with history. Exercise reload prompt, refusal, manual review, backup and restart on X11 and Wayland.

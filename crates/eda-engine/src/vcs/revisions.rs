@@ -236,6 +236,114 @@ impl Repo<'_> {
             .any(|line| line.split_once('\t') == Some((id, target.as_str()))))
     }
 
+    // Include newly referenced files as well as the editor attachments needed
+    // for a dirty backup. A changed manifest alone cannot certify its children.
+    fn reload_stamp(&self, state: &ProjectState) -> Result<String> {
+        crate::commands::attachments::ordinary(self.path)?;
+        let manifest = eda_format::manifest::parse_project(&fs::read_to_string(self.path)?)?;
+        ensure!(
+            manifest.id == state.manifest.id,
+            "Project identity changed. Reopen this project."
+        );
+        let mut names = BTreeSet::from([self
+            .path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .context("Missing project name")?
+            .to_owned()]);
+        for name in manifest
+            .documents
+            .iter()
+            .map(|d| &d.path)
+            .chain(manifest.attachments.values())
+            .chain(state.manifest.attachments.values())
+        {
+            safe(name)?;
+            crate::commands::attachments::ordinary(&self.dir.join(name)).with_context(|| {
+                format!("Missing or linked file · {name}. Repair it before reloading.")
+            })?;
+            names.insert(name.clone());
+        }
+        digest(self.dir, names)
+    }
+
+    pub fn reload_review(&self, engine: &Engine) -> ReloadReview {
+        let mut review = ReloadReview {
+            dirty: !engine.dirty_documents().is_empty(),
+            history: engine.undo_tip().is_some() || engine.redo_tip().is_some(),
+            ..Default::default()
+        };
+        match self.reload_stamp(engine.snapshot()) {
+            Ok(stamp) => review.stamp = stamp,
+            Err(e) => review.problem = Some(format!("{e:#}")),
+        }
+        review
+    }
+
+    pub fn prepare_reload(
+        &self,
+        engine: &Engine,
+        review: &ReloadReview,
+    ) -> Result<(ProjectState, String)> {
+        let state = engine.snapshot();
+        ensure!(
+            engine.eco_warning().is_none(),
+            "Apply or discard constraint drafts first"
+        );
+        ensure!(
+            review.problem.is_none() && &self.reload_review(engine) == review,
+            "Editor or disk changed. Refresh and review again."
+        );
+        ensure!(
+            !self.dir.join(".eda/save-all.intent").try_exists()?,
+            "Resolve interrupted save first"
+        );
+        let next = load_project(self.path).context("Cannot reload. Editor retained")?;
+        ensure!(
+            next.manifest.id == state.manifest.id,
+            "Project identity changed"
+        );
+        let mut message = "Reloaded saved project".to_owned();
+        if review.dirty {
+            let base = self.dir.join(".eda/recovery");
+            eda_format::recovery::folder(&base)?;
+            let dir = base.join(eda_model::Id::new_v4().to_string());
+            fs::create_dir(&dir)?;
+            let copy = dir.join(self.path.file_name().context("Missing project name")?);
+            for name in files(state, self.path)? {
+                eda_format::recovery::folder(dir.join(name).parent().unwrap())?;
+            }
+            eda_format::project_io::save_all(&copy, state)?;
+            for name in state.manifest.attachments.values() {
+                safe(name)?;
+                let source = self.dir.join(name);
+                crate::commands::attachments::ordinary(&source)?;
+                let dest = dir.join(name);
+                eda_format::recovery::folder(dest.parent().unwrap())?;
+                let mut output = fs::File::create_new(&dest)?;
+                std::io::copy(&mut fs::File::open(&source)?, &mut output)?;
+                output.sync_all()?;
+                ensure!(
+                    fs::read(&source)? == fs::read(&dest)?,
+                    "Backup mismatch for {name}"
+                );
+            }
+            ensure!(
+                &load_project(&copy)? == state,
+                "Recovery copy did not match the editor. Reload cancelled."
+            );
+            message = format!(
+                "Reloaded disk files. Previous editor contents saved in {}",
+                copy.display()
+            );
+        }
+        ensure!(
+            &self.reload_review(engine) == review && next == load_project(self.path)?,
+            "Files changed during reload. Editor retained. Refresh and review again."
+        );
+        Ok((next, message))
+    }
+
     pub fn run(
         &self,
         action: Action,
@@ -288,45 +396,15 @@ impl Repo<'_> {
                 "Git ready · review files and commit".into()
             }
             Commit(msg) => self.commit(state, &s, &msg)?,
+            ReviewedReload { .. } => bail!("Use the owning desktop session for reviewed reload"),
             Reload => {
-                reload = true;
-                if clean {
-                    "Reloaded saved project".into()
-                } else {
-                    let dir = self
-                        .dir
-                        .join(".eda/recovery")
-                        .join(eda_model::Id::new_v4().to_string());
-                    let copy = dir.join(self.path.file_name().context("Missing project name")?);
-                    for name in files(state, self.path)? {
-                        fs::create_dir_all(dir.join(name).parent().unwrap())?;
-                    }
-                    eda_format::project_io::save_all(&copy, state)?;
-                    for name in state.manifest.attachments.values() {
-                        safe(name)?;
-                        let source = self.dir.join(name);
-                        ensure!(
-                            source.is_file() && !source.is_symlink(),
-                            "Missing or linked attachment {name}"
-                        );
-                        let dest = dir.join(name);
-                        fs::create_dir_all(dest.parent().unwrap())?;
-                        let mut output = fs::File::create_new(&dest)?;
-                        std::io::copy(&mut fs::File::open(&source)?, &mut output)?;
-                        ensure!(
-                            fs::read(&source)? == fs::read(&dest)?,
-                            "Backup mismatch for {name}"
-                        );
-                    }
-                    ensure!(
-                        &load_project(&copy)? == state,
-                        "Recovery copy did not match the editor. Reload cancelled."
-                    );
-                    format!(
-                        "Reloaded disk files. Previous editor contents saved in {}",
-                        copy.display()
-                    )
-                }
+                let review = self.reload_review(engine);
+                let (next, message) = self.prepare_reload(engine, &review)?;
+                engine.reload_checkout(next);
+                report.reloaded = true;
+                report.message = message;
+                report.status = self.status(engine.snapshot()).unwrap_or_default();
+                return Ok(report);
             }
             Compare(id) | Restore(id) | MergePreview(id) | ApplyMerge(id) => {
                 let mut target = self.read_revision(&id, state)?;
