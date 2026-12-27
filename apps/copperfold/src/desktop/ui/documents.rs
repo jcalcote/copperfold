@@ -26,6 +26,7 @@ pub(super) struct Documents {
     pub marks: HashMap<Tab, [Option<Point>; 10]>,
     pub filters: HashMap<Tab, query_panel::Applied>,
     pub memory: [memory::Bank; 2],
+    pub cross: cross_select::State,
     pub selections: HashMap<Tab, Vec<Id>>,
     pub dirty: HashSet<Id>,
     pub(super) exiting: bool,
@@ -44,6 +45,7 @@ impl Default for Documents {
             similar: Default::default(),
             marks: Default::default(),
             filters: Default::default(),
+            cross: Default::default(),
             selections: Default::default(),
             memory: Default::default(),
             dirty: Default::default(),
@@ -238,6 +240,11 @@ impl DesktopApp {
         }
         self.documents.marks.remove(&tab);
         self.documents.selections.remove(&tab);
+        self.documents.cross.close(tab);
+        if self.panes.probe.is_some_and(|(target, ..)| target == tab) {
+            self.panes.probe = None;
+            self.focused = None;
+        }
         self.documents.filters.remove(&tab);
         self.documents.nav.cameras.remove(&tab);
         if let Tab::Drawing(id) = tab {

@@ -227,12 +227,18 @@ impl Applied {
 }
 impl DesktopApp {
     pub(super) fn allows(&self, id: Id) -> bool {
-        self.documents
-            .filters
-            .get(&self.tab)
-            .is_none_or(|f| f.allows(id))
+        self.documents.cross.allows(self.tab, id)
+            && self
+                .documents
+                .filters
+                .get(&self.tab)
+                .is_none_or(|f| f.allows(id))
     }
     pub(super) fn clear_filter(&mut self) {
+        self.panes.probe = None;
+        self.focused = None;
+        self.jump_marker = None;
+        self.documents.cross.clear();
         self.object_list.clear_limits();
         self.clear_navigation();
         if self.tab == Tab::Pcb {
@@ -318,7 +324,20 @@ impl DesktopApp {
             } else {
                 self.selection.in_pick_order()
             };
-            next.extend(ids);
+            // Simultaneous Filter matches follow the displayed object order.
+            next.extend(
+                self.object_list
+                    .rows
+                    .iter()
+                    .filter(|r| ids.binary_search(&r.id).is_ok())
+                    .map(|r| r.id),
+            );
+            self.documents.cross.requested = true;
+            self.documents.cross.deliberate = self
+                .object_list
+                .rows
+                .iter()
+                .any(|r| r.kind == "Component" && ids.binary_search(&r.id).is_ok());
             self.selection.regroup(next);
         }
         if options.zoom && !ids.is_empty() {
@@ -410,6 +429,7 @@ impl DesktopApp {
                 .copied()
                 .filter(|id| {
                     !list.excluded.contains(id)
+                        && self.documents.cross.allows(self.tab, *id)
                         && f.scope.as_ref().is_none_or(|s| s.binary_search(id).is_ok())
                 })
                 .collect();
@@ -420,17 +440,34 @@ impl DesktopApp {
         if self.tab.is_schematic() && self.sch_filter.text.active() {
             self.selection.clear_objects();
         }
+        if let Some(held) = self.documents.cross.retained.get_mut(&self.tab) {
+            held.retain(|id| {
+                self.selection.contains(*id) || self.selection.pins.iter().any(|p| p.0 == *id)
+            });
+        }
         if !self.tab.is_design()
-            || (!self.documents.filters.contains_key(&self.tab) && self.selection.ids.is_empty())
+            || (!self.documents.filters.contains_key(&self.tab)
+                && self.selection.ids.is_empty()
+                && self.selection.pins.is_empty())
         {
             return;
         }
         self.prepare_eligibility();
         let list = &self.object_list;
         let active = self.documents.filters.get(&self.tab);
-        self.selection
-            .ids
-            .retain(|id| !list.excluded.contains(id) && active.is_none_or(|f| f.allows(*id)));
+        let eligible = |id: &Id| {
+            !list.excluded.contains(id)
+                && active.is_none_or(|f| f.allows(*id))
+                && (self.documents.cross.allows(self.tab, *id)
+                    || self
+                        .documents
+                        .cross
+                        .retained
+                        .get(&self.tab)
+                        .is_some_and(|held| held.contains(id)))
+        };
+        self.selection.ids.retain(eligible);
+        self.selection.pins.retain(|(id, _)| eligible(id));
         self.selection
             .segments
             .retain(|s| self.selection.ids.contains(&s.wire));
@@ -520,6 +557,7 @@ impl DesktopApp {
                     && !self.sch_filter.text.active()
                     && edits.iter().all(|edit| {
                         selection.contains(&edit.id)
+                            && self.documents.cross.allows(tab, edit.id)
                             && self
                                 .documents
                                 .filters
@@ -693,6 +731,12 @@ impl DesktopApp {
                 PanelTab::SchList
             });
         } else {
+            self.documents.cross.requested = true;
+            self.documents.cross.deliberate = self
+                .object_list
+                .rows
+                .iter()
+                .any(|r| r.kind == "Component" && active.ids.binary_search(&r.id).is_ok());
             self.selection.regroup(active.ids.clone());
             self.reveal(PanelTab::Properties)
         }
@@ -785,12 +829,20 @@ impl DesktopApp {
                     f.memory = false;
                     f.display = options.display;
                     f.expr = Some(expr.clone());
-                    f.ids.retain(|id| !excluded.contains(id));
+                    f.ids.retain(|id| {
+                        !excluded.contains(id) && self.documents.cross.allows(tab, *id)
+                    });
                     let selection = self.documents.selections.entry(tab).or_default();
                     if options.clear || options.display == Display::Mask {
                         selection.retain(|id| f.ids.binary_search(id).is_ok())
                     }
                     if options.select && !self.sch_filter.text.active() {
+                        self.documents.cross.deliberate |=
+                            self.documents.full_schematic.as_ref().is_some_and(|full| {
+                                full.components
+                                    .iter()
+                                    .any(|c| f.ids.binary_search(&c.id).is_ok())
+                            });
                         selection.extend(&f.ids);
                         selection.sort_unstable();
                         selection.dedup()

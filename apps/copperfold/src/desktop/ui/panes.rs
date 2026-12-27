@@ -317,6 +317,13 @@ impl DesktopApp {
         let camera = slot.get_or_insert_with(|| Camera::fit(rect, bounds(s, tab)));
         camera.vertical = if tab == Tab::Pcb { -1. } else { 1. };
         let old = *camera;
+        if let Some(bounds) = self.documents.cross.zoom.remove(&tab) {
+            let visible = self.free.docks.unobscured(rect);
+            *camera = Camera::fit(visible, bounds);
+            camera.vertical = old.vertical;
+            camera.pan(visible.center() - rect.center());
+            self.focused = self.focused.filter(|(t, _)| *t != tab);
+        }
         let mut layers = 0;
         if let Some(p) = response.hover_pos()
             && !egui::Popup::is_any_open(ui.ctx())
@@ -331,6 +338,7 @@ impl DesktopApp {
                 camera.scale = camera.scale.max(if tab == Tab::Pcb { 35. } else { 10. });
             }
             camera.center_on(p);
+            camera.pan(self.free.docks.unobscured(rect).center() - rect.center());
             self.focused = None;
         }
         if old != *camera {
@@ -347,14 +355,20 @@ impl DesktopApp {
         let mut selection = Selection::default();
         selection.ids = if self.tab == tab {
             self.selection.ids.clone()
-        } else if self.preferences.cross_select
-            && self.tab.is_design()
-            && self.tab.is_schematic() != tab.is_schematic()
-        {
-            self.counterparts_on(tab)
         } else {
             self.documents
                 .selections
+                .get(&tab)
+                .cloned()
+                .unwrap_or_default()
+        };
+        selection.ids.sort_unstable();
+        selection.pins = if tab == self.tab {
+            self.selection.pins.clone()
+        } else {
+            self.documents
+                .cross
+                .pins
                 .get(&tab)
                 .cloned()
                 .unwrap_or_default()
@@ -367,16 +381,7 @@ impl DesktopApp {
             painter.rect_filled(rect, 0., Color32::from_rgb(188, 196, 201));
             self.paint_sheet(&painter, s, &view, &selection);
         }
-        if let Some((target, _, at)) = self.panes.probe
-            && target == tab
-        {
-            if self.preferences.probe_dim {
-                painter.rect_filled(rect, 0., Color32::from_black_alpha(130));
-            }
-            let c = view.screen(at);
-            painter.circle_stroke(c, 10., Stroke::new(2., Color32::from_rgb(40, 205, 200)));
-            painter.circle_stroke(c, 14., Stroke::new(1., Color32::from_rgb(40, 205, 200)));
-        }
+        self.cross_overlay(&painter, s, &view, tab, &selection);
         if tab == Tab::Pcb && !self.placement_paused && !self.command_help && self.path.is_empty() {
             self.step_layers(layers);
         }

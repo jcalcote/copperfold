@@ -19,6 +19,7 @@ pub(super) enum Action {
     ClearFilter,
     CrossProbe,
     CrossSelect,
+    AutoReposition,
     Part,
     Wire,
     Junction,
@@ -62,6 +63,13 @@ impl Action {
                 "Locate a pin or pad in the other editor",
                 Icon::Probe,
                 None,
+            ),
+            AutoReposition => (
+                "Tools",
+                "Reposition selected component in PCB",
+                "Toggle automatic placement during cross-selection",
+                Icon::Connection,
+                Some("Ctrl+Shift+Y"),
             ),
             CrossSelect => (
                 "Tools",
@@ -165,6 +173,7 @@ impl Editor {
                 ClearFilter,
                 CrossProbe,
                 CrossSelect,
+                AutoReposition,
             ],
             Self::Pcb => &[
                 Route,
@@ -174,6 +183,7 @@ impl Editor {
                 ClearFilter,
                 CrossProbe,
                 CrossSelect,
+                AutoReposition,
             ],
         }
     }
@@ -217,7 +227,8 @@ impl Editor {
         {
             return Err("Reserved key. Use a modified letter or a listed function key.");
         }
-        if m.ctrl && matches!(k, A | C | O | P | Q | S | V | Y | Z) || m.ctrl && !m.shift && k == X
+        if m.ctrl && matches!(k, A | C | O | P | Q | S | V | Z)
+            || m.ctrl && !m.shift && matches!(k, X | Y)
         {
             return Err("Reserved for files, the clipboard or editing.");
         }
@@ -464,6 +475,7 @@ impl DesktopApp {
             ClearFilter => self.clear_filter(),
             CrossProbe => self.bar_tool(Tool::Probe),
             CrossSelect => self.toggle_cross_select(),
+            AutoReposition => self.toggle_reposition(),
             Part => self.open_parts(),
             Wire => self.bar_tool(Tool::Wire),
             Junction => self.bar_tool(Tool::Junction),
@@ -532,7 +544,10 @@ impl DesktopApp {
             ui.ctx().egui_wants_keyboard_input() || self.free.docks.has_keyboard_focus();
         if !ui.is_enabled()
             || ui.ctx().text_edit_focused()
-            || (panel_input && !self.navigation_highlighted())
+            || (panel_input
+                && !self.navigation_highlighted()
+                && self.panes.probe.is_none()
+                && self.documents.cross.highlights.is_empty())
             || egui::Popup::is_any_open(ui.ctx())
             || !ui.memory(|m| m.is_above_modal_layer(ui.layer_id()))
             || !ui.input(|i| i.focused)
@@ -548,10 +563,10 @@ impl DesktopApp {
             }
             return false;
         }
-        if !self.shortcut_idle() {
+        if !self.shortcut_idle() && self.tool != Tool::Probe {
             return false;
         }
-        if panel_input {
+        if panel_input || self.tool == Tool::Probe {
             let editor = self.shortcut_editor();
             if press(ui, |k, m| {
                 editor
@@ -647,8 +662,15 @@ mod tests {
     fn reservations_and_malformed_bindings() {
         for e in [Sch, Pcb] {
             assert!(e.validate(Bindings::default()).is_ok());
+            let mut t = Bindings::default();
+            assert_eq!(e.owner(&t, "Ctrl+Shift+Y"), Some(AutoReposition));
+            t.assign(e, AutoReposition, [Some("Ctrl+K".into()), None]);
+            assert_eq!(e.owner(&t, "Ctrl+Shift+Y"), None);
+            assert_eq!(e.owner(&t, "Ctrl+K"), Some(AutoReposition));
+            assert!(e.validate(t).is_ok());
             for key in [
                 "Ctrl+S",
+                "Ctrl+Y",
                 "Ctrl+Shift+H",
                 "Ctrl+V",
                 "Ctrl+X",

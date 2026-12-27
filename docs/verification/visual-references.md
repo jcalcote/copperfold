@@ -318,3 +318,14 @@ Supplement checked 2026-12-26. [Visual Pick List](https://files.doc.altium.com/s
 - [Smart_Grid_Insert_AD181.webp](https://files.doc.altium.com/sites/default/files/wiki_attachments/321049/Smart_Grid_Insert_AD181.webp)
 - [Smart_Grid_Paste_AD181.webp](https://files.doc.altium.com/sites/default/files/wiki_attachments/321049/Smart_Grid_Paste_AD181.webp)
 - [Pnl_Properties_PolygonPour_AD23.webp](https://files.doc.altium.com/sites/default/files/wiki_attachments/321049/Pnl_Properties_PolygonPour_AD23.webp) · multiple selection, grouped properties, mixed values and selection footer. Compare selection cues for capacitors and tracks, not polygon controls.
+
+## REF-98 · Cross-selection and repositioning
+
+2026-12-26. [Cross-probing and selecting](https://www.altium.com/documentation/altium-designer/sch-pcb/cross-probing-selecting), [Constraint Manager](https://www.altium.com/documentation/altium-designer/sch-pcb/constraint-manager). Public stills. Compare Tools check beside Cross Probe, Navigation grouping and independent checkboxes, selected net rows and corresponding pin and pad highlights on both canvases, context probe on clean net, Properties settings and dimmed board with highlighted copper. Static frames cannot establish multi-selection order, cancel timing or undo grouping.
+- [Cross_Select_Mode_Enabled_AD18.webp](https://files.doc.altium.com/sites/default/files/wiki_attachments/320572/Cross_Select_Mode_Enabled_AD18.webp)
+- [CrossSelectMode.webp](https://files.doc.altium.com/sites/default/files/wiki_attachments/320572/CrossSelectMode.webp)
+- [ConstaintManager_CrossProbe_PCB_AD24_1.webp](https://files.doc.altium.com/sites/default/files/wiki_attachments/323253/ConstaintManager_CrossProbe_PCB_AD24_1.webp)
+- [ConstaintManager_CrossProbe_SCH_AD24_1.webp](https://files.doc.altium.com/sites/default/files/wiki_attachments/323253/ConstaintManager_CrossProbe_SCH_AD24_1.webp)
+- [ConstaintManager_Pnl_Properties_CrossProbeViewSettings_AD23_9.webp](https://files.doc.altium.com/sites/default/files/wiki_attachments/323253/ConstaintManager_Pnl_Properties_CrossProbeViewSettings_AD23_9.webp)
+- [ConstraintManager_CrossSelect_AD25_4.webp](https://files.doc.altium.com/sites/default/files/wiki_attachments/323253/ConstraintManager_CrossSelect_AD25_4.webp)
+- [Discovery figures 1, 2, 10](014-m11-discovery.md#figures) · standard toolbar probe, split source crosshair with bright target on dim board and Navigation preferences groups.

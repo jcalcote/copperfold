@@ -114,7 +114,7 @@ pages!(
  General=> [reopen_group,manage_missing,manager,migration] [directional_selection,numeric_unit_suffix] [],
  View=> [restore_documents] [panels.autosave,panels.delay,panels.hide_delay,panels.speed,panels.animate,panels.disable_fractal,panels.hide,last_tab,previous_close,middle_close,bar] [],
  Transparency=> [] [panels.fade,panels.near,panels.far,panels.distance,panels.proximity] [],
- Navigation=> [] [highlight,navigation_dim,cross_select,probe_zoom,probe_dim] [],
+ Navigation=> [] [highlight,navigation_dim,cross_select,cross,probe_zoom,probe_dim] [],
  Insight=> [] [previews,hints] [],
  Projects=> [] [click_mode,files] [],
  Locations=> [] [] [document_path],
@@ -217,7 +217,7 @@ const FORMAT: &str = "Copperfold Preferences";
 pub(super) fn encode(draft: &Preferences, startup: bool) -> Result<Vec<u8>> {
     let file = File {
         format: FORMAT.into(),
-        version: if startup { 1 } else { 5 },
+        version: if startup { 1 } else { 6 },
         scope: if startup {
             HostScope::Startup
         } else {
@@ -239,10 +239,24 @@ pub(super) fn decode(bytes: &[u8]) -> Result<(Preferences, bool, u32)> {
     ensure!(
         file.format == FORMAT
             && (file.version == 1
-                || matches!(file.version, 2..=5) && file.scope == HostScope::Project),
-        "Choose Copperfold Preferences versions 1 through 5"
+                || matches!(file.version, 2..=6) && file.scope == HostScope::Project),
+        "Choose Copperfold Preferences versions 1 through 6"
     );
     let startup = file.scope == HostScope::Startup;
+    if file.version < 6 && !startup {
+        ensure!(
+            file.settings
+                .insert(
+                    "cross".into(),
+                    Preferences::default()
+                        .fields(false)?
+                        .remove("cross")
+                        .unwrap()
+                )
+                .is_none(),
+            "Unexpected cross-selection settings before version 6"
+        );
+    }
     if file.version < 5 && !startup {
         let mut defaults = Preferences::default().fields(false)?;
         for key in ["popup_enabled", "confirm_sch_memory", "confirm_pcb_memory"] {
@@ -374,6 +388,8 @@ mod tests {
         p.panels.delay = 555;
         p.panels.fade = true;
         p.cross_select = true;
+        p.cross.reposition = true;
+        p.cross.nets = false;
         p.click_mode = 2;
         p.previews[0] = true;
         p.document_path = "PRIVATE".into();
@@ -477,7 +493,7 @@ mod tests {
         let text = String::from_utf8(encode(&fixture(), false)?)?;
         let file: Value = serde_json::from_str(&text)?;
         for (key, val) in [
-            ("version", json!(6)),
+            ("version", json!(7)),
             ("scope", json!("Startup")),
             ("format", json!("DXPPrf")),
             ("other", json!(1)),
@@ -543,6 +559,7 @@ fn mouse_page_transfer_legacy_and_validation() -> Result<()> {
     loaded.restore(Reset::Branch(Scene.info().0), false);
     assert_eq!(loaded, Preferences::default());
     let mut old: Value = serde_json::from_slice(&bytes)?;
+    old["settings"].as_object_mut().unwrap().remove("cross");
     old["version"] = 4.into();
     for key in ["popup_enabled", "confirm_sch_memory", "confirm_pcb_memory"] {
         old["settings"].as_object_mut().unwrap().remove(key);

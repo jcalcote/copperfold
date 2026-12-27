@@ -22,7 +22,28 @@ impl DesktopApp {
                     .on_hover_text(part.footprint)
                     .clicked()
             {
-                self.selection.replace(Some(part.id));
+                if !self.pcb_ui.filter.components
+                    || !self.allows(part.id)
+                    || !self.pick_layer(
+                        if state
+                            .pcb
+                            .components
+                            .iter()
+                            .any(|c| c.id == part.id && c.bottom)
+                        {
+                            Layer::BottomCopper
+                        } else {
+                            Layer::TopCopper
+                        },
+                    )
+                {
+                    self.status = "Component excluded by selection filter or hidden layer".into();
+                    continue;
+                }
+                self.selection.pick(
+                    Some(part.id),
+                    ui.input(|i| i.modifiers.shift || i.modifiers.command),
+                );
                 self.focused = Some((Tab::Pcb, part.position));
                 self.jump_marker = self.focused;
             }

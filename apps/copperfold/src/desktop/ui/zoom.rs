@@ -440,7 +440,7 @@ impl DesktopApp {
     }
 }
 
-fn outline_bounds(points: &[Point]) -> Option<(Point, Point)> {
+pub(super) fn outline_bounds(points: &[Point]) -> Option<(Point, Point)> {
     let mut lo = *points.first()?;
     let mut hi = lo;
     for p in points {
@@ -506,6 +506,10 @@ impl DesktopApp {
                 schematic_object_bounds(state).unwrap_or_else(|| bounds(state, self.tab))
             }
         };
+        if let Some(bounds) = self.documents.cross.zoom.remove(&self.tab) {
+            self.focused = None;
+            self.fit_view = Some(FitTarget::Lettering(bounds));
+        }
         let mut reset_fine = false;
         if let Some(target) = self.fit_view.take() {
             let extents = match target {

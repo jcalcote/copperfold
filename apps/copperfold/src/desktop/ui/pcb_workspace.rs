@@ -217,6 +217,9 @@ impl PcbWorkspace {
         self.setting_origin = false;
         self.grid_dialog = false;
         self.legend = None;
+        if self.pickup.sequence.take().is_some() {
+            *status = "Reposition canceled · no placements applied".into();
+        }
         self.pickup.anchor = None;
         if self.pickup.rotate.take().is_some() {
             *status = "Rotation canceled".into();
@@ -1169,6 +1172,12 @@ impl DesktopApp {
                         self.selection.replace(None);
                     }
                     self.board_pick(Some(id), self.pcb_ui.picker_toggle);
+                    self.documents.cross.deliberate = self.tab.is_schematic()
+                        && self.selection.contains(id)
+                        && self
+                            .state
+                            .as_ref()
+                            .is_some_and(|s| s.schematic.components.iter().any(|c| c.id == id));
                     self.reveal(PanelTab::Properties);
                     self.free.docks.retain_canvas_focus();
                 }

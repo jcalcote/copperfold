@@ -107,7 +107,6 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-382 | Separate patches on a nonconvex island | Rules | Advanced | Desirable | Large | M03 · Live board checks | - |
 | DC-290 | Review multiple waivers | Rules | Usability | Desirable | Medium | M03 · Live board checks | - |
 | DC-295 | Explain winning binary rules | Rules | Usability | Desirable | Medium | M03 · Live board checks | - |
-| DC-281 | Cross-probe from constraints | Rules | Usability | Desirable | Medium | M03 · Live board checks | - |
 | DC-076 | Convert board boundaries | PCB | Fundamental | Desirable | Large | M04 · Board geometry | - |
 | DC-077 | Draw arbitrary curved edges | PCB | Fundamental | Required | Large | M04 · Board geometry | - |
 | DC-079 | Define holes and plated slots | PCB | Fundamental | Required | Large | M04 · Board geometry | - |
@@ -303,8 +302,6 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-482 | Verify standalone window close after external drop | Desktop | Verification | Undecided | Medium | M22 · Workspace and input | - |
 | DC-255 | Verify chooser ownership | Desktop | Verification | Required | Medium | M22 · Workspace and input | - |
 | DC-315 | Reproduce rapid Wayland selection | Desktop | Verification | Required | Medium | M22 · Workspace and input | - |
-| DC-036 | Cross-select pin groups | Desktop | Usability | Desirable | Large | M23 · Navigation and editing | - |
-| DC-037 | Reposition from cross-selection | Desktop | Usability | Desirable | Medium | M23 · Navigation and editing | - |
 | DC-483 | Select or deselect the active PCB layer | Desktop | Usability | Desirable | Medium | M23 · Navigation and editing | - |
 | DC-484 | Select free PCB primitives | Desktop | Usability | Desirable | Medium | M23 · Navigation and editing | - |
 | DC-485 | Select connections wholly inside a room | Desktop | Advanced | Desirable | Medium | M23 · Navigation and editing | - |
@@ -320,6 +317,8 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-495 | Owner and child List navigation | Desktop | Advanced | Desirable | Medium | M23 · Navigation and editing | - |
 | DC-496 | Additional writable List attributes | Desktop | Advanced | Desirable | Medium | M23 · Navigation and editing | - |
 | DC-497 | Advanced column sets | Desktop | Advanced | Desirable | Medium | M23 · Navigation and editing | - |
+| DC-498 | Advanced probe modes | Desktop | Usability | Desirable | Medium | M23 · Navigation and editing | - |
+| DC-499 | Project component and net folders | Desktop | Usability | Desirable | Medium | M23 · Navigation and editing | - |
 | DC-475 | Configure clipboard monitoring | Desktop | Usability | Undecided | Medium | M23 · Navigation and editing | - |
 | DC-045 | Convert pasted content | Desktop | Advanced | Desirable | Medium | M23 · Navigation and editing | - |
 | DC-046 | Copy annotations as text | Desktop | Usability | Desirable | Medium | M23 · Navigation and editing | - |

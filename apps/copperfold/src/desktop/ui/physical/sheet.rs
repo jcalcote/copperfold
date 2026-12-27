@@ -435,8 +435,15 @@ impl Editor {
             points.to_vec(),
             egui::Stroke::new(1., color),
         ));
-        if r.clicked() {
-            if ui.input(|i| i.modifiers.command || i.modifiers.ctrl) {
+        if self.rows.scroll && selected {
+            r.scroll_to_me(Some(egui::Align::Center));
+            self.rows.scroll = false;
+        }
+        let managed = s.manifest.managed() == Some(true);
+        let pending = self.pending_cell();
+        if r.clicked() && (managed || !pending) {
+            self.rows.changed = managed;
+            if ui.input(|i| i.modifiers.command || i.modifiers.ctrl || i.modifiers.shift) {
                 if selected {
                     self.selected_nets.retain(|id| *id != n.id);
                 } else {
@@ -444,6 +451,9 @@ impl Editor {
                 }
             } else {
                 self.selected_nets = vec![n.id];
+                if self.cross_mode || pending {
+                    return;
+                }
                 self.net = Some(n.id);
                 self.tab = 3;
                 self.cells.active = None;
@@ -451,6 +461,19 @@ impl Editor {
             }
         }
         r.context_menu(|ui| {
+            if managed && ui.button("Cross Probe").clicked() {
+                self.rows.probe = Some(n.id);
+                ui.close();
+            }
+            if pending {
+                return;
+            }
+            if ui.button("Applicable Rules").clicked() {
+                self.net = Some(n.id);
+                self.tab = 3;
+                self.cancel_cell();
+                ui.close();
+            }
             ui.menu_button("Classes", |ui| {
                 ui.menu_button("Add Selected to Class", |ui| {
                     if ui.button("New Class").clicked() {
@@ -540,7 +563,7 @@ impl Editor {
         }
         self.entry(ui, s, &base, p);
         let pending = self.pending_cell();
-        ui.add_enabled_ui(!pending, |ui| {
+        ui.scope(|ui| {
             let height = (ui.ctx().content_rect().height() * 0.25).max(112.);
             let scroll = egui::ScrollArea::vertical().id_salt("net rows").max_height(height);
             scroll.show(ui, |ui| {
@@ -553,10 +576,10 @@ impl Editor {
                     ui.strong("Limits");
                     ui.end_row();
                     for (n, row) in &nets {
-                        self.net_link(ui, n, p, s);
+                        self.net_link(ui,n,p,s);
                         for (col, v) in row.values.iter().enumerate() {
                             let at = Address { net: n.id, layer, col };
-                            self.cell(ui, p, at, v, false);
+                            ui.add_enabled_ui(!pending,|ui| self.cell(ui, p, at, v, false));
                         }
                         if let Some(reason) = &row.conflict {
                             ui.colored_label(Color32::ORANGE, "Conflict").on_hover_text(reason);
@@ -576,7 +599,7 @@ impl Editor {
                 ui.label("Select a width or clearance to compare layers. Net names open Applicable Rules.");
                 return;
             };
-            self.detail(ui, s, p, n, &base);
+            ui.add_enabled_ui(!pending,|ui|self.detail(ui, s, p, n, &base));
         });
     }
 

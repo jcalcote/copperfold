@@ -226,6 +226,9 @@ impl Exchange {
                 let (mut source, limited, version) = portable::decode(&file.bytes)?;
                 let legacy = version == 1;
                 // The two existing pages in older files carried no gestures.
+                if version < 6 {
+                    source.cross = draft.cross;
+                }
                 if version < 5 {
                     source.popup_enabled = draft.popup_enabled;
                     source.confirm_pcb_memory = draft.confirm_pcb_memory;
@@ -427,9 +430,10 @@ mod tests {
             fields.remove(key);
         }
         fields.remove("highlight");
+        fields.remove("cross");
         assert!(portable::decode(&serde_json::to_vec(&file)?).is_err());
         file["version"] = 1.into();
-        for key in ["hints", "highlight"] {
+        for key in ["hints", "highlight", "cross"] {
             let mut invalid = file.clone();
             let current: serde_json::Value = serde_json::from_slice(&bytes)?;
             invalid["settings"][key] = current["settings"][key].clone();

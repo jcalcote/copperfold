@@ -372,6 +372,8 @@ impl DesktopApp {
         }
         let mut next = self.selected_members();
         if gesture.select {
+            self.documents.cross.deliberate = self.tab.is_schematic()
+                && s.schematic.components.iter().any(|c| ids.contains(&c.id));
             if !gesture.shift {
                 next.clear();
             }

@@ -1,47 +1,9 @@
 use super::*;
 
-// Resolve applied component identities within this owner, including repeated
-// channels of a source sheet. A physical component may own several symbol units.
-fn counterparts(
-    state: &ProjectState,
-    full: &eda_model::Schematic,
-    from: Tab,
-    ids: &[Id],
-    compiled: Option<Id>,
-) -> Vec<Id> {
-    if ids.is_empty() {
-        return Vec::new();
-    }
-    let picked: HashSet<_> = ids.iter().copied().collect();
-    let board: HashMap<_, _> = state
-        .pcb
-        .components
-        .iter()
-        .map(|b| (b.source_component_id, b))
-        .collect();
-    let mut matched: Vec<_> = eda_engine::channels::physical_occurrences(full)
-        .filter_map(|(part, physical, channel, _)| {
-            if !part.part_options.on_board() {
-                return None;
-            }
-            let b = board.get(&physical)?;
-            if from.is_schematic()
-                && compiled.is_none_or(|tab| Some(tab) == channel)
-                && picked.contains(&part.id)
-            {
-                Some(b.id)
-            } else if from == Tab::Pcb && picked.contains(&b.id) {
-                Some(part.id)
-            } else {
-                None
-            }
-        })
-        .collect();
-    matched.sort_unstable();
-    matched.dedup();
-    matched
-}
-
+mod links;
+mod sync;
+pub(super) use sync::State;
+pub(super) use sync::pin_info;
 impl DesktopApp {
     pub(super) fn toggle_cross_select(&mut self) {
         let mut prefs = self.preferences.clone();
@@ -55,100 +17,12 @@ impl DesktopApp {
             if prefs.cross_select { "on" } else { "off" }
         );
         self.preferences = prefs;
-    }
-    pub(super) fn counterparts_on(&self, tab: Tab) -> Vec<Id> {
-        self.matching_components()
-            .into_iter()
-            .filter(|id| tab == Tab::Pcb || self.tab_for_object(*id) == tab)
-            .collect()
-    }
-    pub(super) fn matching_components(&self) -> Vec<Id> {
-        self.state.as_ref().map_or_else(Vec::new, |s| {
-            counterparts(
-                s,
-                self.documents
-                    .full_schematic
-                    .as_ref()
-                    .unwrap_or(&s.schematic),
-                self.tab,
-                &self.selection.ids,
-                self.documents.hierarchy.compiled,
-            )
-        })
-    }
-    pub(super) fn selected_board_channel(&self, target: Tab) -> Option<Id> {
-        if self.tab != Tab::Pcb || !target.is_schematic() {
-            return None;
+        if !self.preferences.cross_select {
+            self.documents.cross.clear();
         }
-        let state = self.state.as_ref()?;
-        let full = self.documents.full_schematic.as_ref()?;
-        let selected: HashSet<_> = state
-            .pcb
-            .components
-            .iter()
-            .filter(|p| self.selection.ids.contains(&p.id))
-            .map(|p| p.source_component_id)
-            .collect();
-        let mut tabs = eda_engine::channels::physical_occurrences(full)
-            .filter(|(c, p, _, _)| {
-                c.part_options.on_board()
-                    && selected.contains(p)
-                    && self.tab_for_object(c.id) == target
-            })
-            .map(|(_, _, tab, _)| tab);
-        let tab = tabs.next()?;
-        tabs.all(|other| other == tab).then_some(tab).flatten()
     }
     pub(super) fn jump_to_counterparts(&mut self) {
-        let ids = self.matching_components();
-        if ids.is_empty() {
-            self.panes.probe = None;
-            self.jump_marker = None;
-            self.focused = None;
-            self.status = "No unambiguous transferred component in the selection".into();
-            return;
-        }
-        let target = if self.tab == Tab::Pcb {
-            self.tab_for_object(ids[0])
-        } else {
-            Tab::Pcb
-        };
-        let mut groups: HashMap<Tab, Vec<Id>> = HashMap::new();
-        for id in ids {
-            groups
-                .entry(if target == Tab::Pcb {
-                    target
-                } else {
-                    self.tab_for_object(id)
-                })
-                .or_default()
-                .push(id);
-        }
-        let channel = self.selected_board_channel(target);
-        self.select_tab(target);
-        if self.tab != target {
-            return;
-        }
-        self.documents.hierarchy.compiled = channel;
-        self.selection.ids = groups.remove(&target).unwrap_or_default();
-        self.documents.selections.extend(groups);
-        self.refresh_selection();
-        if self.selection.ids.is_empty() {
-            self.jump_marker = None;
-            self.focused = None;
-            self.status =
-                "Corresponding components excluded by selection filter or hidden layers".into();
-            return;
-        }
-        if let Some(state) = &self.state
-            && let Some(p) = object_position(state, target, self.selection.ids[0])
-        {
-            self.focused = Some((target, p));
-        }
-        self.status = format!(
-            "{} corresponding component(s) selected",
-            self.selection.ids.len()
-        );
+        self.transfer(true, None);
     }
 }
 
@@ -164,6 +38,10 @@ impl DesktopApp {
         self.focused = None;
         if self.document_id(tab).is_none() {
             self.status = "Cross Probe · corresponding project document missing".into();
+            return;
+        }
+        if self.state.is_some() && !self.cross_allowed(tab, &self.full_state()).contains(&id) {
+            self.status = "Cross Probe · target hidden, filtered or locked".into();
             return;
         }
         if self.tool == Tool::Probe {
@@ -395,9 +273,17 @@ impl DesktopApp {
             .as_ref()
             .unwrap_or(&s.schematic);
         let sheet: HashSet<_> = s.schematic.components.iter().map(|c| c.id).collect();
+        let mut projected;
+        let s = if self.tab == Tab::Pcb {
+            projected = s.clone();
+            projected.schematic = full.clone();
+            &projected
+        } else {
+            s
+        };
         for (c, physical, channel, designator) in eda_engine::channels::physical_occurrences(full) {
             if !c.part_options.on_board()
-                || !sheet.contains(&c.id)
+                || self.tab.is_schematic() && !sheet.contains(&c.id)
                 || self
                     .documents
                     .hierarchy
@@ -413,10 +299,11 @@ impl DesktopApp {
                 p.source_component_id == physical && Some(p.footprint_id) == c.footprint_id
             });
             let Some(part) = targets.next() else { continue };
-            let duplicate = targets.next().is_some();
+            let duplicate = targets.next().is_some() || part.pending_gate_swap.is_some();
             for pin in &symbol.pins {
-                if self.tab.is_schematic()
-                    && (pin.hidden || !self.sch_filter.components || !self.allows(c.id))
+                if pin.hidden
+                    || self.tab.is_schematic()
+                        && (!self.sch_filter.components || !self.allows(c.id))
                 {
                     continue;
                 }
@@ -497,8 +384,15 @@ impl DesktopApp {
                 self.tool = Tool::Select;
             }
             self.show_probe_target(tab, id, at, label);
-            if tab == Tab::Schematic && self.tab.is_schematic() {
-                self.documents.hierarchy.compiled = channel;
+            if tab == Tab::Schematic {
+                if self.tab.is_schematic() {
+                    self.documents.hierarchy.compiled = channel;
+                } else if let Some((target, ..)) = self.panes.probe {
+                    self.documents.cross.channels.remove(&target);
+                    if let Some(ch) = channel {
+                        self.documents.cross.channels.insert(target, ch);
+                    }
+                }
             }
         } else {
             self.status = "Cross Probe · choose a mapped schematic pin or PCB pad".into();
@@ -614,3 +508,84 @@ fn selection_probe_is_independent_until_an_explicit_jump() {
     }
     assert_eq!(app.revision, revision);
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Options {
+    pub components: bool,
+    pub pins: bool,
+    pub nets: bool,
+    pub dim: bool,
+    pub zoom: bool,
+    pub focus: bool,
+    pub reposition: bool,
+}
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            components: true,
+            pins: true,
+            nets: true,
+            dim: false,
+            zoom: true,
+            focus: false,
+            reposition: false,
+        }
+    }
+}
+impl Options {
+    pub(super) fn controls(&mut self, ui: &mut egui::Ui, on: &mut bool) {
+        ui.checkbox(on, "Cross Selection");
+        ui.add_enabled_ui(*on, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.checkbox(&mut self.dim, "Dimming");
+                ui.checkbox(&mut self.zoom, "Zooming");
+            });
+            ui.checkbox(&mut self.reposition, "Reposition selected component in PCB")
+                .on_hover_text("Ctrl+Shift+Y by default. Placement uses components only.");
+            ui.checkbox(
+                &mut self.focus,
+                "Focus document containing selection if visible",
+            );
+            ui.add_enabled_ui(!self.reposition, |ui| {
+                let mut forced = Self {
+                    pins: false,
+                    nets: false,
+                    ..Default::default()
+                };
+                let o = if self.reposition { &mut forced } else { self };
+                ui.horizontal_wrapped(|ui| {
+                    ui.checkbox(&mut o.components, "Components");
+                    ui.checkbox(&mut o.nets, "Nets");
+                    ui.checkbox(&mut o.pins, "Pins");
+                });
+            });
+        });
+    }
+}
+impl DesktopApp {
+    pub(super) fn toggle_reposition(&mut self) {
+        if !self.preferences.cross_select {
+            self.status = "Enable Cross Select Mode before automatic repositioning".into();
+            return;
+        }
+        let mut prefs = self.preferences.clone();
+        prefs.cross.reposition ^= true;
+        if let Err(e) = prefs.save_checked(&self.preferences) {
+            self.status = format!("Cannot save reposition setting · {e}");
+            return;
+        }
+        self.status = format!(
+            "Reposition selected component in PCB {}",
+            if prefs.cross.reposition {
+                "on · components only"
+            } else {
+                "off"
+            }
+        );
+        self.preferences = prefs;
+    }
+}
+
+#[cfg(test)]
+mod tests;

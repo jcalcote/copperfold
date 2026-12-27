@@ -4,6 +4,7 @@ use eda_model::BoardComponent;
 
 #[derive(Default)]
 pub(super) struct Pickup {
+    pub sequence: Option<Sequence>,
     pub center: bool,
     pub rotate: Option<Rotate>,
     pub draft: Option<(Id, Angle, String)>,
@@ -200,6 +201,10 @@ impl DesktopApp {
         if key(Key::N) {
             pick.lines = (pick.lines + 1) % 3;
         }
+        if let Some(q) = &pick.sequence {
+            self.status = q.notice();
+            return;
+        }
         if !pick.connected && !ui.input(|i| i.modifiers.shift) && key(Key::R) {
             pick.collision = (pick.collision + 1) % 3;
         }
@@ -223,7 +228,14 @@ impl DesktopApp {
         }
     }
     pub(super) fn assist_position(&self, ui: &egui::Ui, mut dest: Point) -> Point {
-        let Some(s) = &self.state else {
+        let Some(s) = self
+            .pcb_ui
+            .pickup
+            .sequence
+            .as_ref()
+            .map(|q| &q.staged)
+            .or(self.state.as_ref())
+        else {
             return dest;
         };
         let Some(c) = s
@@ -661,4 +673,160 @@ fn precise_placement_cancel_clears_pivot_prompt() {
     workspace.clear_gesture(&mut status);
     assert!(workspace.pickup.rotate.is_none());
     assert_eq!(status, "Rotation canceled");
+}
+
+use eda_engine::placement::Destination;
+
+pub(super) struct Sequence {
+    owner: Id,
+    revision: Option<ProjectRevision>,
+    order: Vec<Id>,
+    done: Vec<Destination>,
+    pub staged: ProjectState,
+    problem: String,
+}
+impl Sequence {
+    fn part(&self) -> &BoardComponent {
+        let id = self.order[self.done.len()];
+        self.staged
+            .pcb
+            .components
+            .iter()
+            .find(|p| p.id == id)
+            .expect("validated order")
+    }
+    pub fn current(&self, app: &DesktopApp) -> bool {
+        app.tab == Tab::Pcb
+            && app.dragging
+            && app.tool == Tool::Select
+            && app.session() == self.owner
+            && app.revision == self.revision
+            && app.selection.single() == Some(self.part().id)
+            && self.order.iter().all(|id| app.allows(*id))
+    }
+    pub(super) fn notice(&self) -> String {
+        format!(
+            "Reposition {}/{} · {} · {}Click to place · Space rotate · L flip · Esc cancels all",
+            self.done.len() + 1,
+            self.order.len(),
+            self.part().designator,
+            self.problem
+        )
+    }
+}
+impl DesktopApp {
+    pub(super) fn reposition_selected(&mut self) {
+        if self.tab != Tab::Pcb || self.dragging || !self.can_activate() {
+            return;
+        }
+        let before = self.selection.ids.len();
+        self.refresh_selection();
+        if before != self.selection.ids.len()
+            || self.selection.ids.iter().any(|id| !self.allows(*id))
+        {
+            self.status = "Review filtered or hidden selection before repositioning".into();
+            return;
+        }
+        let Some(s) = &self.state else { return };
+        let order: Vec<_> = self
+            .selection
+            .in_pick_order()
+            .into_iter()
+            .filter(|&id| s.pcb.components.iter().any(|c| c.id == id))
+            .collect();
+        if order.is_empty() {
+            self.status = "Select PCB components to reposition".into();
+            return;
+        }
+        if order.iter().any(|id| {
+            s.pcb
+                .components
+                .iter()
+                .any(|c| c.id == *id && c.pending_gate_swap.is_some())
+        }) {
+            self.status = "Resolve pending gate swaps before repositioning".into();
+            return;
+        }
+        if order.iter().any(|id| locked(s, *id)) {
+            self.status = "Unlock selected components and rooms before repositioning".into();
+            return;
+        }
+        let q = Sequence {
+            owner: self.session(),
+            revision: self.revision,
+            order,
+            done: vec![],
+            staged: s.clone(),
+            problem: String::new(),
+        };
+        self.documents.cross.clear_linked();
+        self.reset_editor_interaction();
+        self.pickup_part(q.part(), false);
+        self.status = q.notice();
+        self.pcb_ui.pickup.sequence = Some(q);
+    }
+    pub(super) fn cancel_sequence(&mut self) {
+        if let Some(q) = self.pcb_ui.pickup.sequence.take() {
+            self.reset_editor_interaction();
+            if q.owner == self.session() && self.tab == Tab::Pcb {
+                self.selection.restore_ids(q.order);
+            }
+            self.status = "Reposition canceled · no placements applied".into();
+        }
+    }
+    pub(super) fn place_sequence(&mut self, position: Point) {
+        let Some(q) = self.pcb_ui.pickup.sequence.as_ref() else {
+            return;
+        };
+        if !q.current(self) {
+            self.cancel_sequence();
+            return;
+        }
+        let mut q = self.pcb_ui.pickup.sequence.take().unwrap();
+        if !self.targets_allowed(q.order.iter().copied()) {
+            self.pcb_ui.pickup.sequence = Some(q);
+            self.cancel_sequence();
+            self.status = "Reposition canceled · selection eligibility changed".into();
+            return;
+        }
+        let d = Destination {
+            id: q.part().id,
+            position,
+            rotation: self.pcb_ui.pickup.rotation,
+            bottom: self.preview_mirrored,
+        };
+        match eda_engine::placement::preview(
+            &q.staged,
+            &Action::Place {
+                id: d.id,
+                position,
+                rotation: d.rotation,
+                bottom: d.bottom,
+                push: false,
+            },
+        ) {
+            Err(e) => q.problem = format!("{e} · "),
+            Ok(staged) => {
+                q.done.push(d);
+                if q.done.len() == q.order.len() {
+                    self.dragging = false;
+                    self.pcb_ui.click_to_place = false;
+                    if self.execute_result(Command::BoardTools {
+                        spec: Action::Reposition {
+                            destinations: q.done,
+                        },
+                    }) {
+                        self.status = format!("Repositioned {} component(s)", q.order.len());
+                    }
+                    self.selection.restore_ids(q.order);
+                    return;
+                }
+                q.problem.clear();
+                q.staged = staged;
+                self.pickup_part(q.part(), false);
+            }
+        }
+        self.status = q.notice();
+        self.pcb_ui.pickup.sequence = Some(q);
+    }
 }

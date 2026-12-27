@@ -68,6 +68,7 @@ impl DesktopApp {
             return;
         };
         let class = &mut self.pcb_ui.net_class;
+        let mut clicked = None;
         egui::ComboBox::from_label("Net Class")
             .selected_text(if class.is_empty() {
                 "All"
@@ -87,6 +88,7 @@ impl DesktopApp {
             .clicked()
         {
             self.highlight_net = None;
+            clicked = Some(None);
         }
         let query = state.manifest.signal_key(if state.manifest.exact_names() {
             &self.board_net_search
@@ -108,8 +110,19 @@ impl DesktopApp {
             if !state.manifest.signal_key(&net.name).contains(&query) {
                 continue;
             }
-            let row = ui.selectable_label(self.highlight_net == Some(net.id), &net.name);
+            let row = ui.selectable_label(
+                if self.preferences.cross_select
+                    && self.preferences.cross.nets
+                    && !self.preferences.cross.reposition
+                {
+                    self.physical_ui.selected_nets.contains(&net.id)
+                } else {
+                    self.highlight_net == Some(net.id)
+                },
+                &net.name,
+            );
             if row.clicked() {
+                clicked = Some(Some(net.id));
                 self.highlight_net = Some(net.id);
             }
             if row.double_clicked() {
@@ -128,6 +141,16 @@ impl DesktopApp {
                 self.execute(cmd);
                 return;
             }
+        }
+        if let Some(id) = clicked
+            && self.preferences.cross_select
+        {
+            self.cross_net_pick(
+                true,
+                id.into_iter().collect(),
+                id.is_some() && ui.input(|i| i.modifiers.command || i.modifiers.shift),
+            );
+            return;
         }
         if let Some(net) = state
             .pcb
@@ -267,6 +290,18 @@ impl DesktopApp {
         let Some(s) = &self.state else {
             return;
         };
+        // Net commands are explicit even on an unrouted board, where the
+        // only local objects can be pads. Do not infer pin picks from them.
+        self.documents.cross.suppress = true;
+        if self.preferences.cross_select
+            && self.preferences.cross.nets
+            && !self.preferences.cross.reposition
+        {
+            self.tool = Tool::Select;
+            self.select_networks(true, nets, None);
+            self.reveal(PanelTab::Properties);
+            return;
+        }
         let ids = eda_engine::queries::net_objects(&s.pcb, &nets);
         self.selection.replace(None);
         self.selection.ids = ids;

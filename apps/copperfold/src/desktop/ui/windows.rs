@@ -692,6 +692,7 @@ impl Session<'_> {
                 if a.active_view() == Some(local) {
                     return true;
                 }
+                a.cancel_sequence();
                 if a.dragging || a.placement_paused || a.free.gesture() {
                     a.open_feedback(
                         "Finish or cancel the current gesture to switch documents.".into(),

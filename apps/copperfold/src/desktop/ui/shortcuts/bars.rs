@@ -18,6 +18,7 @@ impl CommandInfo {
             ClearFilter => "&Clear Filter",
             CrossProbe => "Cross Pro&be",
             CrossSelect => "Cross &Select Mode",
+            AutoReposition => "Reposition selected component in PCB",
             Part => "&Part",
             Wire => "&Wire",
             Junction => "Manual &Junction",
@@ -91,6 +92,7 @@ pub(in crate::desktop::ui) enum Fixed {
     Help,
     Unroute,
     Check,
+    Placement,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -178,6 +180,7 @@ impl Editor {
         }
         let mut tools = vec![cmd(CrossProbe), cmd(CrossSelect)];
         if pcb {
+            tools.push(menu("C&omponent Placement", Fixed::Placement, vec![]));
             tools.push(menu("&Design Rule Check", Fixed::Check, vec![]))
         }
         let mut roots = vec![
@@ -423,6 +426,8 @@ impl Bindings {
                             | Fixed::Reports
                             | Fixed::Check,
                         ) => return Err("Menu belongs to another editor.".into()),
+                        Some(Fixed::Placement) if e == Editor::Pcb => "C",
+                        Some(Fixed::Placement) => return Err("PCB menu only".into()),
                         Some(Fixed::Tools) if e == Editor::Pcb => "PM",
                         Some(Fixed::Tools) => "P",
                         Some(Fixed::Project) => "V",

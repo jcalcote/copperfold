@@ -804,6 +804,30 @@ impl DesktopApp {
             }
         }
         self.status = format!("{} · {}", m.owner(k), site.name);
+        if cross && !board && remember {
+            match k {
+                Key::Pin(_, pin) => {
+                    self.select_pin((site.source, pin), append);
+                    self.transfer(false, None);
+                    self.documents.cross.suppress = true;
+                    return true;
+                }
+                Key::Net(..)
+                    if self.preferences.cross.nets && !self.preferences.cross.reposition =>
+                {
+                    if let Some(&index) = m.group.get(&k.base()) {
+                        let pins = nav.nets[index]
+                            .pins
+                            .iter()
+                            .map(|p| (p.component_id, p.symbol_pin_id))
+                            .collect();
+                        self.navigator_network(pins, append);
+                        return true;
+                    }
+                }
+                _ => {}
+            }
+        }
         if prefs.select && !matches!(k, Key::Document(..)) {
             let keys = if matches!(k, Key::Net(..) | Key::Bus(_)) {
                 m.related(k)

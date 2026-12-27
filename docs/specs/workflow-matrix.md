@@ -3568,3 +3568,10 @@ DC-373–376 retain table editing, generated schedules, controlled templates and
 
 - Design result. Disposable routed Power IO. Pasted distinct values to C1 and C3, left C2 unchanged, inspected saved identities and unmodified PCB. Separate designator formula produced exactly two ECO proposals. Two GND width edits reopened at 275400 nm, no other geometry differences. Imported KiCad Dual exercised dependent teardrop retirement and restoration with Undo.
 - Interaction. KWin X11 and native Wayland. Shift+F12, Edit, text filter, cell and range selection, Ctrl exclusion, F2, Escape, header drag and restart, F11 and mixed Properties, Smart Edit, Ctrl+Shift+V, reversed column sort and identity rejection, Reset All, headerless pairing, narrow preview, Cancel, Undo, Redo and Save. DC-492–497 track adjacent spreadsheet work.
+
+### 2026-12-26 · W02 W07 W08 W11 W14 · M11 Cross-selection
+
+[Altium cross-selection](https://www.altium.com/documentation/altium-designer/sch-pcb/cross-probing-selecting) and [placement](https://www.altium.com/documentation/altium-designer/pcb/placing-components/advanced-tools), checked 2026-12-26. [X1–8](014-m11.md) · [Evidence](../verification/014-m11.md) · ENV-005.
+
+- Design result. Power IO. Exactly two +5V pins selected their own pads and conversely. IO_IN selected three pads and two tracks. Pending +5V width survived a GND probe. Ordered placement, partial cancellation, Undo, Redo, reopen and pick-place export matched C1 and R1 positions and first rotation. Fresh KiCad Dual import matched an open compiled counterpart.
+- Interaction. KWin X11 and native Wayland. Split Vertical, Tools and keyboard toggles, Properties, Shift selection, marquee, Part Actions, I,C and T,O,C, rotation, Esc, tab switch, Constraint Manager → Physical, Properties menu, context probe and Shift+C. Probe settings use a menu instead of a dedicated Properties pane. DC-498/499 track broader probing and project folders.

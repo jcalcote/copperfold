@@ -155,6 +155,8 @@ impl DesktopApp {
                 "Paused · enter a net name or press Esc to cancel"
             }
             .into()
+        } else if let Some(sequence) = &self.pcb_ui.pickup.sequence {
+            sequence.notice()
         } else if self.tab == Tab::Pcb && self.dragging && self.route_drag.is_none() {
             format!(
                 "{} · Shift+R toggle tracks · {} to place · Esc cancels",

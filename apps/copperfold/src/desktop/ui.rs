@@ -1292,6 +1292,13 @@ impl DesktopApp {
                     self.jump_marker = None;
                 }
                 if self.revision != Some(response.project_revision) {
+                    for tab in self.documents.cross.mirrored.drain() {
+                        if tab != self.tab {
+                            self.documents.selections.remove(&tab);
+                        }
+                    }
+                    self.documents.cross = Default::default();
+                    self.selection.pins.clear();
                     self.release_trace(false);
                     if self.tab.is_schematic() && self.selection.discard_partial() {
                         self.status =
@@ -1631,6 +1638,9 @@ impl DesktopApp {
         }
     }
     fn select_tab(&mut self, tab: Tab) {
+        if self.tab != tab {
+            self.cancel_sequence();
+        }
         self.simulation.data.active = false;
         if tab == Tab::Stackup {
             self.sync_stack();
@@ -1655,26 +1665,31 @@ impl DesktopApp {
             if self.tab.is_schematic() && self.selection.discard_partial() {
                 self.status = "Partial selection cleared · sheet changed".into();
             }
-            let linked = (self.preferences.cross_select
-                && self.tab.is_design()
-                && tab.is_design()
-                && self.tab.is_schematic() != tab.is_schematic())
-            .then(|| self.counterparts_on(tab));
-            if self.tab != tab {
-                self.documents.hierarchy.compiled = linked
-                    .as_ref()
-                    .and_then(|_| self.selected_board_channel(tab));
-            }
             if self.documents.tabs.contains(&self.tab) {
                 self.documents
                     .selections
                     .insert(self.tab, self.selection.in_pick_order());
+                self.documents
+                    .cross
+                    .pins
+                    .insert(self.tab, self.selection.pins.clone());
+                self.documents.cross.channels.remove(&self.tab);
+                if let Some(channel) = self.documents.hierarchy.compiled {
+                    self.documents.cross.channels.insert(self.tab, channel);
+                }
             }
+            self.documents.hierarchy.compiled = self.documents.cross.channels.remove(&tab);
+            let probe = self.panes.probe.filter(|(target, _, _)| *target == tab);
             self.reset_editor_interaction();
-            self.selection.restore_ids(
-                linked
-                    .unwrap_or_else(|| self.documents.selections.remove(&tab).unwrap_or_default()),
-            );
+            self.panes.probe = probe;
+            if let Some((_, _, at)) = probe
+                && self.preferences.probe_zoom
+            {
+                self.focused = Some((tab, at));
+            }
+            self.selection
+                .restore_ids(self.documents.selections.remove(&tab).unwrap_or_default());
+            self.selection.pins = self.documents.cross.pins.remove(&tab).unwrap_or_default();
         }
         if !self.documents.tabs.contains(&tab) {
             self.documents.tabs.push(tab);
@@ -2844,7 +2859,25 @@ impl DesktopApp {
                     ui.close();
                 }
             }
+            Fixed::Placement => {
+                if active
+                    && self.tab == Tab::Pcb
+                    && access(
+                        ui,
+                        "Reposition Selected &Components",
+                        &format!("I, C    {}", self.fixed_hint(Fixed::Placement, 'C')),
+                    )
+                {
+                    self.reposition_selected();
+                    ui.close();
+                }
+            }
             Fixed::Tools => {
+                if active && self.tab.is_schematic() && ui.button("Select PCB Components").clicked()
+                {
+                    self.jump_to_counterparts();
+                    ui.close();
+                }
                 if active && self.tab == Tab::Pcb {
                     ui.menu_button("Convert", |ui| self.explode_menu(ui));
                 }
@@ -4432,9 +4465,10 @@ impl DesktopApp {
             if c.connections.discrete && self.placement_paused {
                 self.connection_button(ui, &state, c.id, jumpers::Kind::Pads);
             }
-            if ui
-                .checkbox(&mut self.pcb_ui.pickup.connected, "Drag connected tracks")
-                .changed()
+            if self.pcb_ui.pickup.sequence.is_none()
+                && ui
+                    .checkbox(&mut self.pcb_ui.pickup.connected, "Drag connected tracks")
+                    .changed()
             {
                 self.sync_connected_drag(c.rotation, c.bottom);
             }
@@ -4471,6 +4505,17 @@ impl DesktopApp {
             return;
         }
         self.copper_lock_properties(ui, &state);
+        if self.tab.is_schematic() && !self.selection.pins.is_empty() {
+            ui.strong(format!("Pins · {}", self.selection.pins.len()));
+            for &key in &self.selection.pins {
+                if let Some((_, name)) = cross_select::pin_info(&state, key) {
+                    ui.label(name);
+                }
+            }
+            if self.selection.ids.is_empty() {
+                return;
+            }
+        }
         if self.pin_properties(ui, &state) || self.selection_properties(ui, &state) {
             return;
         }
@@ -6195,7 +6240,26 @@ impl DesktopApp {
         {
             self.rotate_selection(turn);
         }
-        let mut state = self.state.clone().expect("open editor");
+        if self
+            .pcb_ui
+            .pickup
+            .sequence
+            .as_ref()
+            .is_some_and(|q| !q.current(self))
+            || (self.pcb_ui.pickup.sequence.is_some()
+                && ui.input(|i| i.pointer.secondary_pressed()))
+        {
+            self.cancel_sequence();
+        }
+        let mut state = self
+            .pcb_ui
+            .pickup
+            .sequence
+            .as_ref()
+            .map(|q| &q.staged)
+            .or(self.state.as_ref())
+            .cloned()
+            .expect("open editor");
         if let Some(f) = &self.foreign
             && self.tool == Tool::Component
             && !state
@@ -6389,13 +6453,33 @@ impl DesktopApp {
                 if self.simulation_markers(ui, &response, &view, &state) {
                     return;
                 }
+                self.cross_overlay(
+                    &ui.painter_at(rect),
+                    &state,
+                    &view,
+                    self.tab,
+                    &self.selection,
+                );
                 self.check_markers(ui, &response, &view, &ui.painter_at(rect));
                 if let Some(pos) = response.hover_pos() {
-                    if self.tool == Tool::Probe && response.clicked() {
+                    if self.tool == Tool::Probe && response.secondary_clicked() {
+                        self.tool = Tool::Select;
+                        self.panes.probe = None;
+                        self.focused = None;
+                        return;
+                    }
+                    if self.tool == Tool::Probe
+                        && (response.clicked()
+                            || !ui.ctx().egui_wants_keyboard_input()
+                                && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+                    {
                         self.probe_at(&state, &view, pos, ui.input(|i| i.modifiers.ctrl));
                         return;
                     }
                     if self.tool == Tool::Select && response.clicked() {
+                        if self.pin_pick(&state, &view, pos, self.navigation.primary.shift) {
+                            return;
+                        }
                         let hit = schematic_component_at(&state, &view, pos, 8.).filter(|id| {
                             self.sch_filter.components
                                 && self.allows(*id)
@@ -6404,6 +6488,8 @@ impl DesktopApp {
                         if hit.is_some() || !self.keep_blank() {
                             self.selection
                                 .canvas_pick(hit, self.navigation.primary.shift);
+                            self.documents.cross.deliberate =
+                                hit.is_some_and(|id| self.selection.contains(id));
                         }
                         self.refresh_selection();
                     }
@@ -6467,7 +6553,11 @@ impl DesktopApp {
                         && !self.selection.contains(id)
                         && self.admit_id(&state, id, false)
                     {
+                        self.documents.cross.context_single = Some(id);
                         self.selection.replace(Some(id));
+                        self.documents.cross.suppress = true;
+                    } else {
+                        self.documents.cross.context_single = None;
                     }
                 }
                 response.context_menu(|ui| {
@@ -6489,6 +6579,17 @@ impl DesktopApp {
                         self.drawing_edit_menu(ui);
                         ui.menu_button("Place", |ui| self.drawing_menu(ui));
                         return;
+                    }
+                    if let Some(pos) = self.selection.wire_context
+                        && let Some(id) = schematic_component_at(&state, &view, pos, 8.)
+                        && self.selection.contains(id)
+                    {
+                        ui.menu_button("Part Actions", |ui| {
+                            if ui.button("Select PCB Components").clicked() {
+                                self.transfer(true, self.documents.cross.context_single);
+                                ui.close();
+                            }
+                        });
                     }
                     self.mask_context(ui, &state, &view);
                     self.selection_context(ui, &state, &view);
@@ -6882,7 +6983,7 @@ impl DesktopApp {
             {
                 let position = self.assist_position(ui, position);
                 assisted = Some(position);
-                if self.pcb_ui.pickup.collision == 0 {
+                if self.pcb_ui.pickup.sequence.is_some() || self.pcb_ui.pickup.collision == 0 {
                     component.position = position;
                     component.rotation = self.pcb_ui.pickup.rotation;
                     component.bottom = self.preview_mirrored;
@@ -7664,6 +7765,7 @@ impl DesktopApp {
             return;
         }
         self.prepare_selection(&painter, &state, &view, &sheet_hits, &response);
+        self.cross_overlay(&painter, &state, &view, self.tab, &self.selection);
         if self.caption_inline(ui, &response, &state, &sheet_hits.captions)
             || self.inline_editor(ui, &response, &state, &sheet_hits)
         {
@@ -8370,6 +8472,9 @@ impl DesktopApp {
                         }
                     }
                     (Tab::Schematic | Tab::Child(_), Tool::Select) => {
+                        if self.pin_pick(&state, &view, pointer, self.navigation.primary.shift) {
+                            return;
+                        }
                         let hit = self
                             .sch_filter
                             .components
@@ -8473,6 +8578,10 @@ impl DesktopApp {
                             let ids = &self.selection.ids;
                             self.selection.segments.retain(|s| ids.contains(&s.wire));
                         }
+                        self.documents.cross.deliberate = hit.is_some_and(|id| {
+                            self.selection.contains(id)
+                                && state.schematic.components.iter().any(|c| c.id == id)
+                        });
                         if hit.is_some()
                             && (self.navigation.primary.double || self.selection.single() == hit)
                         {
@@ -8542,6 +8651,13 @@ impl DesktopApp {
                         && response.drag_stopped_by(egui::PointerButton::Primary))
                     || (self.pcb_ui.click_to_place && (response.clicked() || wire_enter)))
             {
+                if self.pcb_ui.pickup.sequence.is_some() {
+                    let dest = assisted.unwrap_or_else(|| {
+                        self.drag_position(point, ui.input(|i| i.modifiers.alt))
+                    });
+                    self.place_sequence(dest);
+                    return;
+                }
                 // The subsequent snapshot refresh is our own commit, not an interrupted drag.
                 self.dragging = false;
                 let position = assisted
@@ -9314,6 +9430,9 @@ impl DesktopApp {
                     .as_ref()
                     .and_then(|s| s.pcb.components.iter().find(|c| c.id == id))
             {
+                if self.pcb_ui.pickup.sequence.is_some() {
+                    return;
+                }
                 self.pcb_ui.pickup.connected ^= true;
                 self.sync_connected_drag(c.rotation, c.bottom);
             } else {
@@ -9322,7 +9441,9 @@ impl DesktopApp {
         }
         if editor_shortcuts
             && self.tool == Tool::Select
-            && ui.input_mut(|input| input.consume_key(egui::Modifiers::CTRL, egui::Key::Y))
+            && free::exact_key(ui, egui::Key::Y, |m| {
+                m.ctrl && !m.shift && !m.alt && !m.mac_cmd
+            })
         {
             self.change_history(true);
         }
@@ -9678,6 +9799,17 @@ impl eframe::App for DesktopApp {
         {
             self.refresh();
         }
+        let before = (
+            self.session(),
+            self.tab,
+            self.revision,
+            self.selection.ids.clone(),
+            self.selection.pins.clone(),
+        );
+        let placing = self.pcb_ui.pickup.sequence.is_some();
+        self.documents.cross.deliberate = false;
+        self.documents.cross.requested = false;
+        self.documents.cross.suppress = false;
         self.list_keys(ui);
         let stack_decision = self.stack_decision(ui, self.free.windows.destination());
         self.poll_board();
@@ -10009,6 +10141,36 @@ impl eframe::App for DesktopApp {
         self.designator_dialog(ui.ctx());
         self.net_name_dialog(ui.ctx());
         self.unroute_dialog(ui.ctx());
+        if !placing
+            && !self.documents.cross.suppress
+            && !self.flow.editing()
+            && self.free.active.is_none()
+            && self.tool == Tool::Select
+            && self.tab.is_design()
+            && self.session() == before.0
+            && self.tab == before.1
+            && self.revision == before.2
+            && (before.3 != self.selection.ids
+                || before.4 != self.selection.pins
+                || self.documents.cross.deliberate
+                || self.documents.cross.requested)
+        {
+            if self.tab.is_schematic() {
+                // Chronology spans open sheets, including picks made before enabling the mode.
+                let prior: HashSet<_> = before.3.iter().copied().collect();
+                let order = &mut self.documents.cross.order;
+                order.retain(|id| !prior.contains(id) || self.selection.contains(*id));
+                for id in self.selection.in_pick_order() {
+                    if !prior.contains(&id) {
+                        order.push(id);
+                    }
+                }
+            }
+            if self.preferences.cross_select {
+                self.transfer(false, None);
+                ui.ctx().request_repaint();
+            }
+        }
     }
 }
 

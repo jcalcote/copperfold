@@ -20,6 +20,8 @@ pub(super) struct Flow {
     confirm: Option<(usize, bool)>,
     migration: Option<(usize, ProjectRevision)>,
     source_ui: Source,
+    origin: [Option<Tab>; 2],
+    probe: Probe,
 }
 #[derive(Default)]
 struct Draft<T> {
@@ -59,6 +61,7 @@ impl<T: Default + Clone + PartialEq> Draft<T> {
 }
 #[derive(Default)]
 struct Source {
+    rows: RowActions,
     filter: String,
     copied: Option<i64>,
     apply_cell: bool,
@@ -459,8 +462,13 @@ impl Source {
                                     continue;
                                 }
                                 let r = ui.selectable_label(self.selected.contains(&id), name);
+                                if self.rows.scroll && self.selected.contains(&id) {
+                                    r.scroll_to_me(Some(egui::Align::Center));
+                                    self.rows.scroll = false;
+                                }
                                 if r.clicked() {
-                                    if !ui.input(|i| i.modifiers.command) {
+                                    self.rows.changed = true;
+                                    if !ui.input(|i| i.modifiers.command || i.modifiers.shift) {
                                         self.selected.clear();
                                     }
                                     if !self.selected.insert(id) {
@@ -468,11 +476,11 @@ impl Source {
                                     }
                                 }
                                 if managed {
-                                    if r.secondary_clicked() && !self.selected.contains(&id) {
-                                        self.selected.clear();
-                                        self.selected.insert(id);
-                                    }
                                     r.context_menu(|ui| {
+                                        if ui.button("Cross Probe").clicked() {
+                                            self.rows.probe = Some(id);
+                                            ui.close();
+                                        }
                                         ui.menu_button("Classes", |ui| {
                                             ui.menu_button("Add Selected to Class", |ui| {
                                                 if ui
@@ -482,6 +490,9 @@ impl Source {
                                                     )
                                                     .clicked()
                                                 {
+                                                    if !self.selected.contains(&id) {
+                                                        self.selected = HashSet::from([id]);
+                                                    }
                                                     self.edit = None;
                                                     self.focus_class = true;
                                                     self.class = Some((
@@ -774,8 +785,16 @@ impl DesktopApp {
                     .selected
                     .retain(|n| self.flow.source.nets.contains_key(n));
             } else {
+                let mut selected = std::mem::take(&mut self.flow.source_ui.selected);
+                selected.retain(|id| self.flow.source.nets.contains_key(id));
                 self.flow.source_ui = Source {
                     defaults: true,
+                    page: u8::from(!selected.is_empty()),
+                    rows: RowActions {
+                        scroll: !selected.is_empty(),
+                        ..Default::default()
+                    },
+                    selected,
                     ..Default::default()
                 };
             }
@@ -825,14 +844,15 @@ impl DesktopApp {
         }
         if !self.flow.open[i] {
             self.load_requirement(i);
+            self.flow.origin[i] = Some(self.tab);
             if i == 1 {
                 self.flow.dialog = rules;
                 self.physical_ui.mm = (!rules).then_some(false);
             }
         }
-        let selection = self.selection.ids.clone();
+        let selection = self.selection.membership();
         self.reset_editor_interaction();
-        self.selection.ids = selection;
+        self.selection = selection;
         self.free.active = None;
         self.free.focus = None;
         self.flow.active = Some(i);
@@ -1164,6 +1184,16 @@ impl DesktopApp {
         }
     }
     pub(super) fn requirement_keys(&mut self, ui: &mut egui::Ui, i: usize) {
+        if !ui.ctx().text_edit_focused() {
+            if free::exact_key(ui, egui::Key::X, |m| m.ctrl && m.shift && !m.alt) {
+                self.toggle_cross_select();
+                return;
+            }
+            if free::exact_key(ui, egui::Key::C, |m| m.shift && !m.ctrl && !m.alt) {
+                self.clear_filter();
+                return;
+            }
+        }
         let key = |k| ui.input_mut(|v| v.consume_key(egui::Modifiers::COMMAND, k));
         if free::exact_key(ui, egui::Key::S, |m| m.ctrl && !m.alt && !m.shift) {
             self.save_requirement(i);
@@ -1180,7 +1210,7 @@ impl DesktopApp {
         {
             return;
         }
-        if key(egui::Key::Y)
+        if free::exact_key(ui, egui::Key::Y, |m| m.ctrl && !m.shift && !m.alt)
             || ui.input_mut(|v| {
                 v.consume_key(
                     egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
@@ -1258,6 +1288,13 @@ impl DesktopApp {
             }
             for menu in ["Tools", "Properties"] {
                 ui.menu_button(menu, |ui| {
+                    if self.state.as_ref().and_then(|s|s.manifest.managed())==Some(true) {
+                        if menu=="Tools"{
+                            if ui.add(egui::Button::new("Cross Select Mode").selected(self.preferences.cross_select).shortcut_text("Ctrl+Shift+X")).clicked(){self.toggle_cross_select();ui.close();}
+                            if ui.button("Clear Filter    Shift+C").clicked(){self.clear_filter();ui.close();}
+                        }else{self.flow.probe.controls(ui);}
+                        ui.separator();
+                    }else{ui.small("Net row probing requires an explicitly managed project. Use Tools → Cross Probe in the editor.");}
                     if i == 0 {
                         ui.menu_button("Measurement Units", |ui| self.flow.source_ui.units(ui));
                     } else {
@@ -1304,6 +1341,30 @@ impl DesktopApp {
             );
         };
         let warn_stale = stale && self.flow.dirty(i);
+        let managed = s.manifest.managed() == Some(true);
+        self.physical_ui.cross_mode = managed && self.preferences.cross_select;
+        if managed
+            && ((i == 0 && self.flow.source_ui.page == 1) || (i == 1 && self.physical_ui.tab == 8))
+        {
+            ui.horizontal_wrapped(|ui| {
+                let count = if i == 0 {
+                    self.flow.source_ui.selected.len()
+                } else {
+                    self.physical_ui.selected_nets.len()
+                };
+                ui.strong(format!("{count} nets selected"));
+                if ui.button("Clear Selection").clicked() {
+                    if i == 0 {
+                        self.flow.source_ui.selected.clear();
+                        self.flow.source_ui.rows.changed = true;
+                    } else {
+                        self.physical_ui.selected_nets.clear();
+                        self.physical_ui.rows.changed = true;
+                    }
+                }
+                ui.small("Ctrl+click to add or remove · Right-click a net to probe");
+            });
+        }
         if i == 0 {
             if warn_stale {
                 warn(ui);
@@ -1357,6 +1418,9 @@ impl DesktopApp {
             }
         }
         self.sync_guard();
+        if managed && !warn_stale {
+            self.row_actions(i);
+        }
     }
 }
 
@@ -1721,5 +1785,99 @@ mod tests {
         drop(app);
         assert!(client.propose_eco().is_ok());
         drop(host);
+    }
+}
+impl DesktopApp {
+    pub(super) fn set_constraint_rows(&mut self, rows: HashSet<Id>, nets: HashSet<Id>) {
+        if !rows.is_empty() {
+            self.flow.source_ui.rows.scroll = true;
+            if self.flow.source_ui.edit.is_none() {
+                self.flow.source_ui.page = 1;
+            }
+        }
+        if !nets.is_empty() {
+            self.physical_ui.rows.scroll = true;
+            if !self.physical_ui.pending_cell() {
+                self.physical_ui.tab = 8;
+            }
+        }
+        self.flow.source_ui.selected = rows;
+        self.physical_ui.selected_nets = nets.into_iter().collect();
+    }
+}
+
+#[derive(Default)]
+pub(super) struct RowActions {
+    pub probe: Option<Id>,
+    pub scroll: bool,
+    pub changed: bool,
+}
+struct Probe {
+    select: bool,
+    zoom: bool,
+    shade: u8,
+}
+impl Default for Probe {
+    fn default() -> Self {
+        Self {
+            select: false,
+            zoom: true,
+            shade: 1,
+        }
+    }
+}
+impl Probe {
+    fn controls(&mut self, ui: &mut egui::Ui) {
+        ui.strong("Cross Probe View Settings");
+        ui.checkbox(&mut self.select, "Select");
+        ui.checkbox(&mut self.zoom, "Zoom");
+        ui.horizontal(|ui| {
+            for (i, name) in ["Normal", "Dim", "Mask"].into_iter().enumerate() {
+                ui.selectable_value(&mut self.shade, i as u8, name);
+            }
+        });
+        ui.small("Physical net rows only. Classes and individual rules cannot be probed.");
+    }
+}
+impl DesktopApp {
+    pub(super) fn cross_net_pick(&mut self, board: bool, ids: HashSet<Id>, append: bool) {
+        let mut next = if !append {
+            HashSet::new()
+        } else if board {
+            self.physical_ui.selected_nets.iter().copied().collect()
+        } else {
+            self.flow.source_ui.selected.clone()
+        };
+        for id in ids {
+            if !next.insert(id) {
+                next.remove(&id);
+            }
+        }
+        self.select_networks(board, next, None);
+    }
+    fn row_actions(&mut self, i: usize) {
+        let board = i == 1;
+        let (actions, ids) = if board {
+            (
+                &mut self.physical_ui.rows,
+                self.physical_ui.selected_nets.iter().copied().collect(),
+            )
+        } else {
+            (
+                &mut self.flow.source_ui.rows,
+                self.flow.source_ui.selected.clone(),
+            )
+        };
+        if let Some(id) = actions.probe.take() {
+            let p = &self.flow.probe;
+            let origin = self.flow.origin[i].unwrap_or(self.tab);
+            self.select_networks(
+                board,
+                HashSet::from([id]),
+                Some((origin, p.select, p.zoom, p.shade)),
+            );
+        } else if std::mem::take(&mut actions.changed) {
+            self.select_networks(board, ids, None);
+        }
     }
 }

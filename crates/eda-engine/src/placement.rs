@@ -16,8 +16,19 @@ fn blocked(msg: &'static str) -> EngineError {
     EngineError::SlideBlocked(msg)
 }
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Destination {
+    pub id: Id,
+    pub position: Point,
+    pub rotation: eda_model::Angle,
+    pub bottom: bool,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
+    Reposition {
+        destinations: Vec<Destination>,
+    },
     Place {
         id: Id,
         position: Point,
@@ -620,6 +631,30 @@ pub(crate) fn apply(s: &mut ProjectState, action: &Action) -> Result<Vec<Id>> {
             }
             guard(&before, s)?;
             return Ok(changes);
+        }
+        Action::Reposition { destinations } => {
+            let members: Vec<_> = destinations.iter().map(|d| d.id).collect();
+            if members.is_empty() || !unique(&members, &all) {
+                return Err(EngineError::InvalidGeometry);
+            }
+            // Replay the exact, guarded steps in order on an isolated snapshot.
+            // No pushing neighbours, even when normal Move has Push enabled.
+            let mut staged = before.clone();
+            let mut changed = Vec::new();
+            for d in destinations {
+                changed.extend(apply(
+                    &mut staged,
+                    &Action::Place {
+                        id: d.id,
+                        position: d.position,
+                        rotation: d.rotation,
+                        bottom: d.bottom,
+                        push: false,
+                    },
+                )?);
+            }
+            *s = staged;
+            return Ok(changed);
         }
         Action::Place {
             id,

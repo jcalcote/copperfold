@@ -297,6 +297,14 @@ impl DesktopApp {
                 }
                 return true;
             }
+            if current.is_none() && e == Editor::Pcb && k == Key::I && m.is_none() {
+                for (i, root) in roots.iter().enumerate() {
+                    if let Some(j)=root.children().and_then(|items|items.iter().position(|item|matches!(&item.target,Target::Menu(m) if m.fixed==Some(Fixed::Placement)))) {
+                        open=Some(Path::root(main).at(i).at(j));
+                        return true;
+                    }
+                }
+            }
             if let Some((_, p)) = &current {
                 let (parent, deep) = deepest(ctx, popup(ui, p));
                 match k {

@@ -118,8 +118,11 @@ fn pick(app: &mut DesktopApp, rows: &[&Row], ids: &HashSet<Id>, multi: bool) {
     for r in rows.iter().filter(|r| ids.contains(&r.id)) {
         groups.entry(r.tab).or_default().push(r.id);
     }
-    app.selection
-        .regroup(groups.remove(&app.tab).unwrap_or_default());
+    app.documents.cross.requested = true;
+    let prior = app.selection.in_pick_order();
+    let mut next = groups.remove(&app.tab).unwrap_or_default();
+    next.sort_by_key(|id| prior.iter().position(|i| i == id).unwrap_or(usize::MAX));
+    app.selection.regroup(next);
     if multi {
         for &tab in &app.documents.tabs {
             if tab != app.tab && tab.is_schematic() {
@@ -245,7 +248,8 @@ impl Grid {
                     .documents
                     .filters
                     .get(&r.tab)
-                    .is_some_and(|f| !f.allows(r.id));
+                    .is_some_and(|f| !f.allows(r.id))
+                    || !app.documents.cross.allows(r.tab, r.id);
                 if masked && self.scope != Scope::All {
                     return false;
                 }
@@ -347,6 +351,9 @@ impl Grid {
         if self.focus != Some(cell) {
             self.anchor = self.focus;
         }
+        app.documents.cross.deliberate = v.rows[a.min(y)..=a.max(y)]
+            .iter()
+            .any(|r| r.kind == "Component" && ids.contains(&r.id) && !v.blocked.contains(&r.id));
         self.last.clone_from(&ids);
         pick(app, &v.rows, &ids, self.documents > 0);
         let r = v.rows[self.focus.and_then(|c| v.locate(c)).map_or(y, |p| p.0)];
@@ -486,6 +493,10 @@ impl Grid {
                 } else {
                     None
                 };
+                app.documents.cross.deliberate = v
+                    .rows
+                    .iter()
+                    .any(|r| r.kind == "Component" && all.contains(&r.id));
                 pick(app, &v.rows, &all, self.documents > 0);
                 self.last = all;
             }
@@ -1292,6 +1303,21 @@ mod tests {
         app.prepare_eligibility();
         app.selection.regroup(vec![a.id]);
         app.documents.selections.insert(b.tab, vec![b.id]);
+        app.documents.cross.masked.insert(b.tab, HashSet::new());
+        assert!(g.view(&app, &source).rows.iter().all(|r| r.id != b.id));
+        let original_scope = g.scope;
+        g.scope = Scope::All;
+        assert!(g.view(&app, &source).blocked.contains(&b.id));
+        assert!(!app.edit_targets_allowed(&Command::EditCells {
+            document_id: b.document,
+            edits: vec![Edit {
+                id: b.id,
+                field: Field::Value,
+                value: "blocked".into()
+            }],
+        }));
+        g.scope = original_scope;
+        app.clear_filter();
         let v = g.view(&app, &source);
         assert!(v.cols.contains(&"Document"));
         assert!(g.check(&app, &v, &g.guard(&app, &v)).is_err());

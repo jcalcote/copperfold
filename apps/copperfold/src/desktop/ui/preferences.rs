@@ -21,6 +21,7 @@ pub(super) struct Preferences {
     pub files: file_view::Options,
     pub panels: PanelSettings,
     pub cross_select: bool,
+    pub cross: cross_select::Options,
     pub probe_zoom: bool,
     pub probe_dim: bool,
     pub navigation_dim: u8,
@@ -107,6 +108,7 @@ impl Default for Preferences {
             panels: Default::default(),
             navigation_dim: 65,
             cross_select: false,
+            cross: Default::default(),
             probe_zoom: true,
             probe_dim: false,
             reopen_group: false,
@@ -793,7 +795,7 @@ impl DesktopApp {
                 }
                 Navigation => {
                     draft.highlight.controls(ui);
-                    ui.checkbox(&mut draft.cross_select, "Cross Select Mode");
+                    draft.cross.controls(ui, &mut draft.cross_select);
                     ui.checkbox(&mut draft.probe_zoom, "Zoom to probed objects");
                     ui.checkbox(&mut draft.probe_dim, "Dim other objects when probing");
                     ui.add(

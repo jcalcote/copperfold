@@ -11,6 +11,14 @@ use std::collections::BTreeMap;
 pub use eda_model::requirements::{GROUP, Group, WIDTH, group, number, scoped};
 /// A name may change. A split, merge or changed pin set needs explicit review.
 pub fn nets(s: &ProjectState) -> BTreeMap<Id, String> {
+    net_members(s)
+        .map(|(id, n)| (id, n.names[0].clone()))
+        .collect()
+}
+/// Resolve a physical source row and its compiled connectivity together.
+pub fn net_members(
+    s: &ProjectState,
+) -> impl Iterator<Item = (Id, crate::connectivity::CompiledNet)> + use<> {
     crate::connectivity::board_nets(s)
         .into_iter()
         .filter_map(|n| {
@@ -28,12 +36,8 @@ pub fn nets(s: &ProjectState) -> BTreeMap<Id, String> {
                 h.update(a.as_bytes());
                 h.update(b.as_bytes());
             }
-            Some((
-                Id::from_bytes(h.finalize()[..16].try_into().unwrap()),
-                n.names[0].clone(),
-            ))
+            Some((Id::from_bytes(h.finalize()[..16].try_into().unwrap()), n))
         })
-        .collect()
 }
 /// Implicit width when no individual net or class minimum applies.
 pub fn inherited_minimum(s: &ProjectState, name: &str, project: Option<i64>) -> i64 {

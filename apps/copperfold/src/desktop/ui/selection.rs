@@ -20,6 +20,7 @@ pub(super) struct Narrowed {
 }
 #[derive(Default)]
 pub(super) struct Selection {
+    pub pins: Vec<(Id, Id)>,
     pub ids: Vec<Id>,
     // ids stays sorted for paint-time binary searches.
     acquisition: Vec<Id>,
@@ -42,6 +43,7 @@ impl Selection {
         Self {
             ids: self.ids.clone(),
             acquisition: self.acquisition.clone(),
+            pins: self.pins.clone(),
             segments: self.segments.clone(),
             captions: self.captions.clone(),
             all_captions: self.all_captions,
@@ -128,7 +130,7 @@ impl Selection {
         if !self.captions.is_empty() {
             return format!("{} captions selected", self.captions.len());
         }
-        let count = self.ids.len();
+        let count = self.ids.len() + self.pins.len();
         format!(
             "{count} object{} selected",
             if count == 1 { "" } else { "s" }
@@ -189,6 +191,7 @@ impl Selection {
         self.held_vertex = None;
         self.ids.clear();
         self.acquisition.clear();
+        self.pins.clear();
         self.antenna = None;
         self.draft = None;
         self.narrowed = None;
@@ -954,11 +957,23 @@ impl DesktopApp {
             if response.drag_stopped_by(egui::PointerButton::Primary) {
                 self.selection.narrowed = None;
                 let mut ids = geom.matching(rect, crossing);
+                ids.sort_by_key(|id| {
+                    let pt = object_position(state, self.tab, *id)
+                        .map(|p| view.screen(p))
+                        .unwrap_or(Pos2::ZERO);
+                    (pt.y as i32, pt.x as i32, *id)
+                });
                 ids.retain(allowed);
                 if self.selection.pads_only {
                     ids.retain(|id| is_pad(state, *id));
                 }
 
+                self.documents.cross.deliberate = self.tab.is_schematic()
+                    && state
+                        .schematic
+                        .components
+                        .iter()
+                        .any(|c| ids.contains(&c.id));
                 let extend = ui.input(|i| i.modifiers.shift);
                 if (self.sch_filter.components
                     || self.sch_filter.labels
