@@ -2112,6 +2112,9 @@ impl Engine {
                     &mut teardrop_report,
                 )?
             };
+        next.pcb
+            .validate_hatch_work()
+            .map_err(|msg| EngineError::Signal(msg.into()))?;
         if documents.contains(&next.schematic.id) {
             crate::directives::sync_labels(&mut next.schematic);
             for old in self

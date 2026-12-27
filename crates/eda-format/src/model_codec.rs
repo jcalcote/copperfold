@@ -278,7 +278,7 @@ fn known_fields(kind: u8, stream: &str, tag: u16) -> Option<&'static [u16]> {
         (1, "Main", 6) => Some(&[1, 2, 3]),
         (2, "Board/Data", 40) => Some(&[
             1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24,
-            25, 26, 27, 28, 29,
+            25, 26, 27, 28, 29, 30,
         ]),
         (2, "Board/Data", 49) => Some(&[1, 2, 3, 4, 5]),
         (2, "Board/Data", 48) => Some(&[1, 2, 3, 4, 5]),
@@ -2020,6 +2020,9 @@ fn extended_primitive(p: &eda_model::primitive::Primitive) -> bool {
 }
 
 pub fn encode_pcb(model: &Pcb) -> Result<NativeDocument, FormatError> {
+    model
+        .validate_hatch_work()
+        .map_err(|msg| FormatError::Invalid(msg.into()))?;
     validate_synced(model)?;
     let mut doc = NativeDocument::new(2, model.id)?;
     doc.revision = model.revision;
@@ -2139,6 +2142,14 @@ pub fn encode_pcb(model: &Pcb) -> Result<NativeDocument, FormatError> {
                 .any(|z| z.pattern.mode != eda_model::pcb::PourMode::Solid);
             fields.push(field(
                 if model
+                    .board
+                    .pours
+                    .polygons
+                    .iter()
+                    .any(|p| p.pattern.requires_links_field())
+                {
+                    30
+                } else if model
                     .board
                     .pours
                     .polygons
@@ -2443,8 +2454,8 @@ pub fn decode_pcb_template(doc: &NativeDocument) -> Result<Pcb, FormatError> {
                         .and_then(|row| {
                             row.fields.iter().find(|g| {
                                 g.id == f.id
-                                    || ([3, 8, 15, 16, 20, 25].contains(&f.id)
-                                        && [3, 8, 15, 16, 20, 25].contains(&g.id))
+                                    || ([3, 8, 15, 16, 20, 25, 30].contains(&f.id)
+                                        && [3, 8, 15, 16, 20, 25, 30].contains(&g.id))
                             })
                         })
                         .ok_or_else(unsupported)?;
@@ -2599,7 +2610,7 @@ pub fn decode_pcb(doc: &NativeDocument) -> Result<Pcb, FormatError> {
             .unwrap_or_default(),
         pours: {
             let mut plan = None;
-            for field in [3, 8, 15, 16, 20, 25] {
+            for field in [3, 8, 15, 16, 20, 25, 30] {
                 if let Some(bytes) = optional(board_rows[0], field, 5)?
                     && plan.replace(bytes).is_some()
                 {
@@ -2804,7 +2815,7 @@ pub fn decode_pcb(doc: &NativeDocument) -> Result<Pcb, FormatError> {
         && !board_rows[0]
             .fields
             .iter()
-            .any(|f| matches!(f.id, 8 | 15 | 16 | 20 | 25) && f.required)
+            .any(|f| matches!(f.id, 8 | 15 | 16 | 20 | 25 | 30) && f.required)
     {
         return Err(FormatError::Invalid(
             "Patterned copper requires a mandatory polygon plan".into(),
@@ -2814,7 +2825,7 @@ pub fn decode_pcb(doc: &NativeDocument) -> Result<Pcb, FormatError> {
         && !board_rows[0]
             .fields
             .iter()
-            .any(|f| matches!(f.id, 20 | 25) && f.required)
+            .any(|f| matches!(f.id, 20 | 25 | 30) && f.required)
     {
         return Err(FormatError::Invalid(
             "Same-net policy requires a mandatory polygon plan".into(),
@@ -2828,10 +2839,24 @@ pub fn decode_pcb(doc: &NativeDocument) -> Result<Pcb, FormatError> {
         && !board_rows[0]
             .fields
             .iter()
-            .any(|f| f.id == 25 && f.required)
+            .any(|f| matches!(f.id, 25 | 30) && f.required)
     {
         return Err(FormatError::Invalid(
             "Source island policy or locks require a mandatory polygon plan".into(),
+        ));
+    }
+    if board
+        .pours
+        .polygons
+        .iter()
+        .any(|p| p.pattern.requires_links_field())
+        && !board_rows[0]
+            .fields
+            .iter()
+            .any(|f| f.id == 30 && f.required)
+    {
+        return Err(FormatError::Invalid(
+            "Automatic hatch links require a mandatory polygon plan".into(),
         ));
     }
     if !board.pours.valid(&nets) {
@@ -2848,6 +2873,8 @@ pub fn decode_pcb(doc: &NativeDocument) -> Result<Pcb, FormatError> {
         vias,
         applied_constraints,
     };
+    pcb.validate_hatch_work()
+        .map_err(|msg| FormatError::Invalid(msg.into()))?;
     validate_synced(&pcb)?;
     pcb.board
         .routing

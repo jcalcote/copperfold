@@ -538,6 +538,9 @@ pub enum Hatch {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PourPattern {
+    /// Omitted by legacy patterned plans, which must retain their artwork.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub automatic_links: bool,
     pub mode: PourMode,
     pub hatch: Hatch,
     pub track_width: i64,
@@ -547,6 +550,7 @@ pub struct PourPattern {
 impl Default for PourPattern {
     fn default() -> Self {
         Self {
+            automatic_links: true,
             mode: PourMode::Solid,
             hatch: Hatch::Grid45,
             track_width: 118110,
@@ -559,6 +563,10 @@ impl PourPattern {
     fn is_default(&self) -> bool {
         *self == Self::default()
     }
+    /// A default solid pattern is omitted altogether.
+    pub fn requires_links_field(&self) -> bool {
+        self.automatic_links && !self.is_default()
+    }
     /// Two-axis source hatches cut openings inside the neck-filtered fill.
     pub fn hatch_windows(&self, source: bool) -> bool {
         source
@@ -568,6 +576,12 @@ impl PourPattern {
 }
 
 impl Polygon {
+    pub fn links_enabled(&self) -> bool {
+        self.kicad.is_none()
+            && matches!(self.zone, Zone::Pour(net) if !net.is_nil())
+            && self.pattern.mode == PourMode::Hatched
+            && self.pattern.automatic_links
+    }
     pub fn pattern_error(&self) -> Option<&'static str> {
         let p = self.pattern;
         if !(1..=400_000_000).contains(&p.track_width)
@@ -751,6 +765,77 @@ impl FixedCopper {
     }
 }
 impl Pcb {
+    // Per pass, each eligible land on a foil can generate at most four
+    // links, one band and four arms. Include suppressed annuli and count
+    // component pads conservatively (library geometry is external to Pcb).
+    pub fn validate_hatch_work(&self) -> Result<(), &'static str> {
+        let mut work = 0usize;
+        let mut grid_work = 0u64;
+        for z in self
+            .board
+            .pours
+            .polygons
+            .iter()
+            .filter(|z| !z.shelved && z.links_enabled())
+        {
+            let Zone::Pour(net) = z.zone else { continue };
+            let bounds = |axis: fn(&Point) -> i64| {
+                let lo = z.outline.iter().map(axis).min().unwrap_or(0);
+                let hi = z.outline.iter().map(axis).max().unwrap_or(0);
+                lo..=hi
+            };
+            let x = bounds(|p| p.x);
+            let y = bounds(|p| p.y);
+            let inside = |p: Point| x.contains(&p.x) && y.contains(&p.y);
+            let pads = self.pads.iter().filter(|p| p.net_id == Some(net)).count();
+            let free = self
+                .board
+                .primitives
+                .iter()
+                .filter(|p| {
+                    p.net_id == Some(net)
+                        && matches!(
+                            p.kind,
+                            crate::primitive::Kind::Pad | crate::primitive::Kind::Via
+                        )
+                })
+                .count();
+            let vias = self
+                .vias
+                .iter()
+                .filter(|v| {
+                    v.net_id == net
+                        && self.board.expand(v.layer_mask) & z.bit() != 0
+                        && inside(v.position)
+                })
+                .count();
+            let count = pads + free + vias;
+            work = work.saturating_add(count);
+            // Bound repeated scans of the retained pattern for witnesses.
+            let span = |r: std::ops::RangeInclusive<i64>| {
+                r.end().abs_diff(*r.start()) / (z.pattern.grid_size.max(1) as u64) + 1
+            };
+            let cells = match z.pattern.hatch {
+                _ if z.pattern.track_width >= z.pattern.grid_size && z.pattern.min_length == 0 => 1,
+                Hatch::Horizontal => span(y),
+                Hatch::Vertical => span(x),
+                _ => span(x).saturating_mul(span(y)),
+            };
+            grid_work = grid_work.saturating_add(cells.saturating_mul(count as u64));
+            if work > 4096 {
+                return Err(
+                    "Automatic hatch links exceed 4096 same-net land/polygon pairs. Reduce the area or disable links",
+                );
+            }
+            if grid_work > 4_194_304 {
+                return Err(
+                    "Automatic hatch links exceed the grid budget. Increase Grid Size or disable links",
+                );
+            }
+        }
+        Ok(())
+    }
+
     pub fn valid_fixed_copper(&self) -> bool {
         let settings = self.board.drops.settings;
         if settings

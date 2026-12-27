@@ -484,6 +484,7 @@ fn patterned(hatch: Hatch) -> ProjectState {
     z.remove_dead = false;
     z.outline = rect(2, 2, 28, 18);
     z.pattern = PourPattern {
+        automatic_links: false,
         mode: PourMode::Hatched,
         hatch,
         grid_size: 1_600_000,
@@ -2490,4 +2491,314 @@ fn incomplete_connections_do_not_merge_distant_joints_between_same_objects() {
     let id = z.id;
     s.pcb.board.pours.polygons.push(z);
     assert!(poor_pair(&s, b, id).unwrap().x > 6900000);
+}
+
+fn automatic_hatch(hatch: Hatch, style: Connect, at: Point) -> ProjectState {
+    let mut s = patterned(hatch);
+    let z = &mut s.pcb.board.pours.polygons[0];
+    z.pattern.automatic_links = true;
+    z.vias = style;
+    let mut v = board().pcb.vias.remove(0);
+    v.net_id = s.pcb.nets[0].id;
+    v.position = at;
+    s.pcb.vias.push(v);
+    s
+}
+
+#[test]
+fn hatch_diamond_links_band_and_gap() {
+    use std::f64::consts::SQRT_2;
+    let c = Point::new(
+        (10. * SQRT_2 * 400000.).round() as i64,
+        (8. * SQRT_2 * 400000.).round() as i64,
+    );
+    for style in [Connect::Direct, Connect::Thermal, Connect::None] {
+        let s = reopen(&automatic_hatch(Hatch::Grid45, style, c));
+        for dx in [-1, 1] {
+            for dy in [-1, 1] {
+                let sample = |d| contains(&s, Point::new(c.x + dx * d, c.y + dy * d));
+                assert_eq!(
+                    sample(420000),
+                    style != Connect::None,
+                    "link {style:?} {dx} {dy}"
+                );
+                assert_eq!(sample(245000), style != Connect::None, "band {style:?}");
+                assert_eq!(sample(180000), style == Connect::Direct, "gap {style:?}");
+                assert!(!sample(173000) || style == Connect::Direct);
+            }
+            for d in [250000, 350000] {
+                assert_eq!(
+                    contains(&s, Point::new(c.x + dx * d, c.y)),
+                    style == Connect::Thermal
+                );
+                assert_eq!(
+                    contains(&s, Point::new(c.x, c.y + dx * d)),
+                    style == Connect::Thermal
+                );
+            }
+        }
+        assert_eq!(
+            pours::fill(&s)[0].contacts.len(),
+            usize::from(style != Connect::None)
+        );
+        assert!(
+            !eda_engine::checks::drc(&s)
+                .iter()
+                .any(|f| f.rule_id.starts_with("DRC_HATCH"))
+        );
+    }
+}
+
+#[test]
+fn hatch_obstruction_rejects_only_blocked_links_and_reports_local_failures() {
+    let mut s = automatic_hatch(Hatch::Horizontal, Connect::Direct, at(10, 10));
+    assert!(contains(&s, at(10, 9)) && contains(&s, at(10, 11)));
+    s.pcb.board.pours.polygons[0].voids.push(vec![
+        at(9, 9),
+        at(11, 9),
+        Point::new(11 * 400000, 3700000),
+        Point::new(9 * 400000, 3700000),
+    ]);
+    assert!(!contains(&s, Point::new(4000000, 3750000)));
+    assert!(contains(&s, at(10, 11)));
+    s.pcb.board.pours.polygons[0].vias = Connect::Thermal;
+    let drc = |s: &ProjectState| {
+        eda_engine::checks::drc(s)
+            .into_iter()
+            .filter(|f| f.rule_id.starts_with("DRC_HATCH"))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(drc(&s).len(), 1, "{:?}", drc(&s));
+    assert_eq!(drc(&s)[0].rule_id, "DRC_HATCH_RELIEF");
+    assert!(
+        pours::fill(&s)
+            .iter()
+            .any(|i| i.contacts.contains(&s.pcb.vias[0].id))
+    );
+    s.pcb.board.pours.polygons[0]
+        .voids
+        .push(rect(9, 11, 11, 12));
+    assert!(drc(&s).iter().any(|f| f.rule_id == "DRC_HATCH_CONNECTION"));
+    assert!(!contains(&s, at(10, 10)));
+    s.pcb.board.pours.polygons[0].vias = Connect::None;
+    assert!(drc(&s).is_empty());
+}
+
+#[test]
+fn hatch_native_migration_and_atomic_pair_limit() {
+    use eda_format::model_codec::{decode_pcb, encode_pcb};
+    let mut s = automatic_hatch(Hatch::Vertical, Connect::Direct, at(10, 10));
+    let mut doc = encode_pcb(&s.pcb).unwrap();
+    let marker = doc
+        .streams
+        .values_mut()
+        .flatten()
+        .find(|r| r.tag == 40)
+        .unwrap()
+        .fields
+        .iter_mut()
+        .find(|f| f.id == 30)
+        .unwrap();
+    assert!(marker.required);
+    marker.id = 8;
+    assert!(decode_pcb(&doc).is_err());
+    s.pcb.board.pours.polygons[0].pattern.automatic_links = false;
+    let mut s = reopen(&s);
+    assert!(!contains(&s, at(9, 10)));
+    let via = s.pcb.vias[0].clone();
+    s.pcb.vias.extend((0..4096).map(|_| Via {
+        id: Id::new_v4(),
+        ..via.clone()
+    }));
+    let mut polygons = s.pcb.board.pours.polygons.clone();
+    polygons[0].pattern.automatic_links = true;
+    let mut engine = Engine::new(s);
+    let rev = engine.revision();
+    assert!(
+        engine
+            .execute(
+                rev,
+                Command::SetPolygons {
+                    polygons: polygons.clone()
+                }
+            )
+            .unwrap_err()
+            .to_string()
+            .contains("4096")
+    );
+    assert_eq!(rev, engine.revision());
+    assert_eq!(engine.undo_tip(), None);
+    polygons[0].outline = rect(12, 2, 28, 18);
+    engine
+        .execute(rev, Command::SetPolygons { polygons })
+        .unwrap();
+}
+
+#[test]
+fn hatch_nearby_lands_and_via_use_real_contacts() {
+    for style in [Connect::Direct, Connect::Thermal, Connect::None] {
+        let mut s = dual();
+        let net = s.pcb.nets[0].id;
+        let mut v = board().pcb.vias.remove(0);
+        v.net_id = net;
+        v.position = xy(15., 10.);
+        s.pcb.vias.push(v);
+        let mut z = Polygon::new(
+            Layer::TopCopper,
+            Zone::Pour(net),
+            vec![xy(2., 2.), xy(28., 2.), xy(28., 18.), xy(2., 18.)],
+        );
+        z.remove_dead = false;
+        z.pads = style;
+        z.vias = style;
+        z.pattern = PourPattern {
+            mode: PourMode::Hatched,
+            hatch: Hatch::Horizontal,
+            grid_size: mm(4.),
+            track_width: mm(0.3),
+            ..Default::default()
+        };
+        s.pcb.board.pours.polygons = vec![z];
+        s = reopen(&s);
+        assert_eq!(
+            pours::fill(&s)[0].contacts.len(),
+            if style == Connect::None { 0 } else { 5 },
+            "{style:?}"
+        );
+        s.pcb.vias[0].position = xy(14.14213562, 11.3137085);
+        s.pcb.board.pours.polygons[0].pattern.hatch = Hatch::Grid45;
+        for x in [-1., 1.] {
+            for y in [-1., 1.] {
+                assert_eq!(
+                    contains(&s, xy(14.14213562 + x, 11.3137085 + y)),
+                    style != Connect::None,
+                    "{style:?} {x} {y}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn hatch_grid_movement_override_and_history() {
+    let mut s = dual();
+    let component_id = s
+        .pcb
+        .components
+        .iter()
+        .find(|c| c.position == xy(10., 10.))
+        .unwrap()
+        .id;
+    let mut z = Polygon::new(
+        Layer::TopCopper,
+        Zone::Pour(s.pcb.nets[0].id),
+        vec![xy(2., 2.), xy(28., 2.), xy(28., 18.), xy(2., 18.)],
+    );
+    z.pattern.mode = PourMode::Hatched;
+    z.pattern.hatch = Hatch::Grid90;
+    z.pattern.grid_size = mm(4.);
+    z.surface = Some(Connect::Direct);
+    z.pads = Connect::None;
+    s.pcb.board.pours.polygons = vec![z];
+    let mut e = Engine::new(s);
+    assert!(contains(e.snapshot(), xy(10., 9.)));
+    e.execute(
+        e.revision(),
+        Command::MovePcbComponent {
+            component_id,
+            position: eda_engine::Coordinate {
+                x: "14".into(),
+                y: "14".into(),
+                unit: eda_model::Unit::Millimeter,
+            },
+            rotation: 30.into(),
+            bottom: false,
+        },
+    )
+    .unwrap();
+    assert!(!contains(e.snapshot(), xy(10., 9.)));
+    assert!(contains(e.snapshot(), xy(14., 13.)));
+    e.execute(
+        e.revision(),
+        Command::Undo {
+            transaction_id: e.undo_tip().unwrap(),
+        },
+    )
+    .unwrap();
+    assert!(contains(e.snapshot(), xy(10., 9.)));
+    e.execute(
+        e.revision(),
+        Command::Redo {
+            transaction_id: e.redo_tip().unwrap(),
+        },
+    )
+    .unwrap();
+    assert!(contains(&reopen(e.snapshot()), xy(14., 13.)));
+}
+
+#[test]
+fn hatch_foreign_via_and_track_do_not_fake_a_local_contact() {
+    let mut s = automatic_hatch(Hatch::Vertical, Connect::Direct, at(10, 10));
+    let mut foreign = board().pcb.vias.remove(0);
+    foreign.net_id = s.pcb.nets[1].id;
+    foreign.position = at(9, 10);
+    s.pcb.vias.push(foreign);
+    assert!(contains(&s, at(11, 10)));
+    assert!(!contains(&s, at(9, 10)));
+    s.pcb.vias[0].position = at(14, 10);
+    assert!(contains(&s, at(13, 10)));
+    assert!(!contains(&s, at(11, 10)));
+    s.pcb.board.pours.polygons[0].pattern.min_length = 20_000_000;
+    s.pcb.tracks.push(eda_model::Track {
+        id: Id::new_v4(),
+        layer: Layer::BottomCopper,
+        net_id: s.pcb.nets[0].id,
+        locked: false,
+        vertices: vec![at(14, 10), at(16, 10)],
+        width: 120000,
+        width_nm: None,
+    });
+    assert!(geometry::connected_copper(&s, s.pcb.vias[0].id).contains(&s.pcb.tracks[0].id));
+    assert!(
+        eda_engine::checks::drc(&s).iter().any(
+            |f| f.rule_id == "DRC_HATCH_CONNECTION" && f.object_ids.contains(&s.pcb.vias[0].id)
+        )
+    );
+}
+
+#[test]
+fn hatch_oversized_spokes_cannot_short_the_relief() {
+    let mut s = automatic_hatch(Hatch::Grid90, Connect::Thermal, xy(10., 10.));
+    for (count, width, diameter, gap) in
+        [(4, 1.2, 1., 0.25), (2, 1.8, 1., 0.25), (4, 0.6, 0.5, 0.15)]
+    {
+        let radius = (diameter + gap) / 2.;
+        s.pcb.vias[0].diameter = mm(diameter);
+        s.pcb.vias[0].drill = mm(diameter / 2.);
+        for angle in [0, 45] {
+            let p = &mut s.pcb.board.pours.polygons[0];
+            p.width = mm(width);
+            p.gap = mm(gap);
+            p.thermal_angle = Some(angle);
+            p.spokes = count;
+            let mut saved = reopen(&s);
+            let contact = |s: &ProjectState| {
+                pours::fill(s)
+                    .iter()
+                    .any(|i| i.contacts.contains(&s.pcb.vias[0].id))
+            };
+            let reported = |s: &ProjectState| {
+                eda_engine::checks::drc(s).iter().any(|f| {
+                    f.rule_id == "DRC_HATCH_RELIEF" && f.object_ids.contains(&s.pcb.vias[0].id)
+                })
+            };
+            assert!(!contact(&saved) && reported(&saved));
+            for a in 0..360 {
+                let (y, x) = (a as f64).to_radians().sin_cos();
+                assert!(!contains(&saved, xy(10. + radius * x, 10. + radius * y)));
+            }
+            saved.pcb.board.pours.polygons[0].width = mm(0.3);
+            assert!(contact(&saved) && !reported(&saved));
+        }
+    }
 }

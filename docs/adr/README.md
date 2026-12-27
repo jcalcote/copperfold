@@ -195,3 +195,4 @@ Each dated ADR records a decision, its reason, consequences, and the specificati
 | [0190](0190-linux-drop-delivery.md) | Deliver full native Linux file lists to the intended editor or batch dialog. |
 | [0191](0191-location-marks.md) | Keep board locations across reopen and scope transient schematic marks to the document. |
 | [0192](0192-update-activation.md) | Switch the stable application entry after a verified sibling acknowledges startup. |
+| [0193](0193-hatch-contact-policy.md) | Store automatic hatch contacts with the pour to keep prior artwork reproducible. |

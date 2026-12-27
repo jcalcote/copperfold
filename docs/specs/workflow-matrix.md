@@ -3665,3 +3665,10 @@ LAY-002/009/011 · [Public sources, scope and expected steps](015-m09.md) · [Ev
 
 - Design result · Power IO 2→4 reopens with both internal layers. L59 retains its new name on the correct film across disk save and reopen. Physical drill spans and actual plotted copper checked independently on 64 foils. CAM electrical extraction and IPC-2581 retain two-layer limits.
 - Interaction · X11 and native Wayland. Design → Layer Stack Manager, Stackup row editing and history, Via Types paging and selection, Save to PCB, close stack tab, Ctrl+S and separate output job decision. Idle Ctrl+L high layer selection and Escape. Physical reach schematic replaces textual inspection alone. Copperfold uses a paged diagram on narrow desktops. Other V08 paths retain prior status. No live comparison.
+
+### R15M10
+
+LAY-005 · DC-506 · [Public sources and contract](015-m10.md) · [Checks](../verification/015-m10.md) · 2026-12-27.
+
+- Design result · Between-stroke pad and via connectivity, local diagnostics and preserved older geometry. Physical Gerber/NC comparison across Direct, Relief and None. KiCad zone windows remain independent.
+- Interaction · KWin X11 and native Wayland. Polygon Actions → Properties… and Tools → Polygon Pours → Polygon Manager, hatch opt-in, hover, Solid, Cancel, Apply, shelf and history. REF-104 symmetric diamond reproduced. Local pattern preview and stored setting substitute for vendor preview and advanced option. Alternate creation routes and live repour during routing unverified here.

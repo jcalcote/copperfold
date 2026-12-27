@@ -68,8 +68,17 @@ fn stripes(boundary: &Ring, axis: XY, pitch: f64, width: f64, min: f64) -> Areas
     spans
 }
 
-pub(super) fn metal(z: &Polygon) -> Areas {
+pub(super) fn axes(hatch: Hatch) -> &'static [XY] {
     use std::f64::consts::FRAC_1_SQRT_2 as D;
+    match hatch {
+        Hatch::Angled(_) => &[], // Source hatch uses windows. Outline mode needs no stripes.
+        Hatch::Horizontal => &[[1., 0.]],
+        Hatch::Vertical => &[[0., 1.]],
+        Hatch::Grid90 => &[[1., 0.], [0., 1.]],
+        Hatch::Grid45 => &[[D, D], [D, -D]],
+    }
+}
+pub(super) fn metal(z: &Polygon) -> Areas {
     let boundary = ring(&z.outline);
     let p = z.pattern;
     let width = p.track_width as f64;
@@ -86,18 +95,11 @@ pub(super) fn metal(z: &Polygon) -> Areas {
             )]
         })
         .collect();
-    let axes: &[XY] = match p.hatch {
-        Hatch::Angled(_) => &[], // Source hatch uses windows. Outline mode needs no stripes.
-        Hatch::Horizontal => &[[1., 0.]],
-        Hatch::Vertical => &[[0., 1.]],
-        Hatch::Grid90 => &[[1., 0.], [0., 1.]],
-        Hatch::Grid45 => &[[D, D], [D, -D]],
-    };
     if p.mode == PourMode::Hatched {
         if p.track_width >= p.grid_size && p.min_length == 0 {
             paths.push(vec![boundary]);
         } else {
-            for &axis in axes {
+            for &axis in axes(p.hatch) {
                 paths.extend(stripes(&boundary, axis, p.grid_size as f64, width, min));
             }
         }

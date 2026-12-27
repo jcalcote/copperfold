@@ -900,6 +900,7 @@ fn run(s: &mut ProjectState, action: &Action) -> Result<Summary> {
 pub fn preview(s: &ProjectState, action: &Action) -> Result<(ProjectState, Summary)> {
     let mut next = s.clone();
     let mut summary = run(&mut next, action)?;
+    next.pcb.validate_hatch_work().map_err(fail)?;
     summary.clearance_conflicts = clearance_errors(
         &next,
         &geometry::copper(&next),

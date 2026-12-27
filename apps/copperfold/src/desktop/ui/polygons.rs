@@ -57,6 +57,30 @@ fn length(ui: &mut egui::Ui, n: &mut i64, name: &str) {
     }
     ui.end_row();
 }
+fn hatch_sample(ui: &mut egui::Ui, p: &eda_model::pcb::PourPattern) {
+    let (r, response) = ui.allocate_exact_size(egui::vec2(90., 30.), egui::Sense::hover());
+    response.on_hover_text("Hatch direction and width relative to grid spacing. Inspect the board after Apply for actual contacts and clearances.");
+    let painter = ui.painter_at(r);
+    painter.rect_filled(r, 0., Color32::from_rgb(23, 29, 36));
+    let w = (12. * p.track_width as f32 / p.grid_size.max(1) as f32).clamp(1., 12.);
+    for angle in match p.hatch {
+        Hatch::Grid45 => &[45_f32, -45.][..],
+        Hatch::Grid90 => &[0., 90.],
+        Hatch::Horizontal => &[0.],
+        Hatch::Vertical => &[90.],
+        Hatch::Angled(_) => return,
+    } {
+        let axis = egui::Vec2::angled(angle.to_radians());
+        for i in -4..=4 {
+            let center = r.center() + axis.rot90() * (i as f32 * 12.);
+            painter.line_segment(
+                [center - axis * 60., center + axis * 60.],
+                egui::Stroke::new(w, Color32::GOLD),
+            );
+        }
+    }
+}
+
 fn preview(ui: &mut egui::Ui, z: &Polygon, s: &ProjectState) {
     let (rect, _) =
         ui.allocate_exact_size(egui::vec2(ui.available_width(), 152.), egui::Sense::hover());
@@ -268,6 +292,20 @@ fn settings(ui: &mut egui::Ui, z: &mut Polygon, s: &ProjectState) {
                     }
                 });
                 ui.end_row();
+                if z.kicad.is_none() && !net.is_nil() {
+                    ui.label("Pattern preview");
+                    hatch_sample(ui,pattern);
+                    ui.end_row();
+                    ui.label("Hatch connections");
+                    ui.checkbox(&mut pattern.automatic_links, "Automatic pad and via links")
+                        .on_hover_text("Join lands to nearby hatch tracks on repour. Relief adds a band and spokes. None stays isolated.");
+                    ui.end_row();
+                    if !pattern.automatic_links {
+                        ui.weak("Legacy pattern");
+                        ui.weak("Enable links to bridge openings on Apply.");
+                        ui.end_row();
+                    }
+                }
             }
             if z.pattern.hatch_windows(z.kicad.is_some()) {
                 length(ui, &mut z.neck, "Min Thickness");

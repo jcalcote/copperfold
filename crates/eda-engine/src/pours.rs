@@ -1,5 +1,6 @@
 //! Rebuildable positive copper. All geometry is in native board coordinates.
 mod hatch;
+mod links;
 mod thermal;
 mod tools;
 use crate::geometry::{self, Copper, P, Shape};
@@ -511,12 +512,26 @@ struct Probe {
     object: Id,
     center: Point,
     rays: Vec<(P, P)>,
+    land: Option<Areas>,
 }
 pub(crate) fn interrupted(s: &ProjectState) -> Vec<(Id, Id, Point, usize, usize)> {
     let mut probes = vec![];
     let islands = build(s, Some(&mut probes));
     let mut out = vec![];
     for probe in probes {
+        if let Some(metal) = &probe.land {
+            if !islands
+                .iter()
+                .any(|i| i.polygon == probe.polygon && links::overlaps(metal, &i.contours))
+            {
+                out.push((probe.polygon, probe.object, probe.center, 0, 0));
+            }
+            if probe.rays.is_empty() {
+                continue;
+            }
+        } else if !s.pcb.board.routing.planning.check_thermals {
+            continue;
+        }
         let contours: Vec<_> = islands
             .iter()
             .filter(|i| i.polygon == probe.polygon && i.contacts.contains(&probe.object))
@@ -770,6 +785,26 @@ fn build_pass(
         } else {
             board.overlay(&hatch::metal(z), Intersect, FillRule::NonZero)
         };
+        let mut lands = vec![];
+        let automatic = z.links_enabled();
+        let inside = |center: P, ring: &[Point]| {
+            geometry::inside_polygon(
+                center,
+                &ring.iter().copied().map(Into::into).collect::<Vec<_>>(),
+            )
+        };
+        let candidate = |center: P| {
+            inside(center, &z.outline)
+                && !z.voids.iter().any(|v| inside(center, v))
+                && !pcb
+                    .board
+                    .primitives
+                    .iter()
+                    .any(|o| o.cut() && inside(center, &o.path()))
+                && !zones
+                    .iter()
+                    .any(|q| q.bit() == bit && q.zone == Zone::Cutout && inside(center, &q.outline))
+        };
         let mut thermal_ids = HashSet::new();
         let mut smt = thermal::Reliefs::default();
         let mut cuts: Areas = zones
@@ -947,6 +982,35 @@ fn build_pass(
                 }
                 vec![vec![envelope(c.shape, distance)]]
             };
+            let center = c.shape.midpoint();
+            let link = automatic
+                && style != Connect::None
+                && (pads.contains_key(&c.object_id) || c.drill.is_some())
+                && candidate(center);
+            if link {
+                let metal = links::metal(
+                    c.shape,
+                    extension.map(|ext| ext.ring.as_slice()),
+                    c.drill.map(|(p, r)| art.bore(c.object_id, p, r)),
+                );
+                if style == Connect::Direct
+                    && let Some(checks) = probes.as_deref_mut()
+                {
+                    checks.push(Probe {
+                        polygon: z.id,
+                        object: c.object_id,
+                        center: c.shape.center(),
+                        rays: vec![],
+                        land: Some(metal.clone()),
+                    });
+                }
+                lands.push(links::Land {
+                    id: c.object_id,
+                    center,
+                    metal,
+                    relief: None,
+                });
+            }
             match style {
                 Connect::Direct => (),
                 Connect::None => cuts.extend(relief_mask(
@@ -1012,7 +1076,7 @@ fn build_pass(
                         && matches!(c.shape, Shape::Rect(..))
                         && angle % 90. == 0.;
                     let center = P { x, y };
-                    let rays: Vec<_> = if eligible || probes.is_some() {
+                    let rays: Vec<_> = if eligible || link || probes.is_some() {
                         let n = relief.map_or(z.spokes, |r| r.spokes);
                         let boundary: Vec<_> = mask.iter().map(|&[x, y]| P { x, y }).collect();
                         // Extend each ray just past the convex relief envelope.
@@ -1043,44 +1107,38 @@ fn build_pass(
                     if eligible && let Shape::Rect(lo, hi) = c.shape {
                         smt.add(mask.clone(), center, &rays, w, lo, hi);
                     }
-                    if let Some(checks) = probes.as_deref_mut() {
-                        let inside = |ring: &[Point]| {
-                            geometry::inside_polygon(
-                                center,
-                                &ring.iter().copied().map(Into::into).collect::<Vec<_>>(),
-                            )
-                        };
-                        if inside(&z.outline)
-                            && !z.voids.iter().any(|v| inside(v))
-                            && !pcb
-                                .board
-                                .primitives
+                    if let Some(checks) = probes.as_deref_mut()
+                        && candidate(center)
+                    {
+                        checks.push(Probe {
+                            polygon: z.id,
+                            object: c.object_id,
+                            center: c.shape.center(),
+                            land: link.then(|| lands.last().unwrap().metal.clone()),
+                            rays: rays
                                 .iter()
-                                .any(|o| o.cut() && inside(&o.path()))
-                            && !zones.iter().any(|q| {
-                                q.bit() == bit && q.zone == Zone::Cutout && inside(&q.outline)
-                            })
-                        {
-                            checks.push(Probe {
-                                polygon: z.id,
-                                object: c.object_id,
-                                center: c.shape.center(),
-                                rays: rays
-                                    .into_iter()
-                                    .map(|end| {
-                                        (
-                                            thermal::land_contact(
-                                                c.shape,
-                                                custom.map(|ext| ext.ring.as_slice()),
-                                                center,
-                                                end,
-                                            ),
+                                .copied()
+                                .map(|end| {
+                                    (
+                                        thermal::land_contact(
+                                            c.shape,
+                                            custom.map(|ext| ext.ring.as_slice()),
+                                            center,
                                             end,
-                                        )
-                                    })
-                                    .collect(),
-                            });
-                        }
+                                        ),
+                                        end,
+                                    )
+                                })
+                                .collect(),
+                        });
+                    }
+                    if link {
+                        lands.last_mut().unwrap().relief = Some(links::Relief {
+                            mask: masks,
+                            tips: rays,
+                            width: (2. * w) as i64,
+                        });
+                        continue;
                     }
                     if eligible {
                         continue;
@@ -1094,6 +1152,10 @@ fn build_pass(
             }
         }
         body = smt.clip(body.overlay(&cuts, Difference, FillRule::NonZero));
+        if !lands.is_empty() {
+            let minimum = phys::resolve(s, net, bit, &rules).sizes[0][0].unwrap();
+            body = links::join(z, body, &board, &cuts, &lands, minimum);
+        }
         if solid && z.neck > 0 && !body.is_empty() {
             let mut opened = neck_opening(&body, z);
             // The floating-point offset can create pinholes smaller than a
@@ -1163,6 +1225,11 @@ fn build_pass(
                     && crate::fixed_copper::meets(&r.ring, &outline)
                 {
                     contacts.insert(r.pad);
+                }
+            }
+            for land in &lands {
+                if contacts.contains(&land.id) && !links::overlaps(&land.metal, &contours) {
+                    contacts.remove(&land.id);
                 }
             }
             // A higher-priority polygon can supply a return path through a shared edge.

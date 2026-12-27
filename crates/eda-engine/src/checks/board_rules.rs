@@ -26,15 +26,38 @@ pub(super) fn angles(s: &ProjectState, changed: Option<&HashSet<Id>>) -> Vec<Fin
 pub(super) fn batch(s: &ProjectState, shapes: &[Copper], out: &mut Vec<Finding>) {
     let p = &s.pcb;
     let plan = &p.board.routing.planning;
-    if plan.check_thermals {
+    if plan.check_thermals
+        || p.board
+            .pours
+            .polygons
+            .iter()
+            .any(|z| !z.shelved && z.links_enabled())
+    {
         for (polygon, id, pos, count, expected) in crate::pours::interrupted(s) {
-            out.push(located(
-                finding(
+            let hatch = p
+                .board
+                .pours
+                .polygons
+                .iter()
+                .any(|z| z.id == polygon && z.links_enabled());
+            let (rule, message) = if expected == 0 {
+                (
+                    "DRC_HATCH_CONNECTION",
+                    "No local connection to the retained hatch pattern".into(),
+                )
+            } else if hatch {
+                (
+                    "DRC_HATCH_RELIEF",
+                    format!("Only {count} of {expected} thermal spokes reach the hatch band"),
+                )
+            } else {
+                (
                     "DRC_THERMAL_SPOKES",
-                    p.id,
-                    vec![polygon, id],
                     format!("Only {count} of {expected} thermal spoke centerlines reach the pour"),
-                ),
+                )
+            };
+            out.push(located(
+                finding(rule, p.id, vec![polygon, id], message),
                 pos,
             ));
         }

@@ -75,6 +75,7 @@ fn hatch(fill: &Node, p: &mut Polygon, notices: &mut BTreeSet<String>) -> Result
         .rem_euclid(if p.kicad.is_some() { 360. } else { 90. });
     ensure!(angle.is_finite(), "Hatch angle must be finite");
     let pattern = &mut p.pattern;
+    pattern.automatic_links = false;
     pattern.mode = PourMode::Hatched;
     pattern.hatch = if angle == 0. {
         Hatch::Grid90
