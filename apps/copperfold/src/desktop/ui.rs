@@ -2562,6 +2562,7 @@ impl DesktopApp {
                 self.power_menu(ui);
             }
             Fixed::Place => {
+                self.body_menu(ui);
                 self.place_route(ui);
                 self.jumper_place(ui);
                 self.polygon_place(ui);
@@ -4297,6 +4298,9 @@ impl DesktopApp {
     }
 
     fn properties_body(&mut self, ui: &mut egui::Ui) {
+        if self.tab == Tab::Pcb && self.body_panel(ui) {
+            return;
+        }
         if self.tab == Tab::Pcb && self.pattern_properties(ui) {
             return;
         }
@@ -6270,6 +6274,9 @@ impl DesktopApp {
                 self.placement_paused,
             );
             self.pcb_camera = Some(view.camera);
+        }
+        if self.tab == Tab::Pcb && self.body_canvas(ui, &response, &view, &state) {
+            return;
         }
         let cancelled = self.primary_event(ui, &response, &view);
         if self.selection.rectangle.is_some() {
@@ -8961,6 +8968,9 @@ impl DesktopApp {
     }
 
     fn editor_keys(&mut self, ui: &mut egui::Ui) {
+        if self.body_keys(ui) {
+            return;
+        }
         if self.inline_label.is_some() {
             return;
         }
@@ -10029,6 +10039,8 @@ impl eframe::App for DesktopApp {
             || (self.tab == Tab::Pcb && self.preparing.is_none() && !self.board_failed)
         {
             self.workspace_dialogs(ui.ctx());
+            self.body_windows(ui.ctx());
+            self.rule_window(ui.ctx());
         }
         self.design_rule_checker(ui.ctx());
         self.shortcut_window(ui.ctx());

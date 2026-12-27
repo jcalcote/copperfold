@@ -4,22 +4,22 @@ use super::{Bounds, Tri, V, bounds};
 use std::collections::HashMap;
 
 const EPS: f64 = 1e-9;
-fn sub(a: V, b: V) -> V {
+pub(super) fn sub(a: V, b: V) -> V {
     std::array::from_fn(|i| a[i] - b[i])
 }
-fn at(a: V, u: V, t: f64) -> V {
+pub(super) fn at(a: V, u: V, t: f64) -> V {
     std::array::from_fn(|i| a[i] + t * u[i])
 }
-fn dot(a: V, b: V) -> f64 {
+pub(super) fn dot(a: V, b: V) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
-fn cross([a, b, c]: V, [x, y, z]: V) -> V {
+pub(super) fn cross([a, b, c]: V, [x, y, z]: V) -> V {
     [b * z - c * y, c * x - a * z, a * y - b * x]
 }
-fn normal([a, b, c]: Tri) -> V {
+pub(super) fn normal([a, b, c]: Tri) -> V {
     cross(sub(b, a), sub(c, a))
 }
-fn edges([a, b, c]: Tri) -> [(V, V); 3] {
+pub(super) fn edges([a, b, c]: Tri) -> [(V, V); 3] {
     [(a, b), (b, c), (c, a)]
 }
 

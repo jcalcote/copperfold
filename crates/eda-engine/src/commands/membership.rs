@@ -790,7 +790,9 @@ impl Command {
             Self::SignalTools {
                 spec: crate::signals::Action::SwapGroups { .. },
             } => &[SymbolLibrary],
-            Self::MechanicalRules { .. }
+            Self::FreeBody { .. }
+            | Self::ComponentClearance { .. }
+            | Self::MechanicalRules { .. }
             | Self::RestoreBoard { .. }
             | Self::SetPadProbeAccess { .. }
             | Self::SetTestpoint { .. }

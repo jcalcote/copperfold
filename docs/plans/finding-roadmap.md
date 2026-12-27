@@ -351,9 +351,7 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-271 | Split purchasing groups | Library | Advanced | Desirable | Medium | M26 · BOM and sourcing | - |
 | DC-272 | Cross-probe BOM rows | Library | Usability | Desirable | Medium | M26 · BOM and sourcing | - |
 | DC-156 | Sketch additional body shapes | Library | Advanced | Desirable | Medium | M27 · Board mechanics | - |
-| DC-159 | Place standalone mechanical assets | PCB | Advanced | Desirable | Large | M27 · Board mechanics | - |
 | DC-160 | Align mechanical references | PCB | Advanced | Desirable | Large | M27 · Board mechanics | - |
-| DC-161 | Verify scoped body clearance | PCB | Advanced | Undecided | Large | M27 · Board mechanics | - |
 | DC-162 | Configure mechanical exports | PCB | Advanced | Desirable | Large | M27 · Board mechanics | - |
 | DC-163 | Match planar orientation | PCB | Usability | Desirable | Medium | M27 · Board mechanics | - |
 | DC-164 | Inspect board sections | PCB | Advanced | Desirable | Large | M27 · Board mechanics | - |
@@ -455,3 +453,5 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-509 | Reconcile ECAD and MCAD changes | Project | Specialized | Post-1.0 | Architectural | M35 · Managed collaboration | - |
 | DC-510 | Dismiss completed installation clearly | Desktop | Usability | Desirable | Small | M22 · Workspace and input | - |
 | DC-511 | Revisit optional stacks beyond 64 foils | PCB | Specialized | Post-1.0 | Architectural | M33 · Advanced fabrication | - |
+| DC-512 | Match 3D body routes and model controls | PCB | Advanced | Desirable | Large | M27 · Board mechanics | - |
+| DC-513 | Match interactive component clearance rules | PCB | Advanced | Desirable | Large | M27 · Board mechanics | - |

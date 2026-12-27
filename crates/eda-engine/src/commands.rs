@@ -710,6 +710,13 @@ pub enum Command {
         footprint: Id,
         model: Option<eda_model::schematic::StepModel>,
     },
+    FreeBody {
+        id: Id,
+        value: Option<Box<eda_model::mechanical::FreeBody>>,
+    },
+    ComponentClearance {
+        rules: Vec<eda_model::mechanical::Clearance>,
+    },
     MechanicalRules {
         thickness_um: u32,
         height_um: u32,
@@ -5317,6 +5324,21 @@ fn apply_reporting(
                 ));
             }
             Ok((vec![footprint], vec![state.footprints.id], vec![]))
+        }
+        Command::FreeBody { id, value } => {
+            let changed = crate::mechanical::edit(state, id, value.map(|b| *b))
+                .map_err(|e| EngineError::LibraryImport(e.to_string()))?;
+            Ok((vec![changed], vec![state.pcb.id], vec![]))
+        }
+        Command::ComponentClearance { rules } => {
+            state.pcb.board.assembly.rules = rules;
+            state
+                .pcb
+                .board
+                .assembly
+                .validate()
+                .map_err(EngineError::LibraryImport)?;
+            Ok((vec![state.pcb.board.id], vec![state.pcb.id], vec![]))
         }
         Command::MechanicalRules {
             thickness_um,

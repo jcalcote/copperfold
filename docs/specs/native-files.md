@@ -591,3 +591,7 @@ Field 23 stores standalone electrical placements’ imported assembly flags as r
 ### Native hatched connections · 2026-12-27
 
 [M10](015-m10.md) · [ADR 0193](../adr/0193-hatch-contact-policy.md). PCB Board/Data 40 uses exactly one required complete plan when nonempty. Field **30** (wire 5) precedes 25 (source or locked), 20 (same-net policy), 16 (KiCad thermals), 15 (overrides), 8 (pattern) and 3 (base). It retains the complete plan when a nondefault pattern requests automatic links, including dormant settings. Reject conflicting encodings, enabled patterns passed off under older fields and excessive work. An absent pattern is default solid. An explicit prior pattern without `automatic_links` retains disabled behavior. Derived copper remains absent from the file.
+
+### Free mechanical bodies · 2026-12-27
+
+[M11](015-m11.md) · [ADR 0194](../adr/0194-board-assembly-bodies.md). Board/Data 40 field 31 stores the required assembly when nonempty. Its absence denotes no free bodies or scoped clearance rules. Body identity, source basename, accepted STEP data, link flag, board position and side, millidegree rotations, mirror flags, signed micrometer standoff, opacity, visibility and lock travel with the board. Scope references retain IDs on deletion to avoid accidental retargeting. The local refresh path, parsed meshes and computed clearance results are outside the file.

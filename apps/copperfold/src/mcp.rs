@@ -978,7 +978,7 @@ fn definitions() -> Vec<Tool> {
         ("eda.variant_set_components","Edit fitted state, alternate or comment, or reset component variations by schematic ID.",vec!["expected_revision","variant_id","component_ids","change"]),
         ("eda.outputs_set_variant","Select a saved variant for assembly outputs. Null selects the base design.",vec!["expected_revision","variant_id"]),
         ("eda.history_actions","Describe the undo and redo tips, including action, origin and transaction ID.",vec![]),
-        ("eda.mechanical_report","Report board and fitted component bounding boxes, missing models and potential mechanical conflicts in mm for the output variant.",vec![]),
+        ("eda.mechanical_report","Report fitted components and free bodies, missing models, scoped Component Clearance and global bounding-box warnings in mm for the output variant. Board penetration is not checked.",vec![]),
         ("eda.simulation_parts","List compiled part values, pins, simulation nets and available SPICE definition names.",vec![]),
         ("eda.simulation_models","Get proposed unreviewed SPICE assignments with source, digest and terminal order for one physical part.",vec!["reference"]),
         ("eda.simulation_fit_diode","Legacy two-point approximation, no series resistance or independent checks. Prefer simulation_fit_curve. Generate an unreviewed SPICE diode asset and estimate IS and N at 27 C from a cited pair of forward voltages and currents. Supply fit {source, volts:[v1,v2], amps:[i1,i2], reviewed:false}. Requires human review.",vec!["fit"]),

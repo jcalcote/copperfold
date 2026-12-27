@@ -278,7 +278,7 @@ fn known_fields(kind: u8, stream: &str, tag: u16) -> Option<&'static [u16]> {
         (1, "Main", 6) => Some(&[1, 2, 3]),
         (2, "Board/Data", 40) => Some(&[
             1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24,
-            25, 26, 27, 28, 29, 30,
+            25, 26, 27, 28, 29, 30, 31,
         ]),
         (2, "Board/Data", 49) => Some(&[1, 2, 3, 4, 5]),
         (2, "Board/Data", 48) => Some(&[1, 2, 3, 4, 5]),
@@ -2036,6 +2036,14 @@ pub fn encode_pcb(model: &Pcb) -> Result<NativeDocument, FormatError> {
             .routing
             .validate(model)
             .map_err(|e| FormatError::Invalid(e.into()))?;
+        if !model.board.assembly.empty() {
+            model
+                .board
+                .assembly
+                .validate()
+                .map_err(FormatError::Invalid)?;
+            fields.push(process_field(31, &model.board.assembly)?);
+        }
         if let Some(marks) = &model.board.location_marks {
             fields.push(process_field(29, marks)?);
         }
@@ -2576,6 +2584,12 @@ pub fn decode_pcb(doc: &NativeDocument) -> Result<Pcb, FormatError> {
             source
         } else {
             read_appearance(board_rows[0], 19)?
+        },
+        assembly: {
+            let assembly: eda_model::mechanical::Assembly =
+                process_value(board_rows[0], 31)?.unwrap_or_default();
+            assembly.validate().map_err(FormatError::Invalid)?;
+            assembly
         },
         location_marks: process_value(board_rows[0], 29)?,
         land_policies: process_value(board_rows[0], 28)?.unwrap_or_default(),

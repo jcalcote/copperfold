@@ -406,6 +406,13 @@ impl Model {
 impl Scene {
     /// Returns STEP data and names of mesh approximations. Unmodelled parts are in report().
     pub fn step(&self, s: &ProjectState) -> Result<(String, Vec<String>)> {
+        self.step_options(s, false)
+    }
+    pub fn step_options(&self, s: &ProjectState, skip_free: bool) -> Result<(String, Vec<String>)> {
+        ensure!(
+            assembly_fingerprint(s, self.variant)? == self.assembly_fingerprint,
+            "Refresh 3D view before export"
+        );
         let mut w = Writer::header("board.step");
         let identity = w.axis([0.; 3], [1., 0., 0.], [0., 0., 1.]);
         let root = w.product(&s.manifest.name, &[]);
@@ -437,6 +444,40 @@ impl Scene {
             w.place(root, board, "PCB", identity)
         }
         for part in self.parts.iter().filter(|p| p.solids() > 0) {
+            if part.free {
+                if skip_free {
+                    continue;
+                }
+                let b = s
+                    .pcb
+                    .board
+                    .assembly
+                    .bodies
+                    .iter()
+                    .find(|b| b.id == part.id)
+                    .context("Refresh 3D view before export")?;
+                let model = free_model(b)?;
+                let at = free_transform(b, &model, self.rules[0]);
+                let mirrored = b.mirror[0] ^ b.mirror[1];
+                let mut solids = vec![];
+                for (i, solid) in model.solids.iter().enumerate() {
+                    let mut faces = solid.iter().map(|t| t.map(&at)).collect::<Vec<_>>();
+                    let mut topology = model.indices.get(i).cloned();
+                    if mirrored {
+                        for f in &mut faces {
+                            f.swap(1, 2)
+                        }
+                        for idx in topology.iter_mut().flatten() {
+                            idx.swap(1, 2)
+                        }
+                    }
+                    solids.push(w.triangles(&faces, topology.as_deref())?);
+                }
+                let child = w.product(&part.name, &solids);
+                w.place(root, child, &part.name, identity);
+                approx.push(part.name.clone());
+                continue;
+            }
             let c = s
                 .pcb
                 .components

@@ -71,6 +71,8 @@ pub struct LandPolicy {
 
 #[derive(Default, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Board {
+    #[serde(default, skip_serializing_if = "crate::mechanical::Assembly::empty")]
+    pub assembly: crate::mechanical::Assembly,
     /// Editor bookmarks in native world coordinates, independent of the user origin.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub location_marks: Option<[Option<Point>; 10]>,

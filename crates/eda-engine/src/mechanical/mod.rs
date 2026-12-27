@@ -1,5 +1,10 @@
 //! Shared mechanical geometry, expressed in mm. The top face is at z=0.
 mod board;
+mod clearance;
+mod free;
+pub use clearance::Check;
+pub(crate) use free::edit;
+pub use free::{free_body, free_model, free_transform};
 mod exchange;
 pub mod measure;
 pub use exchange::{STEP_LIMITS, save_new};
@@ -500,7 +505,18 @@ pub struct Surface {
     pub triangles: Vec<Tri>,
 }
 #[derive(Serialize)]
+pub struct Mount {
+    pub bottom: bool,
+    pub mirror: [bool; 2],
+    pub standoff_mm: f64,
+    pub locked: bool,
+    pub origin_mm: [f64; 2],
+}
+#[derive(Serialize)]
 pub struct Part {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mount: Option<Mount>,
+    pub free: bool,
     pub bodies: Vec<Body>,
     pub attachments: usize,
     pub id: Id,
@@ -515,6 +531,14 @@ pub struct Part {
     pub surface_faces: usize,
 }
 impl Part {
+    /// A repeated standalone model has no component designator.
+    pub fn occurrence_label(&self) -> String {
+        if self.free {
+            format!("{} [{}]", self.name, &self.id.to_string()[..8])
+        } else {
+            self.name.clone()
+        }
+    }
     pub fn missing(&self) -> bool {
         self.fitted
             && (self.bodies.is_empty()
@@ -533,7 +557,32 @@ impl Part {
         self.bodies.iter().filter(|b| b.hidden).count()
     }
 }
+// A PCB revision alone misses changes to the manifest thickness, variant
+// population and library geometry. Check the actual scene inputs, including
+// unsaved edits made before a document revision is assigned.
+fn assembly_fingerprint(s: &ProjectState, variant: Option<Id>) -> Result<[u8; 32]> {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    serde_json::to_writer(
+        &mut hash,
+        &(
+            &s.pcb,
+            &s.manifest,
+            &s.schematic,
+            &s.symbols,
+            &s.footprints,
+            s.output_job.variant_id,
+            variant,
+        ),
+    )?;
+    Ok(hash.finalize().into())
+}
+
 pub struct Scene {
+    assembly_fingerprint: [u8; 32],
+    pub checks: Vec<Check>,
+    pub clearance_rules: Vec<eda_model::mechanical::Clearance>,
+    pub variant_name: String,
     contours: Vec<board::Area>,
     pub variant: Option<Id>,
     pub surfaces: Vec<Surface>,
@@ -675,8 +724,15 @@ impl Scene {
                 .iter()
                 .find(|f| f.id == c.footprint_id)
                 .context("Missing footprint")?;
-            let fitted = !absent.contains(&c.source_component_id);
+            let fitted = c.assembly_flags().map_or_else(
+                || !absent.contains(&c.source_component_id),
+                |flags| {
+                    crate::variants::population(variant, c.source_component_id, "", flags.dnp).0
+                },
+            );
             let mut part = Part {
+                mount: None,
+                free: false,
                 bodies: vec![],
                 attachments: 0,
                 id: c.id,
@@ -775,20 +831,10 @@ impl Scene {
                             part.bounds = Some(b);
                             let h = if c.bottom { -thick - b[0][2] } else { b[1][2] };
                             if height > 0. && h > height + 1e-9 {
-                                issues.push(format!("{} height {h:.3} > {height:.3} mm", part.name))
-                            }
-                            for other in &parts {
-                                let other: &Part = other;
-                                if other.occurrences.iter().any(|&a| {
-                                    part.occurrences
-                                        .iter()
-                                        .any(|&b| possible_conflict(a, b, gap))
-                                }) {
-                                    issues.push(format!(
-                                        "{} / {} possible clearance conflict",
-                                        other.name, part.name
-                                    ));
-                                }
+                                issues.push(format!(
+                                    "{} height {h:.3} > {height:.3} mm",
+                                    part.occurrence_label()
+                                ))
                             }
                         }
                     }
@@ -796,7 +842,29 @@ impl Scene {
             }
             parts.push(part)
         }
+        for b in &s.pcb.board.assembly.bodies {
+            let part = free::add(b, thick, &mut total, &mut surfaces)?;
+            if let Some(bb) = part.bounds {
+                let h = if b.bottom {
+                    -thick - bb[0][2]
+                } else {
+                    bb[1][2]
+                };
+                if height > 0. && h > height + 1e-9 {
+                    issues.push(format!(
+                        "{} height {h:.3} > {height:.3} mm",
+                        part.occurrence_label()
+                    ));
+                }
+            }
+            parts.push(part);
+        }
+        let checks = clearance::run(s, &parts, &surfaces, thick, gap, &mut issues);
         Ok(Self {
+            assembly_fingerprint: assembly_fingerprint(s, variant_id)?,
+            checks,
+            clearance_rules: s.pcb.board.assembly.rules.clone(),
+            variant_name: variant.map_or_else(|| "Base design".into(), |v| v.name.clone()),
             contours,
             variant: variant_id,
             parts,
@@ -817,16 +885,28 @@ impl Scene {
         self.parts.iter().filter(|p| p.previews() > 0)
     }
     pub fn export_summary(&self, faceted: usize) -> String {
-        let exported = self.parts.iter().map(Part::solids).sum::<usize>();
+        self.export_details(faceted, false)
+    }
+    pub fn export_details(&self, faceted: usize, skip_free: bool) -> String {
+        let exported = self
+            .parts
+            .iter()
+            .filter(|p| !(skip_free && p.free))
+            .map(Part::solids)
+            .sum::<usize>();
         let mut message = format!(
-            "{exported} solid placements · {} missing · {faceted} faceted components",
+            "{exported} solid placements · {} missing · {faceted} faceted placements",
             self.missing()
         );
+        message.push_str(&format!(
+            " · Variant {} · Skip Free {}",
+            self.variant_name, skip_free
+        ));
         let preview_count = self.previews().map(Part::previews).sum::<usize>();
         if preview_count > 0 {
             let omitted = self
                 .previews()
-                .map(|p| format!("{} ×{}", p.name, p.previews()))
+                .map(|p| format!("{} ×{}", p.occurrence_label(), p.previews()))
                 .collect::<Vec<_>>();
             message.push_str(&format!(
                 " · Omitted {preview_count} preview-only surface {} (no solid) · {}",
@@ -839,17 +919,24 @@ impl Scene {
             ));
         }
         for p in &self.parts {
+            if skip_free && p.free {
+                message.push_str(&format!(" · Omitted {} (Skip Free)", p.occurrence_label()));
+                continue;
+            }
             if p.bodies.is_empty() {
                 message.push_str(&format!(
                     " · Omitted {} ({})",
-                    p.name,
+                    p.occurrence_label(),
                     if p.fitted { &p.model } else { "not fitted" }
                 ));
             }
             for b in p.bodies.iter().filter(|b| !b.solid()) {
                 message.push_str(&format!(
                     " · Omitted {} #{} {} ({})",
-                    p.name, b.number, b.name, b.disposition
+                    p.occurrence_label(),
+                    b.number,
+                    b.name,
+                    b.disposition
                 ));
             }
         }
@@ -871,15 +958,20 @@ impl Scene {
                 .or_insert_with(Vec::new)
                 .push(&p.name);
         }
+        let components = self.parts.iter().filter(|p| !p.free).collect::<Vec<_>>();
+        let free = self.parts.iter().filter(|p| p.free).collect::<Vec<_>>();
         serde_json::json!({
-            "variant_id":self.variant,
-            "fitted":self.parts.iter().filter(|p|p.fitted).count(),
-            "modeled":self.parts.iter().filter(|p|p.bounds.is_some()).count(),
+            "variant_id":self.variant,"variant":self.variant_name,
+            "free_bodies":free.len(),"free_occurrences":free,
+            "component_clearance":self.checks,"clearance_rules":self.clearance_rules,
+            "dnp":self.parts.iter().filter(|p|!p.fitted).count(),
+            "fitted":components.iter().filter(|p|p.fitted).count(),
+            "modeled":components.iter().filter(|p|p.bounds.is_some()).count(),
             "preview_only":self.parts.iter().filter(|p|p.preview_only).count(),
             "components_with_previews":self.previews().count(),
             "preview_only_occurrences":self.previews().map(Part::previews).sum::<usize>(),
-            "solid_components":self.parts.iter().filter(|p|p.solids()>0).count(),
-            "partial_solid_components":self.parts.iter().filter(|p|p.solids()>0 && p.solids()<p.bodies.len()).count(),
+            "solid_components":components.iter().filter(|p|p.solids()>0).count(),
+            "partial_solid_components":components.iter().filter(|p|p.solids()>0 && p.solids()<p.bodies.len()).count(),
             "body_occurrences":self.parts.iter().map(|p|p.occurrences.len()).sum::<usize>(),
             "declared_occurrences":self.parts.iter().map(|p|p.bodies.len()).sum::<usize>(),
             "hidden_occurrences":self.parts.iter().map(Part::hidden).sum::<usize>(),
@@ -887,10 +979,12 @@ impl Scene {
             "missing_occurrences":self.parts.iter().flat_map(|p|&p.bodies).filter(|b|b.model.is_none()).count(),
             "attachments":self.attachments(),
             "solid_coverage_complete":self.missing()==0 && self.previews().next().is_none() && self.parts.iter().all(|p|p.hidden()==0),
-            "screening":"Bounding boxes only. Hidden and missing models unchecked. Preview-only surfaces have no solid coverage and are omitted from STEP export.",
+            "screening":clearance::NOTE,
+            "mesh_limit_per_solid":{"triangles":2048,"planes":256,"cells":512},
+            "pair_budget":{"cell_products":200000,"total_products":10000000,"scoped_pairs":50000},
             "visible_mm":self.visible_bounds(),
             "rules_mm":{"thickness":self.rules[0],"height":self.rules[1],"clearance":self.rules[2]},
-            "board_mm":self.bounds,"components":self.parts,"missing":self.missing(),
+            "board_mm":self.bounds,"components":components,"missing":self.missing(),
             "missing_by_package":missing,"possible_conflicts":self.issues
         })
     }
@@ -918,7 +1012,19 @@ pub(crate) fn collection_bytes(
                 .filter_map(|s| s.import.as_ref()?.step_model.as_ref()),
         );
     let mut bytes = 0usize;
-    for n in loaded.map(attachment_bytes).chain(extra) {
+    for n in loaded
+        .map(attachment_bytes)
+        .chain(
+            state
+                .pcb
+                .board
+                .assembly
+                .bodies
+                .iter()
+                .map(|b| b.contents.len()),
+        )
+        .chain(extra)
+    {
         bytes = bytes.saturating_add(n);
         ensure!(
             bytes <= 128 * 1024 * 1024,
@@ -983,6 +1089,15 @@ pub(crate) fn check_placements(state: &ProjectState) -> Result<()> {
     }
     let thick = rules(state)[0];
     let mut total = 0;
+    for b in &state.pcb.board.assembly.bodies {
+        let m = free_model(b)?;
+        check_geometry(&m, &b.name, free_transform(b, &m, thick))?;
+        total += m.solids.iter().map(Vec::len).sum::<usize>();
+        ensure!(
+            total <= 2_000_000,
+            "Project mesh exceeds two million triangles"
+        );
+    }
     for f in &state.footprints.footprints {
         if let Some(model) = linked(state, f.id) {
             let bodies = step_bodies(model)?;

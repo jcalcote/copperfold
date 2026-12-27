@@ -542,6 +542,7 @@ fn build_power_io(starter_library: bool) -> ProjectState {
         id: Id::new_v4(),
         revision: 0,
         board: Board {
+            assembly: Default::default(),
             location_marks: None,
             land_policies: Default::default(),
             patterns: vec![],

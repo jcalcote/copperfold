@@ -1107,6 +1107,9 @@ pub fn validate_project(state: &ProjectState) -> Result<(), FormatError> {
             }
         }
     }
+    for body in &state.pcb.board.assembly.bodies {
+        unique(body.id)?;
+    }
     // A just-deleted source can legitimately remain on the board until ECO.
     for component in &state.pcb.components {
         unique(component.id)?;

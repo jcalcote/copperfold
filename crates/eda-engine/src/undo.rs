@@ -122,6 +122,8 @@ impl Command {
             Self::SetComponentValues { .. } => "Set component values",
             Self::AcquireResistor { .. } => "Acquire manufacturer part",
             Self::SetStepModel { .. } => "Change footprint STEP body",
+            Self::FreeBody { .. } => "Edit free 3D body",
+            Self::ComponentClearance { .. } => "Change component clearance",
             Self::MechanicalRules { .. } => "Change mechanical rules",
             Self::DeleteCustomParts { .. } => "Delete custom components",
             Self::SaveCustomPart { .. } => "Save custom component",

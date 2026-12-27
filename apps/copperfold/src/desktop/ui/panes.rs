@@ -242,6 +242,7 @@ impl DesktopApp {
             &preview_ratsnest,
             self.pcb_options(),
         );
+        mechanical::bodies::paint(painter, view, state, selection);
     }
     pub(super) fn paint_static_board(
         &self,

@@ -1,3 +1,5 @@
+pub(super) mod bodies;
+mod checks;
 mod measurement;
 use super::render3d::{Camera, Frame, canvas};
 use super::*;
@@ -28,14 +30,26 @@ pub(super) struct View3d {
     measure: Measurement,
     visible: [bool; 5],
     editor: Option<BodyEditor>,
+    tools: bodies::Tools,
+    rule_editor: Option<checks::Rules>,
+    witness: Option<usize>,
+    skip_free: bool,
     message: String,
 }
 impl View3d {
     pub(super) fn pending_edit(&self) -> bool {
-        self.editor.is_some()
+        self.editor.is_some() || self.tools.busy() || self.rule_editor.is_some()
     }
 }
-fn export(s: &ProjectState, scene: &Scene) -> String {
+// Scroll the form alone. Keep Apply and Cancel outside the scroll viewport
+// even when desktop scaling leaves less space than the expanded sections.
+fn form(ui: &mut egui::Ui, contents: impl FnOnce(&mut egui::Ui)) {
+    egui::ScrollArea::vertical()
+        .max_height((ui.available_height() - 38.).max(60.))
+        .show(ui, contents);
+    ui.separator();
+}
+fn export(s: &ProjectState, scene: &Scene, skip_free: bool) -> String {
     let Some(path) = rfd::FileDialog::new()
         .add_filter("STEP", &["step", "stp"])
         .set_file_name("assembly.step")
@@ -43,14 +57,14 @@ fn export(s: &ProjectState, scene: &Scene) -> String {
     else {
         return "Export cancelled".into();
     };
-    match scene.step(s).and_then(|(data, approx)| {
+    match scene.step_options(s, skip_free).and_then(|(data, approx)| {
         mech::save_new(&path, &data)?;
         Ok(approx)
     }) {
         Ok(a) => format!(
             "Saved {} · {} · {}",
             path.display(),
-            scene.export_summary(a.len()),
+            scene.export_details(a.len(), skip_free),
             mech::STEP_LIMITS
         ),
         Err(e) => e.to_string(),
@@ -132,6 +146,7 @@ impl DesktopApp {
         };
         let v = &mut self.mechanical;
         if v.revision != Some(rev) {
+            v.witness = None;
             v.rules = mech::rules(s);
             v.frame = None;
             v.navigation.reset();
@@ -224,8 +239,14 @@ impl DesktopApp {
                     ui.small(frame.renderer_name());
                 }
             });
+            if !s.pcb.board.assembly.bodies.is_empty() {
+                if ui.button("3D Models…").clicked() {
+                    v.tools.list = true
+                }
+                ui.checkbox(&mut v.skip_free, "Skip Free");
+            }
             if ui.button("Export STEP…").clicked() {
-                v.message = export(s, v.scene.as_ref().unwrap())
+                v.message = export(s, v.scene.as_ref().unwrap(), v.skip_free)
             }
         });
         let scene = v.scene.as_ref().unwrap();
@@ -261,7 +282,11 @@ impl DesktopApp {
                 v.picked = None;
             }
             if let Some(p) = selected {
-                if ui.button("3D Body…").clicked() {
+                if let Some(b) = s.pcb.board.assembly.bodies.iter().find(|b| b.id == p.id) {
+                    if ui.button("Properties…").clicked() {
+                        v.tools.open(b, rev, &self.client.record.manifest_path)
+                    }
+                } else if ui.button("3D Body…").clicked() {
                     let mut editor =
                         BodyEditor::new(p.footprint, mech::linked(s, p.footprint).cloned(), rev);
                     if editor.model.is_some() && !p.bodies.is_empty() {
@@ -292,7 +317,12 @@ impl DesktopApp {
                     .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside),
             )
             .ui(ui, |ui| {
-                ui.label("Mechanical checks · mm · zero disables a limit");
+                ui.set_max_width(420.);
+                if ui.button("Component Clearance…").clicked() {
+                    v.rule_editor = Some(checks::Rules::new(s, rev));
+                    ui.close();
+                }
+                ui.label("Global checks · mm · zero permits contact");
                 for (r, name) in v
                     .rules
                     .iter_mut()
@@ -326,19 +356,25 @@ impl DesktopApp {
                     ui.close()
                 }
                 ui.separator();
-                let fitted = scene.parts.iter().filter(|p| p.fitted).count();
+                let fitted = scene.parts.iter().filter(|p| p.fitted&&!p.free).count();
+                let free=scene.parts.iter().filter(|p|p.free).count();
                 ui.label(format!(
-                    "{fitted} fitted · {} with solids · {} with previews · {} missing",
+                    "{fitted} fitted · {free} free · {} with solids · {} with previews · {} missing",
                     scene.parts.iter().filter(|p| p.solids() > 0).count(),
                     scene.previews().count(),
                     scene.missing()
                 ));
                 ui.label(format!(
-                    "{} STEP attachments · {} placements across fitted components",
+                    "{} STEP attachments · {} placements in assembly",
                     scene.attachments(),
                     scene.parts.iter().map(|p| p.bodies.len()).sum::<usize>()
                 ));
-                ui.label("Bounding boxes only · missing models unchecked");
+                ui.label("Unmatched pairs use boxes · board penetration not checked");
+                ui.small(format!(
+                    "{} scoped pairs · {} DNP · H / V measured vs required in mm",
+                    scene.checks.len(),
+                    scene.parts.iter().filter(|p| !p.fitted).count()
+                ));
                 let hidden = scene.parts.iter().map(mech::Part::hidden).sum::<usize>();
                 if hidden > 0 {
                     ui.label(format!(
@@ -353,6 +389,17 @@ impl DesktopApp {
                 egui::ScrollArea::vertical()
                     .max_height(280.)
                     .show(ui, |ui| {
+                        let mut pairs=scene.checks.iter().enumerate().collect::<Vec<_>>();
+                        pairs.sort_by_key(|(_,c)|if c.result.starts_with("Violation"){0}else if c.witness.is_some(){1}else{2});
+                        for (i,c) in pairs {
+                            if ui.add(egui::Button::new(c.label()).wrap()).clicked() {
+                                self.selection.replace(Some(c.ids[0]));
+                                v.picked = None;
+                                v.witness = Some(i);
+                                v.navigation.fit = true;
+                                ui.close()
+                            }
+                        }
                         for issue in &scene.issues {
                             ui.label(issue);
                         }
@@ -431,6 +478,38 @@ impl DesktopApp {
         let paint = ui
             .painter()
             .with_clip_rect(r.rect.intersect(ui.clip_rect()));
+        for (index, c) in scene.checks.iter().enumerate() {
+            if (v.witness == Some(index) || c.show_distances && c.result.starts_with("Violation"))
+                && let Some(pair) = c.witness
+            {
+                let points = pair.map(|p| f.project(r.rect, p));
+                let color = if c.result.starts_with("Violation") {
+                    Color32::LIGHT_RED
+                } else {
+                    Color32::YELLOW
+                };
+                paint.line_segment(points, (2., color));
+                for a in points {
+                    paint.circle_stroke(a, 5., (1.5, color));
+                }
+                let label = paint.layout(
+                    c.annotation(),
+                    egui::FontId::proportional(14.),
+                    color,
+                    (r.rect.width() - 12.).clamp(60., 400.),
+                );
+                let hi = r.rect.max - label.size() - Vec2::splat(4.);
+                let at = (points[0] + Vec2::splat(6.))
+                    .min(hi)
+                    .max(r.rect.min + Vec2::splat(4.));
+                paint.rect_filled(
+                    Rect::from_min_size(at, label.size()).expand(3.),
+                    2.,
+                    Color32::from_black_alpha(184),
+                );
+                paint.galley(at, label, color);
+            }
+        }
         if let Some(c) = s
             .pcb
             .components
@@ -635,7 +714,7 @@ impl DesktopApp {
                 s.output_job.variant_id
             };
             self.status = match Scene::build(s, variant) {
-                Ok(scene) => export(s, &scene),
+                Ok(scene) => export(s, &scene, self.mechanical.skip_free),
                 Err(e) => e.to_string(),
             };
             if self.mechanical.active {

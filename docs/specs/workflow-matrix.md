@@ -3672,3 +3672,10 @@ LAY-005 · DC-506 · [Public sources and contract](015-m10.md) · [Checks](../ve
 
 - Design result · Between-stroke pad and via connectivity, local diagnostics and preserved older geometry. Physical Gerber/NC comparison across Direct, Relief and None. KiCad zone windows remain independent.
 - Interaction · KWin X11 and native Wayland. Polygon Actions → Properties… and Tools → Polygon Pours → Polygon Manager, hatch opt-in, hover, Solid, Cancel, Apply, shelf and history. REF-104 symmetric diamond reproduced. Local pattern preview and stored setting substitute for vendor preview and advanced option. Alternate creation routes and live repour during routing unverified here.
+
+### 2026-12-27 · 0.15.0 M11 · MEC-001–004
+
+[Placement, constraints and STEP references](015-m11.md) · [Results](../verification/015-m11.md) · DC-159/161.
+
+- Design result · Independent free STEP occurrences and a linked snapshot survive reopen. Case and plug separate by 1 mm despite overlapping boundaries. Exact touch, interference, opposite face and height modes checked. External STEP readback distinguishes three solids from one. No board penetration or exact analytic certification.
+- Interaction · KWin X11 and native Wayland. PCB Place → 3D Body…, file picker, Tab, Link to Model, Apply and Resume, Space, X, click, Esc, save and reopen. 3D Models → Enter, changed source, Refresh and Apply. 3 → Checks → Component Clearance…, Apply and Check, witness, undo and redo. Reports → Measure 3D Objects and STEP export. Alternate Active Bar, full panel, scope queries and live DRC tracked in DC-512/513. Face alignment and export variants in DC-160/162. Native Windows and macOS unverified.

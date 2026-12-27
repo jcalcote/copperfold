@@ -134,13 +134,15 @@ pub fn run(arguments: &[String]) -> Result<()> {
         let s = client.snapshot()?;
         let scene = eda_engine::mechanical::Scene::build(&s, s.output_job.variant_id)?;
         if action == "step-export" {
-            let [file] = rest else {
-                bail!("Expected output STEP path")
+            let (file, skip_free) = match rest {
+                [file] => (file, false),
+                [file, flag] if flag == "--skip-free" => (file, true),
+                _ => bail!("Expected output STEP path and optional --skip-free"),
             };
-            let (data, approx) = scene.step(&s)?;
+            let (data, approx) = scene.step_options(&s, skip_free)?;
             eda_engine::mechanical::save_new(Path::new(file), &data)?;
             eprintln!("{}", eda_engine::mechanical::STEP_LIMITS);
-            eprintln!("{}", scene.export_summary(approx.len()));
+            eprintln!("{}", scene.export_details(approx.len(), skip_free));
         }
         println!("{}", serde_json::to_string_pretty(&scene.report())?);
         return Ok(());

@@ -26,7 +26,7 @@ Num 4/6 rotate horizontally and Num 8/2 vertically by 30° by default. Add Ctrl 
 
 **Layers** controls substrate, copper, solder mask, silk and bodies. Its footer identifies the active renderer and graphics adapter. A software Vulkan adapter still uses the CPU. **Shift+Z** toggles bodies. The board uses the current outline including concavities, circular bores, vias, mounting holes and plated slots. Layer surfaces use small visual separations. Pours and artwork are derived from the current PCB. A copper void leaves substrate in place. General internal milled contours, plating thickness, inner layers, exact material colors and stackup editing remain open.
 
-Click a body or use **Components** to select a reference. Missing bodies can be selected in **Checks**. The yellow marker shows the footprint origin. The assembly selector excludes parts marked not fitted. Visibility affects inspection only. The initial viewer uses the base design. CLI and MCP use the output job variant.
+Click a body or use **Components** to select a reference. Missing bodies can be selected in **Checks**. The yellow marker shows the footprint origin. The assembly selector excludes parts marked not fitted. Global visibility and opacity affect inspection only. Turning off Show on a specific body excludes that occurrence from checks and STEP. The initial viewer uses the base design. CLI and MCP use the output job variant.
 
 ## Measure in 3D
 
@@ -121,3 +121,9 @@ Import analysis, scene building and model file decoding in the editor use worker
 #### Filled overlay polygons · M8P P9
 
 KiCad 10.0.6 plots the seven diagnostic board polygons with a solid stroke of −0.000001 mm and explicit solid fill as regions without stroke. Normalize this decimal width on F.SilkS and B.SilkS board polygons only, record the change and retain the existing region triangulation. Other negative widths, hatch, unfilled artwork, copper, mask and Edge.Cuts do not receive the exception. Native Gerber coordinates are rounded to 1 µm, so very thin triangles can collapse. Check actual plotted coverage on fine logos.
+
+## Free bodies and clearance · 2026-12-27
+
+[M11](015-m11.md) extends MEC-001 through MEC-004. From PCB **Place → 3D Body…** select a STEP file and position it on the board. Tab pauses placement to edit the identifier, alignment, side and source. A linked occurrence retains the last accepted geometry so a missing file cannot remove it. Check and explicitly accept a replacement before using it. Use **3D Models…** to revisit an occurrence. Free bodies have no component, pad or BOM identity.
+
+In 3D, open **Checks → Component Clearance…** to compare a pair using scoped rules. Review the first matching rule and the geometry basis alongside the result. Boundary mode can flag interference in empty cavities. Actual mode uses the available tessellation. Check missing and unverified occurrences separately. Neither a clear pair nor an empty list certifies the whole assembly. **Skip Free** excludes standalone bodies from STEP export without changing the design.

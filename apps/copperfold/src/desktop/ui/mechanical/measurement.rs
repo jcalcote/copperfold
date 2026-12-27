@@ -26,7 +26,7 @@ struct ResultLine {
 }
 #[derive(Default)]
 pub(super) struct Measurement {
-    mode: Mode,
+    pub(super) mode: Mode,
     nominated: Option<usize>,
     first: Option<Pick>,
     result: Option<ResultLine>,
@@ -51,7 +51,13 @@ fn location(s: &ProjectState, scene: &Scene, pick: &Pick) -> ResultLine {
         .pcb
         .components
         .iter()
-        .any(|c| Some(c.id) == surface.owner && c.bottom);
+        .any(|c| Some(c.id) == surface.owner && c.bottom)
+        || s.pcb
+            .board
+            .assembly
+            .bodies
+            .iter()
+            .any(|b| Some(b.id) == surface.owner && b.bottom);
     let plane = if bottom { -scene.rules[0] } else { 0. };
     let [low, high] = mech::bounds(pick.mesh.iter().flatten().copied());
     let (seat, height) = if bottom {
@@ -407,7 +413,7 @@ fn body_name(scene: &Scene, index: usize) -> String {
         .parts
         .iter()
         .find(|p| Some(p.id) == id)
-        .map_or("Model", |p| p.name.as_str());
+        .map_or_else(|| "Model".into(), mech::Part::occurrence_label);
     let number = scene.surfaces[index].occurrence + 1;
     format!("{name} body {number}")
 }
@@ -415,6 +421,38 @@ fn body_name(scene: &Scene, index: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn equal_free_names_stay_distinct_across_measurement_warnings_and_omissions()
+    -> anyhow::Result<()> {
+        let mut s = eda_engine::fixture::empty_project("Case");
+        let mm = eda_engine::library::authoring::mm;
+        s.pcb.board.outline = [(0., 0.), (10., 0.), (10., 10.), (0., 10.)]
+            .map(|(x, y)| Point::new(mm(x), mm(y)))
+            .to_vec();
+        let tmp = tempfile::tempdir()?;
+        let file = tmp.path().join("Case.step");
+        std::fs::write(&file, Scene::build(&s, None)?.step(&s)?.0)?;
+        for _ in 0..2 {
+            s.pcb
+                .board
+                .assembly
+                .bodies
+                .push(mech::free_body(&file, Point::default())?);
+        }
+        let scene = Scene::build(&s, None)?;
+        for body in &s.pcb.board.assembly.bodies {
+            let index = scene
+                .surfaces
+                .iter()
+                .position(|f| f.owner == Some(body.id))
+                .unwrap();
+            let short = &body.id.to_string()[..8];
+            assert!(body_name(&scene, index).contains(short));
+            assert!(scene.issues[0].contains(short));
+            assert!(scene.export_details(0, true).contains(short));
+        }
+        Ok(())
+    }
     #[test]
     fn measurements_distinguish_picks_from_surfaces_and_forget_stale_results() {
         let mut s = eda_engine::fixture::empty_project("Inspection");

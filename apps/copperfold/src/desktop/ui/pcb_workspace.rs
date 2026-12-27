@@ -954,6 +954,7 @@ impl DesktopApp {
                 }
             }
         }
+        hits.extend(mechanical::bodies::hits(state, view, pos));
         let mut unique = HashSet::new();
         hits.retain(|r| {
             unique.insert(r.0)
