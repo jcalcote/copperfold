@@ -172,7 +172,12 @@ impl ProjectOwner {
         // editor. Reserve before decoding, and reject a changing membership.
         let manifest = eda_format::manifest::parse_project(&fs::read_to_string(&manifest_path)?)?;
         let members = reserve_members(&manifest_path, &manifest)?;
-        let state = if manage && members.iter().any(|m| m.identity.is_none()) {
+        let state = if manage
+            && members
+                .iter()
+                .zip(&manifest.documents)
+                .any(|(m, d)| m.identity.is_none() && d.kind != eda_model::DocumentKind::OutputJob)
+        {
             eda_format::project_io::inspection_snapshot(&manifest_path)?
         } else {
             load_project(&manifest_path)?

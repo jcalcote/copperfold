@@ -43,6 +43,7 @@ impl Command {
             Self::SynchronizeChannelEntries { .. } | Self::SynchronizeSheetTerminals { .. } => {
                 "Synchronize sheet entry and port"
             }
+            Self::RestoreOutputJob { .. } => "Restore Output Job",
             Self::RestoreBoard { .. } => "Restore board",
             Self::RestoreSchematic { .. } => "Restore schematic",
             Self::SetPadProbeAccess { .. } => "Set assembly probe access",
@@ -191,6 +192,7 @@ impl Command {
             Self::SetConstraint { .. } => "Set constraint",
             Self::SetDocumentation { .. } => "Edit technical documentation",
             Self::EditOutputs { .. } => "Edit Output Job",
+            Self::ForOutputJob { operation, .. } => operation.history_label(),
             Self::SetOutputJob { .. } => "Set output job",
             Self::DragPcbComponent { .. } => "Drag PCB component",
             Self::MovePcbComponent { .. } => "Move PCB component",

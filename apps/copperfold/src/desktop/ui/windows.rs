@@ -932,9 +932,20 @@ impl DesktopApp {
             Constraint(i) => self.requirements_view(ui, i),
             Document(Tab::Stackup) => self.stack_editor(ui, false),
             Document(Tab::Bom) => self.bom_editor(ui),
-            Document(Tab::OutputJob) => {
-                if let Some(s) = self.state.clone() {
-                    self.output_job_editor(ui, &s)
+            Document(Tab::OutputJob(id)) => {
+                if let Some(s) = self.state.as_ref().and_then(|s| s.job_view(id).ok()) {
+                    if self.tab == Tab::OutputJob(id) {
+                        self.output_job_editor(ui, &s)
+                    } else if ui
+                        .button(format!(
+                            "Activate {} · {}",
+                            self.document_name(Tab::OutputJob(id)),
+                            s.output_job.name
+                        ))
+                        .clicked()
+                    {
+                        self.select_tab(Tab::OutputJob(id));
+                    }
                 }
             }
             Document(Tab::Drawing(id)) => self.drawing_peer(ui, id),

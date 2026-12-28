@@ -478,12 +478,12 @@ impl Owner {
                 .filter(|id| a.documents.dirty.contains(id))
                 .collect()
         };
-        if stack
-            && parent
-            && a.documents.dirty.contains(&state.output_job.id)
-            && a.stack_changes_job()
-        {
-            targets.push(state.output_job.id);
+        if stack && parent {
+            targets.extend(
+                a.stack_jobs()
+                    .into_iter()
+                    .filter(|id| a.documents.dirty.contains(id)),
+            );
         }
         let selected = if scope.closes() || matches!(scope, Scope::Save | Scope::BeforeCopy(_)) {
             a.documents.dirty.iter().copied().collect()
@@ -628,9 +628,7 @@ impl Owner {
         if transfer {
             let s = a.state.as_ref().context("Missing board")?;
             let mut ids = vec![s.pcb.id];
-            if a.stack_changes_job() {
-                ids.push(s.output_job.id)
-            }
+            ids.extend(a.stack_jobs());
             if self.stack_disk {
                 for id in ids {
                     if let Some(d) = self.rows.iter().find(|d| d.id == id && d.draft.is_none()) {

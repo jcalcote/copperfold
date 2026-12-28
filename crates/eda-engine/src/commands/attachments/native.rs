@@ -289,7 +289,7 @@ pub(super) fn add(
     files.sort_by_key(|(k, _, _)| *k == Schematic);
     for (k, path, name) in files {
         ensure!(
-            matches!(k, Schematic | Drawing)
+            matches!(k, Schematic | Drawing | OutputJob)
                 || s.manifest.documents.iter().filter(|d| d.kind == k).count() == 1,
             "Only one {k:?} is supported · {name}"
         );
@@ -305,7 +305,12 @@ pub(super) fn add(
                 Pcb => s.pcb = codec::decode_pcb(&cfb::read(&path)?)?,
                 ActiveBom => s.active_bom = Some(project_io::parse_bom(&fs::read(&path)?)?),
                 OutputJob => {
-                    s.output_job = manifest::parse_output_job(&fs::read_to_string(&path)?)?
+                    let job = manifest::parse_output_job(&fs::read_to_string(&path)?)?;
+                    notes.push(format!(
+                        "{name} · {} · revision {} · review project data sources",
+                        job.id, job.revision
+                    ));
+                    s.install_job(job);
                 }
                 Drawing => {
                     let file: eda_model::project::DrawingFile =
@@ -351,6 +356,12 @@ pub(super) fn remove(
     if !m.has(ActiveBom) {
         s.active_bom = None;
     }
+    ensure!(
+        !m.has(OutputJob) || old.primary_job().is_some_and(keep),
+        "Keep the primary Output Job until all other jobs are removed"
+    );
+    s.other_jobs.retain(|id, _| keep(*id));
+    s.unavailable_jobs.retain(|id, _| keep(*id));
     if !m.has(OutputJob) {
         s.output_job = Default::default();
     }
@@ -506,11 +517,15 @@ pub(super) fn dependencies(
     }
     if m.has(OutputJob) {
         s.output_job.check_layout().map_err(anyhow::Error::msg)?;
-        for (p, name) in crate::release::jobs(s) {
+        for (p, job) in crate::release::profiles(s) {
+            let name = &job.name;
+            if old.job(job.id) != s.job(job.id) {
+                crate::outputs::validate_inputs(s, &p, job)?;
+            }
             crate::release::check_copies(&p.copies)?;
             for n in &p.copies {
                 ensure!(
-                    m.attachments.values().any(|v| v == n) || old.output_job.id == s.output_job.id,
+                    m.attachments.values().any(|v| v == n) || old.job(job.id).is_some(),
                     "Add Copy Files input {n} with job {name}"
                 );
             }

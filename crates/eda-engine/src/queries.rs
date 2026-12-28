@@ -58,8 +58,8 @@ pub fn document_get(state: &ProjectState, id: Id) -> Option<Value> {
     if let Some(doc) = state.drawings.get(&id) {
         return serde_json::to_value(doc).ok();
     }
-    if id == state.output_job.id {
-        return serde_json::to_value(&state.output_job).ok();
+    if let Some(job) = state.job(id) {
+        return serde_json::to_value(job).ok();
     }
     None
 }

@@ -126,7 +126,9 @@ pub const FAB: [F; 6] = [
     F::TestCoverage,
 ];
 pub fn profile(s: &ProjectState) -> Profile {
-    let j = &s.output_job;
+    profile_for(s, &s.output_job)
+}
+pub fn profile_for(s: &ProjectState, j: &OutputJob) -> Profile {
     if let Some(l) = &j.layout {
         return l.active.clone();
     }
@@ -136,7 +138,8 @@ pub fn profile(s: &ProjectState) -> Profile {
             G::Gerber => !j.gerber_layers.is_empty(),
             G::Drc => j.drc_enabled,
             G::Drill => j.drill_enabled,
-            G::Pdf => Book::read(s).is_ok_and(|b| b.schematic_pdf || b.board_pdf || b.drawing_pdf),
+            G::Pdf => Book::read_for_job(s, j)
+                .is_ok_and(|b| b.schematic_pdf || b.board_pdf || b.drawing_pdf),
             G::Fabrication => FAB.iter().any(|k| j.fabrication_enabled(*k)),
             _ => g.assembly().is_some_and(|a| j.assembly_enabled(a)),
         };
@@ -220,6 +223,8 @@ pub(crate) fn edit(s: &mut ProjectState, edit: Edit) -> Result<Vec<Id>, String> 
         )
         .map_err(|e| e.to_string())?;
     }
+    let validate_template =
+        matches!(&edit,ConfigureReport{report,generator:G::Bom,..} if report.template.is_some());
     let validate_paths = matches!(
         edit,
         AddPdf { .. }
@@ -551,6 +556,9 @@ pub(crate) fn edit(s: &mut ProjectState, edit: Edit) -> Result<Vec<Id>, String> 
     }
     j.layout = Some(l);
     j.check_layout()?;
+    if validate_template {
+        crate::publishing::bom_pages(s).map_err(|e| e.to_string())?;
+    }
     if validate_paths {
         crate::publishing::check_paths(s).map_err(|e| e.to_string())?;
     }
@@ -589,8 +597,8 @@ pub fn prepare_template_outputs(
             .insert("book".into(), raw);
     }
 
-    let mut review = copy.clone();
-    for (profile, _) in crate::release::jobs(copy) {
+    for (profile, job) in crate::release::profiles(copy) {
+        let mut review = copy.job_view(job.id).map_err(anyhow::Error::msg)?;
         if profile.id != self::profile(&review).id {
             edit(&mut review, Edit::SelectJob { id: profile.id }).map_err(anyhow::Error::msg)?;
         }
@@ -613,6 +621,132 @@ pub fn prepare_template_outputs(
                 layout.active.selected = folder.id;
             }
             crate::publishing::check_paths(&review)?;
+        }
+    }
+    Ok(())
+}
+
+fn pdf_folder() -> Folder {
+    Folder {
+        id: Id::new_v4(),
+        manual: false,
+        name: "PDF".into(),
+        child: String::new(),
+        links: vec![],
+        pdf: Some(Default::default()),
+    }
+}
+pub fn initial(s: &ProjectState, mut job: OutputJob) -> OutputJob {
+    let mut active = profile_for(s, &job);
+    active.folders.push(pdf_folder());
+    job.layout = Some(Layout {
+        active,
+        inactive: vec![],
+    });
+    job
+}
+pub fn blank(id: Id) -> OutputJob {
+    let mut active = Profile::new(Id::new_v4(), Id::new_v4());
+    active.folders.insert(0, pdf_folder());
+    active.selected = active.folders[0].id;
+    OutputJob {
+        id,
+        name: "Default".into(),
+        layout: Some(Layout {
+            active,
+            inactive: vec![],
+        }),
+        ..Default::default()
+    }
+}
+
+pub fn directory(s: &ProjectState) -> Vec<serde_json::Value> {
+    s.manifest
+        .documents
+        .iter()
+        .filter(|d| d.kind == eda_model::DocumentKind::OutputJob)
+        .map(|d| {
+            let j = s.job(d.id);
+            serde_json::json!({
+                "job_id": d.id,
+                "path": d.path,
+                "primary": s.manifest.primary_job() == Some(d.id),
+                "error": s.unavailable_jobs.get(&d.id),
+                "job": j,
+                "active": j.map(|j| profile_for(s,j))
+            })
+        })
+        .collect()
+}
+
+pub fn validate_file(s: &ProjectState, id: Id) -> anyhow::Result<()> {
+    let file = s
+        .job(id)
+        .ok_or_else(|| anyhow::anyhow!("Output job unavailable"))?;
+    file.check_layout().map_err(anyhow::Error::msg)?;
+    for (p, job) in crate::release::profiles(s)
+        .into_iter()
+        .filter(|(_, j)| j.id == id)
+    {
+        validate_inputs(s, &p, job)?;
+        crate::release::check_copies(&p.copies)?;
+        for path in &p.copies {
+            anyhow::ensure!(
+                s.manifest.attachments.values().any(|v| v == path),
+                "Add Copy Files input {path} before restoring {}",
+                job.name
+            );
+        }
+    }
+    Ok(())
+}
+pub(crate) fn validate_inputs(s: &ProjectState, p: &Profile, j: &OutputJob) -> anyhow::Result<()> {
+    use anyhow::ensure;
+    j.check_layout().map_err(anyhow::Error::msg)?;
+    for id in p
+        .publication
+        .variants
+        .values()
+        .copied()
+        .chain([j.variant_id])
+        .flatten()
+    {
+        ensure!(
+            s.manifest.variants.contains_key(&id),
+            "Missing variant · {}",
+            j.name
+        );
+    }
+    for (g, r) in &p.publication.reports {
+        crate::assembly::validate(*g, r).map_err(anyhow::Error::msg)?;
+        crate::assembly::validate_designators(s, *g, r).map_err(anyhow::Error::msg)?;
+    }
+    for key in &j.gerber_layers {
+        if let Some(layer) = eda_model::Layer::from_plot(key) {
+            ensure!(
+                s.pcb.board.layers().contains(&layer),
+                "Unavailable plot layer {key}"
+            )
+        }
+    }
+    let mut view = s.job_view(j.id).map_err(anyhow::Error::msg)?;
+    view.output_job = j.clone();
+    view.output_job.layout = Some(Layout {
+        active: p.clone(),
+        inactive: vec![],
+    });
+    let _ = Book::read(&view)?;
+    for &g in p.prints.keys() {
+        let settings = crate::publishing::print_settings(p, g)?;
+        match &settings {
+            crate::publishing::PrintSettings::Drawing {
+                document: None,
+                sheets,
+                ..
+            } if sheets.is_empty() && g == G::Draftsman => {}
+            _ => {
+                crate::publishing::print_output(&view, g, &settings)?;
+            }
         }
     }
     Ok(())

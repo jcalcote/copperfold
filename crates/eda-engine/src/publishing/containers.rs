@@ -119,6 +119,9 @@ fn planned_pdfs(s: &ProjectState, f: &Folder) -> Result<(String, Vec<String>)> {
         return pdf_paths(s, f);
     }
     let mut files = vec![];
+    if f.links.contains(&G::Bom) && s.output_job.report(G::Bom).is_some_and(|r| r.pdf) {
+        files.push("Bill of Materials.pdf".into());
+    }
     if f.links.contains(&G::Pdf) {
         let b = Book::read(s)?;
         if b.schematic_pdf {
@@ -354,7 +357,47 @@ pub fn print_output(s: &ProjectState, g: G, settings: &PrintSettings) -> Result<
 
 pub fn bom_pages(s: &ProjectState) -> Result<Vec<Page>> {
     let pop = crate::assembly::review(s, G::Bom).map_err(anyhow::Error::msg)?;
-    let t = crate::assembly::bom_table(s);
+    let mut t = crate::assembly::bom_table(s);
+    let template = s
+        .output_job
+        .report(G::Bom)
+        .and_then(|r| r.template.as_ref());
+    let mut header = None;
+    if let Some(template) = template {
+        template.check(&t.columns).map_err(anyhow::Error::msg)?;
+        ensure!(t.rows.len() <= 10000, "Template exceeds 10,000 rows");
+        let layout = &template.content;
+        let indices = layout
+            .columns
+            .iter()
+            .map(|c| {
+                t.columns
+                    .iter()
+                    .position(|n| n == &c.field)
+                    .with_context(|| format!("Missing field {}", c.field))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        t.columns = layout.columns.iter().map(|c| c.heading.clone()).collect();
+        let mut total = 0;
+        for (_, cells) in &mut t.rows {
+            *cells = indices.iter().map(|&i| cells[i].clone()).collect();
+            for v in cells {
+                ensure!(
+                    v.chars().count() <= 4096,
+                    "Report cell exceeds 4,096 characters"
+                );
+                total += v.len();
+                ensure!(total <= 4_194_304, "Report data exceeds 4 MiB");
+            }
+        }
+        header = Some((
+            layout.title.clone(),
+            format!(
+                "Project: {}    Variant: {}    Revision: {}",
+                s.manifest.name, pop.name, layout.revision
+            ),
+        ));
+    }
     ensure!(
         !t.rows.is_empty() && !t.columns.is_empty(),
         "BOM contains no data. Check the report filters"
@@ -370,6 +413,15 @@ pub fn bom_pages(s: &ProjectState) -> Result<Vec<Page>> {
             })?;
         Ok(advance as f64 * 2.65 / f64::from(face.units_per_em()))
     };
+    if let Some((title, meta)) = &header {
+        for (value, scale) in [(title, 4.0), (meta, 3.0)] {
+            let width = value.chars().map(measure).sum::<Result<f64>>()? * scale / 2.5;
+            ensure!(
+                width < 245.,
+                "Report header too wide. Shorten title, project, variant or revision"
+            );
+        }
+    }
     for c in pop.name.chars() {
         measure(c)?;
     }
@@ -440,10 +492,18 @@ pub fn bom_pages(s: &ProjectState) -> Result<Vec<Page>> {
         }
         for line in lines {
             if y > size[1] - 11. {
-                let title = format!("Bill of Materials · {} · {}", pop.name, pages.len() + 1);
+                let title = if let Some((label, _)) = &header {
+                    format!("{label} · Page {}", pages.len() + 1)
+                } else {
+                    format!("Bill of Materials · {} · {}", pop.name, pages.len() + 1)
+                };
                 let mut page = Page::new(title.clone(), size, Color::Color);
                 page.text([12., 12.], &title, 4., INK);
                 y = 20.;
+                if let Some((_, meta)) = &header {
+                    page.text([12., 18.], meta, 3., INK);
+                    y = 26.;
+                }
                 for line in &headings {
                     row(&mut page, line, y);
                     y += 4.;
@@ -465,6 +525,15 @@ pub(crate) fn pdf_files(
     f: &Folder,
     p: &Profile,
 ) -> Result<Vec<(String, Vec<u8>)>> {
+    if f.pdf.as_ref().is_some_and(|cfg| !cfg.separate)
+        && f.links.contains(&G::Bom)
+        && f.links.contains(&G::Draftsman)
+    {
+        ensure!(
+            s.output_job.population(G::Bom) == s.output_job.population(G::Draftsman),
+            "Match Bill of Materials and Draftsman variants"
+        );
+    }
     let (_, files) = pdf_paths(s, f)?;
     let separate = f.pdf.as_ref().unwrap().separate;
     let mut outputs = vec![];

@@ -50,11 +50,13 @@ pub fn jobs(s: &ProjectState) -> Vec<(Profile, &str)> {
         .map(|(p, j)| (p, j.name.as_str()))
         .collect()
 }
-fn profiles(s: &ProjectState) -> Vec<(Profile, &eda_model::OutputJob)> {
-    let j = &s.output_job;
-    let mut list = vec![(outputs::profile(s), j)];
-    if let Some(l) = &j.layout {
-        list.extend(l.inactive.iter().map(|(p, j)| (p.clone(), j)))
+pub fn profiles(s: &ProjectState) -> Vec<(Profile, &eda_model::OutputJob)> {
+    let mut list = vec![];
+    for j in s.jobs() {
+        list.push((outputs::profile_for(s, j), j));
+        if let Some(l) = &j.layout {
+            list.extend(l.inactive.iter().map(|(p, j)| (p.clone(), j)))
+        }
     }
     list
 }
@@ -175,10 +177,16 @@ fn managed(p: &Profile) -> impl Iterator<Item = &eda_model::outputs::Folder> {
         .iter()
         .filter(|f| f.managed() && !f.links.is_empty())
 }
-fn select(s: &ProjectState, p: &Profile, variant: Option<Id>, folder: Id) -> Result<ProjectState> {
+fn select(
+    s: &ProjectState,
+    owner: Id,
+    p: &Profile,
+    variant: Option<Id>,
+    folder: Id,
+) -> Result<ProjectState> {
     use outputs::Edit::*;
-    let mut state = s.clone();
-    if outputs::profile(s).id != p.id {
+    let mut state = s.job_view(owner).map_err(anyhow::Error::msg)?;
+    if outputs::profile(&state).id != p.id {
         outputs::edit(&mut state, SelectJob { id: p.id }).map_err(anyhow::Error::msg)?;
     }
     if p.selected != folder {
@@ -304,6 +312,10 @@ pub fn prepare(
     let mut dirs = vec![source.clone(), "release.json".into()];
     let mut assignments = vec![];
     let mut copies = BTreeSet::new();
+    ensure!(
+        s.unavailable_jobs.is_empty(),
+        "Repair unavailable job files before release"
+    );
     let jobs = profiles(s);
     for set in &config.sets {
         ensure!(
@@ -320,6 +332,16 @@ pub fn prepare(
                 .iter()
                 .find(|(p, _)| p.id == *id)
                 .context("Select an existing job")?;
+            ensure!(
+                jobs.iter().filter(|(p, _)| p.id == *id).count() == 1,
+                "Ambiguous output profile"
+            );
+            let file = s
+                .manifest
+                .documents
+                .iter()
+                .find(|d| d.id == job.id)
+                .context("Missing job file")?;
             let name = job.name.as_str();
             let output = managed(p).next().is_some();
             enabled |= output;
@@ -343,7 +365,7 @@ pub fn prepare(
                 check_copies(&p.copies)?;
                 copies.extend(p.copies.iter().cloned());
             }
-            assignments.push((dir.clone(), set, p, name));
+            assignments.push((dir.clone(), set, p, name, file));
         }
         ensure!(
             enabled,
@@ -376,7 +398,7 @@ pub fn prepare(
     let mut checks = vec![];
     let mut failures = Vec::new();
     let mut summaries = Vec::new();
-    for (dir, set, p, name) in &assignments {
+    for (dir, set, p, name, file) in &assignments {
         for g in [G::Erc, G::Drc] {
             progress(&format!("Validate Project · {dir} · {name} · {g:?}"))?;
             let mut coverage = Vec::new();
@@ -420,7 +442,7 @@ pub fn prepare(
                     .filter(|f| f.severity == Severity::Warning)
                     .map(describe),
             );
-            checks.push(json!({"set":dir,"variant":set.variant,"job":name,"id":p.id,"check":g,"coverage":coverage,"status":result,"findings":findings}));
+            checks.push(json!({"set":dir,"variant":set.variant,"job":name,"id":p.id,"job_file":file,"check":g,"coverage":coverage,"status":result,"findings":findings}));
         }
     }
     ensure!(
@@ -436,10 +458,10 @@ pub fn prepare(
         insert(&mut files, format!("{source}/{n}"), inputs.files[n].clone())?;
     }
     let mut outputs = vec![];
-    for (dir, set, p, name) in assignments {
+    for (dir, set, p, name, file) in assignments {
         for f in managed(p) {
             progress(&format!("Generate Data · {dir} · {name} · {}", f.name))?;
-            let state = select(s, p, set.variant, f.id)?;
+            let state = select(s, file.id, p, set.variant, f.id)?;
             let tmp = tempfile::tempdir()?;
             // Resolve the system temp alias (e.g. macOS /var) before checking
             // internal staging paths. User-selected destinations remain literal.
@@ -472,7 +494,7 @@ pub fn prepare(
                 insert(&mut files, n.clone(), bytes)?;
                 members.push(n);
             }
-            outputs.push(json!({"set":dir,"variant":set.variant,"job":name,"id":p.id,"container":f.name,"members":members,"populations":m.populations}));
+            outputs.push(json!({"set":dir,"variant":set.variant,"job":name,"id":p.id,"job_file":file,"container_id":f.id,"container":f.name,"members":members,"populations":m.populations}));
         }
     }
     progress("Review Data · verifying files")?;

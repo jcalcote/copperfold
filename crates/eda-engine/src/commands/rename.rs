@@ -65,10 +65,17 @@ impl Engine {
             }
             Ok(())
         };
-        check(&self.state.manifest, &self.state.output_job)?;
-        check(&self.saved.manifest, &self.saved.output_job)?;
+        for j in self.state.jobs() {
+            check(&self.state.manifest, j)?;
+        }
+        for j in self.saved.jobs() {
+            check(&self.saved.manifest, j)?;
+        }
         for item in self.undo.iter().chain(&self.redo) {
             check(&item.state.manifest, &item.state.output_job)?;
+            for j in item.state.other_jobs.values() {
+                check(&item.state.manifest, j)?;
+            }
         }
         Ok(())
     }

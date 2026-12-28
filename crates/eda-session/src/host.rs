@@ -683,7 +683,19 @@ fn dispatch(
             Operation::EditorDocuments | Operation::Snapshot | Operation::SaveDependencies { .. }
         ) || matches!(&request.operation, Operation::PrepareClose{save,..} if save.is_empty())))
         && disk.interrupted.lock().unwrap().is_none()
-        && disk.incomplete(manifest_path, engine.saved_snapshot())
+        && disk.incomplete_for(
+            manifest_path,
+            engine.saved_snapshot(),
+            match &request.operation {
+                Operation::OutputsGenerate { job_id, .. } => {
+                    job_id.or_else(|| engine.snapshot().manifest.primary_job())
+                }
+                Operation::DirectReport { .. } | Operation::DirectFabrication { .. } => {
+                    Some(eda_model::Id::nil())
+                }
+                _ => None,
+            },
+        )
     {
         return Response::error(
             request.request_id,
@@ -2274,13 +2286,26 @@ fn dispatch_editor(
                 error.to_string(),
             ),
         },
-        Operation::OutputsGenerate { destination, .. } => {
-            match eda_engine::release::direct(
-                engine.snapshot(),
-                manifest_path,
-                revision,
-                &destination,
-            ) {
+        Operation::OutputsGenerate {
+            destination,
+            job_id,
+            ..
+        } => {
+            let view;
+            let state = if let Some(id) = job_id {
+                match engine.snapshot().job_view(id) {
+                    Ok(s) => {
+                        view = s;
+                        &view
+                    }
+                    Err(e) => {
+                        return Response::error(request.request_id, revision, "UnknownJob", e);
+                    }
+                }
+            } else {
+                engine.snapshot()
+            };
+            match eda_engine::release::direct(state, manifest_path, revision, &destination) {
                 Ok(result) => Response::ok(request.request_id, revision, result),
                 Err(error) => Response::error(
                     request.request_id,

@@ -204,3 +204,4 @@ Each dated ADR records a decision, its reason, consequences, and the specificati
 | [0199](0199-source-width-sets.md) | Preserve layer ownership and active set definitions through width synchronization. |
 | [0200](0200-manufacturer-comparison.md) | Compare manufacturer width limits independently of ordinary routing and board health. |
 | [0201](0201-drawing-references.md) | Keep drawing refresh independent and use unresolved geometry only to guide repair. |
+| [0202](0202-output-job-identity.md) | Preserve the default job while editing, moving and generating other job documents independently. |

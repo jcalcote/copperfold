@@ -908,6 +908,22 @@ fn mixed_book_does_not_inherit_bom_population_in_drawing() {
     assert!(drawing[1].svg.contains("Base design"));
     assert!(!drawing[1].svg.contains("data-fitted=\"false\""));
     let tmp = tempfile::tempdir().unwrap();
+    // M9 keeps individual previews independent, but refuses to distribute a
+    // packet that would instruct assembly using two different populations.
+    let err = generate(e.snapshot(), e.revision(), tmp.path()).unwrap_err();
+    assert!(err.to_string().contains("Match Bill of Materials"));
+    assert!(fs::read_dir(tmp.path()).unwrap().next().is_none());
+    apply(
+        &mut e,
+        ChangePdf {
+            name: "Book".into(),
+            child: String::new(),
+            settings: PdfSettings {
+                separate: true,
+                ..Default::default()
+            },
+        },
+    );
     let result = generate(e.snapshot(), e.revision(), tmp.path()).unwrap();
     assert!(result.assembly_variant.is_none());
     assert_eq!(result.populations[0].applied, Some(id));
@@ -1297,4 +1313,238 @@ fn membership_keeps_active_and_inactive_drawing_and_print_selections() {
             assert_eq!(reopened.output_job, e.snapshot().output_job);
         }
     }
+}
+
+fn scoped(id: Id, edit: Edit) -> Command {
+    Command::ForOutputJob {
+        job_id: id,
+        operation: Box::new(Command::EditOutputs { edit }),
+    }
+}
+#[test]
+fn separate_job_files_preserve_identity_and_partial_saves() -> anyhow::Result<()> {
+    use eda_engine::commands::attachments::{Addition, Change, Removal};
+    let mut e = fixture();
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    let path = root.join("local.cfproj");
+    save_all(&path, e.snapshot())?;
+    let a = e.snapshot().output_job.id;
+    let b = e
+        .add_document(&path, eda_model::DocumentKind::OutputJob, None, None)?
+        .id;
+    let name = e.snapshot().output_job.name.clone();
+    let stale = e.revision();
+    e.execute(
+        stale,
+        scoped(
+            a,
+            RenameJob {
+                name: "Unsaved".into(),
+            },
+        ),
+    )?;
+    assert!(
+        e.execute(stale, scoped(b, RenameJob { name: name.clone() }))
+            .is_err()
+    );
+    e.execute(e.revision(), scoped(b, RenameJob { name: name.clone() }))?;
+    e.execute(e.revision(), scoped(b, Add { generator: Bom }))?;
+    e.execute(e.revision(), scoped(b, SetLinks { links: vec![Bom] }))?;
+    e.resolve_pending(&path, &[b], &[], &[(b, "Assembly".into())].into())?;
+    assert_eq!(e.dirty_documents().iter().copied().collect::<Vec<_>>(), [a]);
+    let saved = load_project(&path)?;
+    assert_eq!(saved.output_job.name, name);
+    assert_eq!(saved.job(b).unwrap().name, name);
+    assert_eq!(saved.manifest.primary_job(), Some(a));
+    let view = saved.job_view(b).unwrap();
+    assert_eq!(view.jobs().count(), 2);
+    assert_eq!(view.job(a), saved.job(a));
+    let output = generate(&view, e.revision(), &root.join("output"))?;
+    assert_eq!(output.job_file_id, b);
+    assert_eq!(output.files[0].path, "PDF.pdf");
+    let tip = e.undo_tip().unwrap();
+    e.execute(
+        e.revision(),
+        Command::Undo {
+            transaction_id: tip,
+        },
+    )?;
+    assert!(e.dirty_documents().contains(&b));
+    e.execute(
+        e.revision(),
+        Command::Redo {
+            transaction_id: tip,
+        },
+    )?;
+    assert!(!e.dirty_documents().contains(&b));
+    assert_eq!(e.snapshot().output_job.name, "Unsaved");
+    let original = fs::read(root.join("Assembly.cfoutjob"))?;
+    let mut e = Engine::new(saved);
+    e.save_document_as(&path, b, "Packet")?;
+    assert_eq!(fs::read(root.join("Assembly.cfoutjob"))?, original);
+    let duplicate = Addition::review(&path, root.join("Assembly.cfoutjob"))?;
+    assert!(
+        e.save_membership(&path, Change::Add(vec![duplicate.clone()]), |_| Ok(()))
+            .is_err()
+    );
+    let remove = |e: &mut Engine, id| -> anyhow::Result<()> {
+        let item = Removal::review(&path, e.snapshot(), id)?;
+        e.save_membership(
+            &path,
+            Change::Remove {
+                items: vec![item],
+                delete: false,
+            },
+            |_| Ok(()),
+        )?;
+        Ok(())
+    };
+    assert!(remove(&mut e, a).is_err());
+    remove(&mut e, b)?;
+    assert!(
+        e.execute(e.revision(), scoped(b, Add { generator: Bom }))
+            .is_err()
+    );
+    e.save_membership(&path, Change::Add(vec![duplicate]), |_| Ok(()))?;
+    let mut copy = load_project(&path)?;
+    assert_eq!(copy.job(b).unwrap().name, name);
+    copy.manifest.documents.reverse();
+    save_all(&path, &copy)?;
+    assert_eq!(load_project(&path)?.output_job.id, a);
+    let mut wrong = copy.job(b).unwrap().clone();
+    wrong.id = Id::new_v4();
+    let file = root.join("Conflict.cfoutjob");
+    fs::write(&file, write_output_job(&wrong)?)?;
+    let mut e = Engine::new(load_project(&path)?);
+    assert!(
+        e.save_membership(
+            &path,
+            Change::Add(vec![Addition::review(&path, file)?]),
+            |_| Ok(())
+        )
+        .is_err()
+    );
+    Ok(())
+}
+#[test]
+fn report_template_is_validated_before_install_and_travels_with_the_job() -> anyhow::Result<()> {
+    use eda_engine::publishing::bom_pages;
+    use eda_model::outputs::{Report, ReportTemplate};
+    let mut e = fixture();
+    apply(
+        &mut e,
+        AddJob {
+            name: "Assembly".into(),
+        },
+    );
+    apply(&mut e, Add { generator: Bom });
+    let template = ReportTemplate {
+        source: "Batch.json".into(),
+        content: serde_json::from_str(include_str!("../../../docs/examples/assembly-bom.json"))?,
+    };
+    let report = |t| ConfigureReport {
+        generator: Bom,
+        report: Report {
+            pdf: true,
+            template: Some(t),
+            designators: vec!["R1".into()],
+            ..Default::default()
+        },
+        flags: vec![],
+    };
+    apply(&mut e, report(template.clone()));
+    let roundtrip = parse_output_job(&write_output_job(&e.snapshot().output_job)?)?;
+    assert_eq!(
+        roundtrip.report(Bom).unwrap().template.as_ref(),
+        Some(&template)
+    );
+    let pages = bom_pages(e.snapshot())?;
+    let svg = &pages[0].svg;
+    for expected in [
+        "Power IO assembly",
+        "Revision: A3",
+        "References",
+        "Qty",
+        "R1",
+        "Base design",
+    ] {
+        assert!(svg.contains(expected), "{expected}");
+    }
+    assert!(svg.find("References") < svg.find("Qty"));
+    assert!(!svg.contains(">C1<"));
+    let mut bad = template.clone();
+    bad.content.columns[2].field = "Other".into();
+    reject(&mut e, report(bad));
+    let mut bad = template.clone();
+    bad.content.columns.clear();
+    reject(&mut e, report(bad));
+    let mut bad = template.clone();
+    bad.content.title = "A".repeat(65);
+    reject(&mut e, report(bad));
+    let mut bad = template.clone();
+    bad.content.columns[0].heading = "中".into();
+    reject(&mut e, report(bad));
+    assert_eq!(bom_pages(e.snapshot())?[0].svg, *svg);
+    Ok(())
+}
+
+#[test]
+fn conflicting_secondary_is_quarantined_and_exhaustion_cannot_publish() -> anyhow::Result<()> {
+    let mut e = fixture();
+    let dir = tempfile::tempdir()?;
+    let project = dir.path().join("demo.cfproj");
+    save_all(&project, e.snapshot())?;
+    let primary = e.snapshot().output_job.id;
+    let id = e
+        .add_document(
+            &project,
+            eda_model::DocumentKind::OutputJob,
+            Some("Assembly"),
+            None,
+        )?
+        .id;
+    e.resolve_pending(&project, &[id], &[], &Default::default())?;
+    let mut job = e.snapshot().job(id).unwrap().clone();
+    let file = dir.path().join("Assembly.cfoutjob");
+    job.layout.as_mut().unwrap().active.id = profile(e.snapshot()).id;
+    fs::write(&file, write_output_job(&job)?)?;
+    let quarantined = load_project(&project)?;
+    assert!(quarantined.unavailable_jobs[&id].contains("Duplicate"));
+    assert!(quarantined.job_view(id).is_err());
+    assert_eq!(quarantined.output_job.id, primary);
+    generate(&quarantined, e.revision(), &dir.path().join("primary"))?;
+    let mut full = e.snapshot().clone();
+    full.other_jobs.get_mut(&id).unwrap().revision = u64::MAX - 1;
+    full.output_job.revision = u64::MAX - 1;
+    let mut exhausted = Engine::new(full.clone());
+    for job in [primary, id] {
+        assert!(
+            exhausted
+                .execute(
+                    exhausted.revision(),
+                    scoped(job, RenameJob { name: "End".into() })
+                )
+                .is_err()
+        );
+        assert_eq!(exhausted.snapshot(), &full);
+    }
+    let primary_path = full
+        .manifest
+        .documents
+        .iter()
+        .find(|d| d.id == primary)
+        .unwrap();
+    fs::remove_file(dir.path().join(&primary_path.path))?;
+    let missing = load_project(&project)?;
+    let report = eda_engine::export::DirectReport {
+        generator: Bom,
+        report: Default::default(),
+        variant: None,
+        flags: vec![],
+    };
+    let direct = report.generate(&missing, e.revision(), &dir.path().join("direct"))?;
+    assert!(!direct.job_file_id.is_nil());
+    assert_ne!(direct.job_file_id, id);
+    Ok(())
 }

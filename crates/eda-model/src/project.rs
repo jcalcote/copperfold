@@ -127,6 +127,10 @@ pub struct ProjectState {
     #[serde(default, skip_serializing_if = "OutputJob::inactive")]
     pub output_job: OutputJob,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub other_jobs: BTreeMap<Id, OutputJob>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub unavailable_jobs: BTreeMap<Id, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub drawings: BTreeMap<Id, DrawingFile>,
 }
 
@@ -455,7 +459,62 @@ impl Manifest {
             ])
         })
     }
+    const PRIMARY_JOB: &str = "extension.copperfold_output";
+    const JOB_FLOORS: &str = "extension.copperfold_job_revisions";
+    /// Membership changes already save the manifest. Remember the revision
+    /// even when there is no earlier in-place save to consult during repair.
+    pub fn record_job_revision(&mut self, id: Id, revision: u64) {
+        if revision > 0 && self.job_ids().any(|key| key == id) {
+            self.extensions
+                .entry(Self::JOB_FLOORS.into())
+                .or_default()
+                .insert(format!("job_{}", id.simple()), revision.to_string());
+        }
+    }
+    pub fn job_revision_floor(&self, id: Id) -> u64 {
+        self.extensions
+            .get(Self::JOB_FLOORS)
+            .and_then(|m| m.get(&format!("job_{}", id.simple())))
+            .and_then(|n| n.parse().ok())
+            .unwrap_or(0)
+    }
+    pub fn job_ids(&self) -> impl Iterator<Item = Id> + '_ {
+        self.documents
+            .iter()
+            .filter(|d| d.kind == DocumentKind::OutputJob)
+            .map(|d| d.id)
+    }
+    pub fn primary_job(&self) -> Option<Id> {
+        let mut ids = self.job_ids();
+        let one = ids.next()?;
+        if ids.next().is_none() {
+            return Some(one);
+        }
+        let id: Id =
+            serde_json::from_str(self.extensions.get(Self::PRIMARY_JOB)?.get("primary")?).ok()?;
+        self.job_ids().find(|&k| k == id)
+    }
+    pub fn pin_primary_job(&mut self, id: Id) {
+        if self.job_ids().count() > 1 {
+            self.extensions
+                .entry(Self::PRIMARY_JOB.into())
+                .or_default()
+                .insert("primary".into(), format!("\"{id}\""));
+        }
+    }
     pub fn update_membership(&mut self) {
+        if let Some(mut jobs) = self.extensions.remove(Self::JOB_FLOORS) {
+            jobs.retain(|key, _| {
+                self.job_ids()
+                    .any(|id| *key == format!("job_{}", id.simple()))
+            });
+            if !jobs.is_empty() {
+                self.extensions.insert(Self::JOB_FLOORS.into(), jobs);
+            }
+        }
+        if self.job_ids().count() < 2 {
+            self.extensions.remove(Self::PRIMARY_JOB);
+        }
         self.addition_order.retain(|id| {
             self.documents.iter().any(|d| d.id == *id) || self.attachments.contains_key(id)
         });
@@ -834,5 +893,67 @@ impl Manifest {
             }
         }
         Ok(())
+    }
+}
+
+impl ProjectState {
+    pub fn job(&self, id: Id) -> Option<&OutputJob> {
+        if id.is_nil() {
+            return None;
+        }
+        if id == self.output_job.id {
+            Some(&self.output_job)
+        } else {
+            self.other_jobs.get(&id)
+        }
+    }
+    pub fn jobs(&self) -> impl Iterator<Item = &OutputJob> {
+        std::iter::once(&self.output_job)
+            .filter(|j| !j.id.is_nil())
+            .chain(self.other_jobs.values())
+    }
+    pub fn install_job(&mut self, job: OutputJob) {
+        self.unavailable_jobs.remove(&job.id);
+        if self.manifest.primary_job() == Some(job.id) {
+            self.output_job = job
+        } else {
+            self.other_jobs.insert(job.id, job);
+        }
+    }
+    // Scope a transient render or command to an exact file. The caller must
+    // restore the primary slot before storing the project or advancing history.
+    pub fn with_job<T>(&mut self, id: Id, action: impl FnOnce(&mut Self) -> T) -> Option<T> {
+        self.job(id)?;
+        if id == self.output_job.id {
+            return Some(action(self));
+        }
+        let other = self.other_jobs.remove(&id)?;
+        let primary = std::mem::replace(&mut self.output_job, other);
+        let primary_id = primary.id;
+        if !primary_id.is_nil() {
+            self.other_jobs.insert(primary_id, primary);
+        }
+        let result = action(self);
+        let primary = self.other_jobs.remove(&primary_id).unwrap_or_default();
+        self.other_jobs
+            .insert(id, std::mem::replace(&mut self.output_job, primary));
+        Some(result)
+    }
+    pub fn job_view(&self, id: Id) -> Result<Self, String> {
+        let mut view = self.clone();
+        if id.is_nil() {
+            return Err("Invalid job ID".into());
+        }
+        if view.output_job.id != id {
+            let job = view
+                .other_jobs
+                .remove(&id)
+                .ok_or("Output job missing or unavailable")?;
+            let old = std::mem::replace(&mut view.output_job, job);
+            if !old.id.is_nil() {
+                view.other_jobs.insert(old.id, old);
+            }
+        }
+        Ok(view)
     }
 }

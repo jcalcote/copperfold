@@ -16,6 +16,9 @@ Usage: copperfold [project.cfproj|group.cfgroup]
        copperfold migrate JOB.json analyze | publish FINGERPRINT [INDEX ...] | mcp
        copperfold cli <project.cfproj> operation-status
        copperfold cli <project.cfproj> add-document <schematic|pcb|output_job|active_bom> <relative-name>
+       copperfold cli <project.cfproj> outputs
+       copperfold cli <project.cfproj> edit-outputs <job-uuid> <expected-revision-json> <edit-json>
+       copperfold cli <project.cfproj> export <directory> [job-uuid]
        copperfold cli <project.cfproj> constraints
        copperfold cli <project.cfproj> set-constraints <expected-revision-json> <rows-json>
        copperfold cli <project.cfproj> active-bom

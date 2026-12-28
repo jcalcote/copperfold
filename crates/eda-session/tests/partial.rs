@@ -40,6 +40,7 @@ fn sheet_to_board(reviewed: bool) {
         Operation::DrcRun,
         Operation::EcoPropose,
         Operation::OutputsGenerate {
+            job_id: None,
             destination: root.join("out"),
             checked_revision: revision,
         },
@@ -410,6 +411,7 @@ fn job_first_then_two_drafts_with_stale_dialog() {
     let destination = root.join("out");
     assert!(
         get(Operation::OutputsGenerate {
+            job_id: None,
             destination: destination.clone(),
             checked_revision: rev()
         })
@@ -738,6 +740,7 @@ fn reviewed_job_is_revision_checked_and_desktop_owned() {
     assert!(
         agent
             .request(Operation::OutputsGenerate {
+                job_id: None,
                 destination: out.clone(),
                 checked_revision: rev()
             })
@@ -1491,4 +1494,301 @@ fn numbering_read_only_and_interrupted_save_retry() {
             .all(|s| s.page.document_number.starts_with("Document "))
     );
     fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn output_job_repair_checks_identity_and_preserves_independent_generation() {
+    use eda_session::host::missing::Choice;
+    let dir = std::env::temp_dir().join(format!("repair-{}", Id::new_v4()));
+    let path = dir.join("Demo.cfproj");
+    let s = fixture::power_io();
+    save_all(&path, &s).unwrap();
+    let mut e = eda_engine::Engine::new(s);
+    let id = e
+        .add_document(&path, OutputJob, Some("Assembly"), None)
+        .unwrap()
+        .id;
+    let stale = dir.join("Stale.cfoutjob");
+    fs::write(
+        &stale,
+        eda_format::manifest::write_output_job(e.snapshot().job(id).unwrap()).unwrap(),
+    )
+    .unwrap();
+    e.execute(
+        e.revision(),
+        Command::ForOutputJob {
+            job_id: id,
+            operation: Box::new(Command::EditOutputs {
+                edit: eda_engine::outputs::Edit::RenameJob {
+                    name: "Newer".into(),
+                },
+            }),
+        },
+    )
+    .unwrap();
+    e.resolve_pending(&path, &[id], &[], &Default::default())
+        .unwrap();
+    let job = dir.join("Assembly.cfoutjob");
+    let backup = dir.join("Replacement.cfoutjob");
+    {
+        let h = Host::start(&path, SessionMode::Visible).unwrap();
+        let c = Client::attach_as(&path, Origin::Mcp).unwrap();
+        let rev = c.request(Operation::Snapshot).unwrap().project_revision;
+        fs::rename(&job, &backup).unwrap();
+        assert!(h.missing_files().contains("Assembly.cfoutjob"));
+        for (job_id, ok) in [(Some(id), false), (None, true)] {
+            let response = c
+                .request(Operation::OutputsGenerate {
+                    job_id,
+                    destination: dir.join("live"),
+                    checked_revision: rev,
+                })
+                .unwrap();
+            assert_eq!(
+                response.error_message.is_none(),
+                ok,
+                "{:?}",
+                response.error_message
+            );
+        }
+        let mut wrong = e.snapshot().job(id).unwrap().clone();
+        wrong.variant_id = Some(Id::new_v4());
+        let incompatible = dir.join("Wrong.cfoutjob");
+        fs::write(
+            &incompatible,
+            eda_format::manifest::write_output_job(&wrong).unwrap(),
+        )
+        .unwrap();
+        assert!(
+            h.review_missing(
+                rev,
+                vec![Choice::update(&path, "Assembly.cfoutjob", &incompatible).unwrap()]
+            )
+            .is_err()
+        );
+    }
+    fs::copy(&stale, &job).unwrap();
+    assert!(load_project(&path).unwrap().unavailable_jobs[&id].contains("Stale"));
+    fs::remove_file(&job).unwrap();
+    for incompatible in [false, true] {
+        if incompatible {
+            fs::copy(dir.join("fabrication.cfoutjob"), &job).unwrap();
+        }
+        let h = Host::start(&path, SessionMode::Visible).unwrap();
+        let c = Client::attach_as(&path, Origin::Mcp).unwrap();
+        let revision = c.request(Operation::Snapshot).unwrap().project_revision;
+        assert!(c.snapshot().unwrap().unavailable_jobs.contains_key(&id));
+        let generate = |job_id| {
+            c.request(Operation::OutputsGenerate {
+                job_id,
+                destination: dir.join(format!("out-{incompatible}")),
+                checked_revision: revision,
+            })
+            .unwrap()
+        };
+        assert!(generate(Some(id)).error_message.is_some());
+        assert!(generate(Some(Id::new_v4())).error_message.is_some());
+        assert_eq!(generate(None).error_message, None);
+        assert_eq!(c.request(Operation::SaveAll).unwrap().error_message, None);
+        assert_eq!(job.exists(), incompatible);
+        assert!(
+            h.review_missing(
+                revision,
+                vec![Choice::update(&path, "Assembly.cfoutjob", &stale).unwrap()]
+            )
+            .is_err()
+        );
+        let review = || {
+            h.review_missing(
+                revision,
+                vec![Choice::update(&path, "Assembly.cfoutjob", &backup).unwrap()],
+            )
+            .unwrap()
+        };
+        let plan = review();
+        assert!(
+            plan.notes
+                .iter()
+                .any(|n| n.contains("revision") && n.contains("Replacement"))
+        );
+        if incompatible {
+            h.apply_missing(&plan).unwrap();
+            assert!(h.missing_files().is_empty());
+            assert_eq!(load_project(&path).unwrap().job(id).unwrap().id, id);
+        }
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn restore_one_job_to_editor_without_overwriting_sibling_edits() {
+    let dir = std::env::temp_dir().join(format!("history-{}", Id::new_v4()));
+    let path = dir.join("demo.cfproj");
+    let s = fixture::power_io();
+    save_all(&path, &s).unwrap();
+    let primary = s.output_job.id;
+    let mut engine = eda_engine::Engine::new(s);
+    let id = engine
+        .add_document(&path, OutputJob, Some("Assembly"), None)
+        .unwrap()
+        .id;
+    let name = engine.snapshot().job(id).unwrap().name.clone();
+    engine
+        .resolve_pending(&path, &[id], &[], &Default::default())
+        .unwrap();
+    let host = Host::start(&path, SessionMode::Visible).unwrap();
+    let c = Client::attach_as(&path, Origin::Desktop).unwrap();
+    let get = |op| c.request(op).unwrap();
+    let revision = || get(Operation::Snapshot).project_revision;
+    let change = |job_id, name: &str| {
+        let operation = Box::new(Command::EditOutputs {
+            edit: eda_engine::outputs::Edit::RenameJob { name: name.into() },
+        });
+        assert_eq!(
+            c.execute(revision(), Command::ForOutputJob { job_id, operation })
+                .unwrap()
+                .error_message,
+            None
+        );
+    };
+    change(id, "Newer");
+    assert_eq!(
+        get(Operation::SaveDocument { document_id: id }).error_message,
+        None
+    );
+    let versions = get(Operation::LocalVersions { document_id: id })
+        .result
+        .unwrap();
+    let key = versions[0]["key"].as_str().unwrap().to_string();
+    let restore = |expected_revision| {
+        get(Operation::RestoreLocalVersion {
+            document_id: id,
+            key: key.clone(),
+            expected_revision,
+        })
+    };
+    let prior = revision();
+    change(primary, "Dirty");
+    assert_eq!(restore(prior).error_code.as_deref(), Some("StaleRevision"));
+    assert_eq!(restore(revision()).error_message, None);
+    let state = c.snapshot().unwrap();
+    assert_eq!(state.job(id).unwrap().name, name);
+    assert_eq!(state.output_job.name, "Dirty");
+    let saved = load_project(&path).unwrap();
+    assert_eq!(saved.job(id).unwrap().name, "Newer");
+    assert!(state.job(id).unwrap().revision > saved.job(id).unwrap().revision);
+    let transaction_id = host.engine.lock().unwrap().undo_tip().unwrap();
+    assert_eq!(
+        c.execute(revision(), Command::Undo { transaction_id })
+            .unwrap()
+            .error_message,
+        None
+    );
+    assert_eq!(c.snapshot().unwrap().job(id).unwrap().name, "Newer");
+    drop(host);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn conflicting_explicit_profiles_quarantine_both_owners_until_repaired() {
+    use eda_engine::outputs::Edit;
+    use eda_model::outputs::Generator::Bom;
+    use eda_session::host::missing::Choice;
+    for bad_primary in [true, false] {
+        let dir = std::env::temp_dir().join(format!("conflict-{}", Id::new_v4()));
+        let path = dir.join("demo.cfproj");
+        let mut s = fixture::power_io();
+        s.output_job = eda_engine::outputs::initial(&s, s.output_job.clone());
+        save_all(&path, &s).unwrap();
+        let a = s.output_job.id;
+        let mut e = eda_engine::Engine::new(s);
+        let mut names = vec![];
+        for name in ["Assembly", "Independent"] {
+            let id = e
+                .add_document(&path, OutputJob, Some(name), None)
+                .unwrap()
+                .id;
+            for edit in [
+                Edit::Add { generator: Bom },
+                Edit::SetLinks { links: vec![Bom] },
+            ] {
+                e.execute(
+                    e.revision(),
+                    Command::ForOutputJob {
+                        job_id: id,
+                        operation: Box::new(Command::EditOutputs { edit }),
+                    },
+                )
+                .unwrap();
+            }
+            e.resolve_pending(&path, &[id], &[], &Default::default())
+                .unwrap();
+            names.push(id);
+        }
+        let b = names[0];
+        let state = e.snapshot();
+        let (damaged, source) = if bad_primary { (a, b) } else { (b, a) };
+        let name = &state
+            .manifest
+            .documents
+            .iter()
+            .find(|d| d.id == damaged)
+            .unwrap()
+            .path;
+        let original = dir.join("Original.cfoutjob");
+        fs::copy(dir.join(name), &original).unwrap();
+        let mut substitute = state.job(source).unwrap().clone();
+        substitute.id = damaged;
+        substitute.revision = state.job(damaged).unwrap().revision;
+        fs::write(
+            dir.join(name),
+            eda_format::manifest::write_output_job(&substitute).unwrap(),
+        )
+        .unwrap();
+        let host = Host::start(&path, SessionMode::Visible).unwrap();
+        let c = Client::attach_as(&path, Origin::Mcp).unwrap();
+        let revision = c.request(Operation::Snapshot).unwrap().project_revision;
+        let snapshot = c.snapshot().unwrap();
+        assert!(snapshot.output_job.id.is_nil());
+        assert!(
+            snapshot.unavailable_jobs.contains_key(&a)
+                && snapshot.unavailable_jobs.contains_key(&b)
+        );
+        for job_id in [None, Some(a), Some(b), Some(names[1])] {
+            let response = c
+                .request(Operation::OutputsGenerate {
+                    job_id,
+                    destination: dir.join("proof"),
+                    checked_revision: revision,
+                })
+                .unwrap();
+            assert_eq!(
+                response.error_message.is_none(),
+                job_id == Some(names[1]),
+                "{:?}",
+                response.error_message
+            );
+        }
+        let plan = host
+            .review_missing(
+                revision,
+                vec![Choice::update(&path, name, &original).unwrap()],
+            )
+            .unwrap();
+        assert_eq!(
+            plan.notes
+                .iter()
+                .filter(|n| n.contains("Confirm Output Job"))
+                .count(),
+            2
+        );
+        host.apply_missing(&plan).unwrap();
+        let restored = load_project(&path).unwrap();
+        assert!(restored.unavailable_jobs.is_empty());
+        for id in [a, b, names[1]] {
+            assert_eq!(restored.job(id), state.job(id));
+        }
+        drop(host);
+        fs::remove_dir_all(dir).unwrap();
+    }
 }

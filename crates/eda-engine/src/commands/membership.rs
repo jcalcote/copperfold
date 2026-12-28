@@ -235,8 +235,8 @@ impl Engine {
     ) -> Result<DocumentRef> {
         use Kind::*;
         ensure!(
-            kind == Schematic || !self.state.manifest.has(kind),
-            "A {kind:?} already exists. Only one root of each type is supported. Use Add Child Sheet for hierarchy or the existing Output Job File for additional jobs."
+            matches!(kind, Schematic | OutputJob) || !self.state.manifest.has(kind),
+            "A {kind:?} already exists. Only one root of each type is supported. Use Add Child Sheet for hierarchy."
         );
         ensure!(
             kind == Schematic || page.is_none(),
@@ -255,7 +255,17 @@ impl Engine {
             doc.path = filename(kind, name)?;
             project_io::new_path(manifest.parent().context("Project directory")?, &doc.path)?;
         } else if kind == OutputJob {
-            doc.path = "OutJob1.cfoutjob".into();
+            doc.path = (1..)
+                .map(|i| format!("OutJob{i}.cfoutjob"))
+                .find(|path| {
+                    !manifest.with_file_name(path).exists()
+                        && !next
+                            .manifest
+                            .documents
+                            .iter()
+                            .any(|d| d.path.eq_ignore_ascii_case(path))
+                })
+                .unwrap();
         }
         let resources = kind != OutputJob && !next.manifest.has(SymbolLibrary);
         let mut additions = vec![doc.clone()];
@@ -306,9 +316,18 @@ impl Engine {
                 ];
             }
             OutputJob => {
-                next.output_job = match job {
+                let job = match job {
                     Some(j) => crate::job_default::instantiate(&next, j, doc.id)?,
-                    None => seed.output_job,
+                    None if next.manifest.has(OutputJob) => crate::outputs::blank(doc.id),
+                    // Named first jobs are the original flat Fabrication workflow.
+                    // Keep its no-clobber destination until an explicit layout edit.
+                    None if name.is_some() => seed.output_job,
+                    None => crate::outputs::initial(&next, seed.output_job),
+                };
+                if next.manifest.has(OutputJob) {
+                    next.other_jobs.insert(job.id, job);
+                } else {
+                    next.output_job = job;
                 }
             }
             _ => anyhow::bail!("Unsupported document type"),
@@ -339,11 +358,14 @@ impl Engine {
         );
         next.manifest.freeze_order();
         next.manifest.documents.extend(additions.iter().cloned());
+        if let Some(id) = self.state.manifest.primary_job() {
+            next.manifest.pin_primary_job(id);
+        }
         next.manifest.sync_display_order();
         next.manifest.update_membership();
         next.manifest.revision += 1;
         if kind == Pcb && next.manifest.has(OutputJob) {
-            for j in jobs(&next.output_job) {
+            for j in next.jobs().flat_map(jobs) {
                 ensure!(
                     !j.gerber_layers
                         .iter()
@@ -354,7 +376,7 @@ impl Engine {
                 );
             }
         }
-        let migrated = if matches!(kind, Pcb | OutputJob)
+        let migrated = if (kind == Pcb || (kind == OutputJob && doc.id == next.output_job.id))
             && next.manifest.has(Pcb)
             && next.manifest.has(OutputJob)
             && let Some(job) = migrated_job(
@@ -363,6 +385,7 @@ impl Engine {
                 &next.pcb.board,
             )? {
             next.output_job = job;
+            super::check_job_revisions(&next, &[next.output_job.id])?;
             next.output_job.revision += 1;
             true
         } else {
@@ -529,6 +552,7 @@ impl Engine {
             reset!(symbols);
             reset!(footprints);
             reset!(output_job);
+            s.other_jobs.retain(|id, _| !removed.contains_key(id));
             s.manifest
                 .documents
                 .retain(|d| !removed.contains_key(&d.id));
@@ -636,6 +660,13 @@ impl Engine {
                 .map_err(anyhow::Error::msg)?;
             candidate.commit_discard(prepared)?;
         }
+        let job_revisions: Vec<_> = new
+            .iter()
+            .filter_map(|&id| candidate.state.job(id).map(|j| (id, j.revision)))
+            .collect();
+        for &(id, revision) in &job_revisions {
+            candidate.state.manifest.record_job_revision(id, revision);
+        }
         project_io::validate_project(&candidate.state)?;
         candidate
             .validate_library_save(&group)
@@ -661,6 +692,9 @@ impl Engine {
             self.redo.clear();
         } else {
             for h in self.undo.iter_mut().chain(&mut self.redo) {
+                for &(id, revision) in &job_revisions {
+                    h.state.manifest.record_job_revision(id, revision);
+                }
                 for doc in &mut h.state.manifest.documents {
                     if let Some(d) = candidate
                         .state
@@ -880,7 +914,12 @@ impl Command {
             | Self::SetConstraint { .. }
             | Self::Undo { .. }
             | Self::Redo { .. } => &[],
-            Self::SetOutputVariant { .. }
+            Self::ForOutputJob { operation, .. } => {
+                m.require(&[OutputJob]).map_err(EngineError::Output)?;
+                return operation.require_documents(m);
+            }
+            Self::RestoreOutputJob { .. }
+            | Self::SetOutputVariant { .. }
             | Self::SetFabricationOutput { .. }
             | Self::AddJobOutput { .. }
             | Self::SetAssemblyOutput { .. }

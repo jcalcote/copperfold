@@ -938,7 +938,10 @@ impl Book {
         self.schematic_pdf || self.board_pdf || self.drawing_pdf
     }
     pub fn read(s: &ProjectState) -> Result<Self> {
-        let mut b: Self = match s.output_job.extensions.get(EXT).and_then(|e| e.get("book")) {
+        Self::read_for_job(s, &s.output_job)
+    }
+    pub(crate) fn read_for_job(s: &ProjectState, j: &eda_model::OutputJob) -> Result<Self> {
+        let mut b: Self = match j.extensions.get(EXT).and_then(|e| e.get("book")) {
             Some(raw) => serde_json::from_str(&serde_json::from_str::<String>(raw)?)?,
             None => Self::default(),
         };
@@ -1090,21 +1093,17 @@ pub(crate) fn check_drawing_removal(s: &ProjectState, removed: impl Fn(&Id) -> b
         }
         Ok(())
     };
-    check(&s.output_job)?;
-    if let Some(layout) = &s.output_job.layout {
-        for (_, job) in &layout.inactive {
-            check(job)?;
-        }
-        for (profile, name) in crate::release::jobs(s) {
-            if let PrintSettings::Drawing {
-                document: Some(id), ..
-            } = print_settings(&profile, Draftsman)?
-            {
-                ensure!(
-                    !removed(&id),
-                    "Change the Draftsman print source in Output Job {name} and save before removing this drawing"
-                );
-            }
+    for (profile, job) in crate::release::profiles(s) {
+        check(job)?;
+        if let PrintSettings::Drawing {
+            document: Some(id), ..
+        } = print_settings(&profile, Draftsman)?
+        {
+            ensure!(
+                !removed(&id),
+                "Change the Draftsman print source in Output Job {} and save before removing this drawing",
+                job.name
+            );
         }
     }
     Ok(())

@@ -337,8 +337,6 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-459 | Check angled IPC placement and pad representations | PCB | Advanced | Desirable | Medium | M24 · Board artwork and fabrication | - |
 | DC-020 | Reuse output job definitions | Manufacturing | Advanced | Desirable | Large | M25 · Release and variants | - |
 | DC-098 | Enforce release validation | Rules | Fundamental | Required | Large | M25 · Release and variants | - |
-| DC-101 | Maintain independent output jobs | Manufacturing | Advanced | Desirable | Large | M25 · Release and variants | - |
-| DC-102 | Template report output | Manufacturing | Advanced | Desirable | Medium | M25 · Release and variants | - |
 | DC-264 | Set provider preferences | Library | Usability | Desirable | Medium | M26 · BOM and sourcing | - |
 | DC-265 | Map supplier parameters | Library | Advanced | Desirable | Large | M26 · BOM and sourcing | - |
 | DC-266 | Rank manufacturer choices | Library | Advanced | Desirable | Medium | M26 · BOM and sourcing | - |

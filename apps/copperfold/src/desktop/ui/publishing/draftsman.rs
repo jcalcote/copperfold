@@ -112,7 +112,9 @@ impl DesktopApp {
         } else {
             self.draftsman = None;
             self.documents.tabs.retain(|tab| *tab != Tab::Drawing(id));
-            self.select_tab(Tab::OutputJob);
+            if let Some(id) = self.state.as_ref().and_then(|s| s.manifest.primary_job()) {
+                self.select_tab(Tab::OutputJob(id));
+            }
         }
     }
     pub(in crate::desktop::ui) fn flush_drawing(&mut self) -> bool {

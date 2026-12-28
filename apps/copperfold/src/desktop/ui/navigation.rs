@@ -214,7 +214,7 @@ impl EditorView {
             Document(Tab::Pcb) => "PCB",
             Document(Tab::Stackup) => "Stackup",
             Document(Tab::Bom) => "ActiveBOM",
-            Document(Tab::OutputJob) => "Output Job",
+            Document(Tab::OutputJob(_)) => "Output Job",
             Document(Tab::Drawing(_)) => "Draftsman Drawing",
             Free(_) => "Free Document",
             Constraint(_) => "Constraints",
@@ -229,7 +229,7 @@ impl EditorView {
             Document(Tab::Pcb) => "PCB",
             Document(Tab::Stackup) => "STACK",
             Document(Tab::Bom) => "BOM",
-            Document(Tab::OutputJob) => "JOB",
+            Document(Tab::OutputJob(_)) => "JOB",
             Document(Tab::Drawing(_)) => "DWF",
             Free(_) => "FREE",
             Constraint(_) => "CST",
@@ -538,12 +538,59 @@ impl DesktopApp {
             self.show_owner();
         }
     }
+    pub(super) fn job_problem(&self, id: Id) -> Option<&str> {
+        let state = self.state.as_ref()?;
+        if let Some(error) = state.unavailable_jobs.get(&id) {
+            return Some(error);
+        }
+        let path = &state.manifest.documents.iter().find(|d| d.id == id)?.path;
+        self.documents
+            .nav
+            .insight
+            .missing
+            .contains(path)
+            .then_some("Missing")
+    }
     pub(super) fn member_row(
         &mut self,
         ui: &mut egui::Ui,
         v: EditorView,
         name: String,
     ) -> egui::Response {
+        if let Document(Tab::OutputJob(id)) = v
+            && let Some(error) = self.job_problem(id)
+        {
+            let name = self
+                .state
+                .as_ref()
+                .and_then(|s| s.manifest.documents.iter().find(|d| d.id == id))
+                .map_or(name, |d| d.path.clone());
+            let row = ui.selectable_label(
+                false,
+                egui::RichText::new(format!("! {name} · {error}"))
+                    .color(ui.visuals().error_fg_color),
+            );
+            if row.double_clicked() {
+                self.missing.open = true;
+            }
+            row.context_menu(|ui| {
+                if ui.button("Update File Path…").clicked() {
+                    if let Some(p) = crate::desktop::file_dialog()
+                        .set_directory(self.client.record.manifest_path.parent().unwrap())
+                        .pick_file()
+                    {
+                        self.missing
+                            .offer(eda_session::host::missing::Choice::update(
+                                &self.client.record.manifest_path,
+                                &name,
+                                &p,
+                            ));
+                    }
+                    ui.close();
+                }
+            });
+            return row;
+        }
         let open = self.documents.nav.order.contains(&v);
         let active = !self.group.inactive && self.active_view() == Some(v);
         // Activation changes the number of controls above this row. Its
@@ -746,7 +793,7 @@ impl DesktopApp {
         for d in &s.manifest.documents {
             if d.kind == DocumentKind::OutputJob {
                 members.push(Member {
-                    view: Document(Tab::OutputJob),
+                    view: Document(Tab::OutputJob(d.id)),
                     id: d.id,
                     name: d.path.clone(),
                 })
@@ -1499,12 +1546,58 @@ mod tests {
         assert!(app.documents.dirty.is_empty());
     }
     #[test]
+    fn report_manager_actions_and_columns_stay_in_view() {
+        let (_root, mut app) = fixture();
+        let job = app.state.as_ref().unwrap().output_job.id;
+        app.activate(Document(Tab::OutputJob(job)));
+        app.open_report(eda_model::outputs::Generator::Bom, false);
+        for size in [egui::vec2(900., 600.), egui::vec2(1280., 800.)] {
+            let ctx = egui::Context::default();
+            surface::install(&ctx);
+            let screen = Rect::from_min_size(Pos2::ZERO, size);
+            let mut visible = vec![];
+            for _ in 0..4 {
+                let mut out = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(screen),
+                        ..Default::default()
+                    },
+                    |ui| app.report_dialog(ui.ctx()),
+                );
+                out.textures_delta.clear();
+                visible.clear();
+                for shape in &out.shapes {
+                    if let egui::Shape::Text(t) = &shape.shape
+                        && screen.contains(t.pos)
+                        && shape.clip_rect.contains(t.pos)
+                    {
+                        visible.push(t.galley.text().to_string());
+                    }
+                }
+            }
+            for name in [
+                "Preview PDF",
+                "General",
+                "Columns",
+                "OK",
+                "Cancel",
+                "Export…",
+                "Quantity",
+            ] {
+                assert!(
+                    visible.iter().any(|s| s == name),
+                    "{size:?} missing {name} in {visible:?}"
+                );
+            }
+        }
+    }
+    #[test]
     fn history_branches_and_cycles_without_mutating_design() {
         let (_root, mut app) = fixture();
         let initial = app.revision;
         let a = Document(Tab::Schematic);
         let b = Document(Tab::Pcb);
-        let c = Document(Tab::OutputJob);
+        let c = Document(Tab::OutputJob(app.state.as_ref().unwrap().output_job.id));
         let child = app
             .members()
             .iter()

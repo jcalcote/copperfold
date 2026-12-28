@@ -446,7 +446,7 @@ impl Repo<'_> {
                             &id[..10]
                         ),
                         origin,
-                    );
+                    )?;
                     report.reloaded = true;
                     "Applied in editor · review, Undo or Save All".into()
                 } else {

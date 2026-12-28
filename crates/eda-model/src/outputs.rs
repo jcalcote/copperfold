@@ -210,6 +210,14 @@ impl OutputJob {
             {
                 return Err("Invalid assembly row");
             }
+            for (generator, report) in &p.publication.reports {
+                if (report.pdf || report.template.is_some()) && *generator != Generator::Bom {
+                    return Err("Only a BOM supports PDF report templates");
+                }
+                if let Some(template) = &report.template {
+                    template.check(&report.columns)?;
+                }
+            }
             let selected = p.folder().ok_or("Missing selected folder")?;
             if Generator::ALL.into_iter().any(|g| {
                 let enabled = match g {
@@ -366,6 +374,10 @@ pub struct Publication {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Report {
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub pdf: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub template: Option<ReportTemplate>,
     /// Snapshot in the native output frame. Placement never follows CAM edits.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub placement_origin_nm: Option<[i64; 2]>,
@@ -442,5 +454,71 @@ impl Folder {
         self.pdf
             .as_ref()
             .map_or(!self.manual, |p| p.release_managed)
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReportTemplate {
+    pub source: String,
+    pub content: BomLayout,
+}
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BomLayout {
+    pub format: String,
+    pub title: String,
+    pub revision: String,
+    pub columns: Vec<BomField>,
+}
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BomField {
+    pub field: String,
+    pub heading: String,
+}
+impl ReportTemplate {
+    pub const LIMIT: usize = 16384;
+    pub fn check(&self, columns: &[String]) -> Result<(), &'static str> {
+        fn text(s: &str, max: usize) -> bool {
+            !s.is_empty()
+                && s.trim() == s
+                && s.chars().count() <= max
+                && !s.chars().any(char::is_control)
+        }
+        let t = &self.content;
+        if !text(&self.source, 128)
+            || self.source.contains(['/', '\\', ':'])
+            || matches!(self.source.as_str(), "." | "..")
+        {
+            return Err("Choose a local template filename up to 128 characters");
+        }
+        if t.format != "copperfold-bom-1" {
+            return Err("Expected copperfold-bom-1 format");
+        }
+        if !text(&t.title, 64) || !text(&t.revision, 24) {
+            return Err("Supply title (1–64 characters) and revision (1–24)");
+        }
+        if !(2..=16).contains(&t.columns.len()) {
+            return Err("Select 2–16 template columns");
+        }
+        let mut names = HashSet::new();
+        let mut headings = HashSet::new();
+        for c in &t.columns {
+            if !text(&c.field, 64)
+                || !text(&c.heading, 32)
+                || !names.insert(c.field.as_str())
+                || !headings.insert(c.heading.to_lowercase())
+            {
+                return Err("Use unique column fields and headings of 1–32 characters");
+            }
+            if !columns.is_empty() && !columns.contains(&c.field) {
+                return Err("A template field is absent from Columns");
+            }
+        }
+        if !names.contains("Designators") || !names.contains("Quantity") {
+            return Err("Include Designators and Quantity");
+        }
+        Ok(())
     }
 }

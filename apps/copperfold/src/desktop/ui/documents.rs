@@ -88,7 +88,7 @@ impl DesktopApp {
                 Tab::Stackup => Id::nil(),
                 Tab::Pcb => s.pcb.id,
                 Tab::Bom => s.active_bom.as_ref().map_or(Id::nil(), |d| d.id),
-                Tab::OutputJob => s.output_job.id,
+                Tab::OutputJob(id) => s.job(id).map_or(Id::nil(), |j| j.id),
                 Tab::Drawing(id) => {
                     if s.drawings.contains_key(&id) {
                         id
@@ -130,6 +130,12 @@ impl DesktopApp {
             self.decorate(m.id, &mut label);
         }
         let row = self.member_row(ui, EditorView::Document(tab), label);
+        if tab
+            .job_id()
+            .is_some_and(|id| self.job_problem(id).is_some())
+        {
+            return row;
+        }
         membership::context(&row, |ui| {
             self.member_actions(ui, EditorView::Document(tab));
             self.revert_menu(ui, tab);
@@ -373,7 +379,7 @@ impl DesktopApp {
                 }
             }
             DocumentKind::OutputJob => {
-                let (tab, label) = (Tab::OutputJob, "Output Job File");
+                let (tab, label) = (Tab::OutputJob(Id::nil()), "Output Job File");
                 let review = preferences::Preferences::load()
                     .and_then(|p| p.templates.new_job())
                     .and_then(|review| {
@@ -467,7 +473,7 @@ impl DesktopApp {
                         expected_revision: revision,
                         job: Box::new(review.job),
                     },
-                    Tab::OutputJob,
+                    Tab::OutputJob(Id::nil()),
                     "Output Job File",
                 ),
                 Err(e) => self.job_error(revision, e),
@@ -516,7 +522,7 @@ impl DesktopApp {
                 self.add_root(
                     r.revision,
                     DocumentKind::OutputJob,
-                    Tab::OutputJob,
+                    Tab::OutputJob(Id::nil()),
                     "Output Job File",
                     None,
                 );
@@ -591,7 +597,17 @@ impl DesktopApp {
             Ok(r) if r.error_code.is_none() => {
                 let previous = self.documents.pending.clone();
                 self.refresh();
-                let tab = if tab == Tab::Schematic {
+                let tab = if tab.job_id().is_some() {
+                    let Some(id) = self.state.as_ref().and_then(|s| {
+                        s.manifest.job_ids().find(|id| {
+                            self.documents.pending.contains_key(id) && !previous.contains_key(id)
+                        })
+                    }) else {
+                        self.status = "Refresh the project to open the added job".into();
+                        return;
+                    };
+                    Tab::OutputJob(id)
+                } else if tab == Tab::Schematic {
                     self.members()
                         .into_iter()
                         .find_map(|m| match m.view {
@@ -608,7 +624,7 @@ impl DesktopApp {
                     tab
                 };
                 self.select_tab(tab);
-                if tab == Tab::OutputJob {
+                if tab.job_id().is_some() {
                     self.inspected_output = None;
                     self.output_result = None;
                     self.output_generated_dir = None;
@@ -898,8 +914,8 @@ impl DesktopApp {
                 return Ok(());
             }
         } else {
-            let note = if tab == Tab::OutputJob {
-                "All job definitions share this file.\n"
+            let note = if tab.job_id().is_some() {
+                "This saves all profiles in the selected file.\n"
             } else {
                 ""
             };

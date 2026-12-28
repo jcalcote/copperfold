@@ -3749,3 +3749,10 @@ DOC-004/005/007/008 · [Tutorial](https://www.altium.com/documentation/altium-de
 
 - Design result · Stable hole edit changed Ø2.540 on 6.000 centers to Ø3.810 on 7.000 centers. Scoped refresh preserved sibling bytes. Identical replacement required explicit repair. D2 exclusion left D1 with quantity one. Fresh readers verified saved anchors, print pages and stale refusal.
 - Interaction · KWin X11 and native Wayland. New, Save As, edge dimensions, shared callout, duplicate and move view, Tools and context import, Escape, issue selection, handle drag, Properties, Ctrl+Z/Y and Ctrl+P. Repaired in compact panel. Rejected stale submission even after opening destination chooser. No physical printer. See review for substitutions and untested routes.
+
+### 2026-12-27 · 0.16.0 M9 · Independent output jobs
+
+MFG-001 and DOC-008 · [Tutorial](https://www.altium.com/documentation/altium-designer/tutorial/output-documentation-project-release) · [Jobs](https://www.altium.com/documentation/altium-designer/preparing-for-manufacture/output-jobs) · [Contract](016-m09.md) · [Evidence](../verification/016-m09.md)
+
+- Design result · Power IO fabrication remained byte-identical through assembly edits and partial save. Compared separate and combined PDF, changed heading and link order, relocated project and repeated from fresh processes. Confirmed filtered Lite BOM on Dual and mismatch refusal.
+- Interaction · KWin X11 and native Wayland. Projects Add New, Save As to subdirectory, tab Close, reopen, F9, double-click Gerber, NC and Pick and Place, enable links, change PDF path, Alt+Enter Report Manager, template, Columns, preview, reset and cancel. Tested at 1280×800 and selected compact states. Project-sourced report with portable JSON layout. Managed templates, other spreadsheet layouts and extended publication remain DC-020/105/376.

@@ -536,12 +536,6 @@ pub fn write_project(manifest: &Manifest) -> Result<String, FormatError> {
 }
 
 pub fn parse_output_template(source: &str) -> Result<OutputJob, FormatError> {
-    // BTreeMap and Value otherwise keep the last occurrence. A shadowed
-    // attachment, filter or print setting would disappear before review.
-    if let Some(layout) = parse_sections(source)?.get("layout") {
-        serde_json::from_str::<UniqueKeys>(&get_string(layout, "jobs")?)
-            .map_err(|e| FormatError::Invalid(format!("Output layout: {e}")))?;
-    }
     parse_output_job(source)
 }
 
@@ -627,6 +621,9 @@ pub fn parse_output_job(source: &str) -> Result<OutputJob, FormatError> {
                 .remove("layout")
                 .ok_or_else(|| FormatError::Invalid("Missing output layout".into()))?;
             only_keys(&section, &["jobs"])?;
+            // Reject shadowed keys before decoding any Value or BTreeMap.
+            serde_json::from_str::<UniqueKeys>(&get_string(&section, "jobs")?)
+                .map_err(|e| FormatError::Invalid(format!("Output layout: {e}")))?;
             Some(
                 serde_json::from_str(&get_string(&section, "jobs")?)
                     .map_err(|e| FormatError::Invalid(format!("Invalid output layout: {e}")))?,
@@ -705,6 +702,9 @@ pub fn parse_output_job(source: &str) -> Result<OutputJob, FormatError> {
 }
 
 pub fn write_output_job(job: &OutputJob) -> Result<String, FormatError> {
+    if job.revision == u64::MAX {
+        return Err(FormatError::Invalid("Output job revision exhausted".into()));
+    }
     if !OutputJob::valid_layers(&job.gerber_layers) {
         return Err(FormatError::Invalid("Gerber layer list".into()));
     }

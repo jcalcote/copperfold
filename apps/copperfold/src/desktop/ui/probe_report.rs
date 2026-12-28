@@ -7,7 +7,7 @@ use std::io::Write;
 pub(super) struct Report {
     stage: Stage,
     generator: eda_model::outputs::Generator,
-    job: Option<ProjectRevision>,
+    job: Option<(ProjectRevision, Id)>,
     key: String,
     options: eda_model::outputs::Report,
     filter: String,
@@ -34,7 +34,10 @@ impl DesktopApp {
             )
         );
         let options = if job {
-            s.output_job.report(generator)
+            self.tab
+                .job_id()
+                .and_then(|id| s.job(id))
+                .and_then(|j| j.report(generator))
         } else {
             self.preferences.probe_reports.get(&key)
         }
@@ -43,7 +46,7 @@ impl DesktopApp {
         self.probe_report = Some(Report {
             stage,
             generator,
-            job: job.then_some(revision),
+            job: job.then_some((revision, self.tab.job_id().unwrap_or_default())),
             key,
             options,
             filter: String::new(),
@@ -66,7 +69,10 @@ impl DesktopApp {
             report.cache = Some((revision, report_rows(s, report.stage)));
         }
         let rows = &report.cache.as_ref().unwrap().1;
-        if report.job.is_some_and(|rev| rev != revision) {
+        if report
+            .job
+            .is_some_and(|(rev, id)| rev != revision || self.tab.job_id() != Some(id))
+        {
             self.status = "Project changed. Reopen OutJob settings.".into();
             return;
         }

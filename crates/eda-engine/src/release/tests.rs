@@ -587,3 +587,89 @@ fn unresolved_virtual_part_blocks_physical_outputs_even_with_bypass() -> Result<
     assert_eq!(s.pcb, baseline);
     Ok(())
 }
+
+#[test]
+fn release_checks_nonprimary_job_and_keeps_its_file_identity() -> Result<()> {
+    let (_root, path, s, mut config) = setup();
+    let mut engine = crate::Engine::new(s);
+    let id = engine
+        .add_document(
+            &path,
+            eda_model::DocumentKind::OutputJob,
+            Some("Assembly"),
+            None,
+        )?
+        .id;
+    engine.resolve_pending(&path, &[id], &[], &Default::default())?;
+    let mut s = load_project(&path)?;
+    s.with_job(id, |view| {
+        apply(
+            view,
+            [Add { generator: Bom }, SetLinks { links: vec![Bom] }],
+        )
+    })
+    .unwrap();
+    let p = outputs::profile_for(&s, s.job(id).unwrap());
+    config.sets[0].jobs.push(p.id);
+    save_all(&path, &s)?;
+    let planned = stage(&s, &path, &config)?;
+    let row = planned.report.inventory["outputs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["job_file"]["id"] == id.to_string())
+        .unwrap();
+    assert_eq!(row["job_file"]["path"], "Assembly.cfoutjob");
+    assert_eq!(row["id"], p.id.to_string());
+    assert!(planned.files.contains_key("Sources/Assembly.cfoutjob"));
+    assert!(planned.files.contains_key("Fab/PDF.pdf"));
+    s.with_job(id, |view| {
+        apply(
+            view,
+            [RenameJob {
+                name: "Revised".into(),
+            }],
+        )
+    })
+    .unwrap();
+    save_all(&path, &s)?;
+    assert!(planned.verify(&s, &path, planned.revision).is_err());
+    assert!(!config.destination.exists());
+    s.with_job(id, |view| {
+        apply(
+            view,
+            [ChangePdf {
+                name: "Body".into(),
+                child: String::new(),
+                settings: eda_model::outputs::PdfSettings {
+                    filename: "one.pdf".into(),
+                    ..Default::default()
+                },
+            }],
+        )
+    })
+    .unwrap();
+    s.output_job.layout = Some(eda_model::outputs::Layout {
+        active: outputs::profile(&s),
+        inactive: vec![],
+    });
+    apply(
+        &mut s,
+        [
+            AddPdf {
+                name: "Second".into(),
+                child: String::new(),
+                settings: eda_model::outputs::PdfSettings {
+                    filename: "one.pdf".into(),
+                    ..Default::default()
+                },
+            },
+            Add { generator: Bom },
+            SetLinks { links: vec![Bom] },
+        ],
+    );
+    save_all(&path, &s)?;
+    assert!(error(&s, &path, &config).contains("Duplicate output"));
+    assert!(!config.destination.exists());
+    Ok(())
+}

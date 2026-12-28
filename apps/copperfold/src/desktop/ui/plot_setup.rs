@@ -11,6 +11,7 @@ struct Choices {
     destination: String,
 }
 pub(super) struct Draft {
+    owner: Option<Id>,
     accept: bool,
     intent: Option<bool>,
     revision: ProjectRevision,
@@ -434,7 +435,7 @@ impl DesktopApp {
         }
     }
     pub(super) fn open_plot_setup(&mut self, drill: bool, direct: Option<bool>) {
-        let (Some(s), Some(revision)) = (&self.state, self.revision) else {
+        let (Some(s), Some(revision)) = (&self.output_view(), self.revision) else {
             return;
         };
         let mut choices = Choices {
@@ -500,6 +501,7 @@ impl DesktopApp {
             .origin_nm
             .map(|n| (n as f64 / 1e6).to_string());
         self.plot_setup = Some(Draft {
+            owner: self.tab.job_id(),
             accept: false,
             intent: if direct.is_none() && !drill {
                 s.output_job
@@ -522,7 +524,8 @@ impl DesktopApp {
         let Some(mut d) = self.plot_setup.take() else {
             return;
         };
-        if Some(d.revision) != self.revision {
+        if Some(d.revision) != self.revision || (d.direct.is_none() && self.tab.job_id() != d.owner)
+        {
             self.status = "Revision changed. Reopen fabrication setup.".into();
             return;
         }
@@ -570,7 +573,7 @@ impl DesktopApp {
                     done = true
                 }
             } else {
-                if let Some(s) = &self.state {
+                if let Some(s) = &self.output_view() {
                     egui::ScrollArea::vertical()
                         .max_height(ctx.content_rect().height() * 0.67)
                         .show(ui, |ui| d.controls(ui, s, self.pcb_ui.origin));

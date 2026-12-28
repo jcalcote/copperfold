@@ -306,11 +306,18 @@ enum Tab {
     Child(Id),
     Pcb,
     Stackup,
-    OutputJob,
+    OutputJob(Id),
     Bom,
     Drawing(Id),
 }
 impl Tab {
+    fn job_id(self) -> Option<Id> {
+        if let Self::OutputJob(id) = self {
+            Some(id)
+        } else {
+            None
+        }
+    }
     fn library(self) -> Option<usize> {
         match self {
             Self::Symbols => Some(0),
@@ -1383,7 +1390,6 @@ impl DesktopApp {
                             let changed = [
                                 (Tab::Schematic, state.schematic.id),
                                 (Tab::Pcb, state.pcb.id),
-                                (Tab::OutputJob, state.output_job.id),
                                 (Tab::Symbols, state.symbols.id),
                                 (Tab::Footprints, state.footprints.id),
                                 (
@@ -1445,9 +1451,7 @@ impl DesktopApp {
                                             state.manifest.has(DocumentKind::FootprintLibrary)
                                         }
                                         Tab::Bom => state.active_bom.is_some(),
-                                        Tab::OutputJob => {
-                                            state.manifest.has(DocumentKind::OutputJob)
-                                        }
+                                        Tab::OutputJob(id) => state.job(*id).is_some(),
                                     }
                             };
                             self.documents.tabs.retain(present);
@@ -1457,8 +1461,8 @@ impl DesktopApp {
                                 if self.state.is_none() && self.documents.tabs.is_empty() {
                                     if present(&Tab::Pcb) {
                                         self.documents.tabs.push(Tab::Pcb);
-                                    } else if present(&Tab::OutputJob) {
-                                        self.documents.tabs.push(Tab::OutputJob);
+                                    } else if let Some(job) = state.jobs().next() {
+                                        self.documents.tabs.push(Tab::OutputJob(job.id));
                                     }
                                 }
                                 self.tab = self
@@ -1651,6 +1655,12 @@ impl DesktopApp {
         }
     }
     fn select_tab(&mut self, tab: Tab) {
+        if let Some(id) = tab.job_id()
+            && self.state.as_ref().is_none_or(|s| s.job(id).is_none())
+        {
+            self.status = "Output job unavailable. Review the project path.".into();
+            return;
+        }
         if self.tab != tab {
             self.cancel_sequence();
         }
@@ -1663,6 +1673,12 @@ impl DesktopApp {
         }
         if (self.tab != tab || self.flow.editing()) && !self.can_activate() {
             return;
+        }
+        if self.tab != tab && (self.tab.job_id().is_some() || tab.job_id().is_some()) {
+            self.output_ui = Default::default();
+            self.inspected_output = None;
+            self.output_result = None;
+            self.output_generated_dir = None;
         }
         self.free.cancel_drag();
         self.free.active = None;
@@ -1739,7 +1755,7 @@ impl DesktopApp {
             | Tab::Footprints
             | Tab::Stackup
             | Tab::Bom
-            | Tab::OutputJob
+            | Tab::OutputJob(_)
             | Tab::Drawing(_) => {}
         }
     }
@@ -1829,6 +1845,16 @@ impl DesktopApp {
     }
 
     fn execute_result(&mut self, command: Command) -> bool {
+        let command = if let Some(job_id) = self.tab.job_id()
+            && (command.output_edit() || matches!(command, Command::SetDocumentation { .. }))
+        {
+            Command::ForOutputJob {
+                job_id,
+                operation: Box::new(command),
+            }
+        } else {
+            command
+        };
         self.execute_with_report(command, None)
     }
     fn execute_with_report(&mut self, command: Command, report: Option<&mut Vec<String>>) -> bool {
@@ -2014,7 +2040,8 @@ impl DesktopApp {
     }
 
     fn generate_outputs(&mut self) {
-        if self.state.as_ref().is_some_and(|s| {
+        let selected = self.output_view();
+        if selected.as_ref().is_some_and(|s| {
             eda_engine::outputs::profile(s)
                 .folder()
                 .is_some_and(|f| f.links.iter().any(eda_engine::health::affected))
@@ -2031,7 +2058,7 @@ impl DesktopApp {
         self.output_generated_dir = None;
         let base = std::path::PathBuf::from(&self.output_dir);
         let mut destination = base;
-        if let Some(state) = &self.state
+        if let Some(state) = &selected
             && state.output_job.layout.is_none()
             && let Some(folder) = eda_engine::outputs::profile(state).folder()
         {
@@ -2050,6 +2077,7 @@ impl DesktopApp {
         self.production(
             "Generate Outputs",
             Operation::OutputsGenerate {
+                job_id: self.tab.job_id(),
                 destination: destination.clone(),
                 checked_revision,
             },
@@ -2077,8 +2105,12 @@ impl DesktopApp {
                                 result.validation_status,
                                 dir.display()
                             ));
-                            app.output_result = Some(result);
-                            app.output_generated_dir = Some(dir);
+                            if app.tab.job_id() == Some(result.job_file_id)
+                                && app.revision == Some(result.project_revision)
+                            {
+                                app.output_result = Some(result);
+                                app.output_generated_dir = Some(dir);
+                            }
                         }
                         None => app.status = "Output manifest could not be read".into(),
                     }
@@ -2248,7 +2280,7 @@ impl DesktopApp {
             | Tab::Footprints
             | Tab::Stackup
             | Tab::Bom
-            | Tab::OutputJob
+            | Tab::OutputJob(_)
             | Tab::Drawing(_) => None,
         };
         if let Some(command) = command
@@ -2301,7 +2333,7 @@ impl DesktopApp {
                     ui.add_enabled_ui(self.stack_writable(), |ui| self.stack_ui.controls(ui, true));
                 });
             }
-            if active && self.tab == Tab::OutputJob {
+            if active && self.tab.job_id().is_some() {
                 ui.menu_button("Edit", |ui| self.output_edit_menu(ui));
             }
             if let Some(e) = self.active_drawing() {
@@ -2420,7 +2452,7 @@ impl DesktopApp {
                 }
                 if active
                     && self.tab.library().is_none()
-                    && self.tab != Tab::OutputJob
+                    && self.tab.job_id().is_none()
                     && self.tab != Tab::Bom
                     && self.tab != Tab::Stackup
                     && ui
@@ -2975,7 +3007,7 @@ impl DesktopApp {
                     });
                     return;
                 }
-                if active && self.tab == Tab::OutputJob {
+                if active && self.tab.job_id().is_some() {
                     self.output_tools(ui);
                 }
                 if let Some(e) = self.active_drawing() {
@@ -3549,7 +3581,7 @@ impl DesktopApp {
             Tab::Bom => (DocumentKind::ActiveBom, "ActiveBOM"),
             Tab::Symbols => (DocumentKind::SymbolLibrary, "SCH Library"),
             Tab::Footprints => (DocumentKind::FootprintLibrary, "PCB Library"),
-            Tab::OutputJob => (DocumentKind::OutputJob, "Output Job"),
+            Tab::OutputJob(_) => (DocumentKind::OutputJob, "Output Job"),
         };
         self.state
             .as_ref()
@@ -5664,7 +5696,7 @@ impl DesktopApp {
             | Tab::Footprints
             | Tab::Stackup
             | Tab::Bom
-            | Tab::OutputJob
+            | Tab::OutputJob(_)
             | Tab::Drawing(_) => {
                 ui.label(&state.output_job.name);
                 ui.label("Output settings are in the active Output Job document.");
@@ -5959,7 +5991,7 @@ impl DesktopApp {
     fn toolbar(&mut self, ui: &mut egui::Ui) {
         if matches!(
             self.tab,
-            Tab::Symbols | Tab::Footprints | Tab::Stackup | Tab::Bom | Tab::OutputJob
+            Tab::Symbols | Tab::Footprints | Tab::Stackup | Tab::Bom | Tab::OutputJob(_)
         ) {
             return;
         }
@@ -6221,10 +6253,16 @@ impl DesktopApp {
             ui.label("Opening project…");
             return;
         };
-        if self.tab == Tab::OutputJob {
-            let state = state.clone();
+        if let Some(id) = self.tab.job_id() {
+            let Ok(mut state) = state.job_view(id) else {
+                ui.label("Output Job unavailable");
+                return;
+            };
+            if let Some(full) = &self.documents.full_schematic {
+                state.schematic.clone_from(full);
+            }
             egui::ScrollArea::both()
-                .id_salt("output_job")
+                .id_salt(("output_job", id))
                 .show(ui, |ui| self.output_job_editor(ui, &state));
             return;
         }
@@ -8296,7 +8334,7 @@ impl DesktopApp {
                     | Tab::Footprints
                     | Tab::Stackup
                     | Tab::Bom
-                    | Tab::OutputJob
+                    | Tab::OutputJob(_)
                     | Tab::Drawing(_) => None,
                 };
                 if let Some((position, rotation)) = component {
@@ -10647,7 +10685,7 @@ fn bounds(state: &ProjectState, tab: Tab) -> (Point, Point) {
         | Tab::Footprints
         | Tab::Stackup
         | Tab::Bom
-        | Tab::OutputJob
+        | Tab::OutputJob(_)
         | Tab::Drawing(_) => {}
     }
     let margin = (5.0 * NATIVE_PER_MM) as i64;
@@ -10764,7 +10802,7 @@ fn object_position(state: &ProjectState, tab: Tab, id: Id) -> Option<Point> {
         | Tab::Footprints
         | Tab::Stackup
         | Tab::Bom
-        | Tab::OutputJob
+        | Tab::OutputJob(_)
         | Tab::Drawing(_) => None,
     }
 }
@@ -13636,7 +13674,10 @@ mod workspace_tests {
         let board = engine.snapshot();
         let pad = board.pcb.pads.first().expect("fixture pad");
         assert_ne!(object_position(board, Tab::Pcb, pad.id), None);
-        assert_eq!(object_position(board, Tab::OutputJob, pad.id), None);
+        assert_eq!(
+            object_position(board, Tab::OutputJob(eda_model::Id::nil()), pad.id),
+            None
+        );
         let mut camera = Camera::fit(
             Rect::from_min_size(Pos2::ZERO, Vec2::new(500.0, 300.0)),
             (Point::new(0, 0), Point::new(10_000_000, 10_000_000)),

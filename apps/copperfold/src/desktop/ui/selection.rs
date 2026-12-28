@@ -105,7 +105,7 @@ pub(super) fn retain_present(ids: &mut Vec<Id>, state: &ProjectState, tab: Tab) 
         | Tab::Footprints
         | Tab::Stackup
         | Tab::Bom
-        | Tab::OutputJob
+        | Tab::OutputJob(_)
         | Tab::Drawing(_) => {}
     }
     ids.retain(|id| found.contains(id));

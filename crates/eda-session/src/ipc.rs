@@ -211,6 +211,8 @@ pub enum Operation {
         drill: bool,
     },
     OutputsGenerate {
+        #[serde(default)]
+        job_id: Option<Id>,
         destination: PathBuf,
         checked_revision: ProjectRevision,
     },

@@ -534,7 +534,11 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
     if tool == "eda.release_inspect" {
         properties.insert("path".into(), json!({"type":"string"}));
     }
+    if tool.starts_with("eda.outputs_") {
+        properties.insert("job_id".into(),json!({"type":"string","format":"uuid","description":"Output document UUID from outputs_get files. Omit for primary."}));
+    }
     if tool == "eda.outputs_edit" {
+        let template = json!({"type":"object","required":["source","content"],"properties":{"source":{"type":"string"},"content":{"type":"object","required":["format","title","revision","columns"],"properties":{"format":{"const":"copperfold-bom-1"},"title":{"type":"string"},"revision":{"type":"string"},"columns":{"type":"array","minItems":2,"maxItems":16,"items":{"type":"object","required":["field","heading"]}}}}}});
         let generator = json!({"enum":eda_model::outputs::Generator::ALL});
         let removable: Vec<_> = eda_model::outputs::Generator::ALL
             .into_iter()
@@ -553,7 +557,7 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
  {"required":["action","generator"],"properties":{"action":{"const":"add"},"generator":generator}},
  {"required":["action","separate"],"properties":{"action":{"const":"set_separate"},"separate":{"type":"boolean"}}},
  {"required":["action","generator","variant_id"],"properties":{"action":{"const":"set_population"},"generator":generator,"variant_id":{"type":["string","null"]}}},
- {"required":["action","generator","report","flags"],"properties":{"action":{"const":"configure_report"},"generator":{"enum":["bom","pick_place"]},"report":{"type":"object","properties":{"columns":{"type":"array","items":{"type":"string"}},"designators":{"type":"array","items":{"type":"string"}},"bottom":{"type":["boolean","null"]},"exclude_filter":{"type":"boolean"},"flat":{"type":"boolean"},"no_bom":{"type":"boolean"},"show_units":{"type":"boolean"},"space":{"type":"boolean"},"text":{"type":"boolean"},"omit_csv":{"type":"boolean"},"placement_origin_nm":{"type":"array","minItems":2,"maxItems":2,"items":{"type":"integer","minimum":-1000000000000i64,"maximum":1000000000000i64}}},"description":"columns (ordered strings), designators (exact strings), bottom (bool or null), exclude_filter, flat, no_bom, show_units, space, text, omit_csv (booleans)"},"flags":{"type":"array","items":{"enum":["bom_not_fitted","placement_centers","placement_pad_one","placement_mils","flip_bottom_y"]}}}},
+ {"required":["action","generator","report","flags"],"properties":{"action":{"const":"configure_report"},"generator":{"enum":["bom","pick_place"]},"report":{"type":"object","properties":{"pdf":{"type":"boolean"},"template":template,"columns":{"type":"array","items":{"type":"string"}},"designators":{"type":"array","items":{"type":"string"}},"bottom":{"type":["boolean","null"]},"exclude_filter":{"type":"boolean"},"flat":{"type":"boolean"},"no_bom":{"type":"boolean"},"show_units":{"type":"boolean"},"space":{"type":"boolean"},"text":{"type":"boolean"},"omit_csv":{"type":"boolean"},"placement_origin_nm":{"type":"array","minItems":2,"maxItems":2,"items":{"type":"integer","minimum":-1000000000000i64,"maximum":1000000000000i64}}},"description":"columns (ordered strings), designators (exact strings), bottom (bool or null), exclude_filter, flat, no_bom, show_units, space, text, omit_csv (booleans)"},"flags":{"type":"array","items":{"enum":["bom_not_fitted","placement_centers","placement_pad_one","placement_mils","flip_bottom_y"]}}}},
  {"required":["action","registration","layers"],"properties":{"action":{"enum":["configure_plots","configure_reviewed_plots"]},"all_copper":{"type":"boolean"},"layers":{"type":"array","uniqueItems":true,"items":{"type":"string"}},"registration":{"type":"object","additionalProperties":false,"required":["format","zeroes","x2","absolute","origin_nm"],"properties":{"format":{"enum":eda_model::outputs::Grid::ALL},"zeroes":{"enum":["keep","suppress_leading","suppress_trailing"]},"x2":{"type":"boolean"},"absolute":{"type":"boolean"},"origin_nm":{"type":"array","minItems":2,"maxItems":2,"items":{"type":"integer"},"description":"Relative X,Y in nm. Use [0,0] for absolute."}}}}},
  {"required":["action","links"],"properties":{"action":{"const":"set_links"},"links":{"type":"array","uniqueItems":true,"items":generator}}}
  ]}));
@@ -1170,7 +1174,7 @@ fn definitions() -> Vec<Tool> {
         ("eda.documentation_get","Read print profiles, drawing documents, a suggested linked layout, feature IDs for dimensions, allowed kinds, and stale state.",vec![]),
         ("eda.documentation_set","Replace the complete documentation book in the Output Job. Preserve other drawings. Use refresh true after reviewing board edits.",vec!["expected_revision","book"]),
         ("eda.documentation_pdf","Publish schematics, pcb or drawings from the expected snapshot to a new .pdf file. Refuses stale drawing sources and broken references.",vec!["expected_revision","source","destination"]),
-        ("eda.outputs_get","Read active profile, ordered folder and PDF links, job settings and inactive jobs.",vec![]),
+        ("eda.outputs_get","List registered output files, then read the requested document’s active profile, job settings, ordered links and inactive profiles. Omit job_id to read the primary.",vec![]),
         ("eda.outputs_edit","Edit the selected job or container. select_folder and delete_folder also handle PDF containers. Add rows before setting ordered links. Delete requires the selected ID.",vec!["expected_revision","edit"]),
         ("eda.outputs_set", "Configure first-slice Gerber layers, drill, and DRC report with expected_revision.", vec!["expected_revision", "gerber_layers", "drill_enabled", "drc_enabled"]),
         ("eda.ipc2581", "Write a new IPC-2581 A base-board electrical review file to an absolute path at expected_revision. Two layers only. Omits mask, paste, legend, mechanical, BOM and AVL. No release validation.", vec!["expected_revision", "destination","units","precision"]),
@@ -1882,7 +1886,10 @@ let boards=match args.get("boards"){None=>state.active_bom.as_ref().map_or(1,|d|
  let snapshot=self.client.request(Operation::Snapshot).map_err(|e|e.to_string())?;
  let s:eda_model::ProjectState=serde_json::from_value(snapshot.result.ok_or("No project")?).map_err(|e|e.to_string())?;
  s.manifest.require(&[eda_model::DocumentKind::OutputJob])?;
- return Ok(CallToolResult::structured(json!({"project_revision":snapshot.project_revision,"registration":eda_engine::export::effective_registration(&s).unwrap_or_default(),"active":eda_engine::outputs::profile(&s),"job":s.output_job})));
+ let files=eda_engine::outputs::directory(&s);
+ let s=if args.contains_key("job_id"){s.job_view(arg_id(&args,"job_id")?)?}else{s};
+ if s.output_job.id.is_nil(){return Ok(CallToolResult::structured(json!({"project_revision":snapshot.project_revision,"files":files,"job":null})));}
+ return Ok(CallToolResult::structured(json!({"project_revision":snapshot.project_revision,"files":files,"registration":eda_engine::export::effective_registration(&s).unwrap_or_default(),"active":eda_engine::outputs::profile(&s),"job":s.output_job})));
  }
             "eda.ipc2581" => {
                 let checked_revision=arg_revision(&mut args)?;
@@ -1906,7 +1913,7 @@ let boards=match args.get("boards"){None=>state.active_bom.as_ref().map_or(1,|d|
             "eda.outputs_generate" => {
                 let checked_revision = arg_revision(&mut args)?;
                 let path = args.get("destination").and_then(Value::as_str).ok_or("missing destination")?;
-                self.client.request(Operation::OutputsGenerate { destination: std::path::absolute(path).map_err(|e|e.to_string())?, checked_revision })
+                self.client.request(Operation::OutputsGenerate {job_id:args.contains_key("job_id").then(||arg_id(&args,"job_id")).transpose()?, destination: std::path::absolute(path).map_err(|e|e.to_string())?, checked_revision })
             }
             "eda.eco_execute" => {
                 let expected_revision = arg_revision(&mut args)?;
@@ -2049,12 +2056,14 @@ let boards=match args.get("boards"){None=>state.active_bom.as_ref().map_or(1,|d|
                     }
                 }
                 let review=if name=="eda.library_use_revision"{Some(args.remove("review").ok_or(REVIEW_RETRY)?)}else{None};
+                let job_id=if name.starts_with("eda.outputs_"){args.remove("job_id").map(serde_json::from_value).transpose().map_err(|e|e.to_string())?}else{None};
                 let payload = json!({"operation":command_name,"args":args});
                 let mut command: Command = if matches!(name,"eda.pcb_move_component"|"eda.pcb_board_tools"|"eda.connections"|"eda.schematic_put_generic"|"eda.schematic_paste_selection"|"eda.library_update_units"|"eda.library_use_revision"){
                     strict::decode(&payload)?
                 }else{
                     serde_json::from_value(payload).map_err(|error|error.to_string())?
                 };
+                if let Some(job_id)=job_id{command=Command::ForOutputJob{job_id,operation:Box::new(command)};}
                 if let Command::UseRevision{entry,target}=&command {
                     let expected=revision_review(self.client.record.project_id,expected_revision,entry,target)?;
                     if review.as_ref().and_then(Value::as_str)!=Some(expected.as_str()){return Err(REVIEW_RETRY.into());}

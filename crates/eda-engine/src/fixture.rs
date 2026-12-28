@@ -658,6 +658,8 @@ fn build_power_io(starter_library: bool) -> ProjectState {
         footprints,
         active_bom: None,
         drawings: Default::default(),
+        other_jobs: Default::default(),
+        unavailable_jobs: Default::default(),
         output_job,
     };
     layout_power_io_schematic(&mut state);
@@ -919,6 +921,8 @@ pub fn project_only(name: &str) -> ProjectState {
         footprints: Default::default(),
         active_bom: None,
         drawings: Default::default(),
+        other_jobs: Default::default(),
+        unavailable_jobs: Default::default(),
         output_job: Default::default(),
     }
 }

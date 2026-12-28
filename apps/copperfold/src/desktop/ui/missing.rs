@@ -15,7 +15,7 @@ pub(super) struct Panel {
     replace: Option<Choice>,
     plan: Option<Plan>,
     message: String,
-    open: bool,
+    pub(super) open: bool,
     selection: String,
     inspection: String,
     issue: Option<String>,
@@ -31,7 +31,7 @@ impl Panel {
         self.message.clear();
         self.choices.insert(choice.name.clone(), choice);
     }
-    fn offer(&mut self, result: Result<Choice>) {
+    pub(super) fn offer(&mut self, result: Result<Choice>) {
         self.plan = None;
         self.open = true;
         match result {
@@ -129,7 +129,7 @@ impl Panel {
             match d.kind {
                 Pcb => serde_json::to_string_pretty(&state.pcb),
                 Schematic => serde_json::to_string_pretty(&state.schematic.document(d.id)),
-                OutputJob => serde_json::to_string_pretty(&state.output_job),
+                OutputJob => serde_json::to_string_pretty(&state.job(d.id)),
                 Drawing => serde_json::to_string_pretty(&state.drawings.get(&d.id)),
                 ActiveBom => serde_json::to_string_pretty(&state.active_bom),
                 SymbolLibrary => serde_json::to_string_pretty(&state.symbols),
@@ -236,7 +236,12 @@ impl DesktopApp {
             }
             return true;
         }
-        if !manage_missing() {
+        if !manage_missing()
+            && !self
+                .state
+                .as_ref()
+                .is_some_and(|s| s.manifest.job_ids().next().is_some())
+        {
             return false;
         }
         let Some(host) = &self._host else {
@@ -260,7 +265,17 @@ impl DesktopApp {
             }
             self.missing.issue = issue;
         }
-        let names = self.documents.nav.insight.missing.clone();
+        let mut names = self.documents.nav.insight.missing.clone();
+        if !manage_missing() {
+            names.retain(|name| {
+                self.state.as_ref().is_some_and(|s| {
+                    s.manifest
+                        .documents
+                        .iter()
+                        .any(|d| d.kind == eda_model::DocumentKind::OutputJob && &d.path == name)
+                })
+            });
+        }
         if names.is_empty() && !self.missing.open {
             if let Some(msg) = &self.missing.issue {
                 egui::Panel::top("source problem").show(ui, |ui| {
@@ -290,12 +305,12 @@ impl DesktopApp {
             .manifest
             .documents
             .iter()
-            .any(|d| names.contains(&d.path));
+            .any(|d| names.contains(&d.path) && d.kind != eda_model::DocumentKind::OutputJob);
         if !required && !self.missing.open {
             egui::Panel::top("missing attachments").show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(format!(
-                        "Messages · Missing attachment(s) · {}",
+                        "Messages · Unavailable files · {}",
                         names.iter().cloned().collect::<Vec<_>>().join(", ")
                     ));
                     self.missing.open = ui.button("Repair…").clicked();

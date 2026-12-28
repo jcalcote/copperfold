@@ -340,6 +340,17 @@ pub(super) fn document_icon(p: &egui::Painter, center: Pos2, kind: &str, color: 
             }
             line(-2., -3., -2., 6., ink);
         }
+        "PDF" => {
+            page(-5., -7.);
+            block(-7., -3., 14., 7., Color32::from_rgb(191, 42, 49));
+            p.text(
+                center,
+                egui::Align2::CENTER_CENTER,
+                "PDF",
+                egui::FontId::proportional(6.),
+                white,
+            );
+        }
         "Output Job" | "Output Job File" => {
             block(-7., -5., 12., 9., gold);
             block(0., 0., 8., 7., blue);

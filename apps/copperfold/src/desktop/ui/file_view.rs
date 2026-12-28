@@ -124,7 +124,7 @@ impl DesktopApp {
         let (class, kind) = match m.view {
             Document(Tab::Symbols) => ("Libraries", "Schematic Library Documents"),
             Document(Tab::Footprints) => ("Libraries", "PCB Library Documents"),
-            Document(Tab::OutputJob) => ("Settings", "Output Job Files"),
+            Document(Tab::OutputJob(_)) => ("Settings", "Output Job Files"),
             Constraint(_) => ("Settings", "Constraints"),
             Document(Tab::Drawing(_)) if f.group != 3 => ("Documentation", "Draftsman Documents"),
             Free(_) => {

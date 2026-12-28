@@ -317,13 +317,17 @@ fn stage_revision_retains_inactive_and_changed_libraries() {
     let empty = fixture::project_only("Empty");
     let populated = fixture::empty_project("Parts");
     let mut engine = Engine::new(empty.clone());
-    engine.stage_revision(populated.clone(), "Load parts".into(), Origin::Desktop);
+    engine
+        .stage_revision(populated.clone(), "Load parts".into(), Origin::Desktop)
+        .unwrap();
     engine.execute(engine.revision(), edit(1)).unwrap();
     assert_eq!(copies(&engine.undo), (2, 2));
     let mut updated = engine.snapshot().clone();
     updated.symbols.symbols[0].name.push_str(" revised");
     updated.footprints.footprints[0].name.push_str(" revised");
-    engine.stage_revision(updated.clone(), "Revise parts".into(), Origin::Mcp);
+    engine
+        .stage_revision(updated.clone(), "Revise parts".into(), Origin::Mcp)
+        .unwrap();
     for _ in 0..3 {
         let transaction_id = engine.undo_tip().unwrap();
         engine

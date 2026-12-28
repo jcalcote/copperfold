@@ -165,7 +165,7 @@ struct Preview {
 }
 impl DesktopApp {
     fn publication(&mut self, mode: Mode) -> Option<Editor> {
-        let mut source = Box::new(self.state.as_ref()?.clone());
+        let mut source = Box::new(self.output_view()?);
         if let Some(full) = &self.documents.full_schematic {
             source.schematic.clone_from(full);
         }
@@ -236,7 +236,7 @@ impl DesktopApp {
         let mode = match self.tab {
             Tab::Drawing(_) => Mode::Drawing,
             Tab::Pcb => Mode::Board,
-            Tab::Symbols | Tab::Footprints | Tab::Stackup | Tab::Bom | Tab::OutputJob => {
+            Tab::Symbols | Tab::Footprints | Tab::Stackup | Tab::Bom | Tab::OutputJob(_) => {
                 self.status = "Choose a documentation output to configure in the Output Job".into();
                 return;
             }
@@ -398,7 +398,8 @@ impl DesktopApp {
             return;
         };
         e.poll_jobs(ctx);
-        let stale = e.revision != self.revision;
+        let wrong_job = e.job && self.tab.job_id() != Some(e.source.output_job.id);
+        let stale = wrong_job || e.revision != self.revision;
         let idle = e.output.is_none();
         let mut close = false;
         let mut apply = false;
@@ -431,7 +432,12 @@ impl DesktopApp {
                     ui.visuals_mut().widgets.active.bg_stroke =
                         egui::Stroke::new(1.5, Color32::LIGHT_BLUE);
                 }
-                if stale {
+                if wrong_job {
+                    ui.colored_label(
+                        Color32::YELLOW,
+                        "Return to the original output job to apply print settings.",
+                    );
+                } else if stale {
                     ui.horizontal(|ui| {
                         ui.colored_label(
                             Color32::YELLOW,
@@ -645,7 +651,7 @@ impl DesktopApp {
         if reload {
             if e.job {
                 self.open_publication(e.mode, true);
-            } else if self.tab == Tab::OutputJob {
+            } else if self.tab.job_id().is_some() {
                 self.status = "Select a source document and use Print again.".into();
             } else {
                 self.print_active();

@@ -1,0 +1,11 @@
+{
+  "format": "copperfold-bom-1",
+  "title": "Power IO assembly",
+  "revision": "A3",
+  "columns": [
+    {"field":"Designators","heading":"References"},
+    {"field":"Quantity","heading":"Qty"},
+    {"field":"Comment","heading":"Value"},
+    {"field":"Footprint","heading":"Package"}
+  ]
+}

@@ -127,6 +127,8 @@ fn empty_project() -> (ProjectState, Id, Id) {
         },
         active_bom: None,
         drawings: Default::default(),
+        other_jobs: Default::default(),
+        unavailable_jobs: Default::default(),
         output_job: OutputJob {
             registration: None,
             layout: None,

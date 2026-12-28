@@ -136,9 +136,21 @@ fn decode_snapshot<'a>(
     let mut drawings = std::collections::BTreeMap::new();
     let mut active_bom = None;
     let mut output_job = None;
+    let mut other_jobs = std::collections::BTreeMap::new();
+    let mut unavailable_jobs = std::collections::BTreeMap::new();
+    let primary = manifest.primary_job();
+    let mut replacing_job = false;
     let mut resolved_paths = HashSet::new();
     for reference in &manifest.documents {
         let path = if let Some(root) = root {
+            if reference.kind == DocumentKind::OutputJob
+                && !root.join(&reference.path).try_exists()?
+            {
+                crate::recovery::safe(&root.join(&reference.path))
+                    .map_err(|e| FormatError::Invalid(e.to_string()))?;
+                unavailable_jobs.insert(reference.id, "Missing".to_string());
+                continue;
+            }
             if inspection {
                 let file = root.join(&reference.path);
                 crate::recovery::safe(&file).map_err(|e| FormatError::Invalid(e.to_string()))?;
@@ -235,23 +247,65 @@ fn decode_snapshot<'a>(
                 }
             }
             DocumentKind::OutputJob => {
-                let job = match alternate {
-                    Some(bytes) => parse_output_job(
-                        std::str::from_utf8(bytes)
-                            .map_err(|e| FormatError::Invalid(e.to_string()))?,
-                    )?,
-                    None => parse_output_job(&fs::read_to_string(&path)?)?,
+                replacing_job |= alternate.is_some();
+                let read = || -> Result<_, FormatError> {
+                    let job = match alternate {
+                        Some(bytes) => parse_output_job(
+                            std::str::from_utf8(bytes)
+                                .map_err(|e| FormatError::Invalid(e.to_string()))?,
+                        )?,
+                        None => parse_output_job(&fs::read_to_string(&path)?)?,
+                    };
+                    if alternate.is_none()
+                        && job.revision < manifest.job_revision_floor(reference.id)
+                    {
+                        return Err(FormatError::Invalid("Stale output job revision".into()));
+                    }
+                    if job.id != reference.id || job.revision == u64::MAX {
+                        return Err(FormatError::Invalid(
+                            "Output job identity or revision mismatch".into(),
+                        ));
+                    }
+                    Ok(job)
                 };
-                if job.id != reference.id {
-                    return Err(FormatError::Invalid("output job ID mismatch".into()));
-                }
-                if output_job.replace(job).is_some() {
-                    return Err(FormatError::Invalid(
-                        "multiple output jobs not yet supported".into(),
-                    ));
+                match read() {
+                    Ok(j) if primary == Some(j.id) => output_job = Some(j),
+                    Ok(j) => {
+                        other_jobs.insert(j.id, j);
+                    }
+                    Err(e) if alternate.is_none() => {
+                        unavailable_jobs.insert(reference.id, format!("Incompatible · {e}"));
+                    }
+                    Err(e) => return Err(e),
                 }
             }
         }
+    }
+    // Neither registration order nor the default file proves profile ownership.
+    // Only a legacy implicit profile derives its ID from its document. Reviewed
+    // substitutions must pass full validation instead of silently losing files.
+    if root.is_some() && !inspection && !replacing_job {
+        let mut owners = std::collections::HashMap::new();
+        for j in output_job.iter().chain(other_jobs.values()) {
+            let active = j.layout.as_ref().map_or(j.id, |l| l.active.id);
+            for profile in std::iter::once(active).chain(
+                j.layout
+                    .iter()
+                    .flat_map(|l| l.inactive.iter().map(|(p, _)| p.id)),
+            ) {
+                let owner = (j.id, j.layout.is_none());
+                if let Some(other) = owners.insert(profile, owner) {
+                    for (id, implicit) in [other, owner] {
+                        if !implicit {
+                            unavailable_jobs
+                                .insert(id, "Incompatible · Duplicate output profile ID".into());
+                        }
+                    }
+                }
+            }
+        }
+        output_job = output_job.filter(|j| !unavailable_jobs.contains_key(&j.id));
+        other_jobs.retain(|id, _| !unavailable_jobs.contains_key(id));
     }
     if !manifest.valid_membership()
         || (!inspection && manifest.has(DocumentKind::Schematic) && schematic.is_none())
@@ -290,6 +344,8 @@ fn decode_snapshot<'a>(
         footprints: footprints.unwrap_or_default(),
         drawings,
         active_bom,
+        other_jobs,
+        unavailable_jobs,
         output_job: output_job.unwrap_or_default(),
     };
     bind_legacy_variations(&mut state.manifest, &state.schematic)?;
@@ -539,7 +595,6 @@ pub fn validate_project(state: &ProjectState) -> Result<(), FormatError> {
     }
     for (kind, id) in [
         (DocumentKind::Pcb, state.pcb.id),
-        (DocumentKind::OutputJob, state.output_job.id),
         (DocumentKind::SymbolLibrary, state.symbols.id),
         (DocumentKind::FootprintLibrary, state.footprints.id),
     ] {
@@ -594,6 +649,40 @@ pub fn validate_project(state: &ProjectState) -> Result<(), FormatError> {
             Ok(())
         }
     };
+    let mut profiles = HashSet::new();
+    let primary = state.manifest.primary_job();
+    if (state.manifest.has(DocumentKind::OutputJob) && primary.is_none())
+        || state.manifest.job_ids().count() != state.jobs().count() + state.unavailable_jobs.len()
+        || primary
+            .filter(|id| !state.unavailable_jobs.contains_key(id))
+            .unwrap_or_default()
+            != state.output_job.id
+    {
+        return Err(FormatError::Invalid(
+            "Invalid primary output job or registration".into(),
+        ));
+    }
+    for id in state.manifest.job_ids() {
+        unique(id)?;
+        if state.unavailable_jobs.contains_key(&id) {
+            continue;
+        }
+        let job = state
+            .job(id)
+            .filter(|j| j.id == id)
+            .ok_or_else(|| FormatError::Invalid("Missing output job".into()))?;
+        let first = job.layout.as_ref().map_or(id, |l| l.active.id);
+        if !profiles.insert(first)
+            || job
+                .layout
+                .as_ref()
+                .is_some_and(|l| l.inactive.iter().any(|(p, _)| !profiles.insert(p.id)))
+        {
+            return Err(FormatError::Invalid(
+                "Duplicate output profile ID across job files".into(),
+            ));
+        }
+    }
     for &id in state.manifest.attachments.keys() {
         unique(id)?;
     }
@@ -642,7 +731,6 @@ pub fn validate_project(state: &ProjectState) -> Result<(), FormatError> {
         state.pcb.id,
         state.symbols.id,
         state.footprints.id,
-        state.output_job.id,
         state.pcb.board.id,
     ] {
         if !id.is_nil() {
@@ -1566,13 +1654,13 @@ fn render_member(
             ));
         }
         DocumentKind::OutputJob => {
-            if reference.id != state.output_job.id {
+            let Some(job) = state.job(reference.id) else {
                 return Err(FormatError::Invalid("output job reference ID".into()));
-            }
+            };
             return Ok((
                 path,
-                state.output_job.revision,
-                write_output_job(&state.output_job)?.into_bytes(),
+                job.revision,
+                write_output_job(job)?.into_bytes(),
                 false,
             ));
         }
@@ -2061,7 +2149,9 @@ fn replace_group(
     eda_model::requirements::native(state).map_err(FormatError::Invalid)?;
     let mut pending = Vec::new();
     for reference in &state.manifest.documents {
-        if !includes(reference.id) {
+        if !includes(reference.id)
+            || (ids.is_none() && state.unavailable_jobs.contains_key(&reference.id))
+        {
             continue;
         }
         let (path, revision, bytes, binary) = render_member(

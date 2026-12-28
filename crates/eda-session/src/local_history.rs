@@ -23,14 +23,17 @@ fn document(
             d.id == id
                 && matches!(
                     d.kind,
-                    DocumentKind::ActiveBom
+                    DocumentKind::OutputJob
+                        | DocumentKind::ActiveBom
                         | DocumentKind::Pcb
                         | DocumentKind::Schematic
                         | DocumentKind::Drawing
                 )
         })
         .ok_or_else(|| {
-            FormatError::Invalid("Expected a project schematic, ActiveBOM, drawing or PCB".into())
+            FormatError::Invalid(
+                "Expected a project schematic, ActiveBOM, output job, drawing or PCB".into(),
+            )
         })?;
     Ok((doc.kind, manifest_path.with_file_name(&doc.path)))
 }
@@ -104,6 +107,15 @@ pub fn restore(
         return Err(FormatError::Invalid("Invalid archive".into()));
     }
     check_version(&doc, id, &archive)?;
+    if kind == DocumentKind::OutputJob {
+        let job = eda_format::manifest::parse_output_job(&std::fs::read_to_string(archive)?)?;
+        if job.id != id || state.job(id).is_none() {
+            return Err(FormatError::Invalid(
+                "Wrong or unavailable Output Job".into(),
+            ));
+        }
+        return Ok(Command::RestoreOutputJob { job: Box::new(job) });
+    }
     if kind == DocumentKind::ActiveBom {
         let doc = eda_format::project_io::parse_bom(&std::fs::read(archive)?)?;
         if doc.id != id {

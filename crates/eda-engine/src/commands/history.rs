@@ -15,6 +15,8 @@ pub(super) struct Snapshot {
     pcb: Pcb,
     symbols: Arc<SymbolLibrary>,
     footprints: Arc<FootprintLibrary>,
+    pub(super) other_jobs: BTreeMap<Id, OutputJob>,
+    unavailable_jobs: BTreeMap<Id, String>,
     pub(super) output_job: OutputJob,
     drawings: BTreeMap<Id, DrawingFile>,
 }
@@ -41,6 +43,8 @@ impl Snapshot {
             pcb,
             symbols,
             footprints,
+            other_jobs,
+            unavailable_jobs,
             output_job,
             drawings,
         } = std::mem::replace(current, next);
@@ -52,6 +56,8 @@ impl Snapshot {
             pcb,
             symbols: share(symbols, prior.map(|p| &p.symbols)),
             footprints: share(footprints, prior.map(|p| &p.footprints)),
+            other_jobs,
+            unavailable_jobs,
             output_job,
             drawings,
         }
@@ -65,6 +71,8 @@ impl Snapshot {
             pcb: self.pcb,
             symbols: Arc::unwrap_or_clone(self.symbols),
             footprints: Arc::unwrap_or_clone(self.footprints),
+            other_jobs: self.other_jobs,
+            unavailable_jobs: self.unavailable_jobs,
             output_job: self.output_job,
             drawings: self.drawings,
         }

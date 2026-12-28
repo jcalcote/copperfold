@@ -472,6 +472,14 @@ impl Engine {
                     }
                 }
                 if !native_files.is_empty() {
+                    if let Some(id) = self.state.manifest.primary_job() {
+                        next.manifest.pin_primary_job(id);
+                    } else {
+                        ensure!(
+                            next.manifest.job_ids().count() <= 1,
+                            "Add a primary job first"
+                        );
+                    }
                     design = true;
                     native::add(
                         &mut next,
@@ -481,6 +489,13 @@ impl Engine {
                         &mut notes,
                         &mut generated,
                     )?;
+                    for id in next.manifest.job_ids().collect::<Vec<_>>() {
+                        if self.state.job(id).is_none()
+                            && let Some(j) = next.job(id)
+                        {
+                            next.manifest.record_job_revision(id, j.revision);
+                        }
+                    }
                     for (name, _) in &generated {
                         let dest = relative(root, name)?;
                         ensure!(independent(&dest, project)?, "Another owner · {name}");
@@ -528,7 +543,7 @@ impl Engine {
         if design {
             next.manifest.update_membership();
             native::dependencies(&self.state, &next, &mut notes)?;
-            if next.output_job.id != self.state.output_job.id && !next.output_job.id.is_nil() {
+            if next.jobs().any(|j| self.state.job(j.id).is_none()) {
                 for (profile, name) in crate::release::jobs(&next) {
                     for path in profile.copies {
                         if self.state.manifest.attachments.values().any(|p| *p == path) {

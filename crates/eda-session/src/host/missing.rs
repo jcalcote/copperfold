@@ -159,13 +159,28 @@ impl Disk {
     }
     // Poll only metadata for the tree. Authoritative operations recheck bytes.
     pub(super) fn incomplete(&self, path: &Path, saved: &ProjectState) -> bool {
+        self.incomplete_for(path, saved, None)
+    }
+    pub(super) fn incomplete_for(
+        &self,
+        path: &Path,
+        saved: &ProjectState,
+        generating: Option<eda_model::Id>,
+    ) -> bool {
         let mut baseline = self.missing.lock().unwrap();
         for d in &saved.manifest.documents {
             if absent(&path.with_file_name(&d.path)) {
                 baseline.lost.insert(d.path.clone());
             }
         }
-        !baseline.lost.is_empty()
+        baseline.lost.iter().any(|name| {
+            !saved.manifest.documents.iter().any(|d| {
+                d.path == *name
+                    && (saved.unavailable_jobs.contains_key(&d.id)
+                        || d.kind == DocumentKind::OutputJob
+                            && generating.is_some_and(|id| id != d.id))
+            })
+        })
     }
     pub(super) fn check_sources(&self, path: &Path, saved: &ProjectState) -> Result<()> {
         let members = self.members.lock().unwrap();
@@ -437,7 +452,18 @@ impl Host {
                 b.missing_attachments.insert(name.clone());
             }
         }
-        b.lost.union(&b.missing_attachments).cloned().collect()
+        b.lost
+            .union(&b.missing_attachments)
+            .cloned()
+            .chain(
+                saved
+                    .manifest
+                    .documents
+                    .iter()
+                    .filter(|d| saved.unavailable_jobs.contains_key(&d.id))
+                    .map(|d| d.path.clone()),
+            )
+            .collect()
     }
     pub fn source_issue(&self) -> Option<String> {
         let engine = self.engine.lock().unwrap();
@@ -504,7 +530,11 @@ impl Host {
             let dest = path.with_file_name(name);
             repair_path(path, name)?;
             if doc.is_some() {
-                ensure!(baseline.lost.contains(name), "Not missing");
+                ensure!(
+                    baseline.lost.contains(name)
+                        || doc.is_some_and(|d| saved.unavailable_jobs.contains_key(&d.id)),
+                    "Not missing"
+                );
             } else {
                 ensure!(
                     baseline.missing_attachments.contains(name) || absent(&dest),
@@ -533,6 +563,10 @@ impl Host {
                                 "Restore required sheet first"
                             );
                         }
+                        ensure!(
+                            m.job_ids().count() < 2 || m.primary_job() != Some(d.id),
+                            "Cannot remove the primary job first"
+                        );
                         m.documents.retain(|d| d.path != *name);
                     } else {
                         m.attachments.retain(|_, p| p != name);
@@ -542,7 +576,15 @@ impl Host {
                 }
                 Action::Relink(f, next) => {
                     repair_path(path, next)?;
-                    ensure!(!dest.try_exists()?, "Original file returned");
+                    if dest.try_exists()? {
+                        let old = Input::read(&dest)?;
+                        ensure!(
+                            doc.is_some_and(|d| saved.unavailable_jobs.contains_key(&d.id))
+                                && baseline.hashes.get(name) == Some(&recovery::digest(&old.bytes)),
+                            "Original file returned"
+                        );
+                        inputs.push(old);
+                    }
                     ensure!(
                         !m.documents
                             .iter()
@@ -611,6 +653,44 @@ impl Host {
             manifest::write_project(&m)?;
         }
         let next = project_io::recovery_snapshot(m, &files)?;
+        // Replacing one conflicting job can bring a second file back into
+        // service. Check and disclose every reactivated owner in the plan.
+        for d in original.documents.iter().filter(|d| {
+            d.kind == DocumentKind::OutputJob
+                && (saved.unavailable_jobs.contains_key(&d.id)
+                    || choices.iter().any(|choice| choice.name == d.path))
+        }) {
+            let Some(job) = next.job(d.id) else { continue };
+            eda_engine::outputs::validate_file(&next, d.id)?;
+            let target = next
+                .manifest
+                .documents
+                .iter()
+                .find(|n| n.id == d.id)
+                .unwrap();
+            let dir = history::member_dir(path.parent().unwrap(), &original, d.id)?;
+            let mut floor = saved
+                .job(d.id)
+                .map_or(0, |j| j.revision)
+                .max(original.job_revision_floor(d.id));
+            for prior in history::retained_in(&dir)? {
+                recovery::safe(&prior)?;
+                if let Ok(old) = manifest::parse_output_job(&fs::read_to_string(&prior)?)
+                    && old.id == d.id
+                {
+                    floor = floor.max(old.revision.saturating_add(1));
+                }
+            }
+            ensure!(
+                job.revision >= floor,
+                "Stale output job revision {}. Locate revision {floor} or later",
+                job.revision
+            );
+            notes.push(format!(
+                "Confirm Output Job · {} · {} · revision {} · minimum known revision {floor}",
+                target.path, job.name, job.revision
+            ));
+        }
         for (job, title) in eda_engine::release::jobs(&next) {
             for p in job.copies {
                 ensure!(

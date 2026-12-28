@@ -715,7 +715,7 @@ impl Index {
                 DocumentKind::Schematic if d.id == state.schematic.id => Tab::Schematic,
                 DocumentKind::Schematic => Tab::Child(d.id),
                 DocumentKind::Pcb => Tab::Pcb,
-                DocumentKind::OutputJob => Tab::OutputJob,
+                DocumentKind::OutputJob => Tab::OutputJob(d.id),
                 DocumentKind::Drawing => Tab::Drawing(d.id),
                 DocumentKind::ActiveBom => Tab::Bom,
                 DocumentKind::SymbolLibrary => Tab::Symbols,

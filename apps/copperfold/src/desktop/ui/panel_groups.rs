@@ -889,7 +889,7 @@ mod tests {
         }
         for editor in [
             Editor::Project(None),
-            Editor::Project(Some(Tab::OutputJob)),
+            Editor::Project(Some(Tab::OutputJob(Id::nil()))),
             Editor::Free,
         ] {
             assert!(!editor.available(Properties))

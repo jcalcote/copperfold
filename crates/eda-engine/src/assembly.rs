@@ -817,6 +817,20 @@ pub fn configure(
     Ok(())
 }
 pub fn validate(g: G, r: &Report) -> Result<(), String> {
+    if (r.template.is_some() || r.pdf) && g != G::Bom {
+        return Err("PDF report requires Bill of Materials".into());
+    }
+    if let Some(t) = &r.template {
+        t.check(&r.columns)?;
+        for c in &t.content.columns {
+            if !required(g).contains(&c.field.as_str())
+                && !GENERIC_COLUMNS.contains(&c.field.as_str())
+                && !SOURCING_COLUMNS.contains(&c.field.as_str())
+            {
+                return Err(format!("Unknown BOM field {}", c.field));
+            }
+        }
+    }
     if r.placement_origin_nm.is_some_and(|xy| {
         g != G::PickPlace || xy.iter().any(|n| n.unsigned_abs() > 1_000_000_000_000)
     }) {
@@ -960,17 +974,7 @@ pub fn review(s: &ProjectState, g: G) -> Result<Population, String> {
     if let Some(r) = j.report(g) {
         validate(g, r)?;
         validate_coordinates(r, |f| j.assembly_enabled(f))?;
-        for d in &r.designators {
-            if !crate::channels::occurrences(&s.schematic).any(|(_, _, name)| &name == d)
-                && !(g == G::PickPlace
-                    && s.pcb
-                        .components
-                        .iter()
-                        .any(|c| &c.designator == d && c.standalone.is_some()))
-            {
-                return Err(format!("Unknown designator {d}"));
-            }
-        }
+        validate_designators(s, g, r)?;
     }
     if g != G::Gerber || varied_paste {
         check(v)?
@@ -992,4 +996,23 @@ pub fn review(s: &ProjectState, g: G) -> Result<Population, String> {
             .map_or_else(|| "Base design".into(), |v| v.name.clone()),
         warnings,
     })
+}
+
+pub(crate) fn validate_designators(
+    s: &ProjectState,
+    g: G,
+    r: &eda_model::outputs::Report,
+) -> Result<(), String> {
+    for d in &r.designators {
+        if !crate::channels::occurrences(&s.schematic).any(|(_, _, name)| &name == d)
+            && !(g == G::PickPlace
+                && s.pcb
+                    .components
+                    .iter()
+                    .any(|c| &c.designator == d && c.standalone.is_some()))
+        {
+            return Err(format!("Unknown designator {d}"));
+        }
+    }
+    Ok(())
 }

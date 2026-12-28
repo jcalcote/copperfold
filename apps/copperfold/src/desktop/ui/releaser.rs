@@ -147,7 +147,18 @@ impl Panel {
             ui.text_edit_singleline(&mut self.sources);
         });
         preview(ui, &self.sources, None);
-        let jobs = release::jobs(s);
+        let jobs: Vec<_> = release::profiles(s)
+            .into_iter()
+            .map(|(p, j)| {
+                let path = s
+                    .manifest
+                    .documents
+                    .iter()
+                    .find(|d| d.id == j.id)
+                    .map_or("?", |d| &d.path);
+                (p, format!("{path} · {}", j.name))
+            })
+            .collect();
         ui.collapsing(
             "Source snapshot · Details",
             |ui| match release::source_names(s, path) {
@@ -198,7 +209,7 @@ impl Panel {
                     ui.label("Output Jobs");
                     for (p, name) in &jobs {
                         let mut assigned = set.jobs.contains(&p.id);
-                        if ui.checkbox(&mut assigned, *name).changed() {
+                        if ui.checkbox(&mut assigned, name.as_str()).changed() {
                             if assigned {
                                 set.jobs.push(p.id)
                             } else {
@@ -587,7 +598,9 @@ impl DesktopApp {
             d.error = self.status.clone();
         }
         if edit {
-            self.select_tab(Tab::OutputJob);
+            if let Some(id) = self.state.as_ref().and_then(|s| s.manifest.primary_job()) {
+                self.select_tab(Tab::OutputJob(id));
+            }
             done = true
         }
         if commit {

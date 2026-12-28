@@ -519,7 +519,7 @@ impl ObjectList {
             | Tab::Footprints
             | Tab::Stackup
             | Tab::Bom
-            | Tab::OutputJob
+            | Tab::OutputJob(_)
             | Tab::Drawing(_) => Vec::new(),
         };
         for row in &mut self.rows {

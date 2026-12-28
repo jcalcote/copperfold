@@ -69,6 +69,10 @@ pub struct OutputManifest {
     pub project_revision: ProjectRevision,
     pub document_revisions: BTreeMap<String, u64>,
     pub job_id: Id,
+    #[serde(default)]
+    pub job_file_id: Id,
+    #[serde(default)]
+    pub job_path: Option<String>,
     pub job_settings_sha256: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assembly_variant: Option<ReleasedVariant>,
@@ -1451,7 +1455,7 @@ pub fn direct_settings_name(project: Id, manifest: &Path) -> String {
 /// Keep the profile identity stable for repeatable settings hashes.
 fn direct_snapshot(state: &ProjectState) -> ProjectState {
     let mut snapshot = state.clone();
-    if !state.manifest.has(eda_model::DocumentKind::OutputJob) {
+    if state.output_job.id.is_nil() {
         let key = Sha256::digest(format!("{}:direct-output", state.manifest.id));
         snapshot.output_job = eda_model::OutputJob {
             id: Id::from_slice(&key[..16]).expect("16-byte profile identity"),
@@ -1577,6 +1581,9 @@ fn stage_set(
             .map_err(ExportError::Input)?;
     }
     let job = &state.output_job;
+    if direct.is_none() && job.id.is_nil() {
+        return Err(ExportError::Layout("Output job unavailable"));
+    }
     job.check_layout().map_err(ExportError::Layout)?;
     let profile = crate::outputs::profile(state);
     let f = profile
@@ -2036,6 +2043,12 @@ fn stage_set(
                         crate::assembly::pick_place(state).as_bytes(),
                     )?;
                 }
+                G::Bom if job.report(G::Bom).is_some_and(|r| r.pdf) => {
+                    let bytes = crate::publishing::bom_pages(state)
+                        .and_then(|pages| crate::publishing::pdf(&pages))
+                        .map_err(|e| ExportError::Documentation(e.to_string()))?;
+                    add("Bill of Materials.pdf", &bytes)?;
+                }
                 G::Bom => {
                     add(
                         "bill-of-materials.csv",
@@ -2150,6 +2163,13 @@ fn stage_set(
             project_revision: revision,
             document_revisions,
             job_id: profile.id,
+            job_file_id: job.id,
+            job_path: state
+                .manifest
+                .documents
+                .iter()
+                .find(|d| d.id == job.id)
+                .map(|d| d.path.clone()),
             container,
             populations,
             assembly_variant: state

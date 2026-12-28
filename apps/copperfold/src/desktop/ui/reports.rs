@@ -1,3 +1,4 @@
+mod manager;
 use super::*;
 use crate::desktop::surface;
 use eda_engine::{assembly, export::DirectReport};
@@ -5,6 +6,7 @@ use eda_model::{outputs::Generator as G, project::AssemblyOutput as A};
 use std::{io::Write, path::PathBuf};
 
 pub(super) struct Draft {
+    manager: manager::Manager,
     absolute: bool,
     origin: [String; 2],
     revision: ProjectRevision,
@@ -22,6 +24,15 @@ impl DesktopApp {
         };
         let Some(project) = library_updates::ProjectView::default().get(self, revision) else {
             return;
+        };
+        let project = if direct {
+            project
+        } else {
+            let Some(id) = self.tab.job_id() else { return };
+            let Ok(view) = project.job_view(id) else {
+                return;
+            };
+            std::sync::Arc::new(view)
         };
         let j = &project.output_job;
         let mut settings = DirectReport {
@@ -65,6 +76,7 @@ impl DesktopApp {
         };
         let filter = settings.report.designators.join(", ");
         self.report_setup = Some(Draft {
+            manager: Default::default(),
             absolute: settings.report.placement_origin_nm.is_none(),
             origin: settings
                 .report
@@ -84,7 +96,9 @@ impl DesktopApp {
         let Some(mut d) = self.report_setup.take() else {
             return;
         };
-        if self.revision != Some(d.revision) {
+        if self.revision != Some(d.revision)
+            || (d.direct.is_none() && self.tab.job_id() != Some(d.project.output_job.id))
+        {
             self.status = "Project changed. Reopen report settings.".into();
             return;
         }
@@ -97,6 +111,10 @@ impl DesktopApp {
             } else {
                 "Pick and Place Setup"
             });
+            if g == G::Bom {
+                done = d.manager(ui, self);
+                return;
+            }
             let mut valid = true;
             ui.horizontal_wrapped(|ui| {
                 if d.direct.is_some() {
@@ -505,6 +523,7 @@ mod tests {
         )
         .unwrap();
         let mut draft = Draft {
+            manager: Default::default(),
             absolute: false,
             origin: ["1".into(), "2".into()],
             revision: ProjectRevision::new_session(),

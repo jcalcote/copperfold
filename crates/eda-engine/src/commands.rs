@@ -322,6 +322,10 @@ pub enum Command {
         source: Id,
         target: Id,
     },
+    #[serde(skip)]
+    RestoreOutputJob {
+        job: Box<eda_model::OutputJob>,
+    },
     RestoreBoard {
         board: Box<eda_model::Pcb>,
     },
@@ -1034,6 +1038,10 @@ pub enum Command {
     },
     SetDocumentation {
         book: serde_json::Value,
+    },
+    ForOutputJob {
+        job_id: Id,
+        operation: Box<Command>,
     },
     EditOutputs {
         edit: crate::outputs::Edit,
@@ -1787,6 +1795,7 @@ impl Engine {
             ids,
             ..
         } = prepared;
+        check_job_revisions(&self.state, &ids)?;
         advance_document_revisions(&self.state, &mut next, &ids);
         self.redo.clear();
         let pending_plots = self.record_plot_edits(&next);
@@ -1874,6 +1883,19 @@ impl Engine {
         compare!(symbols);
         compare!(footprints);
         compare!(output_job);
+        for &id in changed {
+            if let Some(j) = self.state.other_jobs.get(&id) {
+                if self.saved.other_jobs.get(&id).is_some_and(|saved| {
+                    let mut copy = saved.clone();
+                    copy.revision = j.revision;
+                    &copy == j
+                }) {
+                    self.dirty.remove(&id);
+                } else {
+                    self.dirty.insert(id);
+                }
+            }
+        }
         if let Some(b) = &self.state.active_bom
             && changed.contains(&b.id)
         {
@@ -1995,6 +2017,7 @@ impl Engine {
             if from.last().map(|item| item.action.transaction_id) != Some(id) {
                 return Err(error);
             }
+            check_job_revisions(&self.state, &from.last().unwrap().changed_document_ids)?;
             let mut item = from.pop().expect("checked history tip");
             let mut next = item.state.restore();
             advance_document_revisions(&self.state, &mut next, &item.changed_document_ids);
@@ -2501,6 +2524,7 @@ impl Engine {
                     .filter(|&id| self.state.schematic.document(id) != next.schematic.document(id)),
             );
         }
+        check_job_revisions(&self.state, &documents)?;
         advance_document_revisions(&self.state, &mut next, &documents);
         let transaction_id = Id::new_v4();
         self.redo.clear();
@@ -2560,6 +2584,11 @@ fn copy_documents(src: &ProjectState, dst: &mut ProjectState, ids: &[Id]) {
         dst.schematic.clone_from(&src.schematic);
     }
     for id in ids {
+        if let Some(job) = src.other_jobs.get(id) {
+            dst.other_jobs.insert(*id, job.clone());
+        } else {
+            dst.other_jobs.remove(id);
+        }
         if let Some(file) = src.drawings.get(id) {
             dst.drawings.insert(*id, file.clone());
         } else {
@@ -2588,6 +2617,15 @@ fn copy_documents(src: &ProjectState, dst: &mut ProjectState, ids: &[Id]) {
     }
 }
 
+fn check_job_revisions(state: &ProjectState, changed: &[Id]) -> Result<(), EngineError> {
+    if state
+        .jobs()
+        .any(|j| j.revision >= u64::MAX - 1 && changed.contains(&j.id))
+    {
+        return Err(EngineError::Output("Output job revision exhausted".into()));
+    }
+    Ok(())
+}
 // Project history restores document contents. Revision counters always advance
 // from the current session state, including when restoring an older snapshot.
 fn advance_document_revisions(previous: &ProjectState, next: &mut ProjectState, changed: &[Id]) {
@@ -2595,6 +2633,11 @@ fn advance_document_revisions(previous: &ProjectState, next: &mut ProjectState, 
         b.revision = old
             .revision
             .saturating_add(u64::from(changed.contains(&b.id)));
+    }
+    for (id, job) in &mut next.other_jobs {
+        if let Some(was) = previous.other_jobs.get(id) {
+            job.revision = was.revision.saturating_add(u64::from(changed.contains(id)));
+        }
     }
     for (id, file) in &mut next.drawings {
         file.revision = previous
@@ -3654,6 +3697,9 @@ fn apply_reporting(
     bind: bool,
     teardrop_report: &mut Vec<String>,
 ) -> Result<ApplyEffects, EngineError> {
+    if command.output_edit() && state.output_job.id.is_nil() {
+        return Err(EngineError::Output("Primary job unavailable".into()));
+    }
     let targets: &[Id] = match &command {
         Command::DeleteSchematicSelection { object_ids }
         | Command::OrientSchematicSelection { object_ids, .. }
@@ -3908,6 +3954,16 @@ fn apply_reporting(
         Command::SynchronizeSheetTerminals { source, target } => {
             crate::hierarchy::synchronize(state, source, target)?;
             Ok((vec![target], vec![state.schematic.id], vec![]))
+        }
+        Command::RestoreOutputJob { mut job } => {
+            let id = job.id;
+            job.revision = state.job(id).ok_or(EngineError::UnknownId)?.revision;
+            state.install_job(*job);
+            eda_format::project_io::validate_project(state)
+                .map_err(|e| EngineError::Output(e.to_string()))?;
+            crate::outputs::validate_file(state, id)
+                .map_err(|e| EngineError::Output(e.to_string()))?;
+            Ok((vec![id], vec![id], vec![]))
         }
         Command::RestoreBoard { mut board } => {
             if board.id != state.pcb.id {
@@ -4557,6 +4613,18 @@ fn apply_reporting(
             Ok((vec![variant_id], vec![state.manifest.id], vec![]))
         }
         Command::DeleteVariant { variant_id } => {
+            if crate::release::profiles(state).iter().any(|(p, j)| {
+                j.id != state.output_job.id
+                    && (j.variant_id == Some(variant_id)
+                        || p.publication
+                            .variants
+                            .values()
+                            .any(|id| *id == Some(variant_id)))
+            }) {
+                return Err(EngineError::InvalidVariant(
+                    "Clear variant selections in other Output Job files first".into(),
+                ));
+            }
             if let Some(l) = &state.output_job.layout
                 && std::iter::once(&l.active)
                     .chain(l.inactive.iter().map(|(p, _)| p))
@@ -5065,11 +5133,9 @@ fn apply_reporting(
                 ));
             }
             let mut docs = vec![state.pcb.id];
-            if state.manifest.has(eda_model::DocumentKind::OutputJob)
-                && let Some(job) = migrated_job(state, &before, &state.pcb.board)?
-            {
-                state.output_job = job;
-                docs.push(state.output_job.id);
+            for job in migrated_jobs(state, &before, &state.pcb.board)? {
+                docs.push(job.id);
+                state.install_job(job);
             }
             Ok((vec![state.pcb.board.id], docs, vec![]))
         }
@@ -7569,6 +7635,16 @@ fn apply_reporting(
                 Ok((vec![id], vec![state.manifest.id], vec![]))
             }
         }
+        Command::ForOutputJob { job_id, operation } => {
+            if !operation.output_edit() && !matches!(*operation, Command::SetDocumentation { .. }) {
+                return Err(EngineError::InvalidGeometry);
+            }
+            state
+                .with_job(job_id, |state| {
+                    apply_reporting(state, *operation, optimize_wires, bind, teardrop_report)
+                })
+                .ok_or(EngineError::UnknownId)?
+        }
         Command::EditOutputs { edit } => {
             let ids = crate::outputs::edit(state, edit).map_err(EngineError::Output)?;
             Ok((ids.clone(), ids, vec![]))
@@ -8034,9 +8110,10 @@ impl Engine {
         mut state: ProjectState,
         label: String,
         origin: Origin,
-    ) {
+    ) -> Result<(), EngineError> {
         let mut ids = vec![state.manifest.id];
         ids.extend(state.manifest.documents.iter().map(|d| d.id));
+        check_job_revisions(&self.state, &ids)?;
         advance_document_revisions(&self.state, &mut state, &ids);
         self.redo.clear();
         let pending_plots = self.record_plot_edits(&state);
@@ -8053,15 +8130,37 @@ impl Engine {
         });
         self.update_dirty(&ids);
         self.revision = self.revision.next();
+        Ok(())
     }
 }
 
+pub fn migrated_jobs(
+    state: &ProjectState,
+    before: &[Layer],
+    b: &eda_model::Board,
+) -> Result<Vec<eda_model::OutputJob>, EngineError> {
+    let mut changes = vec![];
+    for source in state.jobs() {
+        if let Some(job) = migrate_plots(state, source, before, b)? {
+            changes.push(job)
+        }
+    }
+    Ok(changes)
+}
 pub fn migrated_job(
     state: &ProjectState,
     before: &[Layer],
     b: &eda_model::Board,
 ) -> Result<Option<eda_model::OutputJob>, EngineError> {
-    let mut job = state.output_job.clone();
+    migrate_plots(state, &state.output_job, before, b)
+}
+fn migrate_plots(
+    state: &ProjectState,
+    source: &eda_model::OutputJob,
+    before: &[Layer],
+    b: &eda_model::Board,
+) -> Result<Option<eda_model::OutputJob>, EngineError> {
+    let mut job = source.clone();
     let mut changed = false;
     // On shrink a legacy subset can suddenly look complete. Remember intent
     // before the missing layers disappear, including inactive profiles.
@@ -8071,12 +8170,12 @@ pub fn migrated_job(
     };
     if job.layout.is_none() && ambiguous(&job) {
         job.layout = Some(eda_model::outputs::Layout {
-            active: crate::outputs::profile(state),
+            active: crate::outputs::profile_for(state, source),
             inactive: vec![],
         });
     }
     if let Some(layout) = job.layout.as_mut() {
-        if layout.active.all_copper.is_none() && ambiguous(&state.output_job) {
+        if layout.active.all_copper.is_none() && ambiguous(source) {
             layout.active.all_copper = Some(false);
             changed = true;
         }
@@ -8130,4 +8229,18 @@ pub fn migrated_job(
     }
 
     Ok(changed.then_some(job))
+}
+
+impl Command {
+    pub fn output_edit(&self) -> bool {
+        matches!(
+            self,
+            Self::SetOutputVariant { .. }
+                | Self::SetFabricationOutput { .. }
+                | Self::AddJobOutput { .. }
+                | Self::SetAssemblyOutput { .. }
+                | Self::EditOutputs { .. }
+                | Self::SetOutputJob { .. }
+        )
+    }
 }

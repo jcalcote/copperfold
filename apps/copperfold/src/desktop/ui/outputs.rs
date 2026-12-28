@@ -8,6 +8,7 @@ use std::path::Path;
 #[derive(Default)]
 pub(super) struct Editor {
     print: Option<prints::Draft>,
+    folded: std::collections::HashSet<&'static str>,
     selected: Option<G>,
     configure: Option<G>,
     dialog: Option<(ProjectRevision, Edit)>,
@@ -48,11 +49,7 @@ fn row(g: G) -> (&'static str, &'static str, &'static str) {
             "assembly-top.svg, assembly-bottom.svg",
         ),
         G::AssemblyTests => ("Assembly", "Assembly Testpoints", "assembly-testpoints.csv"),
-        G::Bom => (
-            "Report",
-            "Bill of Materials · Project (per board)",
-            "bill-of-materials.csv",
-        ),
+        G::Bom => ("Report", "Bill of Materials", "bill-of-materials.csv"),
         G::Consolidated => ("Report", "Consolidated BOM", "consolidated-bom.csv"),
         G::Variants => ("Report", "Detailed Variant Report", "variant-report.html"),
         G::Erc => ("Validation", "Electrical Rules Check", "erc.json"),
@@ -93,6 +90,9 @@ fn planned(s: &ProjectState, g: G) -> String {
                 || !s.pcb.board.stack_details.finish.is_empty() =>
         {
             return format!("{}, process-notes.txt", row(g).2);
+        }
+        G::Bom if s.output_job.report(g).is_some_and(|r| r.pdf) => {
+            return "Bill of Materials.pdf".into();
         }
         G::PickPlace if s.output_job.report(g).is_some_and(|r| r.text) => {
             return if s.output_job.report(g).unwrap().omit_csv {
@@ -139,6 +139,18 @@ fn planned(s: &ProjectState, g: G) -> String {
     }
 }
 impl DesktopApp {
+    pub(super) fn output_view(&self) -> Option<ProjectState> {
+        let s = self.state.as_ref()?;
+        let mut view = if let Some(id) = self.tab.job_id() {
+            s.job_view(id).ok()?
+        } else {
+            s.clone()
+        };
+        if let Some(full) = &self.documents.full_schematic {
+            view.schematic.clone_from(full);
+        }
+        Some(view)
+    }
     fn apply_output(&mut self, edit: Edit) -> bool {
         self.execute_result(Command::EditOutputs { edit })
     }
@@ -147,7 +159,7 @@ impl DesktopApp {
         self.output_ui.dialog = self.revision.map(|r| (r, edit));
     }
     fn setup_folder(&mut self) {
-        if let Some(s) = &self.state
+        if let Some(s) = &self.output_view()
             && let Some(f) = profile(s).folder()
         {
             if let Some(settings) = &f.pdf {
@@ -165,7 +177,7 @@ impl DesktopApp {
         }
     }
     fn can_run(&self) -> bool {
-        self.state
+        self.output_view()
             .as_ref()
             .is_some_and(|s| profile(s).folder().is_some_and(|f| !f.links.is_empty()))
     }
@@ -180,7 +192,7 @@ impl DesktopApp {
     }
     pub(super) fn output_tools(&mut self, ui: &mut egui::Ui) {
         let pdf = self
-            .state
+            .output_view()
             .as_ref()
             .is_some_and(|s| profile(s).folder().is_some_and(|f| f.pdf.is_some()));
         if self.run_button(
@@ -231,7 +243,7 @@ impl DesktopApp {
         if self
             .output_ui
             .selected
-            .is_some_and(|g| !p.rows.contains(&g) || !g.compatible(pdf))
+            .is_some_and(|g| !p.rows.contains(&g))
         {
             self.output_ui.selected = None;
             self.output_ui.configure = None;
@@ -264,8 +276,9 @@ impl DesktopApp {
                 self.output_ui.configure = self.output_ui.selected.filter(|g| options(*g));
             }
         }
-        ui.horizontal(|ui| {
-            ui.heading("Output Job");
+        ui.horizontal_wrapped(|ui| {
+            ui.strong(self.document_name(self.tab));
+            ui.label("Profile");
             egui::ComboBox::from_id_salt("output_job_choice")
                 .selected_text(&j.name)
                 .show_ui(ui, |ui| {
@@ -279,12 +292,12 @@ impl DesktopApp {
                         }
                     }
                 });
-            if ui.button("Add Job…").clicked() {
+            if ui.button("Add Profile…").clicked() {
                 self.prompt_output(AddJob {
                     name: String::new(),
                 });
             }
-            if ui.button("Duplicate Job…").clicked() {
+            if ui.button("Duplicate Profile…").clicked() {
                 self.prompt_output(DuplicateJob {
                     name: format!("{} Copy", j.name),
                 });
@@ -297,7 +310,7 @@ impl DesktopApp {
             if ui
                 .add_enabled(
                     j.layout.as_ref().is_some_and(|l| !l.inactive.is_empty()),
-                    egui::Button::new("Delete Job…"),
+                    egui::Button::new("Delete Profile…"),
                 )
                 .clicked()
             {
@@ -305,7 +318,7 @@ impl DesktopApp {
             }
         });
         ui.weak(
-            "All jobs save together in one .cfoutjob. Save to retain the selected job and container.",
+            "Profiles share this file. Add another Output Job File in Projects for independent saves.",
         );
         let mut separate = p.publication.separate;
         if ui
@@ -318,384 +331,42 @@ impl DesktopApp {
             self.job_variant(ui, s);
         }
         ui.separator();
-        ui.horizontal_wrapped(|ui| {
-            ui.heading(format!("Output Containers · {}", f.name));
-            let path = (1..)
-                .map(|n| format!("Output-{n}"))
-                .find(|c| !p.folders.iter().any(|f| f.child.eq_ignore_ascii_case(c)))
-                .unwrap();
-            if ui.button("Add…").clicked() {
-                self.prompt_output(AddFolder {
-                    name: String::new(),
-                    child: path.clone(),
-                });
-            }
-            if ui.button("Add PDF…").clicked() {
-                self.prompt_output(AddPdf {
-                    name: String::new(),
-                    child: String::new(),
-                    settings: Default::default(),
-                });
-            }
-            if ui.button("Change…").clicked() {
-                self.setup_folder();
-            }
-            if ui.button("Duplicate…").clicked() {
-                if let Some(settings) = &f.pdf {
-                    self.prompt_output(DuplicatePdf {
-                        name: format!("{} Copy", f.name),
-                        child: path,
-                        settings: settings.clone(),
-                    });
-                } else {
-                    self.prompt_output(DuplicateFolder {
-                        name: format!("{} Copy", f.name),
-                        child: path,
-                    });
-                }
-            }
-            let index = p.folders.iter().position(|v| v.id == f.id).unwrap();
-            for (label, position) in [("Move left", index), ("Move right", index + 2)] {
-                if ui
-                    .add_enabled(
-                        (1..=p.folders.len()).contains(&position),
-                        egui::Button::new(label),
-                    )
-                    .on_hover_text("Move container")
-                    .clicked()
-                {
-                    self.apply_output(MoveContainer { position });
-                }
-            }
-            if ui
-                .add_enabled(
-                    pdf || p.folders.iter().filter(|f| f.pdf.is_none()).count() > 1,
-                    egui::Button::new("Delete…"),
-                )
-                .clicked()
-            {
-                self.prompt_output(DeleteFolder { id: f.id });
-            }
-        });
-        ui.horizontal_wrapped(|ui| {
-            for folder in &p.folders {
-                let current = f.id == folder.id;
-                let r = ui.selectable_label(
-                    current,
-                    format!(
-                        "{} · {}",
-                        if folder.pdf.is_some() {
-                            "PDF"
-                        } else {
-                            "Folder Structure"
-                        },
-                        folder.name
-                    ),
-                );
-                if !current && (r.clicked() || r.secondary_clicked()) {
-                    self.apply_output(SelectFolder { id: folder.id });
-                }
-                if current && r.double_clicked() {
-                    self.setup_folder();
-                }
-                r.context_menu(|ui| {
-                    if ui.button("Properties…").clicked() {
-                        self.setup_folder();
-                        ui.close();
-                    }
-                    if current && self.run_button(ui, if pdf { "Generate Content" } else { "Run" })
-                    {
-                        self.generate_outputs();
-                        ui.close();
-                    }
-                });
-            }
-        });
-        if !pdf {
-            let mut managed = f.managed();
-            if ui.checkbox(&mut managed, "Release Managed").changed() {
-                self.apply_output(ManageFolder {
-                    release_managed: managed,
-                });
-            }
-        }
-        let root = Path::new(&self.output_dir);
-        if let Some(rev) = self.revision {
-            let mut expanded = f.clone();
-            let mut files = vec![];
-            if let Some(cfg) = &f.pdf {
-                ui.label(if cfg.release_managed {
-                    "Release Managed"
-                } else {
-                    "Manually Managed"
-                });
-                match doc::pdf_paths(s, f) {
-                    Ok((child, names)) => {
-                        expanded.child = child;
-                        files = names;
-                    }
-                    Err(e) => {
-                        ui.colored_label(Color32::LIGHT_RED, e.to_string());
-                        expanded.child.clear();
-                    }
-                }
-            }
-            match eda_engine::export::directory(root, &expanded, rev) {
-                Ok(dir) => {
-                    ui.label(format!("Next destination   {}", root.join(&dir).display()));
-                    for file in files {
-                        ui.label(root.join(&dir).join(file).display().to_string());
-                    }
-                }
-                Err(e) => {
-                    ui.colored_label(Color32::LIGHT_RED, e.to_string());
-                }
-            }
-        }
-        ui.separator();
-        for cat in [
-            "Fabrication",
-            "Assembly",
-            "Report",
-            "Validation",
-            "PostProcess",
-            "Documentation",
-        ] {
-            let all = G::ALL
-                .into_iter()
-                .filter(|g| row(*g).0 == cat && g.compatible(pdf));
-            if all.clone().next().is_none() {
-                continue;
-            }
-            let rows: Vec<_> = all.clone().filter(|g| p.rows.contains(g)).collect();
-            ui.horizontal(|ui| {
-                let r = ui.add(
-                    egui::Label::new(egui::RichText::new(format!("{cat} Outputs")).strong())
-                        .sense(Sense::click()),
-                );
-                r.context_menu(|ui| {
-                    for (label, enable) in [("Enable All", true), ("Disable All", false)] {
-                        if ui.button(label).clicked() {
-                            let mut links = f.links.clone();
-                            for g in &rows {
-                                if enable && !links.contains(g) {
-                                    links.push(*g);
-                                } else if !enable {
-                                    links.retain(|k| k != g);
-                                }
-                            }
-                            self.apply_output(SetLinks { links });
-                            ui.close();
+        let width = ui.available_width();
+        if width >= 725. {
+            let left = width - 278.;
+            ui.horizontal_top(|ui| {
+                let ports = ui
+                    .vertical(|ui| {
+                        ui.set_width(left);
+                        self.job_rows(ui, s, &p)
+                    })
+                    .inner;
+                ui.add_space(29.);
+                let anchor = ui
+                    .vertical(|ui| {
+                        ui.set_width(220.);
+                        self.job_containers(ui, s, &p)
+                    })
+                    .inner;
+                if let Some(end) = anchor {
+                    let color = if ui.visuals().dark_mode {
+                        Color32::LIGHT_GREEN
+                    } else {
+                        Color32::DARK_GREEN
+                    };
+                    for start in ports {
+                        if end.x > start.x {
+                            let bend = egui::pos2(end.x - 25., start.y);
+                            ui.painter().line_segment([start, bend], (1.2, color));
+                            ui.painter().arrow(bend, end - bend, (1.2, color));
                         }
                     }
-                });
-                if all.clone().any(|g| !rows.contains(&g)) {
-                    ui.menu_button(format!("Add New {cat} Output"), |ui| {
-                        for g in all.filter(|g| !rows.contains(g)) {
-                            if g == G::SchematicPrints {
-                                ui.menu_button("Schematic Prints", |ui| {
-                                    let mut choices = vec![
-                                        ("All SCH Documents".to_string(), None, false),
-                                        ("[Project Physical Documents]".to_string(), None, true),
-                                    ];
-                                    for sh in &s.schematic.sheets {
-                                        let name = s
-                                            .manifest
-                                            .documents
-                                            .iter()
-                                            .find(|d| d.id == s.schematic.file_id(sh))
-                                            .map_or(&sh.name, |d| &d.path);
-                                        choices.push((name.clone(), Some(sh.id), false));
-                                    }
-                                    egui::ScrollArea::vertical()
-                                        .max_height(320.)
-                                        .show(ui, |ui| {
-                                            for (title, id, physical) in choices {
-                                                if ui.button(title).clicked() {
-                                                    let print = doc::Print {
-                                                        physical: physical
-                                                            .then(doc::Expansions::default),
-                                                        sheets: id.into_iter().collect(),
-                                                        ..Default::default()
-                                                    };
-                                                    self.apply_output(AddSchematic {
-                                                        settings: serde_json::json!(
-                                                            doc::PrintSettings::Schematic(print)
-                                                        ),
-                                                    });
-                                                    ui.close();
-                                                }
-                                            }
-                                        });
-                                });
-                            } else if g == G::Draftsman {
-                                ui.menu_button("Draftsman", |ui| {
-                                    if ui.button("All Draftsman Documents").clicked() {
-                                        self.apply_output(Add { generator: g });
-                                        ui.close();
-                                    }
-                                });
-                            } else if ui.button(row(g).1).clicked() {
-                                self.apply_output(Add { generator: g });
-                                ui.close();
-                            }
-                        }
-                    });
                 }
             });
-            for g in rows {
-                ui.horizontal(|ui| {
-                    let position = f.links.iter().position(|k| *k == g);
-                    let mut enabled = position.is_some();
-                    if ui.checkbox(&mut enabled, "Enabled").changed() {
-                        let mut links = f.links.clone();
-                        if enabled {
-                            links.push(g);
-                        } else {
-                            links.retain(|k| *k != g);
-                        }
-                        self.apply_output(SetLinks { links });
-                    }
-                    if let Some(i) = position {
-                        if ui
-                            .small_button(
-                                egui::RichText::new(format!("#{}", i + 1)).strong().color(
-                                    if ui.visuals().dark_mode {
-                                        Color32::LIGHT_GREEN
-                                    } else {
-                                        Color32::DARK_GREEN
-                                    },
-                                ),
-                            )
-                            .on_hover_text("Double-click to change order")
-                            .double_clicked()
-                        {
-                            self.output_ui.order = self.revision.map(|r| (r, i, i + 1));
-                        }
-                    } else {
-                        ui.weak("—");
-                    }
-                    let r = ui.selectable_label(self.output_ui.selected == Some(g), row(g).1);
-                    if r.clicked() || r.secondary_clicked() {
-                        self.output_ui.selected = Some(g);
-                    }
-                    if options(g)
-                        && (r.double_clicked() || ui.small_button("Configure…").clicked())
-                    {
-                        self.output_ui.selected = Some(g);
-                        self.output_ui.configure = Some(g);
-                    }
-                    r.context_menu(|ui| {
-                        if options(g) && ui.button("Configure…").clicked() {
-                            self.output_ui.configure = Some(g);
-                            ui.close();
-                        }
-                        if g.removable() && ui.button("Remove Output").clicked() {
-                            self.apply_output(Remove { generator:g });
-                            ui.close();
-                        }
-                    });
-                    if g.removable()
-                        && ui.small_button("Remove").on_hover_text("Delete this output and all its mappings in this job. Clear Enabled to disconnect only this container.").clicked()
-                    {
-                        self.apply_output(Remove { generator: g });
-                    }
-                    if pdf && g == G::Bom && ui.small_button("Preview PDF").clicked() {
-                        self.open_print(&p, g);
-                    }
-                    if g==G::SchematicPrints {
-                        let title=match doc::print_settings(&p,g){
-                            Ok(doc::PrintSettings::Schematic(v)) if v.physical.is_some()=>"[Project Physical Documents]".to_string(),
-                            Ok(doc::PrintSettings::Schematic(v)) if v.sheets.is_empty()=>"All SCH Documents".to_string(),
-                            Ok(doc::PrintSettings::Schematic(v))=>v.sheets.iter().map(|id|s.schematic.sheets.iter().find(|sh|sh.id==*id).map_or("Missing",|sh|sh.name.as_str())).collect::<Vec<_>>().join(", "),
-                            _=>"Invalid source".into()
-                        };
-                        ui.weak(title);
-                    }else{
-                    ui.weak(if g == G::Draftsman {
-                        "[Draftsman Documents]"
-                    } else if matches!(
-                        g,
-                        G::Bom
-                            | G::Consolidated
-                            | G::Variants
-                            | G::Pdf
-                            | G::SchematicPrints
-                            | G::Erc
-                            | G::CopyFiles
-                    ) {
-                        "[Project]"
-                    } else {
-                        "[PCB Document]"
-                    });}
-                });
-                if g == G::Consolidated {
-                    ui.label("All populations");
-                }
-                if g.population() {
-                    if separate {
-                        let mut id = j.population(g);
-                        variants::choice(ui, s, &format!("variant_{g:?}"), &mut id);
-                        if id != j.population(g) {
-                            self.apply_output(SetPopulation {
-                                generator: g,
-                                variant_id: id,
-                            });
-                        }
-                    }
-                    if let Some(v) = eda_engine::assembly::population(s, g) {
-                        if g == G::Gerber && !j.gerber_layers.iter().any(|l| l.ends_with("_paste"))
-                        {
-                            ui.label("No paste layers · base artwork");
-                        } else if g == G::Gerber && !v.vary_paste {
-                            ui.label("Paste variation disabled · base stencil");
-                        } else if let Err(e) = eda_engine::variants::check_alternates(s, v) {
-                            ui.colored_label(Color32::DARK_RED, e);
-                        }
-                    }
-                }
-                if self.output_ui.configure == Some(g) && g == G::CopyFiles {
-                    self.output_ui.configure = None;
-                    self.prompt_output(ConfigureCopies {
-                        files: p.copies.clone(),
-                    });
-                } else if self.output_ui.configure == Some(g)
-                    && matches!(g, G::FabTests | G::AssemblyTests)
-                {
-                    use eda_engine::testpoints::Stage;
-                    self.output_ui.configure = None;
-                    self.open_probe_report(
-                        if g == G::FabTests {
-                            Stage::Fabrication
-                        } else {
-                            Stage::Assembly
-                        },
-                        true,
-                    );
-                } else if self.output_ui.configure == Some(g) && g.print() {
-                    self.output_ui.configure = None;
-                    self.open_print(&p, g);
-                } else if self.output_ui.configure == Some(g) && matches!(g, G::PickPlace | G::Bom)
-                {
-                    self.output_ui.configure = None;
-                    self.open_report(g, false);
-                } else if self.output_ui.configure == Some(g) && matches!(g, G::Gerber | G::Drill) {
-                    self.output_ui.configure = None;
-                    self.open_plot_setup(g == G::Drill, None);
-                } else if self.output_ui.configure == Some(g) {
-                    ui.group(|ui| {
-                        if ui.small_button("Close settings").clicked() {
-                            self.output_ui.configure = None;
-                        }
-                        match g {
-                            G::Erc|G::Drc=>{ui.label(if g==G::Drc{"Whole board · current design rules"}else{"Whole project · current electrical rules"});ui.label("Enable for this container to run the check and write JSON. ERC alone cannot pass board validation.");}
-                            G::Fabrication => self.fabrication_controls(ui, s),
-                            G::Pdf => self.documentation_job(ui, s),
-                            _ => (),
-                        }
-                    });
-                }
-            }
+        } else {
+            ui.set_min_width(405.);
+            self.job_containers(ui, s, &p);
+            self.job_rows(ui, s, &p);
         }
         ui.separator();
         ui.strong(format!("{} · planned contents", f.name));
@@ -757,6 +428,568 @@ impl DesktopApp {
         self.output_dialog(ui, &p, &j.name, s);
         self.print_dialog(ui, s);
     }
+    fn job_containers(
+        &mut self,
+        ui: &mut egui::Ui,
+        s: &ProjectState,
+        p: &Profile,
+    ) -> Option<egui::Pos2> {
+        use Edit::*;
+        let f = p.folder()?;
+        let pdf = f.pdf.is_some();
+        ui.strong("Output Containers");
+        ui.separator();
+        let mut anchor = None;
+        for folder in &p.folders {
+            let current = f.id == folder.id;
+            let is_pdf = folder.pdf.is_some();
+            let fill = if current {
+                if ui.visuals().dark_mode {
+                    Color32::from_rgb(57, 95, 137)
+                } else {
+                    Color32::from_rgb(172, 207, 244)
+                }
+            } else {
+                ui.visuals().faint_bg_color
+            };
+            let card = egui::Frame::new()
+                .fill(fill)
+                .inner_margin(5.)
+                .show(ui, |ui| {
+                    ui.set_min_width((ui.available_width() - 5.).max(130.));
+                    ui.horizontal_wrapped(|ui| {
+                        let title = if is_pdf { "PDF" } else { "Folder Structure" };
+                        let response = ui.button((
+                            surface::gutter(if is_pdf { "PDF" } else { "Folder" }),
+                            egui::RichText::new(&folder.name).strong(),
+                        ));
+                        if !current && (response.clicked() || response.secondary_clicked()) {
+                            self.apply_output(SelectFolder { id: folder.id });
+                        }
+                        if current && response.double_clicked() {
+                            self.setup_folder();
+                        }
+                        response.context_menu(|ui| {
+                            if ui.button("Properties…").clicked() {
+                                self.setup_folder();
+                                ui.close();
+                            }
+                            if current
+                                && self
+                                    .run_button(ui, if is_pdf { "Generate Content" } else { "Run" })
+                            {
+                                self.generate_outputs();
+                                ui.close();
+                            }
+                        });
+                        if current && ui.link("Change…").clicked() {
+                            self.setup_folder();
+                        }
+                        if title != folder.name {
+                            ui.label(title);
+                        }
+                    });
+                    if current
+                        && self.run_button(ui, if is_pdf { "Generate content" } else { "Run" })
+                    {
+                        self.generate_outputs();
+                    }
+                    ui.small(format!(
+                        "{} · {} links",
+                        if folder.managed() {
+                            "Release managed"
+                        } else {
+                            "Manual"
+                        },
+                        folder.links.len()
+                    ));
+                    if !folder.child.is_empty() {
+                        ui.small(&folder.child);
+                    }
+                });
+            if current {
+                anchor = Some(card.response.rect.left_center())
+            }
+            ui.add_space(3.);
+        }
+        ui.collapsing("New / manage containers", |ui| {
+            ui.horizontal_wrapped(|ui| {
+                let path = (1..)
+                    .map(|n| format!("Output-{n}"))
+                    .find(|c| !p.folders.iter().any(|f| f.child.eq_ignore_ascii_case(c)))
+                    .unwrap();
+                if ui.button("New Folder…").clicked() {
+                    self.prompt_output(AddFolder {
+                        name: String::new(),
+                        child: path.clone(),
+                    });
+                }
+                if ui.button("Add PDF…").clicked() {
+                    self.prompt_output(AddPdf {
+                        name: String::new(),
+                        child: String::new(),
+                        settings: Default::default(),
+                    });
+                }
+
+                if ui.button("Duplicate…").clicked() {
+                    if let Some(settings) = &f.pdf {
+                        self.prompt_output(DuplicatePdf {
+                            name: format!("{} Copy", f.name),
+                            child: path,
+                            settings: settings.clone(),
+                        });
+                    } else {
+                        self.prompt_output(DuplicateFolder {
+                            name: format!("{} Copy", f.name),
+                            child: path,
+                        });
+                    }
+                }
+                let index = p.folders.iter().position(|v| v.id == f.id).unwrap();
+                for (label, position) in [("Move left", index), ("Move right", index + 2)] {
+                    if ui
+                        .add_enabled(
+                            (1..=p.folders.len()).contains(&position),
+                            egui::Button::new(label),
+                        )
+                        .on_hover_text("Move container")
+                        .clicked()
+                    {
+                        self.apply_output(MoveContainer { position });
+                    }
+                }
+                if ui
+                    .add_enabled(
+                        pdf || p.folders.iter().filter(|f| f.pdf.is_none()).count() > 1,
+                        egui::Button::new("Delete…"),
+                    )
+                    .clicked()
+                {
+                    self.prompt_output(DeleteFolder { id: f.id });
+                }
+            });
+        });
+        ui.separator();
+        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+        if !pdf {
+            let mut managed = f.managed();
+            if ui.checkbox(&mut managed, "Release Managed").changed() {
+                self.apply_output(ManageFolder {
+                    release_managed: managed,
+                });
+            }
+        }
+        let root = Path::new(&self.output_dir);
+        if let Some(rev) = self.revision {
+            let mut expanded = f.clone();
+            let mut files = vec![];
+            if let Some(cfg) = &f.pdf {
+                ui.label(if cfg.release_managed {
+                    "Release Managed"
+                } else {
+                    "Manually Managed"
+                });
+                match doc::pdf_paths(s, f) {
+                    Ok((child, names)) => {
+                        expanded.child = child;
+                        files = names;
+                    }
+                    Err(e) => {
+                        ui.colored_label(Color32::LIGHT_RED, e.to_string());
+                        expanded.child.clear();
+                    }
+                }
+            }
+            match eda_engine::export::directory(root, &expanded, rev) {
+                Ok(dir) => {
+                    ui.label(format!("Next destination   {}", root.join(&dir).display()));
+                    for file in files {
+                        ui.label(root.join(&dir).join(file).display().to_string());
+                    }
+                }
+                Err(e) => {
+                    ui.colored_label(Color32::LIGHT_RED, e.to_string());
+                }
+            }
+        }
+        ui.separator();
+        anchor
+    }
+    fn job_rows(&mut self, ui: &mut egui::Ui, s: &ProjectState, p: &Profile) -> Vec<egui::Pos2> {
+        use Edit::*;
+        let f = p.folder().unwrap();
+        let pdf = f.pdf.is_some();
+        let separate = p.publication.separate;
+        let j = &s.output_job;
+        let green = if ui.visuals().dark_mode {
+            Color32::LIGHT_GREEN
+        } else {
+            Color32::DARK_GREEN
+        };
+        let mut ports = vec![];
+        let name_width = ((ui.available_width() - 158.) * 0.54).max(118.);
+        let source_width = (ui.available_width() - name_width - 132.).max(90.);
+        let label = |ui: &mut egui::Ui, w: f32, text: &str| {
+            ui.add_sized([w, 19.], egui::Label::new(text).truncate())
+                .on_hover_text(text);
+        };
+        ui.horizontal(|ui| {
+            label(ui, name_width, "Name");
+            label(ui, source_width, "Data Source");
+            ui.strong("Enabled");
+        });
+        ui.separator();
+        for cat in [
+            "Documentation",
+            "Assembly",
+            "Fabrication",
+            "Report",
+            "Validation",
+            "PostProcess",
+        ] {
+            let all = G::ALL.into_iter().filter(|g| row(*g).0 == cat);
+            if all.clone().next().is_none() {
+                continue;
+            }
+            let rows: Vec<_> = all.clone().filter(|g| p.rows.contains(g)).collect();
+            let folded = self.output_ui.folded.contains(cat);
+            ui.horizontal_wrapped(|ui| {
+                let triangle = egui::Atom::paint(egui::vec2(9., 11.), move |ui, a| {
+                    let c = a.rect.center();
+                    let corners = if folded {
+                        [(-2., -4.), (3., 0.), (-2., 4.)]
+                    } else {
+                        [(-4., -2.), (4., -2.), (0., 3.)]
+                    };
+                    ui.painter().add(egui::Shape::convex_polygon(
+                        corners.iter().map(|&(x, y)| c + egui::vec2(x, y)).collect(),
+                        a.fallback_text_color,
+                        egui::Stroke::NONE,
+                    ));
+                });
+                if ui
+                    .add(egui::Button::new(triangle).frame(false))
+                    .on_hover_text(if folded { "Expand" } else { "Collapse" })
+                    .clicked()
+                {
+                    if folded {
+                        self.output_ui.folded.remove(cat);
+                    } else {
+                        self.output_ui.folded.insert(cat);
+                    }
+                }
+                ui.add(
+                    egui::Button::new(surface::gutter("Open"))
+                        .frame(false)
+                        .sense(Sense::hover()),
+                );
+                let r = ui.add(
+                    egui::Label::new(egui::RichText::new(format!("{cat} Outputs")).strong())
+                        .sense(Sense::click()),
+                );
+                r.context_menu(|ui| {
+                    for (label, enable) in [("Enable All", true), ("Disable All", false)] {
+                        if ui.button(label).clicked() {
+                            let mut links = f.links.clone();
+                            for g in rows.iter().filter(|g| g.compatible(pdf)) {
+                                if enable && !links.contains(g) {
+                                    links.push(*g);
+                                } else if !enable {
+                                    links.retain(|k| k != g);
+                                }
+                            }
+                            self.apply_output(SetLinks { links });
+                            ui.close();
+                        }
+                    }
+                });
+                if all.clone().any(|g| !rows.contains(&g)) {
+                    ui.menu_button(
+                        egui::RichText::new(format!("Add New {cat} Output"))
+                            .color(ui.visuals().hyperlink_color),
+                        |ui| {
+                            for g in all.filter(|g| !rows.contains(g)) {
+                                if g == G::SchematicPrints {
+                                    ui.menu_button("Schematic Prints", |ui| {
+                                        let mut choices = vec![
+                                            ("All SCH Documents".to_string(), None, false),
+                                            (
+                                                "[Project Physical Documents]".to_string(),
+                                                None,
+                                                true,
+                                            ),
+                                        ];
+                                        for sh in &s.schematic.sheets {
+                                            let name = s
+                                                .manifest
+                                                .documents
+                                                .iter()
+                                                .find(|d| d.id == s.schematic.file_id(sh))
+                                                .map_or(&sh.name, |d| &d.path);
+                                            choices.push((name.clone(), Some(sh.id), false));
+                                        }
+                                        egui::ScrollArea::vertical().max_height(320.).show(
+                                            ui,
+                                            |ui| {
+                                                for (title, id, physical) in choices {
+                                                    if ui.button(title).clicked() {
+                                                        let print = doc::Print {
+                                                            physical: physical
+                                                                .then(doc::Expansions::default),
+                                                            sheets: id.into_iter().collect(),
+                                                            ..Default::default()
+                                                        };
+                                                        self.apply_output(AddSchematic {
+                                                            settings: serde_json::json!(
+                                                                doc::PrintSettings::Schematic(
+                                                                    print
+                                                                )
+                                                            ),
+                                                        });
+                                                        ui.close();
+                                                    }
+                                                }
+                                            },
+                                        );
+                                    });
+                                } else if g == G::Bom {
+                                    ui.menu_button("Bill of Materials", |ui| {
+                                        if ui.button("[Project]").clicked() {
+                                            self.apply_output(Add { generator: g });
+                                            ui.close();
+                                        }
+                                    });
+                                } else if g == G::Draftsman {
+                                    ui.menu_button("Draftsman", |ui| {
+                                        if ui.button("All Draftsman Documents").clicked() {
+                                            self.apply_output(Add { generator: g });
+                                            ui.close();
+                                        }
+                                    });
+                                } else if ui.button(row(g).1).clicked() {
+                                    self.apply_output(Add { generator: g });
+                                    ui.close();
+                                }
+                            }
+                        },
+                    );
+                }
+            });
+            if folded {
+                continue;
+            }
+            for g in rows {
+                let selected = self.output_ui.selected == Some(g);
+                let fill = if selected {
+                    ui.visuals().selection.bg_fill
+                } else {
+                    ui.visuals().faint_bg_color
+                };
+                egui::Frame::new().fill(fill).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        let name = row(g).1;
+                        let r = ui
+                            .add_sized(
+                                [name_width, 21.],
+                                egui::Button::new((
+                                    surface::gutter(if g == G::Draftsman {
+                                        "Draftsman Drawing"
+                                    } else if g == G::Bom {
+                                        "ActiveBOM"
+                                    } else {
+                                        "Output Job"
+                                    }),
+                                    name,
+                                ))
+                                .truncate()
+                                .frame(false),
+                            )
+                            .on_hover_text(format!("{name} · double-click to configure"));
+                        if r.clicked() || r.secondary_clicked() {
+                            self.output_ui.selected = Some(g);
+                        }
+                        if options(g) && r.double_clicked() {
+                            self.output_ui.configure = Some(g);
+                        }
+                        r.context_menu(|ui| {
+                            if options(g) && ui.button("Configure…    Alt+Enter").clicked() {
+                                self.output_ui.configure = Some(g);
+                                ui.close();
+                            }
+                            if pdf && g == G::Bom && ui.button("Preview PDF").clicked() {
+                                self.open_print(p, g);
+                                ui.close();
+                            }
+                            if g.removable() && ui.button("Remove Output").clicked() {
+                                self.apply_output(Remove { generator: g });
+                                ui.close();
+                            }
+                        });
+                        let source = match g {
+                            G::Draftsman => match doc::print_settings(p, g) {
+                                Ok(doc::PrintSettings::Drawing {
+                                    document: Some(id), ..
+                                }) => s
+                                    .manifest
+                                    .documents
+                                    .iter()
+                                    .find(|d| d.id == id)
+                                    .map_or("Missing".into(), |d| d.path.clone()),
+                                _ => "All Draftsman Documents".into(),
+                            },
+                            G::SchematicPrints => match doc::print_settings(p, g) {
+                                Ok(doc::PrintSettings::Schematic(v)) if v.physical.is_some() => {
+                                    "[Project Physical Documents]".into()
+                                }
+                                Ok(doc::PrintSettings::Schematic(v)) if v.sheets.is_empty() => {
+                                    "All SCH Documents".into()
+                                }
+                                Ok(doc::PrintSettings::Schematic(v)) => v
+                                    .sheets
+                                    .iter()
+                                    .map(|id| {
+                                        s.schematic
+                                            .sheets
+                                            .iter()
+                                            .find(|sh| sh.id == *id)
+                                            .map_or("Missing", |sh| sh.name.as_str())
+                                    })
+                                    .collect::<Vec<_>>()
+                                    .join(", "),
+                                _ => "Invalid source".into(),
+                            },
+                            G::Bom
+                            | G::Consolidated
+                            | G::Variants
+                            | G::Pdf
+                            | G::Erc
+                            | G::CopyFiles => "[Project]".into(),
+                            _ => "[PCB Document]".into(),
+                        };
+                        label(ui, source_width, &source);
+                        if !g.compatible(pdf) {
+                            ui.weak("—").on_hover_text("Select a compatible container");
+                            return;
+                        }
+                        let position = f.links.iter().position(|k| *k == g);
+                        let mut enabled = position.is_some();
+                        if ui
+                            .checkbox(&mut enabled, "")
+                            .on_hover_text("Enabled for this container")
+                            .changed()
+                        {
+                            let mut links = f.links.clone();
+                            if enabled {
+                                links.push(g)
+                            } else {
+                                links.retain(|k| *k != g)
+                            }
+                            self.apply_output(SetLinks { links });
+                        }
+                        if let Some(i) = position {
+                            let ordinal = ui
+                                .button(
+                                    egui::RichText::new(format!("#{}", i + 1))
+                                        .strong()
+                                        .color(green),
+                                )
+                                .on_hover_text("Double-click to change order");
+                            ports.push(ordinal.rect.right_center());
+                            if ordinal.double_clicked() {
+                                self.output_ui.order = self.revision.map(|r| (r, i, i + 1));
+                            }
+                        }
+                    })
+                });
+                if selected {
+                    ui.horizontal_wrapped(|ui| {
+                        if options(g) && ui.small_button("Configure…").clicked() {
+                            self.output_ui.configure = Some(g);
+                        }
+                        if pdf && g == G::Bom && ui.small_button("Preview PDF").clicked() {
+                            self.open_print(p, g);
+                        }
+                        if g.removable() && ui.small_button("Remove").clicked() {
+                            self.apply_output(Remove { generator: g });
+                        }
+                        ui.small(if pdf && g.compatible(pdf) {
+                            doc::output_name(g).to_string()
+                        } else {
+                            planned(s, g)
+                        });
+                    });
+                }
+                if g == G::Consolidated {
+                    ui.label("All populations");
+                }
+                if g.population() {
+                    if separate {
+                        let mut id = j.population(g);
+                        variants::choice(ui, s, &format!("variant_{g:?}"), &mut id);
+                        if id != j.population(g) {
+                            self.apply_output(SetPopulation {
+                                generator: g,
+                                variant_id: id,
+                            });
+                        }
+                    }
+                    if let Some(v) = eda_engine::assembly::population(s, g) {
+                        if g == G::Gerber && !j.gerber_layers.iter().any(|l| l.ends_with("_paste"))
+                        {
+                            ui.label("No paste layers · base artwork");
+                        } else if g == G::Gerber && !v.vary_paste {
+                            ui.label("Paste variation disabled · base stencil");
+                        } else if let Err(e) = eda_engine::variants::check_alternates(s, v) {
+                            ui.colored_label(Color32::DARK_RED, e);
+                        }
+                    }
+                }
+                if self.output_ui.configure == Some(g) && g == G::CopyFiles {
+                    self.output_ui.configure = None;
+                    self.prompt_output(ConfigureCopies {
+                        files: p.copies.clone(),
+                    });
+                } else if self.output_ui.configure == Some(g)
+                    && matches!(g, G::FabTests | G::AssemblyTests)
+                {
+                    use eda_engine::testpoints::Stage;
+                    self.output_ui.configure = None;
+                    self.open_probe_report(
+                        if g == G::FabTests {
+                            Stage::Fabrication
+                        } else {
+                            Stage::Assembly
+                        },
+                        true,
+                    );
+                } else if self.output_ui.configure == Some(g) && g.print() {
+                    self.output_ui.configure = None;
+                    self.open_print(p, g);
+                } else if self.output_ui.configure == Some(g) && matches!(g, G::PickPlace | G::Bom)
+                {
+                    self.output_ui.configure = None;
+                    self.open_report(g, false);
+                } else if self.output_ui.configure == Some(g) && matches!(g, G::Gerber | G::Drill) {
+                    self.output_ui.configure = None;
+                    self.open_plot_setup(g == G::Drill, None);
+                } else if self.output_ui.configure == Some(g) {
+                    ui.group(|ui| {
+                        if ui.small_button("Close settings").clicked() {
+                            self.output_ui.configure = None;
+                        }
+                        match g {
+                            G::Erc|G::Drc=>{ui.label(if g==G::Drc{"Whole board · current design rules"}else{"Whole project · current electrical rules"});ui.label("Enable for this container to run the check and write JSON. ERC alone cannot pass board validation.");}
+                            G::Fabrication => self.fabrication_controls(ui, s),
+                            G::Pdf => self.documentation_job(ui, s),
+                            _ => (),
+                        }
+                    });
+                }
+            }
+        }
+        ports
+    }
     fn output_dialog(&mut self, ui: &mut egui::Ui, p: &Profile, job: &str, s: &ProjectState) {
         use Edit::*;
         let f = p.folder().unwrap();
@@ -795,7 +1028,7 @@ impl DesktopApp {
             let delete = matches!(edit, DeleteJob { .. } | DeleteFolder { .. });
             match &mut edit {
                 AddJob { name } | DuplicateJob { name } | RenameJob { name } => {
-                    ui.heading("Output Job name");
+                    ui.heading("Profile name");
                     ui.text_edit_singleline(name);
                 }
                 ConfigureCopies { files } => {
@@ -916,6 +1149,7 @@ fn pdf_settings(
     let child = &mut draft.child;
     let settings = draft.pdf.as_mut().unwrap();
     ui.heading("PDF Settings");
+    ui.strong("Output Management");
     ui.label("Container name");
     ui.text_edit_singleline(name);
     ui.horizontal(|ui| {
@@ -947,6 +1181,7 @@ fn pdf_settings(
         ui.label("Enter a container name to preview the PDF path.");
         return;
     }
+    ui.strong("Preview");
     match doc::pdf_paths(s, draft) {
         Ok((dir, files)) => {
             let mut expanded = draft.clone();
@@ -956,7 +1191,11 @@ fn pdf_settings(
                     let path = Path::new(root).join(dir);
                     ui.label(path.display().to_string());
                     for file in files {
-                        ui.label(file);
+                        ui.add(
+                            egui::Button::new((surface::gutter("PDF"), file))
+                                .frame(false)
+                                .sense(Sense::hover()),
+                        );
                     }
                 }
                 Err(e) => {

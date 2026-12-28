@@ -183,17 +183,14 @@ impl DesktopApp {
             e.length = "100".into()
         }
     }
-    pub(super) fn stack_changes_job(&self) -> bool {
-        let Some(s) = &self.state else { return false };
-        if !s.manifest.has(DocumentKind::OutputJob) {
-            return false;
-        }
+    pub(super) fn stack_jobs(&self) -> Vec<Id> {
+        let Some(s) = &self.state else { return vec![] };
         let mut b = s.pcb.board.clone();
         b.stack = self.stack_ui.draft.rows.clone();
-        !matches!(
-            eda_engine::commands::migrated_job(s, &s.pcb.board.layers(), &b),
-            Ok(None)
-        )
+        match eda_engine::commands::migrated_jobs(s, &s.pcb.board.layers(), &b) {
+            Ok(changes) => changes.into_iter().map(|j| j.id).collect(),
+            Err(_) => s.jobs().map(|j| j.id).collect(),
+        }
     }
     // egui tracks modal layers per viewport. A pending Stackup decision
     // must own input in every host, including the shell and floating panels.

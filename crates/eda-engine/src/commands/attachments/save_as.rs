@@ -246,7 +246,9 @@ impl Engine {
         fresh_destination(path)?;
         if let Ok(rel) = path.strip_prefix(root) {
             let name = rel.to_str().context("Invalid path")?.replace('\\', "/");
-            planned(&self.state.output_job, &name)?;
+            for j in self.state.jobs() {
+                planned(j, &name)?;
+            }
             relative(root, &name)?;
             ensure!(
                 !self.state.manifest.documents.iter().any(|d| if copy {
@@ -382,7 +384,11 @@ impl Engine {
         let history_key = history::binding(&saved.manifest, id)
             .is_none()
             .then(Id::new_v4);
+        let job_revision = saved.job(id).map(|job| job.revision);
         let update = |manifest: &mut eda_model::Manifest| {
+            if let Some(revision) = job_revision {
+                manifest.record_job_revision(id, revision);
+            }
             if let Some(d) = manifest.documents.iter_mut().find(|d| d.id == id) {
                 d.path.clone_from(&name);
                 if let Some(token) = history_key {

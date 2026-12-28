@@ -163,7 +163,7 @@ impl DesktopApp {
         if ui.ctx().egui_wants_keyboard_input()
             || egui::Popup::is_any_open(ui.ctx())
             || self.tool != Tool::Select
-            || self.tab != Tab::OutputJob
+            || self.tab.job_id().is_none()
             || self.variants.open
         {
             *prefix = None;

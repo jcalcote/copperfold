@@ -66,6 +66,12 @@ impl Host {
         eda_engine::publishing::Book::read(&next)?;
         eda_engine::release::check_source_assets(&next, std::iter::empty())?;
         if doc.kind == eda_model::DocumentKind::OutputJob {
+            let job = next.job(s.id).context("Output Job unavailable")?;
+            ensure!(
+                job.revision >= saved.manifest.job_revision_floor(s.id),
+                "Earlier than registered revision. Use Restore to Editor, then Save."
+            );
+            eda_engine::outputs::validate_file(&next, s.id)?;
             for (profile, job) in eda_engine::release::jobs(&next) {
                 for copy in profile.copies {
                     let path = project.with_file_name(&copy);

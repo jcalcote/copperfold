@@ -454,12 +454,53 @@ pub fn run(arguments: &[String]) -> Result<()> {
                 run(Release::Publish)?
             }
         }
+        "outputs" => {
+            anyhow::ensure!(rest.is_empty(), "outputs takes no arguments");
+            let mut snapshot = client.request(Operation::Snapshot)?;
+            let rev = if host.is_some() {
+                saved_revision(&snapshot)?
+            } else {
+                serde_json::to_value(snapshot.project_revision)?
+            };
+            let state =
+                serde_json::from_value(snapshot.result.take().context("Missing snapshot")?)?;
+            snapshot.result = Some(
+                serde_json::json!({"files":eda_engine::outputs::directory(&state),"expected_revision":rev}),
+            );
+            snapshot
+        }
+        "edit-outputs" => {
+            let [id, expected, edit] = rest else {
+                bail!("Expected edit-outputs JOB_UUID EXPECTED_REVISION EDIT_JSON")
+            };
+            let snapshot = client.request(Operation::Snapshot)?;
+            let rev = if host.is_some() {
+                saved_revision(&snapshot)?
+            } else {
+                serde_json::to_value(snapshot.project_revision)?
+            };
+            anyhow::ensure!(
+                serde_json::from_str::<serde_json::Value>(expected)? == rev,
+                "Stale output review. Run outputs again"
+            );
+            client.execute(
+                snapshot.project_revision,
+                Command::ForOutputJob {
+                    job_id: id.parse()?,
+                    operation: Box::new(Command::EditOutputs {
+                        edit: serde_json::from_str(edit)?,
+                    }),
+                },
+            )?
+        }
         "export" => {
-            let [destination] = rest else {
+            let [destination, extra @ ..] = rest else {
                 bail!("export requires an output directory");
             };
             let checked_revision = client.request(Operation::ProjectGet)?.project_revision;
+            anyhow::ensure!(extra.len() <= 1, "Expected export DIR [JOB_UUID]");
             client.request(Operation::OutputsGenerate {
+                job_id: extra.first().map(|v| v.parse()).transpose()?,
                 destination: std::path::absolute(destination)?,
                 checked_revision,
             })?
@@ -471,6 +512,7 @@ pub fn run(arguments: &[String]) -> Result<()> {
         "set-constraints"
             | "set-active-bom"
             | "add-document"
+            | "edit-outputs"
             | "pcb-move-component"
             | "part-options"
             | "apply-eco"
