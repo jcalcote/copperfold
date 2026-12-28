@@ -114,6 +114,10 @@ impl SheetSymbol {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SheetTerminal {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub off_sheet: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hidden_reference: bool,
     /// Overall port length in native units. Absent means fit the text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub length: Option<i64>,

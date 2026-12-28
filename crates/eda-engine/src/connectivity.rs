@@ -470,7 +470,12 @@ pub(crate) fn compile_islands(state: &ProjectState, join_labels: bool) -> Vec<Co
             }
             let node = add(sheet.id, port.position);
             terminals.push((node, port, true));
-            if flat && let Some(previous) = horizontal.insert(port.name.to_lowercase(), node) {
+            if flat
+                && let Some(previous) = horizontal.insert(
+                    (port.off_sheet, state.manifest.signal_key(&port.name)),
+                    node,
+                )
+            {
                 terminal_pairs.push((node, previous));
             }
             if sheet.port_label_links {

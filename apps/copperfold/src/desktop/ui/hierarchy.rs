@@ -18,6 +18,7 @@ use eda_model::schematic::{PortDirection, SheetSymbol, SheetTerminal};
 
 #[derive(Default)]
 pub(super) struct HierarchyUi {
+    pub(super) references: automatic_refs::References,
     placement: Placement,
     pub(super) navigate: bool,
     suppress_double: bool,
@@ -520,24 +521,15 @@ impl DesktopApp {
             self.instance_menu(ui);
             self.symbol_actions(ui, None);
         }
-        let Some(full) = &self.documents.full_schematic else {
-            return;
-        };
         if !self.tab.is_schematic() {
             return;
         }
-        let Some(current) = self.state.as_ref().and_then(|s| s.schematic.sheets.first()) else {
-            return;
-        };
-        if let Some((tab, _, channel)) =
-            navigate::parent_link(full, current.id, self.documents.hierarchy.compiled)
-            && ui.button("Open Parent Sheet").clicked()
-        {
-            self.select_tab(tab);
-            if self.tab == tab {
-                self.set_hierarchy_channel(channel);
+        if let Some(current) = self.state.as_ref().and_then(|s| s.schematic.sheets.first()) {
+            let jumps = self.sheet_jumps(current.id, None);
+            if !jumps.is_empty() && ui.button("Open Parent Sheet").clicked() {
+                self.choose_jump(jumps);
+                ui.close();
             }
-            ui.close();
         }
         if ui.button("Synchronize Sheet Entries and Ports…").clicked() {
             self.documents.hierarchy.comparison = Some(Comparison {
@@ -552,6 +544,26 @@ impl DesktopApp {
             return;
         };
         let has_symbols = !page.symbols.is_empty();
+        let flat = self
+            .state
+            .as_ref()
+            .is_some_and(|s| s.manifest.automatic_root().is_some())
+            && self
+                .documents
+                .full_schematic
+                .as_ref()
+                .is_some_and(|s| s.sheets.iter().all(|p| p.symbols.is_empty()));
+        if ui
+            .add_enabled(flat, egui::Button::new("Off Sheet Connector"))
+            .on_disabled_hover_text("Requires a flat Automatic project without sheet symbols")
+            .clicked()
+        {
+            self.start_interface(0);
+            self.documents.hierarchy.placement.off_sheet = true;
+            self.status = "Click or Enter to place · Tab for Properties · Space rotates · X/Y mirrors · Esc cancels".into();
+            ui.close();
+            return;
+        }
         if ui.button("Sheet Symbol").clicked() {
             self.start_interface(2);
             ui.close();
@@ -567,6 +579,7 @@ impl DesktopApp {
     }
 
     pub(super) fn hierarchy_dialog(&mut self, ctx: &egui::Context) {
+        self.reference_jump_dialog(ctx);
         self.instance_dialog(ctx);
         self.destination_dialog(ctx);
         self.interface_dialog(ctx);
@@ -748,66 +761,6 @@ impl DesktopApp {
             self.documents.hierarchy.comparison = Some(pending.review);
         }
     }
-    fn follow_terminal(&mut self, sym: &SheetSymbol, source: &SheetTerminal, down: bool) -> bool {
-        let Some(full) = &self.documents.full_schematic else {
-            return false;
-        };
-        let terms = if down {
-            full.sheets
-                .iter()
-                .find(|p| p.id == sym.child)
-                .map(|c| &c.ports)
-        } else {
-            Some(&sym.entries)
-        };
-        if let Some(t) = terms.and_then(|terms| {
-            terms.iter().find(|t| {
-                t.matches_name(
-                    &source.name,
-                    self.state
-                        .as_ref()
-                        .is_some_and(|s| s.manifest.exact_names()),
-                )
-            })
-        }) {
-            let (tab, at, target_id) = (self.tab_for_object(t.id), t.position, t.id);
-            let channel = down
-                .then(|| {
-                    let views = eda_engine::channels::views(full, sym.child);
-                    if views.len() < 2 {
-                        return None;
-                    }
-                    let nested = self
-                        .documents
-                        .hierarchy
-                        .compiled
-                        .map(|parent| eda_engine::channels::scoped(parent, sym.id));
-                    Some(
-                        nested
-                            .filter(|id| views.iter().any(|(view, _)| view == id))
-                            .unwrap_or(sym.id),
-                    )
-                })
-                .flatten();
-            self.select_tab(tab);
-            if self.tab != tab {
-                return false;
-            }
-            if down {
-                self.set_hierarchy_channel(channel);
-            }
-            self.selection.replace(Some(target_id));
-            self.focused = Some((tab, at));
-            self.jump_marker = self.focused;
-        } else {
-            self.documents.hierarchy.comparison = Some(Comparison {
-                instance: Some(sym.id),
-                ..Default::default()
-            });
-            return false;
-        }
-        true
-    }
     pub(super) fn draw_sheet_interfaces(
         &self,
         p: &egui::Painter,
@@ -817,6 +770,7 @@ impl DesktopApp {
         let Some(sheet) = state.schematic.sheets.first() else {
             return;
         };
+        let mut anchors = vec![];
         let ink = Color32::from_rgb(45, 74, 39);
         let font = egui::FontId::proportional((view.camera.scale * 1.9).clamp(8., 19.));
         for sym in &sheet.symbols {
@@ -886,9 +840,11 @@ impl DesktopApp {
                     ink,
                 );
                 text.paint(p, bounds.min, 0.);
+                anchors.push((t.id, bounds));
             }
         }
         for t in &sheet.ports {
+            anchors.push((t.id, port_rect(p, view, state, t)));
             paint_port(
                 p,
                 view,
@@ -897,6 +853,57 @@ impl DesktopApp {
                 self.selection.contains(t.id),
                 self.terminal_ink(t.id),
             );
+        }
+        if !eda_engine::cross_references::Settings::read(&state.manifest).automatic {
+            return;
+        }
+        let rect = |r: Rect| [r.left(), r.top(), r.right(), r.bottom()].map(f64::from);
+        let mut used: Vec<_> = anchors.iter().map(|(_, r)| rect(*r)).collect();
+        for c in state
+            .schematic
+            .components
+            .iter()
+            .filter(|c| c.sheet_id == sheet.id)
+        {
+            used.push(rect(Rect::from_center_size(
+                view.screen(c.position),
+                Vec2::new(12., 14.) * view.camera.scale,
+            )));
+        }
+        let bounds = rect(Rect::from_two_pos(
+            view.screen(Point::default()),
+            view.screen(Point::new(sheet.width, sheet.height)),
+        ));
+        let size = (view.camera.scale
+            * 1.75
+            * f32::from(sheet.page.appearance.font_percent.unwrap_or(100))
+            / 100.)
+            .clamp(8., 21.);
+        let color = Color32::from_rgb(0, 51, 189);
+        for (id, r) in anchors {
+            let Some(text) = self.reference_text(sheet.id, id) else {
+                continue;
+            };
+            let galley = p.layout(
+                text,
+                egui::FontId::proportional(size),
+                color,
+                (size * 26.).max(100.),
+            );
+            let [x, y] = eda_engine::cross_references::place(
+                bounds,
+                rect(r),
+                &mut used,
+                [galley.size().x.into(), galley.size().y.into()],
+                (size * 0.45).into(),
+            );
+            let pos = Pos2::new(x as f32, y as f32);
+            let label = Rect::from_min_size(pos, galley.size());
+            if !label.y_range().contains(r.center().y) {
+                let start = r.clamp(label.center());
+                p.line_segment([start, label.clamp(start)], Stroke::new(0.6, color));
+            }
+            p.galley(pos, galley, color);
         }
     }
 
@@ -1224,6 +1231,8 @@ fn wire_entry_adjacent_top_captions_after_left_expansion() {
         entries: [("LEFT2", 54.), ("LEFT1", 46.)]
             .into_iter()
             .map(|(name, x)| SheetTerminal {
+                off_sheet: false,
+                hidden_reference: false,
                 id: Id::new_v4(),
                 name: name.into(),
                 io: PortDirection::Input,
@@ -1302,6 +1311,8 @@ fn port_drag_keeps_both_space_directions_until_drop() {
     let id = Id::new_v4();
     let position = Point::new(20_000_000, 20_000_000);
     s.schematic.sheets[0].ports.push(SheetTerminal {
+        off_sheet: false,
+        hidden_reference: false,
         id,
         position,
         name: "IO_OUT".into(),

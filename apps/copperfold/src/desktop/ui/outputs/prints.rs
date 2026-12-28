@@ -8,6 +8,8 @@ pub(super) struct Draft {
     g: G,
     settings: Option<PrintSettings>,
     page: usize,
+    alternate: Option<(Print, usize)>,
+    worker: Option<(Option<PrintSettings>, publishing::Job<Vec<doc::Page>>)>,
     preview: Option<Result<Vec<doc::Page>, String>>,
     texture: Option<(usize, egui::TextureHandle)>,
 }
@@ -117,20 +119,49 @@ fn controls(
     settings: &mut PrintSettings,
     index: &mut usize,
     composite: &mut publishing::Composite,
+    alternate: &mut Option<(Print, usize)>,
 ) {
     match settings {
         PrintSettings::Schematic(p) => {
+            let physical = publishing::source_control(ui, p.physical.is_some());
+            if physical != p.physical.is_some() {
+                let (mut next, cursor) = alternate.take().unwrap_or_else(|| {
+                    (
+                        Print {
+                            physical: physical.then(doc::Expansions::default),
+                            ..Default::default()
+                        },
+                        0,
+                    )
+                });
+                std::mem::swap(&mut p.physical, &mut next.physical);
+                std::mem::swap(&mut p.sheets, &mut next.sheets);
+                *alternate = Some((next, *index));
+                *index = cursor;
+            }
+            if let Some(ex) = &mut p.physical {
+                publishing::expansions(ui, ex)
+            }
+            let Ok(choices) = doc::schematic_choices(s, physical) else {
+                ui.colored_label(Color32::LIGHT_RED, "Invalid schematic hierarchy");
+                return;
+            };
+            let current = if p.sheets.is_empty() {
+                choices.get(*index).map(|r| r.0)
+            } else {
+                p.sheets.get(*index).copied()
+            };
+            ordered(ui, &choices, &mut p.sheets, true);
+            if let Some(id) = current {
+                *index = if p.sheets.is_empty() {
+                    choices.iter().position(|r| r.0 == id)
+                } else {
+                    p.sheets.iter().position(|v| *v == id)
+                }
+                .unwrap_or_default();
+            }
+            ui.separator();
             setup(ui, p, false);
-            ordered(
-                ui,
-                &s.schematic
-                    .sheets
-                    .iter()
-                    .map(|sh| (sh.id, sh.name.clone()))
-                    .collect::<Vec<_>>(),
-                &mut p.sheets,
-                true,
-            );
         }
         PrintSettings::Drawing {
             document,
@@ -230,6 +261,8 @@ impl DesktopApp {
             g,
             settings,
             page: 0,
+            alternate: None,
+            worker: None,
             preview: None,
             texture: None,
         });
@@ -252,7 +285,14 @@ impl DesktopApp {
                     .max_height(height)
                     .show(&mut cols[0], |ui| {
                         if let Some(settings) = &mut d.settings {
-                            controls(ui, s, settings, &mut d.page, &mut d.composite)
+                            controls(
+                                ui,
+                                s,
+                                settings,
+                                &mut d.page,
+                                &mut d.composite,
+                                &mut d.alternate,
+                            )
                         } else {
                             ui.label("Edit columns in Bill of Materials. Long cells wrap.");
                         }
@@ -290,6 +330,10 @@ impl DesktopApp {
 }
 
 fn show_preview(ui: &mut Ui, s: &ProjectState, changed: bool, d: &mut Draft, height: f32) {
+    // Modal centering follows content height. Reserve the same preview column
+    // during rendering and on every page so the paging buttons stay put.
+    ui.set_min_height(height);
+    let bottom = ui.cursor().min.y + height;
     if ui.button("Refresh    F5").clicked()
         || changed
         || ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F5))
@@ -297,13 +341,30 @@ fn show_preview(ui: &mut Ui, s: &ProjectState, changed: bool, d: &mut Draft, hei
         d.preview = None;
         d.texture = None;
     }
-    let result = d.preview.get_or_insert_with(|| {
-        match &d.settings {
-            Some(settings) => doc::print_output(s, d.g, settings),
-            None => doc::bom_pages(s),
+    if let Some((settings, job)) = &d.worker
+        && let Some(result) = job.poll(ui.ctx())
+    {
+        if settings == &d.settings {
+            d.preview = Some(result.map_err(|e| e.to_string()));
         }
-        .map_err(|e| e.to_string())
-    });
+        d.worker = None;
+    }
+    let Some(result) = &d.preview else {
+        if d.worker.is_none() {
+            let (source, g, settings) = (s.clone(), d.g, d.settings.clone());
+            d.worker = Some((
+                settings.clone(),
+                publishing::Job::start(move || match settings {
+                    Some(settings) => doc::print_output(&source, g, &settings),
+                    None => doc::bom_pages(&source),
+                }),
+            ));
+            ui.ctx().request_repaint();
+        }
+        ui.spinner();
+        ui.label("Rendering output…");
+        return;
+    };
     match result {
         Err(e) => {
             ui.colored_label(Color32::LIGHT_RED, e.as_str());
@@ -346,7 +407,8 @@ fn show_preview(ui: &mut Ui, s: &ProjectState, changed: bool, d: &mut Draft, hei
             }
             if let Some((_, t)) = &d.texture {
                 let size = t.size_vec2();
-                let scale = (ui.available_width() / size.x).min((height - 90.) / size.y);
+                let remaining = (bottom - ui.cursor().min.y - 2.).max(1.);
+                let scale = (ui.available_width() / size.x).min(remaining / size.y);
                 ui.add(egui::Image::new((t.id(), size * scale)));
             }
         }

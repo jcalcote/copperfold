@@ -513,6 +513,8 @@ pub enum Command {
     },
     SetProjectOptions {
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        references: Option<crate::cross_references::Settings>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         automatic: Option<bool>,
         #[serde(default)]
         buses: Option<eda_model::project::BusOptions>,
@@ -4659,6 +4661,7 @@ fn apply_reporting(
         }
         Command::NumberSheets { edit } => crate::numbering::apply(state, *edit),
         Command::SetProjectOptions {
+            references,
             automatic,
             buses,
             parameters,
@@ -4666,6 +4669,9 @@ fn apply_reporting(
             net_colors,
         } => {
             let mut next = state.manifest.clone();
+            if let Some(r) = references {
+                r.store(&mut next);
+            }
             if let Some(options) = buses {
                 if options.aliases != next.bus_options().aliases {
                     crate::bus::validate_aliases(&options.aliases).map_err(|(i, j, e)| {

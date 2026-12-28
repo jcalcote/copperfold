@@ -492,7 +492,43 @@ impl DesktopApp {
                 if all.clone().any(|g| !rows.contains(&g)) {
                     ui.menu_button(format!("Add New {cat} Output"), |ui| {
                         for g in all.filter(|g| !rows.contains(g)) {
-                            if g == G::Draftsman {
+                            if g == G::SchematicPrints {
+                                ui.menu_button("Schematic Prints", |ui| {
+                                    let mut choices = vec![
+                                        ("All SCH Documents".to_string(), None, false),
+                                        ("[Project Physical Documents]".to_string(), None, true),
+                                    ];
+                                    for sh in &s.schematic.sheets {
+                                        let name = s
+                                            .manifest
+                                            .documents
+                                            .iter()
+                                            .find(|d| d.id == s.schematic.file_id(sh))
+                                            .map_or(&sh.name, |d| &d.path);
+                                        choices.push((name.clone(), Some(sh.id), false));
+                                    }
+                                    egui::ScrollArea::vertical()
+                                        .max_height(320.)
+                                        .show(ui, |ui| {
+                                            for (title, id, physical) in choices {
+                                                if ui.button(title).clicked() {
+                                                    let print = doc::Print {
+                                                        physical: physical
+                                                            .then(doc::Expansions::default),
+                                                        sheets: id.into_iter().collect(),
+                                                        ..Default::default()
+                                                    };
+                                                    self.apply_output(AddSchematic {
+                                                        settings: serde_json::json!(
+                                                            doc::PrintSettings::Schematic(print)
+                                                        ),
+                                                    });
+                                                    ui.close();
+                                                }
+                                            }
+                                        });
+                                });
+                            } else if g == G::Draftsman {
                                 ui.menu_button("Draftsman", |ui| {
                                     if ui.button("All Draftsman Documents").clicked() {
                                         self.apply_output(Add { generator: g });
@@ -567,6 +603,15 @@ impl DesktopApp {
                     if pdf && g == G::Bom && ui.small_button("Preview PDF").clicked() {
                         self.open_print(&p, g);
                     }
+                    if g==G::SchematicPrints {
+                        let title=match doc::print_settings(&p,g){
+                            Ok(doc::PrintSettings::Schematic(v)) if v.physical.is_some()=>"[Project Physical Documents]".to_string(),
+                            Ok(doc::PrintSettings::Schematic(v)) if v.sheets.is_empty()=>"All SCH Documents".to_string(),
+                            Ok(doc::PrintSettings::Schematic(v))=>v.sheets.iter().map(|id|s.schematic.sheets.iter().find(|sh|sh.id==*id).map_or("Missing",|sh|sh.name.as_str())).collect::<Vec<_>>().join(", "),
+                            _=>"Invalid source".into()
+                        };
+                        ui.weak(title);
+                    }else{
                     ui.weak(if g == G::Draftsman {
                         "[Draftsman Documents]"
                     } else if matches!(
@@ -582,7 +627,7 @@ impl DesktopApp {
                         "[Project]"
                     } else {
                         "[PCB Document]"
-                    });
+                    });}
                 });
                 if g == G::Consolidated {
                     ui.label("All populations");

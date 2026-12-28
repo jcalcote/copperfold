@@ -331,6 +331,7 @@ impl Grid {
 }
 
 pub(super) struct Draft {
+    pub references: eda_engine::cross_references::Settings,
     pub automatic: bool,
     pub buses: bus_options::Draft,
     pub net_colors: eda_engine::appearance::NetColorOptions,
@@ -350,6 +351,7 @@ impl Draft {
         Self {
             revision,
             manifest: manifest.clone(),
+            references: eda_engine::cross_references::Settings::read(manifest),
             automatic: eda_engine::numbering::automatic(manifest),
             buses: bus_options::Draft::new(manifest),
             net_colors: eda_engine::appearance::NetColorOptions::read(manifest),

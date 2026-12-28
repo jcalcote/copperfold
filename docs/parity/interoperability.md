@@ -66,7 +66,7 @@
 
 [M8K3 power port artwork](../verification/013-m08k3.md) · [Acceptance](../specs/workflow-matrix.md#m8k3-power-port-artwork) · 2026-12-25. IO-001/002/005. Custom artwork, contact and drive, renamed flags, field visibility and offline output. Font metrics and compact Properties differ.
 
-[M8K4 sheet text and tables](../verification/013-m08k4.md) · [Acceptance](../specs/workflow-matrix.md#m8k4-sheet-text-and-tables) · 2026-12-25. IO-001/002/005. Source styles, wrapping, tables and expression edits. Logical print uses the first occurrence. DC-447 tracks optional physical output.
+[M8K4 sheet text and tables](../verification/013-m08k4.md) · [Acceptance](../specs/workflow-matrix.md#m8k4-sheet-text-and-tables) · 2026-12-25. IO-001/002/005. Source styles, wrapping, tables and expression edits. Logical print uses the first occurrence. [DC-447](../verification/016-m03.md) physical output preserves path-specific variables.
 
 [M8K5 schematic images](../verification/013-m08k5.md) · [Acceptance](../specs/workflow-matrix.md#m8k5-schematic-images) · 2026-12-25. IO-001/002/005. Embedded raster placement and replacement, overlap, offline PDF and 26 import controls. Explicit replacement and size limits.
 

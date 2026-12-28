@@ -28,6 +28,8 @@ fn sheet(p: &Path, name: &str, port: bool) -> Result<(Addition, Id)> {
     page.name = name.into();
     if port {
         page.ports.push(SheetTerminal {
+            off_sheet: false,
+            hidden_reference: false,
             length: None,
             id: Id::new_v4(),
             name: "SENSE".into(),
@@ -729,4 +731,87 @@ fn child_cannot_shadow_a_legacy_sheet_with_the_same_stem() {
         .contains("already uses")
     );
     assert_eq!(e.snapshot(), &state);
+}
+
+#[test]
+fn flat_connectors_are_distinct_and_keep_the_eye_across_reopen() -> Result<()> {
+    use eda_engine::{
+        cross_references::{Index, Settings},
+        hierarchy::Edit,
+        numbering, publishing,
+    };
+    let (_dir, path, mut e) = setup()?;
+    for name in ["Source", "Peer", "Port"] {
+        let d = e.add_document(&path, DocumentKind::Schematic, Some(name), None)?;
+        e.resolve_pending(&path, &[d.id], &[], &Default::default())?;
+    }
+    let mut ids = vec![];
+    for (i, p) in e.snapshot().schematic.sheets.clone().iter().enumerate() {
+        let edit = Edit::Port {
+            owner: p.id,
+            at: Point::new(20_000_000, 15_000_000),
+            io: Default::default(),
+            facing: Default::default(),
+            length: None,
+            name: "SENSE".into(),
+            off_sheet: i < 2,
+        };
+        ids.push(
+            e.execute(
+                e.revision(),
+                Command::Hierarchy {
+                    edit: Box::new(edit),
+                },
+            )?
+            .changed_object_ids[0],
+        );
+    }
+    let options = Settings {
+        automatic: true,
+        ..Default::default()
+    };
+    e.execute(
+        e.revision(),
+        Command::SetProjectOptions {
+            references: Some(options),
+            automatic: None,
+            buses: None,
+            net_colors: None,
+            parameters: None,
+            modes: Default::default(),
+        },
+    )?;
+    let s = e.snapshot();
+    let index = Index::build(s, &numbering::load(&s.manifest, &s.schematic)?)?;
+    assert_eq!(
+        index
+            .targets(index.get(ids[0]))
+            .map(|t| t.id)
+            .collect::<Vec<_>>(),
+        [ids[1]]
+    );
+    assert_eq!(index.targets(index.get(ids[2])).count(), 0);
+    assert_eq!(compile(s).len(), 2);
+    let visible = publishing::schematics(s, &Default::default())?;
+    assert!(visible[0].svg.contains("#0033bd"));
+    let cmd = Command::Hierarchy {
+        edit: Box::new(Edit::ReferenceVisibility {
+            id: ids[0],
+            visible: false,
+        }),
+    };
+    let transaction_id = e.execute(e.revision(), cmd)?.transaction_id.unwrap();
+    save_all(&path, e.snapshot())?;
+    let s = load_project(&path)?;
+    assert!(s.schematic.sheets[0].ports[0].off_sheet);
+    assert_eq!(Settings::read(&s.manifest), options);
+    let hidden = publishing::schematics(&s, &Default::default())?;
+    assert!(!hidden[0].svg.contains("#0033bd"));
+    assert!(hidden[1].svg.contains("#0033bd"));
+    e.execute(e.revision(), Command::Undo { transaction_id })?;
+    assert_eq!(
+        publishing::schematics(e.snapshot(), &Default::default())?[0].svg,
+        visible[0].svg
+    );
+    Ok(())
 }

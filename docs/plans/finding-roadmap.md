@@ -228,10 +228,8 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-202 | Exchange schematic coordinates | Schematic | Advanced | Desirable | Medium | M14 · Schematic wiring | - |
 | DC-283 | Report live schematic violations | Rules | Fundamental | Required | Large | M14 · Schematic wiring | - |
 | DC-009 | Retarget one shared sheet | Schematic | Fundamental | Desirable | Large | M15 · Hierarchy and annotation | - |
-| DC-050 | Maintain document numbering | Schematic | Usability | Desirable | Medium | M15 · Hierarchy and annotation | - |
 | DC-059 | Convert parts to hierarchy | Schematic | Advanced | Desirable | Large | M15 · Hierarchy and annotation | - |
 | DC-060 | Round-trip device sheets | Schematic | Specialized | Post-1.0 | Large | M15 · Hierarchy and annotation | - |
-| DC-062 | Print linked cross-references | Schematic | Fundamental | Desirable | Medium | M15 · Hierarchy and annotation | - |
 | DC-064 | Rename across shared workspaces | Schematic | Advanced | Undecided | Large | M15 · Hierarchy and annotation | - |
 | DC-065 | Place detached sheet symbols | Schematic | Usability | Desirable | Medium | M15 · Hierarchy and annotation | - |
 | DC-120 | Index repeated channels | Schematic | Advanced | Desirable | Large | M15 · Hierarchy and annotation | - |
@@ -368,8 +366,6 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-326 | Show preview guides | Drawings | Usability | Desirable | Small | M28 · Print workflow | - |
 | DC-327 | Capture preview images | Drawings | Usability | Desirable | Medium | M28 · Print workflow | - |
 | DC-328 | Configure default print sets | Drawings | Usability | Desirable | Medium | M28 · Print workflow | - |
-| DC-329 | Print physical channel names | Drawings | Fundamental | Desirable | Large | M28 · Print workflow | - |
-| DC-447 | Publish expanded schematic channels | Drawings | Usability | Desirable | Large | M28 · Print workflow | - |
 | DC-332 | Select PCB print regions | Drawings | Usability | Desirable | Medium | M28 · Print workflow | - |
 | DC-333 | Print multiple PCB composites | Drawings | Usability | Desirable | Large | M28 · Print workflow | - |
 | DC-334 | Generate preset print sets | Drawings | Usability | Desirable | Medium | M28 · Print workflow | - |

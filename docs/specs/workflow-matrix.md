@@ -3707,3 +3707,10 @@ SCH-005/013/016, DOC-001, DC-008/050 · [Altium numbering](https://www.altium.co
 
 - Design result · Channel Demo retained independent project positions, logical and physical overrides through save and reopen. Independent sibling exchange PDF extraction verified DC-008. See N3–5 tests for traversal, identity and save recovery. Compiled output and cross-references await M3.
 - Interaction · KWin X11 and native Wayland. Tools → Annotation opened both tables, Shift and context Edit changed a range, Cancel discarded it, OK persisted custom numbers on Save All. Project Options and sheet dialog reflected the same automatic mode. Projects drag and Undo updated badges. Narrow layout retained actions. Remaining clipboard and alternate keyboard coverage listed in the review.
+
+### 2026-12-27 · 0.16.0 M3 · Physical schematic publication
+
+SCH-005/016, DOC-001/002, MFG-001, DC-050/062/329/447 · [Printed data](https://www.altium.com/documentation/altium-designer/preparing-for-manufacture/output-jobs/printed-data) · [Hierarchy](https://www.altium.com/documentation/altium-designer/schematic/multi-sheet-hierarchical-designs) · [P1–4](016-m03.md) · [Acceptance](../verification/016-m03.md).
+
+- Design result · Compared logical and compiled sets for Dual and Channel Demo. Reopened the job, checked saved selections, separate name expansions, printed identifiers, paths, ordinals, bookmarks and destinations. The two-page subset omits Left and links Right to page 2. [Focused regressions](../../crates/eda-engine/tests/physical_prints.rs) and independent omitted, moved, renamed, mixed-case and reordered probes. No claim for a hardware printer.
+- Interaction · KWin X11 and native Wayland. Ctrl+P from shared and compiled views, Current versus browsing, Add New Documentation Output, Configure, F9 and re-open. Project Options, Reports and Sheet Actions reached reference controls. Properties eye toggled the annotation. Ctrl+double-click offered choices and Port Actions landed on the parent entry. See review for interaction limits, narrow window and recovery evidence. DC-500 retains multi-sheet symbol scope and conversion.

@@ -73,6 +73,9 @@ pub enum Edit {
     DeleteFolder {
         id: Id,
     },
+    AddSchematic {
+        settings: serde_json::Value,
+    },
     Add {
         generator: G,
     },
@@ -193,6 +196,18 @@ pub(crate) fn edit(s: &mut ProjectState, edit: Edit) -> Result<Vec<Id>, String> 
             inactive: vec![],
         });
     }
+    let edit = if let AddSchematic { settings } = edit {
+        let active = &mut s.output_job.layout.as_mut().unwrap().active;
+        if !active.rows.contains(&G::SchematicPrints) {
+            active.rows.push(G::SchematicPrints);
+        }
+        ConfigurePrint {
+            generator: G::SchematicPrints,
+            settings,
+        }
+    } else {
+        edit
+    };
     if let ConfigurePrint {
         generator,
         settings,
@@ -422,6 +437,7 @@ pub(crate) fn edit(s: &mut ProjectState, edit: Edit) -> Result<Vec<Id>, String> 
                 f.links.retain(|g| *g != generator);
             }
         }
+        AddSchematic { .. } => unreachable!(),
         Add { generator } => {
             p.rows.push(generator);
             if let Some(a) = generator.assembly() {

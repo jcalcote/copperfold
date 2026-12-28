@@ -174,6 +174,10 @@ impl DesktopApp {
                         self.status = "Navigation ended".into();
                     }
                     self.jump_interface(id);
+                    if ctrl {
+                        self.documents.hierarchy.references.opening =
+                            Some((origin, ui.input(|i| i.time)));
+                    }
                 }
                 self.documents.hierarchy.navigate = false;
                 self.documents.hierarchy.suppress_double = true;
@@ -471,7 +475,12 @@ impl DesktopApp {
                 .chain(page.symbols.iter().flat_map(|s| &s.entries))
                 .find(|t| t.id == id)
             {
-                ui.strong(if page.ports.iter().any(|t| t.id == id) {
+                ui.add_enabled_ui(self.documents.hierarchy.compiled.is_none(), |ui| {
+                    self.reference_properties(ui, page.id, t)
+                });
+                ui.strong(if t.off_sheet {
+                    "Off Sheet Connector"
+                } else if page.ports.iter().any(|t| t.id == id) {
                     "Port"
                 } else {
                     "Sheet Entry"

@@ -124,7 +124,7 @@ pages!(
  Backup=> [recovery.backup.enabled,recovery.backup.minutes,recovery.backup.versions] [] [recovery.backup.path],
  LocalHistory=> [recovery.history.days,recovery.history.autosaves,recovery.history.global] [] [recovery.history.path],
  Templates=> [] [] [templates],
- Wiring=> [] [components_cut_wires,optimize_wires,wiring.automatic_entries,wiring.entry_direction,wiring.permanent,
+ Wiring=> [] [references,components_cut_wires,optimize_wires,wiring.automatic_entries,wiring.entry_direction,wiring.permanent,
  wiring.snap,wiring.electrical,wiring.radius,wiring.grid_style,wiring.visible_um,wiring.mils,wiring.metric,wiring.imperial,
  wiring.dots,wiring.split,wiring.crossover,wiring.in_place,wiring.mark_manual,wiring.increment,wiring.mode,wiring.multiple,
  wiring.length_um,wiring.box_display,wiring.ends] [],
@@ -218,7 +218,7 @@ const FORMAT: &str = "Copperfold Preferences";
 pub(super) fn encode(draft: &Preferences, startup: bool) -> Result<Vec<u8>> {
     let file = File {
         format: FORMAT.into(),
-        version: if startup { 1 } else { 6 },
+        version: if startup { 1 } else { 7 },
         scope: if startup {
             HostScope::Startup
         } else {
@@ -232,6 +232,13 @@ pub(super) fn encode(draft: &Preferences, startup: bool) -> Result<Vec<u8>> {
 }
 
 pub(super) fn decode(bytes: &[u8]) -> Result<(Preferences, bool, u32)> {
+    decode_for_draft(bytes, &Preferences::default())
+}
+
+pub(super) fn decode_for_draft(
+    bytes: &[u8],
+    draft: &Preferences,
+) -> Result<(Preferences, bool, u32)> {
     ensure!(
         bytes.iter().find(|c| !c.is_ascii_whitespace()) == Some(&b'{'),
         "Expected a Copperfold .cfprefs object"
@@ -240,10 +247,57 @@ pub(super) fn decode(bytes: &[u8]) -> Result<(Preferences, bool, u32)> {
     ensure!(
         file.format == FORMAT
             && (file.version == 1
-                || matches!(file.version, 2..=6) && file.scope == HostScope::Project),
-        "Choose Copperfold Preferences versions 1 through 6"
+                || matches!(file.version, 2..=7) && file.scope == HostScope::Project),
+        "Choose Copperfold Preferences versions 1 through 7"
     );
     let startup = file.scope == HostScope::Startup;
+    if file.version < 7 && !startup {
+        ensure!(
+            file.settings
+                .insert(
+                    "references".into(),
+                    serde_json::value::to_raw_value(&draft.references)?
+                )
+                .is_none(),
+            "Unexpected cross-reference format before version 7"
+        );
+        // Two clipboard controls first shipped together during version 6.
+        // Only older files that omit both leave the current draft untouched.
+        let template = file.settings.contains_key("clipboard_template");
+        let hotspot = file.settings.contains_key("clipboard_hotspot");
+        ensure!(
+            template == hotspot && (!template || file.version == 6),
+            "Unexpected or incomplete clipboard settings"
+        );
+        // Sheet numbers arrived after both clipboard controls during v6.
+        // Preserve other fields verbatim for strict duplicate-key checks.
+        if let Some(files) = file.settings.get_mut("files") {
+            let mut options = unique_fields(&mut serde_json::Deserializer::from_str(files.get()))?;
+            if let std::collections::btree_map::Entry::Vacant(slot) =
+                options.entry("numbers".into())
+            {
+                slot.insert(serde_json::value::to_raw_value(
+                    &serde_json::to_value(draft.files)?["numbers"],
+                )?);
+                *files = serde_json::value::to_raw_value(&options)?;
+            } else {
+                ensure!(
+                    template,
+                    "Unexpected sheet numbers before clipboard settings"
+                );
+            }
+        }
+        if !template {
+            file.settings.insert(
+                "clipboard_template".into(),
+                serde_json::value::to_raw_value(&draft.clipboard_template)?,
+            );
+            file.settings.insert(
+                "clipboard_hotspot".into(),
+                serde_json::value::to_raw_value(&draft.clipboard_hotspot)?,
+            );
+        }
+    }
     if file.version < 6 && !startup {
         ensure!(
             file.settings
@@ -503,7 +557,7 @@ mod tests {
         let text = String::from_utf8(encode(&fixture(), false)?)?;
         let file: Value = serde_json::from_str(&text)?;
         for (key, val) in [
-            ("version", json!(7)),
+            ("version", json!(8)),
             ("scope", json!("Startup")),
             ("format", json!("DXPPrf")),
             ("other", json!(1)),
@@ -545,6 +599,53 @@ mod tests {
 }
 
 #[test]
+fn historical_sheet_numbers_follow_clipboard_controls() -> Result<()> {
+    let mut file: Value = serde_json::from_slice(&encode(&Preferences::default(), false)?)?;
+    for version in (1..=7).rev() {
+        file["version"] = version.into();
+        let absent: &[&str] = match version {
+            6 => &["references"],
+            5 => &["cross"],
+            4 => &["popup_enabled", "confirm_sch_memory", "confirm_pcb_memory"],
+            3 => &["hints", "highlight"],
+            2 => &["sheet_mouse", "pcb_mouse"],
+            1 => &["schematic_shortcuts", "pcb_shortcuts"],
+            _ => &[],
+        };
+        for key in absent {
+            file["settings"].as_object_mut().unwrap().remove(*key);
+        }
+        for clipboard in [false, true] {
+            for numbers in [false, true] {
+                let mut sample = file.clone();
+                if !clipboard {
+                    for key in ["clipboard_template", "clipboard_hotspot"] {
+                        sample["settings"].as_object_mut().unwrap().remove(key);
+                    }
+                }
+                if !numbers {
+                    sample["settings"]["files"]
+                        .as_object_mut()
+                        .unwrap()
+                        .remove("numbers");
+                }
+                let valid = match version {
+                    7 => clipboard && numbers,
+                    6 => clipboard || !numbers,
+                    _ => !clipboard && !numbers,
+                };
+                assert_eq!(
+                    decode(&serde_json::to_vec(&sample)?).is_ok(),
+                    valid,
+                    "v{version}, clipboard={clipboard}, numbers={numbers}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn mouse_page_transfer_legacy_and_validation() -> Result<()> {
     use PreferencePage::*;
     let mut p = Preferences {
@@ -569,6 +670,27 @@ fn mouse_page_transfer_legacy_and_validation() -> Result<()> {
     loaded.restore(Reset::Branch(Scene.info().0), false);
     assert_eq!(loaded, Preferences::default());
     let mut old: Value = serde_json::from_slice(&bytes)?;
+    old["settings"]
+        .as_object_mut()
+        .unwrap()
+        .remove("references");
+    old["version"] = 6.into();
+    assert_eq!(decode(&serde_json::to_vec(&old)?)?.0, p);
+    old["settings"]["files"]
+        .as_object_mut()
+        .unwrap()
+        .remove("numbers");
+    assert_eq!(decode(&serde_json::to_vec(&old)?)?.0, p);
+    old["settings"]
+        .as_object_mut()
+        .unwrap()
+        .remove("clipboard_template");
+    assert!(decode(&serde_json::to_vec(&old)?).is_err());
+    old["settings"]
+        .as_object_mut()
+        .unwrap()
+        .remove("clipboard_hotspot");
+    assert_eq!(decode(&serde_json::to_vec(&old)?)?.0, p);
     old["settings"].as_object_mut().unwrap().remove("cross");
     old["version"] = 4.into();
     for key in ["popup_enabled", "confirm_sch_memory", "confirm_pcb_memory"] {

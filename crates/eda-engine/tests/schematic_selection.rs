@@ -690,6 +690,8 @@ fn paste_checks_existing_and_new_interfaces_on_both_ends_of_a_wire() {
                 parent: entry.then_some(parent),
                 blocks: vec![],
                 terminals: vec![SheetTerminal {
+                    off_sheet: false,
+                    hidden_reference: false,
                     id: Id::new_v4(),
                     position: p,
                     name: "TEST_PORT".into(),

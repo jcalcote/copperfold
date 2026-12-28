@@ -224,9 +224,10 @@ impl Exchange {
                 let noun = if count == 1 { "page" } else { "pages" };
                 *notice = format!("Loaded {count} {noun} into draft. Review before Apply.");
             } else {
-                let (mut source, limited, version) = portable::decode(&file.bytes)?;
+                let (mut source, limited, version) =
+                    portable::decode_for_draft(&file.bytes, draft)?;
                 let legacy = version == 1;
-                // The two existing pages in older files carried no gestures.
+                // Older files cannot overwrite controls added to existing pages later.
                 if version < 6 {
                     source.cross = draft.cross;
                 }
@@ -432,20 +433,37 @@ mod tests {
         }
         fields.remove("highlight");
         fields.remove("cross");
+        fields.remove("references");
+        fields.remove("clipboard_template");
+        fields.remove("clipboard_hotspot");
+        file["settings"]["files"]
+            .as_object_mut()
+            .unwrap()
+            .remove("numbers");
         assert!(portable::decode(&serde_json::to_vec(&file)?).is_err());
         file["version"] = 1.into();
-        for key in ["hints", "highlight", "cross"] {
+        for key in ["hints", "highlight", "cross", "references"] {
             let mut invalid = file.clone();
             let current: serde_json::Value = serde_json::from_slice(&bytes)?;
             invalid["settings"][key] = current["settings"][key].clone();
             assert!(portable::decode(&serde_json::to_vec(&invalid)?).is_err());
         }
         // Version 1 includes preview and cross-selection settings but cannot
-        // override newer navigation options in the current draft.
+        // override newer navigation or cross-reference options in the current draft.
         draft.previews[0] = !source.previews[0];
         draft.cross_select = !source.cross_select;
         draft.hints.delay = 27;
         draft.highlight.graph = true;
+        draft.references.sheet = eda_engine::cross_references::SheetStyle::Number;
+        source.references = draft.references;
+        let mut options = serde_json::to_value(draft.files)?;
+        options["numbers"] = false.into();
+        draft.files = serde_json::from_value(options)?;
+        source.files = draft.files;
+        draft.clipboard_template = true;
+        draft.clipboard_hotspot = true;
+        source.clipboard_template = true;
+        source.clipboard_hotspot = true;
         source.hints.clone_from(&draft.hints);
         source.highlight.clone_from(&draft.highlight);
         fs::write(&path, serde_json::to_vec(&file)?)?;
@@ -453,6 +471,7 @@ mod tests {
         load.path = path.to_str().unwrap().into();
         assert!(!load.submit(false, &mut draft, &saved, &mut notice)?);
         let review = load.review.as_ref().unwrap();
+        assert!(review.selected.contains(&Wiring));
         assert!(!review.selected.contains(&SchShortcuts));
         assert!(!review.selected.contains(&PcbShortcuts));
         assert!(load.submit(false, &mut draft, &saved, &mut notice)?);

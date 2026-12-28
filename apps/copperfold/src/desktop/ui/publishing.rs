@@ -25,7 +25,9 @@ mod properties;
 pub(super) use properties::{paper, scale};
 mod rendering;
 mod sheets;
-use rendering::{Content, Job, Renderer};
+pub(super) use rendering::Job;
+use rendering::{Content, Renderer};
+pub(super) use sheets::{expansions, source_control};
 use std::sync::Arc;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Mode {
@@ -247,6 +249,12 @@ impl DesktopApp {
             false,
             tab,
         );
+        if let Some(e) = &mut self.publisher
+            && e.mode == Mode::Schematic
+            && !e.job
+        {
+            e.sheets.tab = None;
+        }
     }
     fn open_publication(&mut self, mode: Mode, job: bool) {
         self.open_target(mode, job, self.tab);
@@ -292,6 +300,7 @@ impl DesktopApp {
                     return;
                 };
                 e.sheets.open(sh.id);
+                e.sheets.tab = self.documents.hierarchy.compiled;
             }
             e.print = Some(printer::Printer::open());
         }
@@ -584,7 +593,10 @@ impl DesktopApp {
                 ui.separator();
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     close |= ui.add_enabled(idle, egui::Button::new("Cancel")).clicked();
-                    let ready = idle && !stale && (!board || e.renderer.board_ready(&e.book.board));
+                    let ready = idle
+                        && !stale
+                        && (e.mode != Mode::Schematic || e.sheets.ready(&e.book.schematic.sheets))
+                        && (!board || e.renderer.board_ready(&e.book.board));
                     if e.job {
                         apply = ui
                             .add_enabled(ready, egui::Button::new("Apply to Job"))
@@ -720,6 +732,10 @@ impl Editor {
     }
 
     fn canvas(&mut self, ui: &mut Ui, size: Vec2) {
+        if self.mode == Mode::Schematic && self.sheets.needs_review(&self.book.schematic.sheets) {
+            ui.set_min_size(size);
+            return;
+        }
         let (view, preview_index) = self.sheets.preview(&self.book.schematic);
         let index = if self.mode == Mode::Schematic {
             preview_index

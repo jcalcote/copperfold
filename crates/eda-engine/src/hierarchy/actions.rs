@@ -26,7 +26,13 @@ pub enum Edit {
         at: Point,
         size: Point,
     },
+    ReferenceVisibility {
+        id: Id,
+        visible: bool,
+    },
     Port {
+        #[serde(default)]
+        off_sheet: bool,
         owner: Id,
         at: Point,
         name: String,
@@ -172,6 +178,8 @@ impl Edit {
                     .enumerate()
                     .map(|(i, t)| {
                         Ok(SheetTerminal {
+                            off_sheet: false,
+                            hidden_reference: false,
                             length: None,
                             facing: PortFacing::Auto,
                             id: Id::new_v4(),
@@ -318,7 +326,16 @@ impl Edit {
                 set_geometry_with_options(s, symbol, at, None, optimize)?;
                 set_geometry_with_options(s, symbol, at, Some(size), optimize)
             }
+            Self::ReferenceVisibility { id, visible } => {
+                terminal_groups(s)
+                    .flatten()
+                    .find(|t| t.id == id)
+                    .ok_or(EngineError::UnknownId)?
+                    .hidden_reference = !visible;
+                Ok(vec![id])
+            }
             Self::Port {
+                off_sheet,
                 owner,
                 at,
                 name,
@@ -327,6 +344,15 @@ impl Edit {
                 length,
             } => {
                 let id = place_terminal(s, owner, at, &name, io)?;
+                if off_sheet {
+                    s.schematic
+                        .sheets
+                        .iter_mut()
+                        .flat_map(|p| &mut p.ports)
+                        .find(|t| t.id == id)
+                        .ok_or(EngineError::UnknownId)?
+                        .off_sheet = true;
+                }
                 face_port(s, id, Some(facing))?;
                 set_length(s, id, length)?;
                 Ok(vec![id])

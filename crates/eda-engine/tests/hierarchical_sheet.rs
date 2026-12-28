@@ -1077,6 +1077,7 @@ fn paired_population_group_edit_and_subtree_transfer() {
     let existing = run(
         &mut e,
         edit(Edit::Port {
+            off_sheet: false,
             owner: left,
             at: Point::new(900, 700),
             name: "Existing".into(),

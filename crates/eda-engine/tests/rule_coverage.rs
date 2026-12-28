@@ -192,6 +192,8 @@ fn pin_wire_and_mode_recovery() {
         warning(&s, "ERC_FLOATING_WIRE", w.id, w.vertices[0]);
     }
     s.schematic.sheets[0].ports.push(SheetTerminal {
+        off_sheet: false,
+        hidden_reference: false,
         length: None,
         facing: Default::default(),
         id: Id::new_v4(),
@@ -290,6 +292,8 @@ fn annotation_mapping_package_and_interface_defects_are_located() {
     s.schematic.components[1].designator = "P2".into();
     for name in ["A", "a"] {
         s.schematic.sheets[0].ports.push(SheetTerminal {
+            off_sheet: false,
+            hidden_reference: false,
             length: None,
             facing: Default::default(),
             id: Id::new_v4(),
@@ -793,6 +797,8 @@ fn separate_port_nets_and_power_scope_are_independent() {
     s.schematic.wires.clear();
     for c in &s.schematic.components {
         s.schematic.sheets[0].ports.push(SheetTerminal {
+            off_sheet: false,
+            hidden_reference: false,
             length: None,
             facing: Default::default(),
             id: Id::new_v4(),
@@ -1057,6 +1063,7 @@ fn project_options_invalid_pair_rolls_back_parameters_and_valid_rule() {
     let mut engine = Engine::new(s.clone());
     let rev = engine.revision();
     let cmd = |key: &str| Command::SetProjectOptions {
+        references: None,
         automatic: None,
         buses: None,
         net_colors: None,

@@ -4,16 +4,16 @@ use super::*;
 use pubdoc::Print;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
-pub(super) struct Job<T>(Receiver<Result<T>>);
+pub(in crate::desktop::ui) struct Job<T>(Receiver<Result<T>>);
 impl<T: Send + 'static> Job<T> {
-    pub(super) fn start(work: impl FnOnce() -> Result<T> + Send + 'static) -> Self {
+    pub(in crate::desktop::ui) fn start(work: impl FnOnce() -> Result<T> + Send + 'static) -> Self {
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
             let _ = tx.send(work());
         });
         Self(rx)
     }
-    pub(super) fn poll(&self, ctx: &egui::Context) -> Option<Result<T>> {
+    pub(in crate::desktop::ui) fn poll(&self, ctx: &egui::Context) -> Option<Result<T>> {
         match self.0.try_recv() {
             Ok(v) => Some(v),
             Err(TryRecvError::Empty) => {
@@ -67,6 +67,7 @@ impl Content<'_> {
         index: usize,
         features: bool,
         ctx: egui::Context,
+        schematic: Arc<std::sync::Mutex<pubdoc::SchematicPreview>>,
     ) -> Job<Rendered> {
         let sheet = match self {
             Self::Editor(d) => Some(Arc::new(d.sheets[index].clone())),
@@ -110,7 +111,16 @@ impl Content<'_> {
             }
             Self::Schematic(p) => {
                 let p = p.clone();
-                Box::new(move |s| Ok((pubdoc::schematic_page(s, &p, index)?, Labels::new())))
+                let source = s.clone();
+                Box::new(move |_| {
+                    Ok((
+                        schematic
+                            .lock()
+                            .map_err(|_| anyhow::anyhow!("Preview unavailable. Reopen Print."))?
+                            .page(&source, &p, index)?,
+                        Labels::new(),
+                    ))
+                })
             }
         };
         let reduce = matches!(self, Self::Schematic(_) | Self::Board(_));
@@ -213,6 +223,8 @@ impl Preview {
 }
 #[derive(Default)]
 pub(super) struct Renderer {
+    physical: bool,
+    schematic: Arc<std::sync::Mutex<pubdoc::SchematicPreview>>,
     // Schematic output ordinals can change for the same source and vice versa.
     displayed_sheet: Option<Id>,
     retained: Option<Preview>,
@@ -304,6 +316,12 @@ impl Renderer {
         }
         let key = content.key();
         if self.key != key {
+            if let Content::Schematic(p) = content {
+                if self.physical || p.physical.is_some() {
+                    self.forget_display();
+                }
+                self.physical = p.physical.is_some();
+            }
             if let Some(previous) = self.displayed {
                 if let Some((_, Ok(v))) = self.pages.drain(..).find(|v| v.0 == previous) {
                     self.retained = Some(v);
@@ -348,6 +366,7 @@ impl Renderer {
                     next,
                     features.is_none() && matches!(content, Content::Editor(_)),
                     ui.ctx().clone(),
+                    self.schematic.clone(),
                 ),
             });
             ui.ctx().request_repaint();
@@ -517,7 +536,7 @@ mod tests {
         let mut d = Drawing::standard(&s);
         let content = Content::Editor(&d);
         let page = content
-            .start(s.clone(), 0, false, ctx.clone())
+            .start(s.clone(), 0, false, ctx.clone(), Default::default())
             .0
             .recv()
             .unwrap()
@@ -608,7 +627,7 @@ mod tests {
         let mut p = Print::default();
         let content = Content::Schematic(&p);
         let page = content
-            .start(s.clone(), 1, false, ctx.clone())
+            .start(s.clone(), 1, false, ctx.clone(), Default::default())
             .0
             .recv()
             .unwrap()

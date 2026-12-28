@@ -485,6 +485,8 @@ fn port(s: &mut ProjectState, at: Point, facing: eda_model::schematic::PortFacin
     let id = Id::new_v4();
     let ports = &mut s.schematic.sheets[0].ports;
     ports.push(SheetTerminal {
+        off_sheet: false,
+        hidden_reference: false,
         length: None,
         id,
         name: format!("Signal{}", ports.len()),

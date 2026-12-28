@@ -121,18 +121,29 @@ pub fn pdf(pages: &[Page]) -> Result<Vec<u8>> {
         mark.finish();
         let mut links = vec![];
         for (target, [x, y, dx, dy]) in &p.links {
-            if let Some(j) = pages.iter().position(|t| t.id == Some(*target)) {
+            if let Some(j) = pages
+                .iter()
+                .position(|t| t.id == Some(*target) || t.destinations.contains_key(target))
+            {
                 let id = next.bump();
                 links.push(id);
                 let mut a = out.annotation(id);
                 a.subtype(AnnotationType::Link)
                     .rect(Rect::new(pt(*x), h - pt(y + dy), pt(x + dx), h - pt(*y)))
                     .border(0., 0., 0., None);
-                a.action()
-                    .action_type(ActionType::GoTo)
-                    .destination()
-                    .page(ids[j])
-                    .fit();
+                let mut action = a.action();
+                action.action_type(ActionType::GoTo);
+                let dest = action.destination().page(ids[j]);
+                if let Some([x, y]) = pages[j].destinations.get(target) {
+                    // Leave a little context above and to the left at the reader's existing zoom.
+                    dest.xyz(
+                        pt((x - 12.).max(0.)),
+                        pt(pages[j].size[1] - (y - 12.).max(0.)),
+                        None,
+                    );
+                } else {
+                    dest.fit();
+                }
             }
         }
         let stream = next.bump();

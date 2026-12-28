@@ -527,6 +527,8 @@ impl Plan {
                     None
                 };
                 self.set.terminals.push(SheetTerminal {
+                    off_sheet: false,
+                    hidden_reference: false,
                     id: Id::new_v4(),
                     name: name.clone(),
                     position: point,

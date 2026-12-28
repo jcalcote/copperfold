@@ -352,9 +352,21 @@ For a full-size PCB print in the 0.9.0 and 0.10.0 previews, select the layers an
 
 ### Print controls
 
-- **Schematics.** Use **File → Print Preview** or right-click the document in **Projects** and choose **Print Preview**. **Current Page** means the sheet you started from, even after browsing. Use **Pages From** for an inclusive range. A shared child prints once.
+- **Schematics.** Use **File → Print Preview** or right-click the document in **Projects** and choose **Print Preview**. **Current Page** means the sheet you started from, even after browsing. Use **Pages From** for an inclusive range. With **All SCH Documents**, a shared child prints once. Choose **[Project Physical Documents]** to print each occurrence.
 - **PCBs.** Open **Pages → Visibility** to choose layers for one composite. Clear the search before using **Layer Order**. Check the frontmost layer, **Show Holes** and **Mirror Layers**. On **General**, choose **Actual Size** and set **Scale** to 1×. If the artwork would clip, choose larger paper to keep that scale. **Fit On Page** can change physical dimensions.
 - **Drawings.** **Ctrl+P** previews the current sheet. Choose **All Pages** or set both ends of **Pages From** to the same number for one sheet. Browsing leaves the range unchanged. Direct print settings are temporary. If the source changes, reload and check the settings again.
+
+### Print and follow a repeated channel
+
+Open the channel tab beside **Editor** and press **Ctrl+P**. Choose **[Project Physical Documents]** under **Data Source**. Check the full path before printing. **Current Page** returns to your opening channel. From the shared **Editor** or a project tree document, choose the occurrence from **Current Page…**. Changing the preview leaves the checkboxes alone. Each source remembers its own selection while the dialog stays open.
+
+For repeatable publication, open the Output Job. In **Documentation Outputs → Add New Documentation Output → Schematic Prints**, choose a single file, **All SCH Documents** or **[Project Physical Documents]**. Double-click the row or use **Configure…**. Choose **Selected sheets in order** to remove pages or move them up or down. Check the preview, click **Apply**, enable the row for the desired output container and save the job. If a selected occurrence disappears, review the missing row before generating again.
+
+**Drawings → Name Expansions** controls physical pages. **Designator** starts on. **Net Labels** includes power ports. **Ports and Sheet Entries** uses the compiled connection names. Shared supplies keep their common names, and ambiguous connections retain source text. **Sheet Number Parameter** uses the compiled number in the sheet field and title expressions. **Document Number Parameter** independently evaluates the document field in the channel. A literal document number stays unchanged. Without assigned numbers, the print range supplies page numbers and totals.
+
+Choose **Reports → Automatic Cross References Settings…**, or right-click on blank schematic space and use **Sheet Actions**. In **Project Options → Options**, enable **Automatic Cross References** and choose which terminals to label. Set the format under **Preferences → Schematic → General** or clear **Follow Cross References settings in Preferences** to override it. Save the project to retain the applied format for unattended publication. On a flat Automatic project without sheet symbols, **Place → Off Sheet Connector** creates a separate group of connections between matching connectors. Use **Tab** during placement to change the name. Click once or press **Enter** to place each connector. Press **Esc** to finish.
+
+Right-click a terminal and choose its **Jump to** destination under **Port Actions**, **Sheet Entry Actions** or **Off Sheet Actions**. In shared drawings the path identifies the occurrence. Use the eye beside **Cross Ref** in source Properties to hide or show that annotation. In a PDF, each blue reference links separately when its destination is included. An omitted sheet has no active link.
 
 ### Revise drawings
 

@@ -3,6 +3,7 @@ use crate::desktop::surface;
 use eda_engine::alignment::symbol_body_corners;
 mod active_bom;
 mod assembly;
+mod automatic_refs;
 mod board_move;
 mod board_nets;
 mod board_reports;
@@ -2824,6 +2825,14 @@ impl DesktopApp {
                 }
             }
             Fixed::Reports => {
+                if self.tab.is_schematic() {
+                    self.automatic_references_menu(ui);
+                    if ui.button("Bill of Materials…").clicked() {
+                        self.open_report(eda_model::outputs::Generator::Bom, true);
+                        ui.close();
+                    }
+                    return;
+                }
                 if ui.button("Bill of Materials…").clicked() {
                     self.open_report(eda_model::outputs::Generator::Bom, true);
                     ui.close();
@@ -6417,14 +6426,21 @@ impl DesktopApp {
                 return;
             }
             if self.documents.hierarchy.compiled.is_some() {
-                if let Some(view) = channel {
+                if let Some(compiled) = channel {
+                    state.schematic = compiled;
+                    if response.secondary_clicked() {
+                        self.selection.wire_context = response.interact_pointer_pos();
+                    }
                     if !self.simulation.is_placing() && !self.simulation.source_hit(&response) {
                         response.context_menu(|ui| {
                             self.hyperlink_context(ui);
-                            self.clear_validated(ui)
+                            self.clear_validated(ui);
+                            self.hierarchy_context(ui, &state, &view);
+                            ui.menu_button("Sheet Actions", |ui| {
+                                self.automatic_references_menu(ui)
+                            });
                         });
                     }
-                    state.schematic = view;
                 }
                 if response.clicked()
                     && (ui.input(|i| i.modifiers.ctrl) || self.documents.hierarchy.navigate)
@@ -6614,7 +6630,10 @@ impl DesktopApp {
                         self.hierarchy_context(ui, &state, &view);
                     }
                     self.refactor_menu(ui);
-                    ui.menu_button("Sheet Actions", |ui| self.instance_menu(ui));
+                    ui.menu_button("Sheet Actions", |ui| {
+                        self.automatic_references_menu(ui);
+                        self.instance_menu(ui)
+                    });
                     ui.menu_button("Place", |ui| {
                         ui.menu_button("Directives", |ui| self.directive_menu(ui));
                         self.terminal_menu(ui);

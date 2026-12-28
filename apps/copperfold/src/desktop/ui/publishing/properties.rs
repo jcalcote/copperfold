@@ -163,7 +163,7 @@ impl Editor {
             (&mut self.book.schematic, &mut self.book.schematic_pdf)
         };
         if !pcb && !self.job {
-            self.sheets.controls(ui, &self.source, &mut p.sheets);
+            self.sheets.controls(ui, &self.source, p);
             page_settings(ui, p, false);
             return;
         }
@@ -205,7 +205,7 @@ impl Editor {
             }
         });
         ui.separator();
-        self.sheets.controls(ui, &self.source, &mut p.sheets);
+        self.sheets.controls(ui, &self.source, p);
     }
     pub(in crate::desktop::ui) fn drawing_controls(&mut self, ui: &mut Ui) {
         if self.group.ids.len() <= 1

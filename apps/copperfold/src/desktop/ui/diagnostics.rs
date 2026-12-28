@@ -47,7 +47,7 @@ struct Report {
 #[derive(Default)]
 pub(super) struct Diagnostics {
     history: history::History,
-    page: u8,
+    pub(super) page: u8,
     sort: usize,
     group: bool,
     detail: Option<(usize, usize)>,
@@ -918,6 +918,7 @@ impl DesktopApp {
                 }
                 if self.diagnostics.page == 7 {
                     ui.checkbox(&mut draft.automatic, "Automatic Sheet Numbering");
+                    automatic_refs::options(ui,&mut draft.references,self.preferences.references);
                 } else if self.diagnostics.page == 6 {
                     draft.buses.aliases(ui,self.documents.full_schematic.as_ref().unwrap_or(&state.schematic),&state.symbols);
                 } else if self.diagnostics.page == 5 {
@@ -970,12 +971,17 @@ impl DesktopApp {
                 .then(|| draft.buses.options.clone());
             let automatic = (draft.automatic != eda_engine::numbering::automatic(&state.manifest))
                 .then_some(draft.automatic);
+            let references = (draft.references
+                != eda_engine::cross_references::Settings::read(&state.manifest))
+            .then_some(draft.references);
             if (automatic.is_none()
+                && references.is_none()
                 && !pending
                 && modes.is_empty()
                 && net_colors.is_none()
                 && buses.is_none())
                 || self.execute_result(Command::SetProjectOptions {
+                    references,
                     automatic,
                     buses,
                     net_colors,

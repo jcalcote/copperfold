@@ -211,7 +211,8 @@ impl Editor {
             ));
             roots.push(menu("&Reports", Fixed::Reports, vec![]));
         } else {
-            roots.push(menu("&Simulate", Fixed::Simulate, vec![]))
+            roots.push(menu("&Simulate", Fixed::Simulate, vec![]));
+            roots.push(menu("&Reports", Fixed::Reports, vec![]))
         }
         roots.push(menu("&Window", Fixed::Window, vec![]));
         roots.push(menu("&Help", Fixed::Help, vec![]));
@@ -417,15 +418,12 @@ impl Bindings {
                         Some(Fixed::Place) if e == Editor::Pcb => "TPVFRH",
                         Some(Fixed::Unroute) if e == Editor::Pcb => "ACOR",
                         Some(Fixed::Check) if e == Editor::Pcb => "R",
-                        Some(Fixed::Route | Fixed::Reports) if e == Editor::Pcb => "",
+                        Some(Fixed::Route) if e == Editor::Pcb => "",
+                        Some(Fixed::Reports) => "",
                         Some(Fixed::Simulate) if e == Editor::Sch => "D",
-                        Some(
-                            Fixed::Simulate
-                            | Fixed::Unroute
-                            | Fixed::Route
-                            | Fixed::Reports
-                            | Fixed::Check,
-                        ) => return Err("Menu belongs to another editor.".into()),
+                        Some(Fixed::Simulate | Fixed::Unroute | Fixed::Route | Fixed::Check) => {
+                            return Err("Menu belongs to another editor.".into());
+                        }
                         Some(Fixed::Placement) if e == Editor::Pcb => "C",
                         Some(Fixed::Placement) => return Err("PCB menu only".into()),
                         Some(Fixed::Tools) if e == Editor::Pcb => "PM",

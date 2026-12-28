@@ -1,24 +1,94 @@
 use super::*;
+use crate::cross_references::{self as refs, Index};
 use eda_model::{
     Component,
     schematic::{
         DrawingKind, FillStyle, PortFacing, PowerStyle, SymbolText, TextAnchor, ZoneOrigin,
     },
 };
+use std::collections::HashMap;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Expansions {
+    pub designator: bool,
+    pub labels: bool,
+    pub terminals: bool,
+    pub sheet: bool,
+    pub document: bool,
+}
+impl Default for Expansions {
+    fn default() -> Self {
+        Self {
+            designator: true,
+            labels: false,
+            terminals: false,
+            sheet: false,
+            document: false,
+        }
+    }
+}
+pub fn schematic_choices(s: &ProjectState, physical: bool) -> Result<Vec<(Id, String)>> {
+    if physical {
+        let n = crate::numbering::load(&s.manifest, &s.schematic)?;
+        Ok(crate::numbering::rows(&n, &s.manifest, &s.schematic, true)?
+            .into_iter()
+            .map(|r| (r.id, r.path))
+            .collect())
+    } else {
+        let mut pages = s.schematic.sheets.iter().collect::<Vec<_>>();
+        pages.sort_by_key(|p| p.file.is_some());
+        Ok(pages.into_iter().map(|p| (p.id, p.name.clone())).collect())
+    }
+}
 const NET: &str = "#132a9c";
 pub fn schematics(s: &ProjectState, print: &Print) -> Result<Vec<Page>> {
     s.manifest
         .require(&[eda_model::DocumentKind::Schematic])
         .map_err(anyhow::Error::msg)?;
-    render(s, print, None)
+    render(s, print, None, None)
 }
 /// Render only the requested page, retaining the print set's numbering and total.
 pub fn schematic_page(s: &ProjectState, print: &Print, index: usize) -> Result<Page> {
-    render(s, print, Some(index))?
+    render(s, print, Some(index), None)?
         .pop()
         .context("No such schematic page")
 }
-fn render(s: &ProjectState, print: &Print, only: Option<usize>) -> Result<Vec<Page>> {
+/// Adjacent pages and expansion changes share one immutable compiled graph.
+/// Holding the source prevents address reuse and invalidates on a new snapshot.
+#[derive(Default)]
+pub struct SchematicPreview {
+    snapshot: Option<(std::sync::Arc<ProjectState>, Index)>,
+}
+impl SchematicPreview {
+    pub fn page(
+        &mut self,
+        s: &std::sync::Arc<ProjectState>,
+        print: &Print,
+        index: usize,
+    ) -> Result<Page> {
+        let compiled = print.physical.is_some() || refs::Settings::read(&s.manifest).automatic;
+        if compiled
+            && self
+                .snapshot
+                .as_ref()
+                .is_none_or(|(source, _)| !std::sync::Arc::ptr_eq(source, s))
+        {
+            let n = crate::numbering::load(&s.manifest, &s.schematic)?;
+            self.snapshot = Some((s.clone(), Index::build(s, &n)?));
+        }
+        let cached = self.snapshot.as_ref().filter(|_| compiled).map(|(_, v)| v);
+        render(s, print, Some(index), cached)?
+            .pop()
+            .context("No such schematic page")
+    }
+}
+fn render(
+    s: &ProjectState,
+    print: &Print,
+    only: Option<usize>,
+    cached: Option<&Index>,
+) -> Result<Vec<Page>> {
     let sch = &s.schematic;
     let numbering = if s
         .manifest
@@ -31,19 +101,63 @@ fn render(s: &ProjectState, print: &Print, only: Option<usize>) -> Result<Vec<Pa
     };
     eda_model::schematic::validate_images(sch.sheets.iter().flat_map(|s| &s.graphics))?;
     let lettering = crate::directives::display_overrides(s);
-    let mut sheets = sch
-        .sheets
-        .iter()
-        .filter(|p| print.sheets.is_empty() || print.sheets.contains(&p.id))
-        .collect::<Vec<_>>();
+    let physical = print.physical.is_some();
+    let references = refs::Settings::read(&s.manifest);
+    let numbering = if physical && numbering.compiled_order.is_empty() {
+        crate::numbering::load(&s.manifest, sch)?
+    } else {
+        numbering
+    };
+    let built;
+    let index = if let Some(index) = cached {
+        index
+    } else {
+        built = if physical || references.automatic {
+            Index::build(s, &numbering)?
+        } else {
+            Index::default()
+        };
+        &built
+    };
+    let choices = if physical {
+        index.pages.iter().map(|r| (r.id, r.path.clone())).collect()
+    } else {
+        schematic_choices(s, false)?
+    };
+    let mut sheets: Vec<_> = choices
+        .into_iter()
+        .filter(|(id, _)| print.sheets.is_empty() || print.sheets.contains(id))
+        .collect();
     ensure!(
         !sheets.is_empty() && (print.sheets.is_empty() || sheets.len() == print.sheets.len()),
-        "Selected sheet missing or repeated"
+        "Selected sheet missing or repeated. Review the Data Source and selected pages."
     );
     if !print.sheets.is_empty() {
-        sheets.sort_by_key(|p| print.sheets.iter().position(|id| *id == p.id));
-    } else {
-        sheets.sort_by_key(|p| p.file.is_some());
+        sheets.sort_by_key(|(id, _)| print.sheets.iter().position(|v| v == id));
+    }
+    let source = |id| if physical { index.row(id).sheet } else { id };
+    let expand = print.physical.unwrap_or_default();
+    let numbers = sheets
+        .iter()
+        .enumerate()
+        .map(|(i, (id, _))| {
+            let compiled = expand.sheet.then(|| numbering.compiled.get(id)).flatten();
+            (
+                *id,
+                compiled
+                    .or_else(|| numbering.numbers.get(&source(*id)))
+                    .cloned()
+                    .unwrap_or_else(|| (i + 1).to_string()),
+            )
+        })
+        .collect();
+    let captions = index.captions(s, physical, &numbers);
+    let mut parts = HashMap::new();
+    if physical {
+        for (c, package, tab, designator) in crate::channels::physical_occurrences(sch) {
+            let scope = crate::channels::drawing_scope(sch, tab);
+            parts.insert((scope, c.id), (package, designator));
+        }
     }
 
     // Hash-set iteration order must not change previews or manufacturing outputs.
@@ -53,7 +167,34 @@ fn render(s: &ProjectState, print: &Print, only: Option<usize>) -> Result<Vec<Pa
     dots.dedup();
     let leads = crate::alignment::PinLeads::new(sch);
     let mut pages = vec![];
-    for (i, sheet) in sheets.iter().enumerate() {
+    for (i, (page_id, title)) in sheets.iter().enumerate() {
+        let page_id = *page_id;
+        let sheet = sch
+            .sheets
+            .iter()
+            .find(|p| p.id == source(page_id))
+            .context("Missing sheet")?;
+        let scope = physical
+            .then(|| index.scopes.get(&page_id).copied())
+            .flatten();
+        let drawing = |id| scope.map_or(id, |v| crate::channels::scoped(v, id));
+        let expanded = |id| index.names.get(&drawing(id));
+        let caption = |t: &eda_model::schematic::SheetTerminal| {
+            if expand.terminals
+                && let Some(name) = expanded(t.id)
+            {
+                name.clone()
+            } else {
+                t.caption()
+            }
+        };
+        let child_id = |sym: &eda_model::schematic::SheetSymbol| {
+            if physical {
+                refs::child(page_id, sym)
+            } else {
+                sym.child
+            }
+        };
         if only.is_some_and(|n| n != i) {
             continue;
         }
@@ -61,8 +202,8 @@ fn render(s: &ProjectState, print: &Print, only: Option<usize>) -> Result<Vec<Pa
         let (size, origin, z) = print.layout(dims).map_err(|e| {
             anyhow::anyhow!("{} — {e} Reduce margins or scale and retry.", sheet.name)
         })?;
-        let mut p = Page::new(sheet.name.clone(), size, print.color);
-        p.id = Some(sheet.id);
+        let mut p = Page::new(title.clone(), size, print.color);
+        p.id = Some(page_id);
         p.group(origin, z);
         let file = s
             .manifest
@@ -71,14 +212,42 @@ fn render(s: &ProjectState, print: &Print, only: Option<usize>) -> Result<Vec<Pa
             .find(|d| d.id == sch.file_id(sheet))
             .map(|d| d.path.rsplit('/').next().unwrap_or(&d.path))
             .unwrap_or("Schematic");
-        let fields = crate::numbering::resolve(
+        let mut fields = crate::numbering::resolve(
             &s.manifest,
             sheet,
             file,
             (i + 1, sheets.len()),
             &numbering,
-            None,
+            expand.sheet.then_some(page_id),
         );
+        if expand.sheet != expand.document {
+            let doc = crate::numbering::resolve(
+                &s.manifest,
+                sheet,
+                file,
+                (i + 1, sheets.len()),
+                &numbering,
+                expand.document.then_some(page_id),
+            );
+            fields.page.document_number = doc.page.document_number;
+            for (src, field, resolved) in [
+                (&sheet.page.title, &mut fields.page.title, doc.page.title),
+                (
+                    &sheet.page.drawn_by,
+                    &mut fields.page.drawn_by,
+                    doc.page.drawn_by,
+                ),
+                (
+                    &sheet.page.revision,
+                    &mut fields.page.revision,
+                    doc.page.revision,
+                ),
+            ] {
+                if src.eq_ignore_ascii_case("=DocumentNumber") {
+                    *field = resolved
+                }
+            }
+        }
         p.border(&fields.page, dims, &fields.pagination, fields.file_number);
         let areas: Vec<_> = sheet
             .directives
@@ -113,7 +282,7 @@ fn render(s: &ProjectState, print: &Print, only: Option<usize>) -> Result<Vec<Pa
         }
         for t in &sheet.notes {
             if t.sheet.is_some() {
-                p.sheet_annotation(t, sheet)
+                p.sheet_annotation(t, sheet, drawing(sheet.id))
             } else {
                 p.note(t, xy(t.position), 0);
             }
@@ -139,7 +308,16 @@ fn render(s: &ProjectState, print: &Print, only: Option<usize>) -> Result<Vec<Pa
             p.circle(xy(point), 0.55, NET, NET);
         }
         for c in sch.components.iter().filter(|c| c.sheet_id == sheet.id) {
-            p.component(s, c, &leads)?;
+            if let Some((package, name)) = parts.get(&(scope, c.id)) {
+                let mut copy = c.clone();
+                copy.package_id = Some(*package);
+                if expand.designator {
+                    copy.designator.clone_from(name);
+                }
+                p.component(s, &copy, &leads)?;
+            } else {
+                p.component(s, c, &leads)?;
+            }
         }
         // Keep manually justified labels above the sheet fill. Automatic
         // placement additionally avoids these rectangles in LabelLayout.
@@ -152,6 +330,16 @@ fn render(s: &ProjectState, print: &Print, only: Option<usize>) -> Result<Vec<Pa
         }
         let mut layout = LabelLayout::default();
         for l in sch.labels.iter().filter(|l| l.sheet_id == sheet.id) {
+            let mut copy;
+            let l = if expand.labels
+                && let Some(name) = expanded(l.id)
+            {
+                copy = l.clone();
+                copy.name.clone_from(name);
+                &copy
+            } else {
+                l
+            };
             let [x, y] = xy(l.position);
             let mut at = [x, y - 0.45];
             if let Some(power) = &l.power {
@@ -288,6 +476,7 @@ fn render(s: &ProjectState, print: &Print, only: Option<usize>) -> Result<Vec<Pa
             p.text([start, top + height * 0.8], &text, height, &color);
             p.end();
         }
+        let mut anchors = std::collections::BTreeMap::new();
         for sym in &sheet.symbols {
             let [x, y] = xy(sym.position);
             let [w, h] = xy(sym.dimensions());
@@ -309,14 +498,16 @@ fn render(s: &ProjectState, print: &Print, only: Option<usize>) -> Result<Vec<Pa
                 p.text([x, y + h + 1.7], &doc.path, 1.9, INK);
             }
             p.links.push((
-                sym.child,
+                child_id(sym),
                 [origin[0] + x * z, origin[1] + y * z, w * z, h * z],
             ));
             for e in &sym.entries {
                 let [a, b] = xy(e.position);
+                let width = caption(e).chars().map(advance).sum::<f64>() * 1.9;
+                anchors.insert(e.id, [a - 0.5, b - 1.4, a + width + 1., b + 1.4]);
                 p.signal_text(
                     [a + 0.6, b + 0.6],
-                    (&e.caption(), s.manifest.exact_names()),
+                    (&caption(e), s.manifest.exact_names()),
                     1.9,
                     INK,
                 );
@@ -326,7 +517,7 @@ fn render(s: &ProjectState, print: &Print, only: Option<usize>) -> Result<Vec<Pa
             let [x, y] = xy(port.position);
             let font = f64::from(sheet.page.appearance.font_percent.unwrap_or(100)) / 100.;
             let w = port.length.map_or_else(
-                || port.caption().chars().count() as f64 * 1.45 * font + 4.,
+                || caption(port).chars().count() as f64 * 1.45 * font + 4.,
                 |length| length as f64 * MM,
             );
             let h = 1.38 * font + 0.32;
@@ -355,33 +546,132 @@ fn render(s: &ProjectState, print: &Print, only: Option<usize>) -> Result<Vec<Pa
             p.signal_caption(
                 [(shoulder + w) * 0.5, 0.],
                 if matches!(a, 90 | 180) { 180 } else { 0 },
-                (&port.caption(), s.manifest.exact_names()),
+                (&caption(port), s.manifest.exact_names()),
                 2. * font,
                 INK,
             );
             p.end();
-            if let Some(parent) = sch.sheets.iter().find(|pg| {
-                pg.symbols.iter().any(|sym| {
+            let h = h.max(2.);
+            let (u, v, dx, dy) = match a {
+                180 => (x - w, y - h, w, 2. * h),
+                90 => (x - h, y, 2. * h, w),
+                270 => (x - h, y - w, 2. * h, w),
+                _ => (x, y - h, w, 2. * h),
+            };
+            anchors.insert(port.id, [u, v, u + dx, v + dy]);
+            if let Some(parent) = sch.sheets.iter().find_map(|pg| {
+                let symbol = pg.symbols.iter().find(|sym| {
                     sym.child == sheet.id
                         && sym
                             .entries
                             .iter()
-                            .any(|e| e.matches_name(&port.name, s.manifest.exact_names()))
-                })
+                            .any(|e| e.matches_name(&port.name, exact))
+                        && (!physical
+                            || index
+                                .pages
+                                .iter()
+                                .any(|r| r.sheet == pg.id && refs::child(r.id, sym) == page_id))
+                })?;
+                if physical {
+                    index
+                        .pages
+                        .iter()
+                        .find(|r| r.sheet == pg.id && refs::child(r.id, symbol) == page_id)
+                        .map(|r| r.id)
+                } else {
+                    Some(pg.id)
+                }
             }) {
-                let h = h.max(2.);
-                let (u, v, dx, dy) = match a {
-                    180 => (x - w, y - h, w, 2. * h),
-                    90 => (x - h, y, 2. * h, w),
-                    270 => (x - h, y - w, 2. * h, w),
-                    _ => (x, y - h, w, 2. * h),
-                };
                 p.links.push((
-                    parent.id,
+                    parent,
                     [origin[0] + u * z, origin[1] + v * z, dx * z, dy * z],
                 ));
             }
         }
+        // Separate GoTo areas work in PDF viewers with scripting disabled.
+        // Keep references ahead of any underlying sheet-symbol link.
+        let mut links = Vec::new();
+        let font = f64::from(sheet.page.appearance.font_percent.unwrap_or(100)) / 100.;
+        let mut occupied: Vec<_> = anchors.values().copied().collect();
+        for c in sch.components.iter().filter(|c| c.sheet_id == sheet.id) {
+            let [x, y] = xy(c.position);
+            occupied.push([x - 6., y - 7., x + 6., y + 7.]);
+        }
+        for sym in &sheet.symbols {
+            let [x, y] = xy(sym.position);
+            let [w, h] = xy(sym.dimensions());
+            occupied.push([x, y - 2.8, x + w, y]);
+            occupied.push([x, y + h, x + w, y + h + 2.2]);
+        }
+        for l in sch.labels.iter().filter(|l| l.sheet_id == sheet.id) {
+            let [a, b] = xy(l.position);
+            occupied.push([a - 1., b - 2.5, a + 1.8 * l.name.len() as f64, b + 0.5]);
+        }
+        let [l, t, r, b] = sheet.page.margins.map(|v| v as f64 * MM);
+        let bounds = [l, t, dims[0] - r, dims[1] - b];
+        for terminal in sheet
+            .ports
+            .iter()
+            .chain(sheet.symbols.iter().flat_map(|s| &s.entries))
+        {
+            if references.automatic {
+                let [x, y] = xy(terminal.position);
+                p.destinations.insert(
+                    crate::channels::scoped(page_id, terminal.id),
+                    [origin[0] + x * z, origin[1] + y * z],
+                );
+            }
+            let Some(items) = captions.get(&(page_id, terminal.id)) else {
+                continue;
+            };
+            let anchor = anchors[&terminal.id];
+            let em = items
+                .iter()
+                .map(|(_, text)| text.chars().map(advance).sum::<f64>())
+                .collect::<Vec<_>>();
+            let longest = em.iter().copied().fold(1., f64::max);
+            let h = (1.65 * font).min((bounds[2] - l) / longest);
+            let max_width = (dims[0] * 0.23).max(longest * h);
+            let mut lines = vec![0.];
+            let mut offsets = vec![];
+            for &size in &em {
+                let width = size * h;
+                if *lines.last().unwrap() + width > max_width {
+                    lines.push(0.);
+                }
+                offsets.push((*lines.last().unwrap(), lines.len() - 1));
+                *lines.last_mut().unwrap() += width + h * 0.75;
+            }
+            let width = lines.iter().copied().fold(0., f64::max);
+            let height = lines.len() as f64 * h * 1.33;
+            let [left, top] = refs::place(bounds, anchor, &mut occupied, [width, height], h * 0.45);
+            let [_, y] = xy(terminal.position);
+            if y < top || y > top + height {
+                let a = left.clamp(anchor[0], anchor[2]);
+                p.line(
+                    [a, y],
+                    [a.clamp(left, left + width), y.clamp(top, top + height)],
+                    "#456ac8",
+                    0.1,
+                );
+            }
+            for (((id, text), width), (dx, line)) in items.iter().zip(em).zip(offsets) {
+                let at = left + dx;
+                let baseline = top + (line as f64 * 1.33 + 1.) * h;
+                p.text([at, baseline], text, h, "#0033bd");
+                links.push((
+                    *id,
+                    [
+                        origin[0] + at * z,
+                        origin[1] + (baseline - h) * z,
+                        width * h * z,
+                        h * 1.24 * z,
+                    ],
+                ));
+            }
+        }
+        links.append(&mut p.links);
+        p.links = links;
         for d in &sheet.directives {
             let d = lettering.get(&d.id).unwrap_or(d);
             use eda_model::directives::{Kind, Marker};
@@ -614,9 +904,12 @@ impl Page {
             self.end();
         }
     }
-    fn sheet_annotation(&mut self, t: &SymbolText, s: &eda_model::Sheet) {
+    fn sheet_annotation(&mut self, t: &SymbolText, s: &eda_model::Sheet, key: Id) {
         use crate::sheet_text::{layout::layout, variables};
-        let l = layout(t, variables(s));
+        let l = layout(
+            t,
+            s.text_variables.get(&key).unwrap_or_else(|| variables(s)),
+        );
         // Expression diagnostics are reported at import and in Properties.
         // Keep unresolved text printable for manual review.
         for g in l.figures {

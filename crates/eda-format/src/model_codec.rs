@@ -270,7 +270,7 @@ fn known_fields(kind: u8, stream: &str, tag: u16) -> Option<&'static [u16]> {
             25, 26, 27, 28, 29, 30, 31, 32, 33, 34,
         ]),
         (1, "Main", 7) => Some(&[1, 2, 3, 4, 5, 6, 7, 8]),
-        (1, "Main", 8 | 9) => Some(&[1, 2, 3, 4, 5, 6, 7]),
+        (1, "Main", 8 | 9) => Some(&[1, 2, 3, 4, 5, 6, 7, 8]),
         (1, "Main", 2) => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]),
         (1, "Main", 3) => Some(&[1, 2, 3, 4]),
         (1, "Main", 4) => Some(&[1, 2, 3]),
@@ -403,9 +403,16 @@ fn terminal_record(tag: u16, owner: Id, t: &SheetTerminal) -> Record {
             number(2, t.position.x),
             number(3, t.position.y),
             text(4, &t.name),
-            small(5, io),
+            // The required type rejects a connector in older readers instead
+            // of silently changing it into a port.
+            small(5, io | if t.off_sheet { 4 } else { 0 }),
         ],
     );
+    if t.hidden_reference {
+        let mut field = small(8, 1);
+        field.required = false;
+        result.fields.push(field);
+    }
     if let Some(length) = t.length {
         let mut field = number(7, length);
         field.required = false;
@@ -1028,7 +1035,9 @@ pub fn decode_schematic(doc: &NativeDocument) -> Result<Schematic, FormatError> 
                 .map(|s| &mut s.ports)
         }
         .ok_or_else(|| FormatError::Invalid("terminal owner".into()))?;
-        let io = match read_small(row, 5)? {
+        let kind = read_small(row, 5)?;
+        let off_sheet = row.tag == 9 && kind & 4 != 0;
+        let io = match if off_sheet { kind ^ 4 } else { kind } {
             0 => PortDirection::Unspecified,
             1 => PortDirection::Input,
             2 => PortDirection::Output,
@@ -1036,6 +1045,8 @@ pub fn decode_schematic(doc: &NativeDocument) -> Result<Schematic, FormatError> 
             _ => return Err(FormatError::Invalid("terminal I/O type".into())),
         };
         terms.push(SheetTerminal {
+            off_sheet,
+            hidden_reference: row.fields.iter().any(|f| f.id == 8) && read_small(row, 8)? == 1,
             length: match read_optional_number(row, 7)? {
                 Some(n) if row.tag != 9 || n <= 0 => {
                     return Err(FormatError::Invalid("port length".into()));

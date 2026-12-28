@@ -1007,6 +1007,8 @@ mod tests {
         let wire = Id::new_v4();
         let page = &mut s.schematic.sheets[0];
         page.ports.push(eda_model::schematic::SheetTerminal {
+            off_sheet: false,
+            hidden_reference: false,
             id: port,
             position: at,
             name: "INPUT".into(),

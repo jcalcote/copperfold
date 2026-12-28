@@ -51,6 +51,9 @@ pub enum Color {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct Print {
+    /// Absent for legacy logical jobs. A physical selection stores M2 path keys.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub physical: Option<Expansions>,
     pub paper: Option<XY>,
     pub margin: f64,
     pub scale: Option<f64>,
@@ -65,6 +68,7 @@ pub struct Print {
 impl Default for Print {
     fn default() -> Self {
         Self {
+            physical: None,
             paper: None,
             margin: 0.,
             scale: None,
@@ -151,6 +155,7 @@ pub struct Page {
     pub warnings: Vec<String>,
     id: Option<Id>,
     links: Vec<(Id, [f64; 4])>,
+    destinations: std::collections::HashMap<Id, XY>,
     color: Color,
 }
 impl Page {
@@ -170,6 +175,7 @@ impl Page {
             annotations: Default::default(),
             warnings: vec![],
             links: vec![],
+            destinations: Default::default(),
             id: None,
             color,
         }
@@ -237,7 +243,9 @@ mod label_layout;
 pub use label_layout::{LabelCaption, LabelLayout, LabelPlacement};
 mod schematic;
 pub(crate) use schematic::advance;
-pub use schematic::{schematic_page, schematics, title_lines};
+pub use schematic::{
+    Expansions, SchematicPreview, schematic_choices, schematic_page, schematics, title_lines,
+};
 fn rgb([r, g, b]: [u8; 3]) -> String {
     format!("#{r:02x}{g:02x}{b:02x}")
 }

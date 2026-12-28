@@ -730,6 +730,7 @@ fn transfer_options_preserve_existing_pcb_color_even_during_a_rename() {
             .execute(
                 engine.revision(),
                 Command::SetProjectOptions {
+                    references: None,
                     automatic: None,
                     buses: None,
                     parameters: None,

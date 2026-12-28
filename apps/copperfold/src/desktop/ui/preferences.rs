@@ -55,6 +55,7 @@ pub(super) struct Preferences {
     pub center_pickup: bool,
     pub drag_orthogonal: bool,
     pub always_drag: bool,
+    pub references: eda_engine::cross_references::Format,
     #[serde(alias = "iec_resistors")]
     pub iec_symbols: bool,
     pub wiring: wire_settings::Settings,
@@ -74,6 +75,15 @@ pub(super) struct Preferences {
     // Keep workstation-specific extensions opaque and out of portable files.
     #[serde(flatten)]
     pub extensions: std::collections::BTreeMap<String, serde_json::Value>,
+}
+#[test]
+fn legacy_iec_resistors_do_not_replace_reference_settings() {
+    let prefs: Preferences = serde_json::from_str(r#"{"iec_resistors":true}"#).unwrap();
+    assert!(prefs.iec_symbols);
+    assert_eq!(
+        prefs.references,
+        eda_engine::cross_references::Format::default()
+    );
 }
 type Profiles = std::collections::BTreeMap<String, eda_engine::planning::batch::Request>;
 // A normal map silently keeps just the last duplicate. A subsequent
@@ -168,6 +178,7 @@ impl Default for Preferences {
             center_pickup: false,
             drag_orthogonal: true,
             always_drag: true,
+            references: Default::default(),
             iec_symbols: false,
             wiring: Default::default(),
             optimize_wires: true,
@@ -1008,6 +1019,8 @@ impl DesktopApp {
                     ui.checkbox(&mut draft.pin_swapping, "Pin Swapping");
                 }
                 Wiring => {
+                    band(ui, "Cross References");
+                    automatic_refs::format(ui, &mut draft.references);
                     band(ui, "Schematic wiring");
                     ui.checkbox(&mut draft.optimize_wires, "Optimize Wires & Buses");
                     ui.add_enabled(
@@ -1060,6 +1073,7 @@ impl DesktopApp {
         if dialog.nav.branch.is_none() {
             dialog.visited.remember(dialog.page);
         }
+        let old_format = self.preferences.references;
         let action = &response.inner;
         if let Some(scope) = action.restore {
             draft.restore(scope, false);
@@ -1115,6 +1129,22 @@ impl DesktopApp {
             ctx.data_mut(|d| d.remove::<egui::text_edit::TextEditState>(key_id));
             dialog.draft = None;
             dialog.provider = Default::default();
+        }
+        if old_format != self.preferences.references
+            && let Some(s) = &self.state
+        {
+            let mut settings = eda_engine::cross_references::Settings::read(&s.manifest);
+            if settings.automatic && settings.inherit {
+                settings.format = self.preferences.references;
+                self.execute(Command::SetProjectOptions {
+                    references: Some(settings),
+                    automatic: None,
+                    buses: None,
+                    net_colors: None,
+                    parameters: None,
+                    modes: Default::default(),
+                });
+            }
         }
         if let Some(p) = edit {
             self.template_edit = Some(p);

@@ -579,6 +579,8 @@ mod tests {
     #[test]
     fn comparison_unlink_discards_unrelated_draft_and_queues_only_extra_sources() {
         let term = |name: &str| SheetTerminal {
+            off_sheet: false,
+            hidden_reference: false,
             id: Id::new_v4(),
             name: name.into(),
             position: Point::default(),

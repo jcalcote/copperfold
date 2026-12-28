@@ -3,6 +3,7 @@ use super::*;
 #[derive(Default)]
 pub(super) struct Placement {
     pub(super) symbol: bool,
+    pub(super) off_sheet: bool,
     anchor: Option<Point>,
     last: Option<Point>,
     constraint: Option<Point>,
@@ -91,7 +92,13 @@ impl DesktopApp {
                 ui.label("File Name · blank uses designator");
                 ui.text_edit_singleline(&mut p.filename);
             } else if let Some((entry, name)) = &mut h.terminal {
-                ui.label(if *entry { "Sheet Entry" } else { "Port" });
+                ui.label(if *entry {
+                    "Sheet Entry"
+                } else if p.off_sheet {
+                    "Off Sheet Connector"
+                } else {
+                    "Port"
+                });
                 buses::terminal_name(ui, self.documents.full_schematic.as_ref(), name);
                 direction(ui, &mut p.io);
             }
@@ -328,6 +335,8 @@ impl DesktopApp {
             let at = p.anchor.unwrap_or(point);
             let name = bind(at);
             let mut t = SheetTerminal {
+                off_sheet: p.off_sheet,
+                hidden_reference: false,
                 id: Id::nil(),
                 position: at,
                 io,
@@ -348,12 +357,13 @@ impl DesktopApp {
                 t.length = (length > 0).then_some(length);
             }
             paint_port(&painter, view, state, &t, true, None);
-            if click && sync.is_none() && p.anchor.is_none() {
+            if click && !p.off_sheet && sync.is_none() && p.anchor.is_none() {
                 p.anchor = Some(at);
                 self.status = "Set port length · click again for automatic length".into();
                 return;
             }
             action(Edit::Port {
+                off_sheet: p.off_sheet,
                 owner: sheet.id,
                 at,
                 name: name.clone(),
@@ -396,6 +406,90 @@ impl DesktopApp {
 }
 
 #[test]
+fn off_sheet_click_or_enter_places_once_but_port_waits_for_length() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Flat.edaproj");
+    let mut state = eda_engine::fixture::empty_project("Flat");
+    state.manifest.set_automatic(Some(state.schematic.id));
+    eda_format::project_io::save_all(&path, &state).unwrap();
+    let host = Host::start(&path, SessionMode::Visible).unwrap();
+    let mut app = DesktopApp::new(Client::attach(&path).unwrap(), Some(host));
+    app.select_tab(Tab::Schematic);
+    app.preferences.wiring.permanent = true;
+    let ctx = egui::Context::default();
+    surface::install(&ctx);
+    let frame = |app: &mut DesktopApp, events| {
+        let snapshot = app.state.clone().unwrap();
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(900., 650.))),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                let (rect, response) =
+                    ui.allocate_exact_size(ui.available_size(), egui::Sense::click());
+                let view = View {
+                    pcb_origin: None,
+                    rect,
+                    camera: Camera {
+                        scale: 4.,
+                        vertical: 1.,
+                        center: Vec2::new(95., 90.),
+                    },
+                };
+                app.interface_canvas(ui, &response, &view, &snapshot);
+            },
+        )
+        .textures_delta
+        .clear();
+    };
+    app.start_interface(0);
+    app.documents.hierarchy.placement.off_sheet = true;
+    let pos = egui::pos2(305., 240.);
+    let button = |pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let enter = || egui::Event::Key {
+        key: egui::Key::Enter,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    frame(&mut app, vec![egui::Event::PointerMoved(pos)]);
+    frame(&mut app, vec![button(true)]);
+    frame(&mut app, vec![button(false)]);
+    assert_eq!(
+        app.state.as_ref().unwrap().schematic.sheets[0].ports.len(),
+        1,
+        "{}",
+        app.status
+    );
+    app.documents.hierarchy.terminal = Some((false, "Another".into()));
+    frame(
+        &mut app,
+        vec![egui::Event::PointerMoved(egui::pos2(525., 350.)), enter()],
+    );
+    let ports = &app.state.as_ref().unwrap().schematic.sheets[0].ports;
+    assert_eq!(ports.len(), 2, "{}", app.status);
+    assert!(ports.iter().all(|t| t.off_sheet && t.length.is_none()));
+    app.start_interface(0);
+    frame(
+        &mut app,
+        vec![egui::Event::PointerMoved(egui::pos2(625., 450.)), enter()],
+    );
+    assert!(app.documents.hierarchy.placement.anchor.is_some());
+    assert_eq!(
+        app.state.as_ref().unwrap().schematic.sheets[0].ports.len(),
+        2
+    );
+}
+
+#[test]
 fn hierarchy_placement_excludes_interactive_navigation() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("Test.edaproj");
@@ -416,6 +510,8 @@ fn hierarchy_placement_excludes_interactive_navigation() {
 #[test]
 fn wire_entry_direction_is_display_only() {
     let entry = SheetTerminal {
+        off_sheet: false,
+        hidden_reference: false,
         id: Id::new_v4(),
         name: "SIGNAL".into(),
         io: PortDirection::Bidirectional,
@@ -429,6 +525,8 @@ fn wire_entry_direction_is_display_only() {
         (PortDirection::Bidirectional, "I/O SIGNAL"),
     ] {
         let terminal = SheetTerminal {
+            off_sheet: false,
+            hidden_reference: false,
             io,
             ..entry.clone()
         };

@@ -362,6 +362,20 @@ pub fn validate_interface_names(
 }
 
 pub fn validate_automatic(state: &ProjectState) -> Result<(), FormatError> {
+    let sheets = &state.schematic.sheets;
+    if sheets.iter().any(|p| p.ports.iter().any(|t| t.off_sheet))
+        && (state.manifest.automatic_root().is_none()
+            || sheets.iter().any(|p| !p.symbols.is_empty()))
+        || sheets
+            .iter()
+            .flat_map(|p| &p.symbols)
+            .flat_map(|s| &s.entries)
+            .any(|t| t.off_sheet)
+    {
+        return Err(FormatError::Invalid(
+            "Off Sheet Connectors require a flat Automatic project without sheet symbols".into(),
+        ));
+    }
     if !state
         .manifest
         .extensions

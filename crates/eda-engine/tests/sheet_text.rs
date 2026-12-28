@@ -237,6 +237,28 @@ fn compiled_views_use_their_own_variable_context() -> anyhow::Result<()> {
         let page = &view.sheets[0];
         labels.push(evaluate(&page.notes[0], variables(page)).values.remove(0));
     }
+    let mut print = publishing::Print {
+        physical: Some(Default::default()),
+        ..Default::default()
+    };
+    let logical = publishing::schematics(&s, &Default::default())?;
+    assert_eq!(logical.len(), 2);
+    let pages = publishing::schematics(&s, &print)?;
+    assert_eq!(pages.len(), 3);
+    let right = pages
+        .iter()
+        .position(|p| p.title.ends_with("\\Right"))
+        .unwrap();
+    assert!(pages[right].svg.contains("/Right/") && pages[right].svg.contains(">D2<"));
+    assert!(pages[right].svg.contains("LOCAL_ALIAS"));
+    print.physical = Some(publishing::Expansions {
+        designator: false,
+        labels: true,
+        ..Default::default()
+    });
+    let changed = publishing::schematic_page(&s, &print, right)?;
+    assert!(!changed.svg.contains("LOCAL_ALIAS") && changed.svg.contains(">VCC<"));
+    assert!(changed.svg.contains("/Right/") && changed.svg.contains(">D1<"));
     labels.sort();
     assert_eq!(
         labels,

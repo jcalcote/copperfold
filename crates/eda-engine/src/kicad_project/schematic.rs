@@ -290,6 +290,8 @@ fn direction(name: &str) -> Result<PortDirection> {
 }
 fn terminal(node: &Node, kind: &str, notices: &mut BTreeSet<String>) -> Result<SheetTerminal> {
     Ok(SheetTerminal {
+        off_sheet: false,
+        hidden_reference: false,
         length: None,
         facing: Default::default(),
         id: Id::new_v4(),
@@ -2059,7 +2061,7 @@ pub(crate) fn convert_sheet_selection(
             .entry(id)
             .or_insert_with(|| values.clone());
         if let Some(instance) = scope {
-            notices.insert(format!("{} · logical sheet and PDF use {}. Select a compiled channel to inspect occurrence-specific text.",sheet.file.display(),page.text_variables[&id]["SHEETPATH"]));
+            notices.insert(format!("{} · logical sheet and logical PDF use {}. Select a compiled channel or print [Project Physical Documents] for occurrence-specific text.",sheet.file.display(),page.text_variables[&id]["SHEETPATH"]));
             page.text_variables
                 .insert(crate::channels::scoped(instance, id), values);
         }

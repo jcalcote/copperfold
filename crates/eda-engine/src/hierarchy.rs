@@ -140,6 +140,8 @@ pub(crate) fn link_instance(
         .enumerate()
         .map(|(i, t)| {
             Ok(SheetTerminal {
+                off_sheet: false,
+                hidden_reference: false,
                 length: None,
                 facing: Default::default(),
                 id: Id::new_v4(),
@@ -281,6 +283,8 @@ pub(crate) fn place_terminal(
 ) -> Result<Id, EngineError> {
     let id = Id::new_v4();
     let mut term = SheetTerminal {
+        off_sheet: false,
+        hidden_reference: false,
         length: None,
         facing: Default::default(),
         id,
@@ -864,6 +868,8 @@ pub(crate) fn refactor(
             }
             let stub = add(entry, Point::new(-2 * ENTRY_PITCH, 0))?;
             sym.entries.push(SheetTerminal {
+                off_sheet: false,
+                hidden_reference: false,
                 length: None,
                 facing: Default::default(),
                 id: Id::new_v4(),
@@ -907,6 +913,8 @@ pub(crate) fn refactor(
                 .any(|p| p.matches_name(name, s.manifest.exact_names()))
             {
                 page.ports.push(SheetTerminal {
+                    off_sheet: false,
+                    hidden_reference: false,
                     length: None,
                     facing: Default::default(),
                     id: Id::new_v4(),

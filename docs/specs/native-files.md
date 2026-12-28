@@ -601,3 +601,7 @@ Field 23 stores standalone electrical placements’ imported assembly flags as r
 [ADR 0195](../adr/0195-sheet-numbering.md) · [SCH-016](016-m02.md). The manifest extension `extension.copperfold.numbering` stores the numbering record in `data` as quoted JSON. Logical order and numbers use sheet IDs. Compiled order and overrides use occurrence IDs derived through the hierarchy. Display labels, path strings and row indices are never keys. An absent section preserves legacy pagination. Omitted numbering differs from an explicit empty string.
 
 Schematic Main tag 1, field 34 is an optional Boolean marking an intentionally empty document number. Omit when false. When the number is empty and this flag is absent, retain the historical document filename fallback. The project extension stores no competing document number.
+
+### Physical schematic prints and references
+
+[ADR 0196](../adr/0196-physical-schematic-output.md) · [M3](016-m03.md). Without a physical expansion profile a schematic print retains logical IDs. Physical profiles select M2 occurrence IDs. The manifest extension `extension.cross_references` carries the project scopes and resolved formatting. Main terminal records 8 and 9 add optional field 8 for hidden references (absent means visible when enabled). For flat off-sheet connectors only, port record 9 sets bit 2 of required I/O field 5 so old readers refuse the unknown electrical type. Do not downgrade it to an ordinary port.
