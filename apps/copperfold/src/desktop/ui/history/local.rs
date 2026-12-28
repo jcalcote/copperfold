@@ -9,7 +9,7 @@ pub(super) struct Tree {
     focus: Option<PathBuf>,
     expanded: HashSet<PathBuf>,
     anchor: Option<usize>,
-    keyboard: bool,
+    pub(super) keyboard: bool,
     edit: Option<(bool, String, bool)>,
     rows: Vec<PathBuf>,
     clip: Option<Vec<Node>>,
@@ -701,7 +701,7 @@ impl Tree {
         }
         egui::ScrollArea::both()
             .id_salt("storage files")
-            .max_height(215.)
+            .max_height((ui.available_height() * 0.37).clamp(84., 190.))
             .show(ui, |ui| {
                 for (i, p) in self.rows.iter().enumerate() {
                     let folder = p.is_dir();

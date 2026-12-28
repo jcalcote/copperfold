@@ -232,6 +232,31 @@ fn stale_review_partial_staging_and_conflict_recovery() {
         repo.status(e.snapshot()).unwrap().files["experiment.edasim"],
         "UU"
     );
+    assert_eq!(
+        repo.conflict_inputs("experiment.edasim").unwrap(),
+        [b"ours\n".to_vec(), b"theirs\n".to_vec()]
+    );
+    let block = root.join(".eda/conflicts");
+    fs::create_dir_all(block.parent().unwrap()).unwrap();
+    fs::write(&block, "blocked").unwrap();
+    let stamp = repo.status(e.snapshot()).unwrap().stamp;
+    let before = fs::read(&setup).unwrap();
+    assert!(
+        repo.run(
+            Action::Resolve {
+                path: "experiment.edasim".into(),
+                theirs: false
+            },
+            &mut e,
+            &stamp,
+            false,
+            Origin::Desktop
+        )
+        .is_err()
+    );
+    assert_eq!(fs::read(&setup).unwrap(), before);
+    assert_eq!(repo.status(e.snapshot()).unwrap().stamp, stamp);
+    fs::remove_file(block).unwrap();
     let r = run(
         &p,
         &mut e,
@@ -252,6 +277,14 @@ fn stale_review_partial_staging_and_conflict_recovery() {
         fs::read_to_string(backup.join("experiment.edasim"))
             .unwrap()
             .contains("<<<<<<<")
+    );
+    assert_eq!(
+        fs::read(backup.join("ours/experiment.edasim")).unwrap(),
+        b"ours\n"
+    );
+    assert_eq!(
+        fs::read(backup.join("theirs/experiment.edasim")).unwrap(),
+        b"theirs\n"
     );
 }
 

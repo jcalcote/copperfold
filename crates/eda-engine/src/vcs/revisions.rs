@@ -47,6 +47,34 @@ impl Repo<'_> {
         }
         Ok(load_project(&dir.join(name))?)
     }
+    /// Only resolve paths declared by this project's historical manifest.
+    pub fn review_member(
+        &self,
+        commit: &str,
+        state: &ProjectState,
+        id: eda_model::Id,
+    ) -> Result<(String, Vec<u8>, ProjectState)> {
+        let snapshot = self.read_revision(commit, state)?;
+        let mut docs = snapshot.manifest.documents.iter().filter(|d| d.id == id);
+        let path = docs
+            .next()
+            .context("Document absent from this revision")?
+            .path
+            .clone();
+        ensure!(docs.next().is_none(), "Ambiguous document identity");
+        Ok((
+            format!("{}{path}", self.prefix()?),
+            self.blob(commit, &path)?,
+            snapshot,
+        ))
+    }
+
+    pub fn conflict_inputs(&self, path: &str) -> Result<[Vec<u8>; 2]> {
+        safe(path)?;
+        let stage = |n| self.raw(&["cat-file", "blob", &format!(":{n}:./{path}")]);
+        Ok([stage(2)?, stage(3)?])
+    }
+
     fn read_revision(&self, id: &str, state: &ProjectState) -> Result<ProjectState> {
         let tmp = tempfile::tempdir()?;
         oid(id)?;
@@ -588,12 +616,24 @@ impl Repo<'_> {
                     .join(".eda")
                     .join("conflicts")
                     .join(eda_model::Id::new_v4().to_string());
-                fs::create_dir_all(&backup)?;
-                fs::copy(&file, backup.join(file.file_name().unwrap()))?;
+                use eda_format::recovery;
+                use std::io::Write;
+                recovery::safe(&file)?;
+                let inputs = self.conflict_inputs(&path)?;
+                let work = fs::read(&file)?;
+                for (subdir, bytes) in [("", &work), ("ours", &inputs[0]), ("theirs", &inputs[1])] {
+                    let folder = backup.join(subdir);
+                    recovery::folder(&folder)?;
+                    let copy = folder.join(file.file_name().unwrap());
+                    let mut out = fs::File::create_new(&copy)?;
+                    out.write_all(bytes)?;
+                    out.sync_all()?;
+                    ensure!(fs::read(copy)? == *bytes, "Cannot verify conflict backup");
+                }
                 let stage = if theirs { 3 } else { 2 };
                 let chosen = self.git(&["rev-parse", "--verify", &format!(":{stage}:./{path}")])?;
                 ensure!(
-                    self.status(state)?.stamp == stamp,
+                    self.status(state)?.stamp == stamp && fs::read(&file)? == work,
                     "Conflict changed. Refresh and review again"
                 );
                 self.git(&[
@@ -602,9 +642,15 @@ impl Repo<'_> {
                     "--",
                     &path,
                 ])?;
+                ensure!(
+                    fs::read(&file)? == inputs[usize::from(theirs)],
+                    "Git checkout transformed file. Inspect backups in {}",
+                    backup.display()
+                );
                 self.git(&["add", "--", &path])?;
                 ensure!(
-                    self.git(&["rev-parse", "--verify", &format!(":./{path}")])? == chosen,
+                    self.git(&["rev-parse", "--verify", &format!(":./{path}")])? == chosen
+                        && fs::read(&file)? == inputs[usize::from(theirs)],
                     "Staged resolution differs from requested version. Inspect Git and backup at {}",
                     backup.display()
                 );

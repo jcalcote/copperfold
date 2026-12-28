@@ -15,6 +15,8 @@ use std::{
 };
 pub(super) mod compare;
 mod local;
+mod reference;
+use reference::{Revision, Source};
 
 pub(super) fn entries(ui: &mut egui::Ui) -> Option<bool> {
     for (legacy, title) in [(false, "Storage Manager"), (true, "Local History (Legacy)")] {
@@ -342,6 +344,7 @@ enum Origin {
     Git(FileRevision),
 }
 struct Row {
+    native_revision: Option<u64>,
     disk: recovery::timeline::Artifact,
     title: String,
     time: u64,
@@ -375,8 +378,17 @@ pub(super) struct Manager {
     mode: u8,
     minimum: usize,
     differences: bool,
+    storage: bool,
     loose: bool,
     result: Option<compare::Comparison>,
+    opened: Vec<compare::Comparison>,
+    active_open: Option<usize>,
+    pending: Option<std::thread::JoinHandle<(Vec<Row>, Vec<String>)>>,
+    reference: String,
+    paste: bool,
+    focus_row: Option<usize>,
+    active_pane: usize,
+    dragging: bool,
     subjects: Vec<Doc>,
     watched: Vec<recovery::timeline::Artifact>,
     inspected: Option<Instant>,
@@ -403,6 +415,11 @@ impl Manager {
         }
     }
     fn load(&mut self, desk: &Desk) -> Result<()> {
+        self.pending = None;
+        self.focus_row = None;
+        self.active_pane = 0;
+        self.dragging = false;
+        let mut git = Vec::new();
         self.rows.clear();
         self.records.clear();
         self.selected.clear();
@@ -424,8 +441,9 @@ impl Manager {
             recovery::safe(&path)?;
             let doc = docs.iter().find(|d| d.path == path).cloned();
             let disk = recovery::timeline::Artifact::read(&path)?.0;
-            let mut row = |title: String, time: u64, origin| {
+            let mut row = |title: String, time: u64, origin, native_revision| {
                 self.rows.push(Row {
+                    native_revision,
                     path: path.clone(),
                     disk: disk.clone(),
                     doc: doc.clone(),
@@ -444,15 +462,17 @@ impl Manager {
                     ),
                     recovery::now()?,
                     Origin::Document,
+                    None,
                 );
             }
             let revision = attachments::kind(&path)
-                .and_then(|kind| project_io::prior_revision(&path, Some(kind)).ok().flatten())
-                .map_or_else(String::new, |v| format!(" · r{v}"));
+                .and_then(|kind| project_io::prior_revision(&path, Some(kind)).ok().flatten());
+            let label = revision.map_or_else(String::new, |v| format!(" · r{v}"));
             row(
-                format!("{leaf} · Last Saved Contents{revision}"),
+                format!("{leaf} · Last Saved Contents{label}"),
                 modified(&path),
                 Origin::Saved,
+                revision,
             );
             if let Some(d) = &doc
                 && attachments::kind(&path).is_some()
@@ -461,6 +481,9 @@ impl Manager {
                     Ok(r) => r,
                     Err(e) => {
                         self.error = format!("{} · {e:#}", path.display());
+                        if !self.legacy {
+                            git.push((path, disk, doc));
+                        }
                         continue;
                     }
                 };
@@ -469,7 +492,12 @@ impl Manager {
                 }
                 for (i, e) in review.events.iter().enumerate() {
                     if !e.auto || self.auto {
-                        row(format!("{leaf} · {}", e.name()), e.time, Origin::Local(i));
+                        row(
+                            format!("Local {} · {leaf}", e.name()),
+                            e.time,
+                            Origin::Local(i),
+                            Some(e.revision),
+                        );
                     }
                 }
                 self.records.push(Record {
@@ -478,36 +506,103 @@ impl Manager {
                 });
             }
             if !self.legacy {
-                match Repo::new(&path).timeline(&path) {
-                    Ok(revs) => {
-                        for rev in revs {
-                            row(
-                                format!(
-                                    "{} · {leaf} · {} · {}",
-                                    &rev.hash[..8],
-                                    rev.author,
-                                    rev.subject
-                                ),
-                                rev.time.saturating_mul(1_000_000_000),
-                                Origin::Git(rev),
-                            );
-                        }
-                    }
-                    Err(e) => self.error = format!("Git · {e}"),
-                }
+                git.push((path, disk, doc));
             }
         }
+        self.order();
+        if !git.is_empty() {
+            let local_times = self
+                .rows
+                .iter()
+                .map(|r| (r.path.clone(), r.time / 1_000_000_000))
+                .collect::<HashSet<_>>();
+            self.pending = Some(std::thread::spawn(move || {
+                let mut rows = vec![];
+                let mut errors = vec![];
+                for (path, disk, doc) in git {
+                    match Repo::new(&path).timeline(&path) {
+                        Ok(revs) => {
+                            for rev in revs {
+                                let native_revision = if local_times
+                                    .contains(&(path.clone(), rev.time))
+                                {
+                                    Repo::new(&path)
+                                        .file_revision(&rev)
+                                        .ok()
+                                        .and_then(|bytes| eda_format::cfb::read_bytes(&bytes).ok())
+                                        .map(|d| d.revision)
+                                } else {
+                                    None
+                                };
+                                let detail = native_revision
+                                    .map_or_else(String::new, |r| format!(" · r{r}"));
+                                rows.push(Row {
+                                    native_revision,
+                                    path: path.clone(),
+                                    disk: disk.clone(),
+                                    doc: doc.clone(),
+                                    title: format!(
+                                        "Git {}{detail} · {} · {} · {}",
+                                        &rev.hash[..10],
+                                        rev.author,
+                                        rev.subject,
+                                        rev.path
+                                    ),
+                                    time: rev.time.saturating_mul(1_000_000_000),
+                                    origin: Origin::Git(rev),
+                                });
+                            }
+                        }
+                        Err(e) => errors.push(format!("Git · {e}")),
+                    }
+                }
+                (rows, errors)
+            }));
+        }
+        Ok(())
+    }
+    fn order(&mut self) {
+        // Git has second precision. A local backup of an older revision
+        // may have been written in the same second as the newer commit.
+        let ties = self
+            .rows
+            .iter()
+            .filter(|r| matches!(r.origin, Origin::Git(_)))
+            .map(|r| (r.path.clone(), r.time / 1_000_000_000))
+            .collect::<HashSet<_>>();
         self.rows.sort_by_key(|r| {
-            (
-                match r.origin {
-                    Origin::Document => 0,
-                    Origin::Saved => 1,
-                    Origin::Git(_) if self.classic => 3,
-                    _ => 2,
-                },
-                std::cmp::Reverse(r.time),
-            )
+            let sec = r.time / 1_000_000_000;
+            let rev = if ties.contains(&(r.path.clone(), sec)) {
+                r.native_revision
+            } else {
+                None
+            };
+            std::cmp::Reverse((sec, matches!(r.origin, Origin::Document), rev, r.time))
         });
+    }
+    fn poll(&mut self, ui: &mut egui::Ui) -> Result<()> {
+        if self.pending.as_ref().is_some_and(|w| w.is_finished()) {
+            let (rows, errors) = self
+                .pending
+                .take()
+                .unwrap()
+                .join()
+                .map_err(|_| anyhow::anyhow!("Git history interrupted. Refresh."))?;
+            self.rows.extend(rows);
+            self.order();
+            self.selected.clear();
+            self.anchor = None;
+            self.focus_row = None;
+            self.active_pane = 0;
+            self.error.push_str(&errors.join("\n"));
+        }
+        if self.pending.is_some() {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label("Reading Git history…");
+            });
+            ui.ctx().request_repaint_after(Duration::from_millis(80));
+        }
         Ok(())
     }
     fn selected_local(&self) -> Result<(&Record, usize)> {
@@ -530,22 +625,38 @@ impl Manager {
             "Select exactly {} versions",
             if compare { 2 } else { 1 }
         );
+        if compare {
+            self.result = None;
+        }
+        let mut sources = vec![];
+        let mut contexts = vec![];
         let mut files = vec![];
         let mut subjects = vec![];
         let mut watched = vec![];
+        self.selected.sort_unstable();
         for &i in &self.selected {
             let row = &self.rows[i];
-            let disk_bytes = row.disk.check()?;
-            watched.push(row.disk.clone());
-            if let Some(doc) = &row.doc {
-                desk.check(doc)?;
-                subjects.push(doc.clone());
-            }
-            if let Ok(r) = self.record(&row.path)
-                && r.review.warnings.is_empty()
-            {
-                r.review.check()?;
-            }
+            let disk_bytes = if matches!(row.origin, Origin::Git(_)) {
+                // A commit and its own project context are immutable. The
+                // working tree need not be clean to inspect those snapshots.
+                if let Some(doc) = &row.doc {
+                    subjects.push(doc.clone());
+                }
+                Vec::new()
+            } else {
+                let disk_bytes = row.disk.check()?;
+                watched.push(row.disk.clone());
+                if let Some(doc) = &row.doc {
+                    desk.check(doc)?;
+                    subjects.push(doc.clone());
+                }
+                if let Ok(r) = self.record(&row.path)
+                    && r.review.warnings.is_empty()
+                {
+                    r.review.check()?;
+                }
+                disk_bytes
+            };
             let bytes = match &row.origin {
                 Origin::Document => desk.bytes(row.doc.as_ref().unwrap())?,
                 Origin::Saved => {
@@ -559,14 +670,113 @@ impl Manager {
                 }
                 Origin::Git(rev) => Repo::new(&row.path).file_revision(rev)?,
             };
-            files.push((
-                row.path.clone(),
-                format!("{} · {}\n{}", row.title, date(row.time), row.path.display()),
-                bytes,
-            ));
+            let mut source = None;
+            let mut context = None;
+            let mut title = format!(
+                "{} · {} · {}",
+                row.title,
+                date(row.time),
+                row.path.display()
+            );
+            if let Origin::Git(r) = &row.origin {
+                title = format!("{} · {} · {}", row.title, date(row.time), r.hash);
+            }
+            if let Some(doc) = &row.doc
+                && let Some(project) = &doc.project
+                && let Some(id) = doc.id
+                && let Some(state) = desk.owner(doc.owner)?.state.as_ref()
+            {
+                let revision = match &row.origin {
+                    Origin::Git(rev) => {
+                        if let Ok((path, data, snapshot)) =
+                            Repo::new(project).review_member(&rev.hash, state, id)
+                            && rev.path == path
+                            && data == bytes
+                        {
+                            context = Some(snapshot);
+                            Some(Revision::Git(rev.hash.clone()))
+                        } else {
+                            title.push_str(" · historical project context unavailable");
+                            None
+                        }
+                    }
+                    Origin::Local(index) => {
+                        let e = &self.record(&row.path)?.review.events[*index];
+                        Some(Revision::Local {
+                            time: e.time,
+                            sequence: e.sequence,
+                        })
+                    }
+                    Origin::Document => {
+                        context = Some(state.clone());
+                        None
+                    }
+                    Origin::Saved => {
+                        context = Some(
+                            desk.owner(doc.owner)?
+                                ._host
+                                .as_ref()
+                                .unwrap()
+                                .storage_review(doc.revision.unwrap(), |e| {
+                                    Ok(e.saved_snapshot().clone())
+                                })?,
+                        );
+                        None
+                    }
+                };
+                if let Ok(native) = eda_format::cfb::read_bytes(&bytes) {
+                    ensure!(
+                        native.id == id,
+                        "Document replaced. Choose revisions with the same identity."
+                    );
+                    source = revision.map(|revision| Source {
+                        project: state.manifest.id,
+                        document: id,
+                        digest: recovery::digest(&bytes),
+                        revision,
+                    });
+                }
+            }
+            sources.push(source);
+            contexts.push(context);
+            files.push((row.path.clone(), title, bytes));
         }
-        self.compare(desk, subjects, files)?;
-        self.watched = watched;
+        let options = subjects
+            .iter()
+            .find_map(|d| desk.owner(d.owner).ok())
+            .map(|a| &a.comparator);
+        let mut filters = options.map_or([false; 3], |o| o.0);
+        filters.reverse();
+        let mut result = compare::Comparison::new(
+            files,
+            &compare::Options(filters),
+            self.dim,
+            &contexts.iter().map(Option::as_ref).collect::<Vec<_>>(),
+        )?;
+        result.sources = sources;
+        if compare {
+            let [a, b] = [&self.rows[self.selected[0]], &self.rows[self.selected[1]]];
+            if a.time / 1_000_000_000 == b.time / 1_000_000_000
+                && (matches!(a.origin, Origin::Git(_)) || matches!(b.origin, Origin::Git(_)))
+                && (a.native_revision.is_none()
+                    || b.native_revision.is_none()
+                    || a.native_revision == b.native_revision
+                    || a.path != b.path)
+            {
+                result.notice =
+                    "Same-second timestamps · order uncertain, left treated as After".into();
+            }
+            result.orient_newest();
+            self.result = Some(result);
+            self.active_open = None;
+            self.subjects = subjects;
+            self.watched = watched;
+            self.inspected = None;
+        } else {
+            self.active_open = Some(self.opened.len());
+            self.opened.push(result);
+        }
+        self.differences = true;
         Ok(())
     }
     fn compare(
@@ -600,6 +810,7 @@ impl Manager {
             .collect::<Vec<_>>();
         let diff = compare::Comparison::new(files, options, self.dim, &owners)?;
         self.result = Some(diff);
+        self.active_open = None;
         self.differences = true;
         self.subjects = subjects;
         Ok(())
@@ -866,11 +1077,26 @@ fn actions(ui: &mut egui::Ui, n: usize, one: bool, local: bool) -> Option<usize>
     action
 }
 impl Manager {
+    fn local_selection(&self) -> bool {
+        !self.selected.is_empty()
+            && self
+                .selected
+                .iter()
+                .all(|&i| matches!(self.rows[i].origin, Origin::Local(_)))
+    }
     fn content(&mut self, ui: &mut egui::Ui, desk: &mut Desk, mut reload: bool) -> Result<()> {
         ui.horizontal_wrapped(|ui| {
             if !self.legacy {
                 reload |= ui.checkbox(&mut self.only, "Project files only").changed();
                 reload |= ui.checkbox(&mut self.classic, "Classic View").changed();
+                if ui.button("Open Review Reference").clicked() {
+                    self.error.clear();
+                    self.reference.clear();
+                    self.paste = true;
+                }
+                if ui.button("Differences").clicked() {
+                    self.differences = true;
+                }
             }
             reload |= ui.checkbox(&mut self.auto, "Show Autobackups").changed();
             reload |= ui.button("Refresh  F5").clicked();
@@ -887,76 +1113,210 @@ impl Manager {
             self.load(desk)?;
         }
         ui.separator();
-        ui.strong(if self.legacy {
-            "Label · Time"
-        } else if self.classic {
-            "Local History"
-        } else {
-            "Local History + Version Control"
-        });
+        self.poll(ui)?;
+        if self.pending.is_some() {
+            return Ok(());
+        }
         let mut action = None;
-        let mut git = false;
-        let ids = (0..self.rows.len()).collect::<Vec<_>>();
-        let mut one = self.selected_local().is_ok();
-        let mut local = !self.selected.is_empty()
-            && self
-                .selected
-                .iter()
-                .all(|i| matches!(self.rows[*i].origin, Origin::Local(_)));
-        egui::ScrollArea::both()
-            .id_salt("timeline")
-            .max_height(if self.legacy { 320. } else { 200. })
-            .show(ui, |ui| {
-                for (i, row) in self.rows.iter().enumerate() {
-                    if self.classic && !git && matches!(row.origin, Origin::Git(_)) {
-                        git = true;
-                        ui.separator();
-                        ui.strong("Version Control · Git");
-                    }
-                    let r = ui
-                        .selectable_label(
-                            self.selected.contains(&i),
-                            format!("{}   {}", date(row.time), row.title),
-                        )
-                        .on_hover_text(row.path.display().to_string());
-                    if r.contains_pointer()
-                        && ui.input(|i| i.pointer.primary_pressed() && !i.modifiers.shift)
-                    {
-                        self.anchor = Some(i);
-                    }
-                    let drag = r.contains_pointer()
-                        && ui.input(|i| {
-                            i.pointer.primary_down() && i.pointer.is_decidedly_dragging()
-                        });
-                    if r.clicked() || r.secondary_clicked() && !self.selected.contains(&i) || drag {
+        let classic = self.classic && !self.legacy;
+        let height = if self.legacy {
+            320.
+        } else if classic {
+            ((ui.available_height() - 73.) / 2.).clamp(64., 124.)
+        } else {
+            (ui.available_height() - 50.).clamp(94., 210.)
+        };
+        for pane in 0..=usize::from(classic) {
+            let git = pane == 1;
+            let title = if self.legacy {
+                "Local History (Legacy) · Label · Time"
+            } else if !classic {
+                "Local History + Version Control"
+            } else if git {
+                "VCS Revisions"
+            } else {
+                "Local History"
+            };
+            let ids = (0..self.rows.len())
+                .filter(|&i| {
+                    !classic
+                        || match self.rows[i].origin {
+                            Origin::Git(_) => git,
+                            Origin::Local(_) => !git,
+                            Origin::Saved | Origin::Document => true,
+                        }
+                })
+                .collect::<Vec<_>>();
+            let mut toggle = false;
+            let legacy = self.legacy;
+            let mut switch = |ui: &mut egui::Ui| {
+                if !legacy
+                    && ui
+                        .button(if classic {
+                            "Combined View"
+                        } else {
+                            "Classic View"
+                        })
+                        .clicked()
+                {
+                    toggle = true;
+                    ui.close();
+                }
+            };
+            ui.strong(format!(
+                "{title} ({})   ·   Time                         Version / Author / Comment",
+                ids.len()
+            ))
+            .context_menu(&mut switch);
+            let mut scroll = false;
+            if self.active_pane == pane
+                && let Some(pos) = ids.iter().position(|i| Some(*i) == self.focus_row)
+                && !self.tree.keyboard
+                && !ui.ctx().text_edit_focused()
+                && ui.memory(|m| m.top_modal_layer().is_none())
+                && !egui::Popup::is_any_open(ui.ctx())
+            {
+                let key = |k| ui.input(|i| i.key_pressed(k));
+                if key(egui::Key::ArrowUp) || key(egui::Key::ArrowDown) {
+                    let next = if key(egui::Key::ArrowUp) {
+                        pos.saturating_sub(1)
+                    } else {
+                        (pos + 1).min(ids.len() - 1)
+                    };
+                    self.focus_row = Some(ids[next]);
+                    if !ui.input(|i| i.modifiers.ctrl) {
                         select(
                             &mut self.selected,
                             &ids,
                             &mut self.anchor,
-                            i,
+                            next,
                             ui.input(|i| i.modifiers),
-                            drag,
+                            false,
                         );
-                        one = self.selected_local().is_ok();
-                        local = !self.selected.is_empty()
-                            && self
-                                .selected
-                                .iter()
-                                .all(|i| matches!(self.rows[*i].origin, Origin::Local(_)));
                     }
-                    if r.double_clicked() {
-                        action = Some(0);
-                    }
-                    r.context_menu(|ui| {
-                        if let Some(n) = actions(ui, self.selected.len(), one, local) {
-                            action = Some(n);
-                            ui.close();
-                        }
-                    });
+                    scroll = true;
                 }
-            });
+            }
+            // A floating scrollbar intercepts clicks on the last revision.
+            let previous = ui.spacing().scroll;
+            ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
+            ui.spacing_mut().scroll.bar_width = 7.;
+            egui::ScrollArea::both()
+                .id_salt(("timeline", pane))
+                .min_scrolled_height(32.)
+                .max_height(height)
+                .show(ui, |ui| {
+                    if ids.is_empty() {
+                        ui.label("No revisions available").context_menu(&mut switch);
+                    }
+                    for (pos, &i) in ids.iter().enumerate() {
+                        let row = &self.rows[i];
+                        let (symbol, tip) = match &row.origin {
+                            Origin::Git(rev) => ("◆", format!("{} · {}", rev.hash, rev.path)),
+                            Origin::Local(_) => ("●", row.path.display().to_string()),
+                            Origin::Saved => ("■", row.path.display().to_string()),
+                            Origin::Document => ("▶", row.path.display().to_string()),
+                        };
+                        let text = format!("{symbol}  {}    {}", date(row.time), row.title);
+                        let r = ui
+                            .add(
+                                egui::Button::selectable(
+                                    self.active_pane == pane && self.selected.contains(&i),
+                                    egui::RichText::new(text).monospace(),
+                                )
+                                .sense(Sense::click_and_drag())
+                                .wrap_mode(egui::TextWrapMode::Extend),
+                            )
+                            .on_hover_text(tip);
+                        if self.active_pane == pane
+                            && self.focus_row == Some(i)
+                            && !self.tree.keyboard
+                        {
+                            if scroll {
+                                r.scroll_to_me(None);
+                            }
+                            ui.painter().rect_stroke(
+                                r.rect,
+                                2.,
+                                Stroke::new(1., Color32::LIGHT_BLUE),
+                                egui::StrokeKind::Inside,
+                            );
+                        }
+                        if r.contains_pointer() && ui.input(|i| i.pointer.primary_pressed()) {
+                            self.dragging = true;
+                            if self.active_pane != pane
+                                || self.focus_row.is_none_or(|old| !ids.contains(&old))
+                            {
+                                self.active_pane = pane;
+                                self.selected.clear();
+                                self.anchor = None;
+                            }
+                            if !ui.input(|i| i.modifiers.shift) {
+                                self.anchor = Some(pos);
+                            }
+                            self.focus_row = Some(i);
+                            self.tree.keyboard = false;
+                        }
+                        let drag = self.dragging
+                            && self.active_pane == pane
+                            && r.contains_pointer()
+                            && ui.input(|i| {
+                                i.pointer.primary_down() && i.pointer.is_decidedly_dragging()
+                            })
+                            && self.focus_row.is_some_and(|old| ids.contains(&old));
+                        if r.clicked()
+                            || r.secondary_clicked()
+                                && (self.active_pane != pane || !self.selected.contains(&i))
+                            || drag
+                        {
+                            self.active_pane = pane;
+                            let mods = if r.secondary_clicked() {
+                                egui::Modifiers::NONE
+                            } else {
+                                ui.input(|i| i.modifiers)
+                            };
+                            select(&mut self.selected, &ids, &mut self.anchor, pos, mods, drag);
+                            self.focus_row = Some(i);
+                            self.tree.keyboard = false;
+                        }
+                        if r.double_clicked() && self.selected.len() == 1 {
+                            action = Some(0);
+                        }
+                        r.context_menu(|ui| {
+                            if let Some(n) = actions(
+                                ui,
+                                self.selected.len(),
+                                self.selected_local().is_ok(),
+                                self.local_selection(),
+                            ) {
+                                action = Some(n);
+                                ui.close();
+                            }
+                            switch(ui);
+                        });
+                    }
+                });
+            ui.spacing_mut().scroll = previous;
+            if toggle {
+                self.classic = !classic;
+                self.selected.clear();
+                self.focus_row = None;
+                self.active_pane = 0;
+                self.anchor = None;
+                return Ok(());
+            }
+        }
+        if !ui.input(|i| i.pointer.primary_down()) {
+            self.dragging = false;
+        }
         ui.horizontal_wrapped(|ui| {
-            action = actions(ui, self.selected.len(), one, local).or(action);
+            action = actions(
+                ui,
+                self.selected.len(),
+                self.selected_local().is_ok(),
+                self.local_selection(),
+            )
+            .or(action);
         });
         if let Some(n) = action {
             self.error.clear();
@@ -1093,6 +1453,7 @@ impl Manager {
             }
         }
         self.confirm(ctx, desk);
+        self.reference_dialog(ctx, desk);
         if self.result.is_some() && !self.watched.is_empty() {
             let delay = Duration::from_millis(500);
             ctx.request_repaint_after(delay);
@@ -1118,8 +1479,19 @@ impl Manager {
                 self.result = None;
             }
         }
-        if std::mem::take(&mut self.differences) {
-            desk.files_mut().docks.reveal(PanelTab::Differences)
+        if std::mem::take(&mut self.storage) {
+            let docks = &mut desk.files_mut().docks;
+            docks.layout.set_open(PanelTab::Differences, false);
+            docks.reveal(PanelTab::Storage);
+            ctx.request_repaint();
+        }
+        if self.differences {
+            // A closing modal still owns the foreground for one frame.
+            if ctx.memory(|m| m.top_modal_layer().is_none()) {
+                self.differences = false;
+                desk.files_mut().docks.reveal(PanelTab::Differences);
+            }
+            ctx.request_repaint();
         }
     }
     fn body(&mut self, ui: &mut egui::Ui, t: PanelTab, refresh: bool, desk: &mut Desk) {
@@ -1133,10 +1505,40 @@ impl Manager {
             if !self.error.is_empty() {
                 ui.colored_label(Color32::GOLD, &self.error);
             }
-        } else if let Some(result) = &mut self.result {
-            result.ui(ui)
         } else {
-            ui.label("No current results. Compare again.");
+            ui.horizontal_wrapped(|ui| {
+                ui.selectable_value(&mut self.active_open, None, "Differences");
+                for (i, open) in self.opened.iter().enumerate() {
+                    ui.selectable_value(
+                        &mut self.active_open,
+                        Some(i),
+                        format!(
+                            "{} · {}",
+                            i + 1,
+                            open.caption().chars().take(22).collect::<String>()
+                        ),
+                    )
+                    .on_hover_text(open.caption());
+                }
+                if ui.button("Close View").clicked() {
+                    if let Some(i) = self.active_open.take() {
+                        self.opened.remove(i);
+                    } else {
+                        self.result = None;
+                    }
+                }
+                if ui.button("Storage Manager").clicked() {
+                    self.storage = true;
+                }
+            });
+            if let Some(i) = self.active_open {
+                ui.push_id(("open", i), |ui| self.opened[i].ui(ui));
+            } else if let Some(result) = &mut self.result {
+                result.ui(ui);
+            } else {
+                ui.label("No current comparison. Select two versions in Storage Manager.");
+                ui.label(&self.error);
+            }
         }
     }
 }
@@ -1219,7 +1621,13 @@ mod tests {
         r.apply(&[0], Some(&"a".repeat(64)), false)?;
         assert!(r.check().is_err());
         m.load(&desk)?;
-        m.selected = vec![2];
+        assert!(m.rows.windows(2).all(|r| r[0].time >= r[1].time));
+        m.selected = vec![
+            m.rows
+                .iter()
+                .position(|r| matches!(r.origin, Origin::Local(0)))
+                .unwrap(),
+        ];
         m.apply(&mut desk, Dialog::Revert)?;
         assert_eq!(fs::read(&path)?, old);
         assert!(m.apply(&mut desk, Dialog::Revert).is_err());
@@ -1331,7 +1739,13 @@ mod tests {
             .unwrap();
         rotation.retry(&policy)?;
         m.load(&desk)?;
-        m.selected = vec![2];
+        assert!(m.rows.windows(2).all(|r| r[0].time >= r[1].time));
+        m.selected = vec![
+            m.rows
+                .iter()
+                .position(|r| matches!(r.origin, Origin::Local(0)))
+                .unwrap(),
+        ];
         m.apply(&mut desk, Dialog::Revert)?;
         assert_eq!(fs::read(&path)?, old);
         m.load(&desk)?;

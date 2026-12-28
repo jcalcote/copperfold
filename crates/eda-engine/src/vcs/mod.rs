@@ -185,6 +185,13 @@ impl<'a> Repo<'a> {
         if !checking {
             c.arg("--literal-pathspecs");
         }
+        if matches!(
+            args.first(),
+            Some(&("cat-file" | "ls-tree" | "log" | "diff-tree"))
+        ) {
+            c.env("GIT_NO_LAZY_FETCH", "1")
+                .env("GIT_ALLOW_PROTOCOL", "");
+        }
         let out = c
             .current_dir(self.dir)
             .env("GIT_TERMINAL_PROMPT", "0")

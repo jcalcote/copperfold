@@ -68,7 +68,7 @@ pub(super) fn resolve(
                 let Some(symbol) = state.symbols.symbols.iter().find(|s| s.id == c.symbol_id)
                 else {
                     missing += 1;
-                    item.name.push_str(" (symbol unavailable)");
+
                     continue;
                 };
                 item.pts
@@ -79,6 +79,7 @@ pub(super) fn resolve(
                         .iter()
                         .map(|p| connectivity::pin_position(c, p.position)),
                 );
+                item.derived["symbol geometry"] = json!(item.pts);
                 result
                     .symbols
                     .insert(key, (symbol.clone(), Some(c.clone())));
@@ -107,8 +108,8 @@ pub(super) fn resolve(
                     ),
                 ];
                 item.name = format!("{} pin {}", c.designator, pin.number);
-                item.data["pin position"] = json!(at);
-                item.data["connection"] = json!(nets.get(&(c.id, pin.id)));
+                item.derived["pin position"] = json!(at);
+                item.derived["connection"] = json!(nets.get(&(c.id, pin.id)));
                 if let Some(pad) = state
                     .footprints
                     .footprints
@@ -117,10 +118,9 @@ pub(super) fn resolve(
                     .and_then(|f| f.pads.iter().find(|p| p.id == b.footprint_pad_id))
                 {
                     item.name.push_str(&format!(" to pad {}", pad.number));
-                    item.data["pad number"] = json!(pad.number);
+                    item.derived["pad number"] = json!(pad.number);
                 } else {
                     missing += 1;
-                    item.name.push_str(" (pad unavailable)");
                 }
             }
         }
@@ -140,11 +140,12 @@ pub(super) fn resolve(
                     .find(|fp| fp.id == c.footprint_id)
                 else {
                     missing += 1;
-                    item.name.push_str(" (footprint unavailable)");
+
                     continue;
                 };
                 let [a, b] = geometry::placed_footprint_corners(c, geometry::footprint_bounds(fp));
                 item.pts = vec![a, Point::new(a.x, b.y), b, Point::new(b.x, a.y), a];
+                item.derived["footprint bounds"] = json!(item.pts);
             }
             let slots = geometry::placed_slots(&state);
             for land in geometry::lands(&state) {
@@ -152,16 +153,16 @@ pub(super) fn resolve(
                 if let Some(item) = scene.get_mut(&key) {
                     item.pts = vec![land.shape.center()];
                     let drill = land.drill.map_or(0., |(_, r)| r);
-                    item.data["land"] = json!(format!("{:?}", land.shape));
-                    item.data["drill radius"] = json!(drill);
-                    item.data["layers"] = json!(land.layers);
+                    item.derived["land"] = json!(format!("{:?}", land.shape));
+                    item.derived["drill radius"] = json!(drill);
+                    item.derived["layers"] = json!(land.layers);
                     let bore = land.drill.map(|(p, r)| {
                         slots
                             .get(&land.object_id)
                             .copied()
                             .unwrap_or(geometry::Shape::Circle(p, r))
                     });
-                    item.data["bore"] = json!(format!("{bore:?}"));
+                    item.derived["bore"] = json!(format!("{bore:?}"));
                     result.pads.insert(key, (land.shape, bore));
                 }
             }

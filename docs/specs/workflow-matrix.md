@@ -3763,3 +3763,10 @@ MFG-005 · [Tutorial](https://www.altium.com/documentation/altium-designer/tutor
 
 - Design result · Checked registration, layers, stencil, mask, slots and intentional translation on 24 combinations, independent readback and restoration. KiCad custom origin and two slots matched on relocation.
 - Interaction · KWin X11 and native Wayland. Direct and saved setups, occupied destination recovery, F9, Quick Load, Cancel, layer tables, context Isolate and All On, Q, Snap and Shift+M, Locate, malformed reload, correction and refresh. Left did not isolate. Extended plotting, saved CAM editing and navigation remain DC-524–526. No physical fabrication or certification.
+
+### 2026-12-27 · 0.16.0 M11 · Review and recover revisions
+
+COL-001–004 · [Storage Manager](https://www.altium.com/documentation/altium-designer/using-external-version-control/storage-manager-panel) · [Git](https://www.altium.com/documentation/altium-designer/using-external-version-control/git) · [Contract](016-m11.md) · [Evidence](../verification/016-m11.md)
+
+- Design result · Checked Git A/B and local revisions with unsaved D, matched track and C1 against native reads, different top films and constant BOM. Identical bytes with missing context gave zero changes. Restored and reopened A, recovered C and D separately. Stale incoming replacement refused, backups checked, each side completed with both parents.
+- Interaction · KWin X11 and native Wayland. Projects file context, Combined/Classic, Ctrl and Shift pairs, context and button, double-click and Open, linked Differences, copy and new-session paste, dirty refusal, Save Copy As, restore cancel/confirm, Ctrl+Z/Y, Save All. Compare Stages, Back, Use ours/theirs, cancel, refresh and external Git finish. Partial local review handoff. Managed discussion and file-scoped VCS remain open.

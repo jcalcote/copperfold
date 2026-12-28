@@ -22,6 +22,10 @@ pub(super) struct Panel {
     comment: String,
     selected: String,
     comparison: Option<(String, bool, Diff)>,
+    pairs: bool,
+    stages: Option<history::compare::Comparison>,
+    inspect: Option<String>,
+    conflict_stamp: Option<String>,
     page: String,
     branch: String,
     remote: String,
@@ -114,6 +118,7 @@ impl Panel {
                 ui.monospace(id);
             }
             if ui.button("Refresh").clicked() {
+                self.conflict_stamp = None;
                 self.refresh = true;
             }
         });
@@ -170,9 +175,10 @@ impl Panel {
                     ui.horizontal_wrapped(|ui|{
                         ui.monospace(format!("{code}  {path}"));
                         if conflict(code){
+                            if ui.button("Compare Stages").clicked(){self.conflict_stamp=Some(s.stamp.clone());self.inspect=Some(path.clone());}
                             for (label,theirs) in [("Use ours",false),("Use theirs",true)]{
-                                if ui.button(label).clicked(){
-                                    let prompt=format!("{label} for all of {path}? Back up the file and stage the resolution.");
+                                if ui.add_enabled(!dirty,egui::Button::new(label)).clicked(){
+                                    let prompt=format!("{label} for all of {path}? Back up the working file, ours and theirs, then stage the resolution. Finish the merge separately in Git.");
                                     let resolve=Action::Resolve{path:path.clone(),theirs};
                                     self.confirmation=Some((prompt,resolve));
                                 }
@@ -202,7 +208,16 @@ impl Panel {
             });
             }
             1 => {
-                ui.label("Project history · all branches · select a revision");
+                if ui
+                    .button("Compare two file revisions…  ·  Storage Manager")
+                    .clicked()
+                {
+                    self.pairs = true;
+                    self.open = false;
+                }
+                ui.label(
+                    "Project history · all branches · select a revision to compare with the editor",
+                );
                 egui::ScrollArea::vertical()
                     .id_salt("commits")
                     .max_height(130.)
@@ -539,10 +554,14 @@ impl DesktopApp {
                         self.status = r.message.clone();
                         g.message = r.message;
                     }
+                    if matches!(a, Action::Resolve { .. }) || r.reloaded {
+                        g.conflict_stamp = None;
+                    }
                     if matches!(a, Action::Commit(_)) {
                         g.comment.clear();
                     }
                     if g.status.stamp != r.status.stamp || r.reloaded {
+                        g.stages = None;
                         g.comparison = None;
                     }
                     if let Some(d) = r.comparison
@@ -584,6 +603,35 @@ impl DesktopApp {
                         g.remote = g.status.remotes.first().cloned().unwrap_or_default();
                     }
                 }
+            }
+        }
+        if std::mem::take(&mut self.git.pairs) {
+            self.open_local_history(false);
+        }
+        if let Some(path) = self.git.inspect.take() {
+            let repo = eda_engine::vcs::Repo::new(&self.client.record.manifest_path);
+            let stages = repo.conflict_inputs(&path).and_then(|[ours, theirs]| {
+                history::compare::Comparison::new(
+                    vec![
+                        (
+                            path.clone().into(),
+                            format!("Ours · stage 2 · {path}"),
+                            ours,
+                        ),
+                        (
+                            path.clone().into(),
+                            format!("Theirs · stage 3 · {path}"),
+                            theirs,
+                        ),
+                    ],
+                    &history::compare::Options::default(),
+                    self.preferences.navigation_dim,
+                    &[None, None],
+                )
+            });
+            match stages {
+                Ok(result) => self.git.stages = Some(result),
+                Err(e) => self.git.message = format!("Stages unavailable · {e:#}"),
             }
         }
         let blocker = (active && self.git.status.changed_on_disk)
@@ -640,6 +688,7 @@ impl DesktopApp {
                 && !ctx.text_edit_focused()
                 && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F5))
             {
+                g.conflict_stamp = None;
                 g.refresh = true;
             }
             let mut open = true;
@@ -668,12 +717,19 @@ impl DesktopApp {
                         if close {
                             g.confirmation = None;
                         }
+                    } else if let Some(view) = &mut g.stages {
+                        let close = ui.button("Back to conflicts").clicked();
+                        view.ui(ui);
+                        if close {
+                            g.stages = None;
+                        }
                     } else {
                         action = g.review(ui, !self.documents.dirty.is_empty(), blocker.as_deref());
                     }
                 });
             g.open &= open;
             if !g.open {
+                g.stages = None;
                 g.confirmation = None;
             }
         }
@@ -696,7 +752,22 @@ impl DesktopApp {
         if let Some(a) = action {
             g.refresh = false;
             let client = self.client.clone();
-            let stamp = g.status.stamp.clone();
+            let stamp = if matches!(a, Action::Resolve { .. }) {
+                if g.conflict_stamp
+                    .as_ref()
+                    .is_some_and(|stamp| stamp != &g.status.stamp)
+                {
+                    g.message =
+                        "Conflict changed after review. Refresh and review the stages again."
+                            .into();
+                    return;
+                }
+                g.conflict_stamp
+                    .clone()
+                    .unwrap_or_else(|| g.status.stamp.clone())
+            } else {
+                g.status.stamp.clone()
+            };
             let expected_revision = g.reviewed.unwrap_or(expected_revision);
             let op = Operation::VersionControl {
                 action: a.clone(),

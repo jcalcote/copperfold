@@ -8,6 +8,8 @@ use std::collections::{BTreeMap, BTreeSet};
 struct Item {
     name: String,
     data: Value,
+    // Only promote library-derived facts when both inputs can supply them.
+    derived: Value,
     pts: Vec<Point>,
 }
 type Scene = BTreeMap<String, Item>;
@@ -57,7 +59,16 @@ fn scene(path: &Path, bytes: &[u8]) -> Result<Option<Scene>> {
             }
         }
         ensure!(
-            out.insert(key, Item { name, data, pts }).is_none(),
+            out.insert(
+                key,
+                Item {
+                    name,
+                    data,
+                    pts,
+                    derived: Value::Null
+                }
+            )
+            .is_none(),
             "Duplicate object identity"
         );
         Ok(())
@@ -196,7 +207,11 @@ fn align(a: &[String], b: &[String]) -> Result<Vec<Line>> {
     }
     Ok(lines)
 }
-pub(super) struct Comparison {
+pub(in crate::desktop::ui) struct Comparison {
+    pub(super) sources: Vec<Option<Source>>,
+    pub(super) newest_left: bool,
+    pub(super) notice: String,
+    zoom: f32,
     names: Vec<String>,
     scenes: Vec<Scene>,
     visual: Vec<render::Visual>,
@@ -212,6 +227,35 @@ pub(super) struct Comparison {
     dim: u8,
 }
 impl Comparison {
+    pub(super) fn orient_newest(&mut self) {
+        self.newest_left = true;
+        for (_, kind) in &mut self.items {
+            *kind = 2 - *kind;
+        }
+        for line in &mut self.lines {
+            line.0 = line.0.map(|k| 2 - k);
+        }
+    }
+    pub(super) fn caption(&self) -> &str {
+        &self.names[0]
+    }
+    pub(super) fn focus_reference(&mut self, key: &str, mut notice: String) -> Result<()> {
+        ensure!(
+            self.scenes.first().is_some_and(|s| s.contains_key(key)),
+            "Original object absent or unsupported"
+        );
+        if let Some(current) = self.scenes.get(1) {
+            notice = if current.contains_key(key) {
+                "Current counterpart found by identity"
+            } else {
+                "Object deleted or replaced in current document"
+            }
+            .into();
+        }
+        self.selected = Some(key.into());
+        self.notice = notice;
+        Ok(())
+    }
     pub fn new(
         files: Vec<(PathBuf, String, Vec<u8>)>,
         options: &Options,
@@ -220,6 +264,10 @@ impl Comparison {
     ) -> Result<Self> {
         let mut c = Self {
             names: vec![],
+            sources: vec![],
+            notice: String::new(),
+            zoom: 1.,
+            newest_left: false,
             scenes: vec![],
             visual: vec![],
             definition: String::new(),
@@ -233,6 +281,12 @@ impl Comparison {
             show: [true; 2],
             dim,
         };
+        ensure!(
+            files.len() == 1
+                || files.len() == 2
+                    && attachments::kind(&files[0].0) == attachments::kind(&files[1].0),
+            "Choose matching document types"
+        );
         for (path, title, bytes) in files {
             c.names.push(title);
             if let Some(mut view) = scene(&path, &bytes)? {
@@ -260,9 +314,22 @@ impl Comparison {
             c.lines = align(&c.text[0], &c.text[1])?;
         }
         if c.scenes.len() == 2 {
-            let (a, b) = (&c.scenes[0], &c.scenes[1]);
+            let [a, b] = c.scenes.as_mut_slice() else {
+                unreachable!()
+            };
+            for (id, left) in a.iter_mut() {
+                let Some(right) = b.get_mut(id) else { continue };
+                if let (Some(l), Some(r)) = (left.derived.as_object(), right.derived.as_object()) {
+                    for (key, value) in l {
+                        if let Some(other) = r.get(key) {
+                            left.data[key] = value.clone();
+                            right.data[key] = other.clone();
+                        }
+                    }
+                }
+            }
             for key in a.keys().chain(b.keys()).collect::<BTreeSet<_>>() {
-                if a.get(key) == b.get(key) {
+                if a.get(key).map(|v| &v.data) == b.get(key).map(|v| &v.data) {
                     continue;
                 }
                 let kind = if !a.contains_key(key) {
@@ -353,10 +420,30 @@ impl Comparison {
         });
     }
     pub fn ui(&mut self, ui: &mut egui::Ui) {
-        ui.small("Read only");
+        ui.horizontal_wrapped(|ui| {
+            ui.small("Read only · design previews are approximate");
+            if !self.notice.is_empty() {
+                ui.colored_label(Color32::GOLD, &self.notice);
+            }
+        });
         ui.columns(self.names.len(), |cols| {
-            for (ui, name) in cols.iter_mut().zip(&self.names) {
-                ui.label(name);
+            for (i, (ui, name)) in cols.iter_mut().zip(&self.names).enumerate() {
+                let side = if self.names.len() == 1 {
+                    "Snapshot"
+                } else if (i == 0) == self.newest_left {
+                    "After"
+                } else {
+                    "Before"
+                };
+                ui.add(
+                    egui::Label::new(egui::RichText::new(format!("{side} · {name}")).strong())
+                        .truncate()
+                        .show_tooltip_when_elided(false),
+                )
+                .on_hover_text(name);
+                if name.contains("unavailable") || name.contains("unresolved") {
+                    ui.small("Historical context incomplete · hover revision for details");
+                }
             }
         });
         if !self.text.is_empty() {
@@ -369,7 +456,7 @@ impl Comparison {
                     ui.strong(if self.ignored > 0 {
                         "Only ignored changes"
                     } else {
-                        "Identical"
+                        "Identical compared fields"
                     });
                 }
                 ui.label(format!(
@@ -383,13 +470,44 @@ impl Comparison {
             ui.add(egui::Slider::new(&mut self.dim, 0..=100).text("Dimming %"));
             if ui.button("Fit All").clicked() {
                 self.selected = None;
+                self.zoom = 1.;
+            }
+            if ui.button("−").clicked() {
+                self.zoom = (self.zoom / 1.4).max(0.1);
+            }
+            if ui.button("+").clicked() {
+                self.zoom = (self.zoom * 1.4).min(20.);
+            }
+            let reference = self.selected.as_ref().and_then(|key| {
+                self.sources.iter().enumerate().find_map(|(i, s)| {
+                    self.scenes[i].contains_key(key).then_some(())?;
+                    Some((i, s.as_ref()?.encode(key)?))
+                })
+            });
+            if ui
+                .add_enabled(
+                    reference.is_some(),
+                    egui::Button::new("Copy Review Reference"),
+                )
+                .on_hover_text(reference.as_ref().map_or(
+                    "Select an object in a retained project revision",
+                    |(i, _)| self.names[*i].as_str(),
+                ))
+                .clicked()
+                && let Some((i, text)) = reference
+            {
+                ui.ctx().copy_text(text);
+                self.notice = format!(
+                    "Copied reference · {}",
+                    self.names[i].chars().take(26).collect::<String>()
+                );
             }
         });
         let mut select = None;
         if !self.items.is_empty() {
             egui::ScrollArea::vertical()
                 .id_salt("objects")
-                .max_height(145.)
+                .max_height((ui.available_height() * 0.29).clamp(60., 145.))
                 .show(ui, |ui| {
                     for key in self
                         .items
@@ -400,7 +518,13 @@ impl Comparison {
                         if ui
                             .selectable_label(
                                 self.selected.as_deref() == Some(key),
-                                format!("− {key}"),
+                                format!(
+                                    "− {key} ({})",
+                                    self.items
+                                        .iter()
+                                        .filter(|(id, _)| id.starts_with(&format!("{key}/")))
+                                        .count()
+                                ),
                             )
                             .clicked()
                         {
@@ -445,6 +569,7 @@ impl Comparison {
         }
         if select.is_some() {
             self.selected = select;
+            self.zoom = 1.;
             self.show = [true; 2];
         }
         let definitions = self
@@ -507,13 +632,20 @@ impl Comparison {
                             }
                         },
                     );
-                    let label = if i == 0 { "Before" } else { "After" };
+                    let label = if scene.get(key).is_some_and(|item| item.pts.is_empty()) {
+                        "No preview"
+                    } else if (i == 0) == self.newest_left {
+                        "After"
+                    } else {
+                        "Before"
+                    };
                     ui.add(
                         egui::Label::new(
                             egui::RichText::new(format!("{label}   {summary}"))
                                 .color(Color32::GOLD),
                         )
-                        .truncate(),
+                        .truncate()
+                        .show_tooltip_when_elided(false),
                     )
                     .on_hover_text(summary);
                 }
@@ -527,15 +659,16 @@ impl Comparison {
                 let (rect, _) = ui.allocate_exact_size(
                     egui::vec2(
                         ui.available_width(),
-                        ui.available_height().clamp(160., 380.) - 60.,
+                        ui.available_height().clamp(154., 420.) - 58.,
                     ),
                     Sense::hover(),
                 );
                 let painter = ui.painter_at(rect);
                 painter.rect_filled(rect, 2., Color32::from_rgb(19, 28, 39));
                 let bounds = |focus: bool| {
-                    scene
+                    self.scenes
                         .iter()
+                        .flat_map(|s| s.iter())
                         .filter(|(key, _)| visible(key) && (!focus || selected(key)))
                         .flat_map(|(_, v)| &v.pts)
                         .fold(Rect::NOTHING, |mut r, p| {
@@ -550,7 +683,7 @@ impl Comparison {
                 if !fit.is_finite() {
                     fit = Rect::from_center_size(Pos2::ZERO, Vec2::ZERO);
                 }
-                let span = if self.visual[i].symbols.is_empty() {
+                let span = if self.visual.iter().all(|v| v.symbols.is_empty()) {
                     7.
                 } else {
                     26.
@@ -563,7 +696,7 @@ impl Comparison {
                     camera: Camera {
                         vertical: 1.,
                         center: fit.center().to_vec2() / NATIVE_PER_MM,
-                        scale: scale * NATIVE_PER_MM,
+                        scale: scale * NATIVE_PER_MM * self.zoom,
                     },
                 };
                 let project = |p: &Point| view.screen(*p);
@@ -617,8 +750,12 @@ impl Comparison {
                     if let Some(item) = scene.get(key) {
                         egui::ScrollArea::vertical()
                             .id_salt(("props", i))
-                            .max_height(90.)
-                            .show(ui, |ui| ui.monospace(item.data.to_string()));
+                            .max_height(80.)
+                            .show(ui, |ui| {
+                                ui.monospace(
+                                    serde_json::to_string_pretty(&item.data).unwrap_or_default(),
+                                )
+                            });
                     } else {
                         ui.label("Object absent on this side");
                     }
@@ -688,11 +825,32 @@ mod tests {
                 _ => continue,
             };
             let left = (path.clone(), "Before".into(), fs::read(&path)?);
+            if matches!(d.kind, DocumentKind::Pcb | DocumentKind::Schematic) {
+                let mixed = Comparison::new(
+                    vec![left.clone(), left.clone()],
+                    &Options::default(),
+                    50,
+                    &[Some(&saved), None],
+                )?;
+                assert!(mixed.items.is_empty(), "{:?}", mixed.items);
+                assert!(mixed.names[1].contains("unresolved"));
+            }
             let right = (
                 path.clone(),
                 "After".into(),
                 project_io::snapshot_bytes(&project, &state, d, &saved.manifest)?,
             );
+            if d.kind == DocumentKind::Pcb {
+                let mixed = Comparison::new(
+                    vec![left.clone(), right.clone()],
+                    &Options::default(),
+                    50,
+                    &[Some(&saved), None],
+                )?;
+                assert_eq!(mixed.items.len(), 2, "{:?}", mixed.items);
+                assert!(mixed.items.iter().any(|(k, _)| k.starts_with("tracks/")));
+                assert!(mixed.items.iter().any(|(k, _)| k.starts_with("pads/")));
+            }
             let mut diff = Comparison::new(
                 vec![left.clone(), right.clone()],
                 &Options::default(),
