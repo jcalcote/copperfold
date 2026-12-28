@@ -803,3 +803,100 @@ fn reviewed_reload_fences_saved_history_stale_disk_and_invalid_sources() -> anyh
     fs::remove_dir_all(folder)?;
     Ok(())
 }
+
+#[test]
+fn release_after_saved_reversal_checks_actual_disk_revisions() -> anyhow::Result<()> {
+    use eda_engine::release::{Config, DataSet, Kind};
+    use eda_format::project_io::load_project;
+    use eda_session::ipc::Release;
+    use std::fs;
+
+    let root = std::env::temp_dir().join(format!("release-reversal-{}", Id::new_v4()));
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/power_io_routed/power_io.edaproj");
+    let original = load_project(&fixture)?;
+    let path = root.join("input/power_io.edaproj");
+    save_all(&path, &original)?;
+    let host = Host::start(&path, SessionMode::Background)?;
+    let client = Client::attach(&path)?;
+    let revision = client.request(Operation::ProjectGet)?.project_revision;
+    let edit = client.execute(
+        revision,
+        Command::SetTrackWidths {
+            track_ids: vec![original.pcb.tracks[0].id],
+            width: "0.31".into(),
+            unit: Unit::Millimeter,
+        },
+    )?;
+    assert_eq!(edit.error_message, None);
+    let [Some(tip), _] = serde_json::from_value::<[Option<eda_engine::undo::HistoryAction>; 2]>(
+        client.request(Operation::HistoryActions)?.result.unwrap(),
+    )?
+    else {
+        panic!("missing width edit")
+    };
+    assert_eq!(client.request(Operation::SaveAll)?.error_message, None);
+    let undo = client.execute(
+        edit.project_revision,
+        Command::Undo {
+            transaction_id: tip.transaction_id,
+        },
+    )?;
+    assert_eq!(undo.error_message, None);
+    let config = Config {
+        destination: root.join("delivery"),
+        zip: false,
+        sources: "Sources".into(),
+        sets: vec![DataSet {
+            kind: Kind::Fabrication,
+            variant: None,
+            child: "Fab".into(),
+            jobs: vec![eda_engine::outputs::profile(&original).id],
+        }],
+    };
+    let release = |token, action| {
+        client.request(Operation::Release {
+            expected_revision: undo.project_revision,
+            token,
+            action,
+        })
+    };
+    let prepare = || Release::Prepare {
+        config: config.clone(),
+        bypass: false,
+    };
+    assert!(release(Id::new_v4(), prepare())?.error_code.is_some());
+    assert_eq!(client.request(Operation::SaveAll)?.error_message, None);
+    assert_eq!(load_project(&path)?.pcb, original.pcb);
+    assert!(client.snapshot()?.pcb.revision > original.pcb.revision);
+    let token = Id::new_v4();
+    assert_eq!(release(token, prepare())?.error_message, None);
+    assert_eq!(release(token, Release::Publish)?.error_message, None);
+    assert_eq!(
+        load_project(&config.destination.join("Sources/power_io.edaproj"))?.pcb,
+        original.pcb
+    );
+    let next = Id::new_v4();
+    assert_eq!(
+        release(
+            next,
+            Release::Prepare {
+                config: Config {
+                    destination: root.join("again"),
+                    ..config.clone()
+                },
+                bypass: false
+            }
+        )?
+        .error_message,
+        None
+    );
+    let mut external = original;
+    external.pcb.revision += 1;
+    save_all(&path, &external)?;
+    assert!(release(next, Release::Publish)?.error_code.is_some());
+    assert!(!root.join("again").exists());
+    drop(host);
+    fs::remove_dir_all(root)?;
+    Ok(())
+}

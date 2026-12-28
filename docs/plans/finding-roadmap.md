@@ -460,3 +460,11 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-526 | Extend CAM layer panel navigation | Manufacturing | Usability | Desirable | Medium | M24 · Board artwork and fabrication | - |
 | DC-527 | Configure job validation policies and families | Manufacturing | Advanced | Desirable | Large | M25 · Release and variants | - |
 | DC-528 | Provision default jobs and parameterized copies | Manufacturing | Advanced | Desirable | Large | M25 · Release and variants | - |
+| DC-529 | Accept legacy sheet metadata | Schematic | Advanced | Desirable | Medium | M21 · Migration | - |
+| DC-530 | Preserve net tie pad groups | PCB | Advanced | Desirable | Large | M21 · Migration | - |
+| DC-531 | Reproduce stencil pad margins | Manufacturing | Advanced | Desirable | Medium | M21 · Migration | - |
+| DC-532 | Import custom paste arcs | Manufacturing | Advanced | Desirable | Medium | M21 · Migration | - |
+| DC-533 | Retain pad fabrication properties | PCB | Advanced | Desirable | Medium | M21 · Migration | - |
+| DC-534 | Handle filled logo contours | PCB | Advanced | Desirable | Medium | M21 · Migration | - |
+| DC-535 | Diagnose degenerate graphics | PCB | Advanced | Desirable | Medium | M21 · Migration | - |
+| DC-536 | Convert literal copper in footprints | PCB | Advanced | Desirable | Large | M21 · Migration | - |

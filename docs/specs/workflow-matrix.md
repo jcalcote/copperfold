@@ -3777,3 +3777,10 @@ MFG-004, RUL-007/008 · [Local release](https://www.altium.com/documentation/alt
 
 - Design result · Three jobs, four assignments. Base and Lite population, controlled input, linked validation and independent Gerber and drill checks. Rebuilt 31 files twice from isolated Sources. Forced minimum blocked reviewed and bypass paths. Copy and branch changes invalidate review.
 - Interaction · KWin X11 and native Wayland. Project menu and project context, Configure, Enter, choose groups and jobs, repair collision, Prepare, Escape and Stop, double-click preview, keep or discard, Release and both bypass actions, Execution Report and Close. Report → antenna → stale warning → rerun. Dedicated tool with inline options and explicit local assignments. Partial. Managed publishing, separate job validation settings and broader provisioning remain open.
+
+### 2026-12-28 · 0.16.0 M13 · Imported board revision
+
+IO-001, SCH-013, LAY-004, COL-001, MFG-004/005 · [KiCad import](https://www.altium.com/documentation/altium-designer/design-tools-interfacing/kicad-import) · [Contract](016-m13.md) · [Evidence](../verification/016-m13.md) · [Format history](../verification/kicad-format-history.md)
+
+- Design result · CM5 IO and multichannel mixer imported from pinned copies. Verified XML groups, physical placements, drill registration, scoped width change, assembly omission and refit and retained output fields. Historical pairs excluded live edits. Both external projects blocked at release validation. Power IO and Dual delivered original, changed and restored copies. Partial. Glasgow and One-Air-Max stopped at net ties, HackRF at legacy sheet fields. DC-529–536. Source fill equality unverified.
+- Interaction · Isolated KWin X11 and native Wayland. File → Import Wizard, Enter, Next, recover missing key with Remove, Back, output tree, layer mapping, reduced frame, save and Finish. Cancel and repeat. Mixer overlapping track, Width, Apply, Save, Undo, Save, reopen. Storage Manager and Releaser context, jobs, preparation, refusal. Fixed misleading pending ECO count. See evidence for substitutions and exit timeouts.

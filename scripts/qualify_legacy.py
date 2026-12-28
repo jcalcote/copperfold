@@ -90,7 +90,7 @@ def profile(home):
 
 
 @contextmanager
-def owner(binary, manifest, version):
+def owner(binary, manifest, version, *, timeout=20):
     with tempfile.TemporaryDirectory() as home, subprocess.Popen(
         [binary, "mcp", manifest], env=profile(home), cwd=home,
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, encoding="utf-8"
@@ -106,12 +106,12 @@ def owner(binary, manifest, version):
             print(json.dumps(message), file=process.stdin, flush=True)
             if notify:
                 return
-            check(select.select([process.stdout], [], [], 20)[0], f"timeout: {method} {params}")
+            check(select.select([process.stdout], [], [], timeout)[0], f"timeout: {method} {params}")
             answer = json.loads(process.stdout.readline())
             check(answer.get("id") == sequence and "result" in answer, answer)
             return answer["result"]
 
-        def call(name, **args):
+        def call(name, /, **args):
             reply = request("tools/call", dict(name="eda." + name, arguments=args))
             check(not reply["isError"], (name, reply))
             data = reply["structuredContent"]
@@ -126,7 +126,7 @@ def owner(binary, manifest, version):
             request("notifications/initialized", {}, True)
             yield call
             process.stdin.close()
-            check(process.wait(timeout=20) == 0, f"{binary}: MCP exit")
+            check(process.wait(timeout=timeout) == 0, f"{binary}: MCP exit")
         finally:
             if process.poll() is None:
                 process.kill()

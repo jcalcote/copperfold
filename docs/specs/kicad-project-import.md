@@ -1,5 +1,7 @@
 # KiCad project import
 
+[Version history and migration checks](../verification/kicad-format-history.md) · compare upstream revision logs and reader compatibility branches during importer audits.
+
 2026-12-22 · [U05](retro-u05-wires.md). Hierarchical label angles 0°, 90°, 180° and 270° specify text direction. The corresponding Copperfold port tips point Left, Down, Right and Up. Direction of electrical flow is separate.
 
 2026-12-17 · Preserve board footprint position locks on the placed component. [W08-34](workflow-matrix.md#w08-34) checks a disposable Dual import and repeated channel identity. Native room membership, height limits, per-pad inner diameter recipes, fanout recipes and shield associations are not inferred from KiCad placement or routing. Existing physical tracks and vias retain their normal import rules.

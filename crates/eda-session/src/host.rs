@@ -1010,7 +1010,26 @@ fn dispatch(
                 ..Default::default()
             };
             drop(run);
-            let state = engine.snapshot().clone();
+            // A reversal may republish byte-identical native files with
+            // their earlier revisions. Keep live edit stamps monotonic, but
+            // use the stamps recorded by the successful save for release.
+            // prepare still compares all content with a fresh disk read.
+            let mut state = engine.snapshot().clone();
+            let saved = engine.saved_snapshot();
+            state.pcb.revision = saved.pcb.revision;
+            state.schematic.revision = saved.schematic.revision;
+            for sheet in &mut state.schematic.sheets {
+                if let Some((id, stamp)) = sheet.file.as_mut()
+                    && let Some((_, revision)) = saved
+                        .schematic
+                        .sheets
+                        .iter()
+                        .filter_map(|s| s.file)
+                        .find(|(saved_id, _)| saved_id == id)
+                {
+                    *stamp = revision;
+                }
+            }
             drop(engine);
             let prepared = eda_engine::release::prepare(
                 &state,

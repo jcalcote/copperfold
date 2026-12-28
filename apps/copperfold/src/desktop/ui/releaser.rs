@@ -22,6 +22,27 @@ fn request(
         .result
         .ok_or_else(|| response.error_message.unwrap_or_default())
 }
+// The editor projects the active schematic tab into state. A release
+// compares every instance, including children outside that tab.
+fn pending_eco(
+    state: &ProjectState,
+    full: Option<&eda_model::Schematic>,
+    revision: ProjectRevision,
+) -> Option<usize> {
+    let mut project;
+    let state = if let Some(full) = full.filter(|s| s.sheets.len() != state.schematic.sheets.len())
+    {
+        project = state.clone();
+        project.schematic.clone_from(full);
+        &project
+    } else {
+        state
+    };
+    eda_engine::eco::propose(state, revision)
+        .pending_count()
+        .ok()
+}
+
 pub(super) struct Panel {
     destination: String,
     zip: bool,
@@ -43,7 +64,12 @@ pub(super) struct Panel {
     publishing: bool,
 }
 impl Panel {
-    fn new(s: &ProjectState, path: &Path, revision: ProjectRevision) -> Self {
+    fn new(
+        s: &ProjectState,
+        path: &Path,
+        revision: ProjectRevision,
+        full: Option<&eda_model::Schematic>,
+    ) -> Self {
         let mut sets = vec![];
         let mut add = |kind, variant, child: &str| {
             sets.push((
@@ -83,7 +109,7 @@ impl Panel {
             selected: String::new(),
             hidden: false,
             focus: true,
-            pending: eda_engine::eco::propose(s, revision).pending_count().ok(),
+            pending: pending_eco(s, full, revision),
             publishing: false,
         }
     }
@@ -594,7 +620,12 @@ impl DesktopApp {
                 && self.flush_drawing()
                 && let (Some(s), Some(r)) = (&self.state, self.revision)
             {
-                self.releaser = Some(Panel::new(s, &self.client.record.manifest_path, r));
+                self.releaser = Some(Panel::new(
+                    s,
+                    &self.client.record.manifest_path,
+                    r,
+                    self.documents.full_schematic.as_ref(),
+                ));
             }
             ui.close();
         }
@@ -615,7 +646,7 @@ impl DesktopApp {
             d.clear(&self.client);
             d.revision = revision;
             if let Some(s) = self.state.as_ref() {
-                d.pending = eda_engine::eco::propose(s, revision).pending_count().ok();
+                d.pending = pending_eco(s, self.documents.full_schematic.as_ref(), revision);
                 let jobs = release::jobs(s);
                 d.sets.retain(|(_, set)| {
                     set.variant
@@ -1086,4 +1117,24 @@ impl DesktopApp {
         }
         self.releaser = Some(d);
     }
+}
+
+#[test]
+fn release_pending_eco_includes_sheets_outside_the_active_tab() {
+    let source =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/kicad_rules/Dual.kicad_pro");
+    let (mut state, _) = eda_engine::kicad_project::convert_project(&source).unwrap();
+    let revision = ProjectRevision::new_session();
+    let full = state.schematic.clone();
+    assert_eq!(pending_eco(&state, None, revision), Some(0));
+    state.schematic = full.document(full.id).unwrap();
+    assert_ne!(pending_eco(&state, None, revision), Some(0));
+    let panel = Panel::new(&state, &source, revision, Some(&full));
+    assert_eq!(panel.pending, Some(0));
+    let child = full.sheets.iter().find_map(|s| s.file).unwrap().0;
+    state.schematic = full.document(child).unwrap();
+    assert_eq!(pending_eco(&state, Some(&full), revision), Some(0));
+    // A real board difference is still visible from a child tab.
+    state.pcb.components[0].designator = "CHANGED1".into();
+    assert!(pending_eco(&state, Some(&full), revision).is_some_and(|n| n > 0));
 }
