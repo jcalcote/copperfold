@@ -132,7 +132,28 @@ def check_population(folder, variant):
     result = cli("cli", project, "export", fresh)
     assert result["assembly_variant"] == archived["assembly_variant"]
     verify_routed(fresh, state=native)
+    # The archived reports predate per-occurrence identity and source columns.
+    # Preserve the full baseline and derive the two additions from this flat fixture.
+    paths = {entry["path"] for entry in result["files"]}
+    assert paths == {entry["path"] for entry in archived["files"]} | {"variant-occurrences.json"}
+    expected_html = (outputs / "variant-report.html").read_bytes().replace(
+        b"</tr></thead>", b"<th>Source path</th><th>Parameters</th></tr></thead>"
+    ).replace(b"</td></tr>", b"</td><td>Power IO</td><td></td></tr>")
+    assert (fresh / "variant-report.html").read_bytes() == expected_html
+    sources = {part["designator"]: part["source_component_id"] for part in native["pcb"]["components"]}
+    rows = json.loads((fresh / "variant-occurrences.json").read_bytes())
+    assert len(rows) == len(bom) and {row["designator"] for row in rows} == set(bom)
+    for row in rows:
+        name = row["designator"]
+        assert row == {
+            "designator": name, "id": sources[name], "path": "Power IO",
+            "fitted": name not in absent, "comment": bom[name]["Comment"],
+            "override": native["variant"]["parts"].get(sources[name]),
+            "parameters": {}, "manufacturer": "", "mpn": "", "supplier": "", "order_code": "",
+        }, name
     for entry in result["files"]:
+        if entry["path"] in ("variant-report.html", "variant-occurrences.json"):
+            continue
         if entry["path"] == "bill-of-materials.csv":
             expected = table(outputs, entry["path"])
             for row in expected:
