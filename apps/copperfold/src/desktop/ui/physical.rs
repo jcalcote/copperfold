@@ -1,10 +1,12 @@
 use super::*;
 mod matrix;
+mod sets;
 mod sheet;
 use crate::desktop::surface;
 use eda_model::routing::{Build, NetClass, Policy, Profile, Rule};
 #[derive(Default)]
 pub(super) struct Editor {
+    sets: sets::Sets,
     pub(super) mm: Option<bool>,
     pub(super) hide_defaults: bool,
     pub(super) planning: super::planning::Controls,
@@ -51,6 +53,17 @@ impl DesktopApp {
         self.physical_ui.tab = tab;
         self.physical_ui.row = row;
         self.open_requirement(1);
+        if tab == 0 && pair.is_none() {
+            self.physical_ui.reveal_owner(row);
+        }
+        if pair.is_some()
+            && self
+                .state
+                .as_ref()
+                .is_some_and(|s| s.manifest.managed() == Some(false))
+        {
+            self.physical_ui.tab = 9;
+        }
         self.physical_ui.report_pair = pair;
         self.physical_ui.reveal_matrix = pair.is_some();
     }
@@ -436,6 +449,7 @@ impl Editor {
             }
             if ui.button("Duplicate").clicked() {
                 let mut copy = p.rules[self.row].clone();
+                copy.id = Some(Id::new_v4());
                 copy.name = unique("Copy", p.rules.iter().map(|r| r.name.clone()));
                 self.row += 1;
                 p.rules.insert(self.row, copy);
@@ -817,7 +831,7 @@ fn scoped_cell(
     source: Option<usize>,
     value: Option<Microns>,
 ) {
-    let local = source.filter(|&i| p.rules[i].local_cell(net, layer));
+    let local = source.filter(|&i| p.rules[i].set.is_none() && p.rules[i].local_cell(net, layer));
     let i = if let Some(i) = local {
         i
     } else if value.is_some() {
@@ -909,6 +923,13 @@ impl Editor {
                 action.2 = ui.button("Cancel").clicked();
                 action.3 = ui.button("Switch to Document View").clicked();
             });
+        }
+        if self.tab != 0 {
+            self.reset_sets();
+        }
+        if self.tab == 0 && s.manifest.managed() == Some(false) {
+            self.sets_editor(ui, p, &s);
+            return action;
         }
         egui::ScrollArea::both().id_salt(("pcb rules",self.tab)).max_height((ui.ctx().content_rect().height()-260.).max(170.)).show(ui,|ui|{
  if self.tab!=8 {ui.set_min_width(815.);}

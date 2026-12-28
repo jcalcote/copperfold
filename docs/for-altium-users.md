@@ -322,7 +322,13 @@ Use **Simulate → Place Probe**, click a wire for voltage or a modeled pin for 
 
 ## Check and release
 
-Copperfold cannot force an extra batch check against a lower-priority manufacturer rule set. Check the applicable width limits before relying on a clean DRC report.
+In a Rules project, open the PCB and choose **Design → Rules → All Rules**. Select **Default Rule Set** and add a Width rule for ordinary routing. Select **+ Add Rule Set**, name the manufacturer and add its Width rule. A new rule starts at priority 1. Choose **Decrease Priority** to move it below the ordinary rule. The first enabled match supplies each bound independently. Leave cells unchecked to inherit. Click **Apply** and save the PCB.
+
+In **Tools → Design Rule Check → Rule Sets to Check**, enable **Force Batch Check** for the manufacturer. Under **Rules to Check → Routing**, enable the applicable minimum and maximum Batch checks. **Run Design Rule Check** compares ordinary results with the manufacturer's own limits. Search Messages for `Force Checked` or filter by **Pass** in PCB Rules And Violations. Check each forced set for conflicting minimum and maximum widths even when a higher-priority ordinary rule masks one bound. A forced result has its own waiver and leaves routing and online checks unchanged. Reaching a positive stop limit leaves the run incomplete. Clear Force and save the PCB before deleting or replacing required members.
+
+To reuse Width rules, select the set or Ctrl-click or Shift-click rules in the summary and choose **Export…**. Copperfold uses its own .cfwidth file. Each rule must specify net, class, component and layer, using explicit `null` for any unrestricted field. For **Import…**, browse to the file and click **Preview**. Review names, layers, scope and conflict choices. **All Rules** preserves grouping. To import into one target, select one source group. New groups start unforced. Confirm, review the draft, then click **Apply** or **Cancel**.
+
+Deselect all PCB objects and open **Properties → Health Check**. Run **Check All** after edits. A shelved polygon can leave copper out of manufacturing files even when DRC passes. Match the polygon ID and location if names repeat. Click the issue to locate it. Use **Fix Issues…** and check only polygons you intend to restore. Inspect the repour and rerun DRC. Fabrication exports stay blocked while shelves remain, even if hidden in the panel. To include a separate count in the DRC report, enable **Create Report File → Report PCB Health Issues**.
 
 Use **Project → Project Options → Error Reporting** to configure schematic findings.
 
@@ -346,7 +352,7 @@ Both screenshots show an edited copy. To reproduce the values, return to **Physi
 
 For a reversible test on a fresh copy, set only the Top Layer **IO_IN** minimum to **360 µm**, click **Apply PCB Rules** and close the manager. Run **Tools → Design Rule Check → Run Design Rule Check** and review disabled or unavailable rules. Filter Messages by `width` and double-click either IO_IN violation. Expand the panel or scroll for details. Both tracks measure 0.25 mm against a 0.36 mm minimum. **Edit Rule** opens the constraints. On this test copy, remove the new override with **Remove Rule**, apply and rerun to verify inheritance. After edits rerun DRC to refresh stale results. **Waive Violation** records a reason against that finding. **Hide waived** changes visibility only. Use **Saved waivers** to revoke one.
 
-Enable **Online DRC** in **Tools → Design Rule Check** and check **Manufacturing → Net Antennae** in the Online column. Choose **OK**. Wait for the live check to finish after each edit. Double-click a finding in Messages to inspect the open tip. Live settings apply to this session.
+Enable **Online DRC** in **Tools → Design Rule Check** and check **Manufacturing → Net Antennae** in the Online column. Choose **OK**. Wait for the live check to finish after each edit. Double-click a finding in Messages to inspect the open tip. Save the PCB to keep checker settings. Run again after reopening for current results.
 
 For a separate batch check of marginal copper, open **Electrical → Un-Routed Net** in the PCB rules editor or Constraint Manager. Enable **Check for incomplete connections**, apply the rule and save the board. Run **Design Rule Check** with Un-Routed Net enabled in Batch. A report can identify a physically connected joint whose center misses the contact. Inspect its geometry before rerouting and confirm the new width. Run the check again after repairs.
 

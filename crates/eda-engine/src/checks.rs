@@ -1,3 +1,4 @@
+pub mod batch;
 mod electrical;
 pub mod lamination;
 pub mod physical;
@@ -12,6 +13,7 @@ use std::collections::{HashMap, HashSet};
 fn finding(rule_id: &str, document_id: Id, object_ids: Vec<Id>, explanation: String) -> Finding {
     Finding {
         foil: None,
+        width_owner: None,
         dimensions_pm: None,
         probe_rule: None,
         targets: vec![],
@@ -1546,50 +1548,24 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
     findings.extend(lamination::review(&state.pcb, &state.pcb.board.stack, false).warnings);
     physical::inspect(state, &mut findings);
     findings.extend(planning::inspect(state, None));
-    let widths = state.pcb.tracks.iter().map(|t| {
-        (
-            t.id,
-            t.net_id,
-            t.layer.bit(),
-            t.width,
-            t.width_nm,
-            t.vertices.as_slice(),
-        )
-    });
-    let patterns = state.pcb.board.pours.polygons.iter().filter_map(|z| {
-        let eda_model::pcb::Zone::Pour(net) = z.zone else {
-            return None;
-        };
-        (!z.shelved && z.pattern.mode != eda_model::pcb::PourMode::Solid).then_some((
-            z.id,
-            net,
-            z.bit(),
-            z.pattern.track_width,
-            None,
-            z.outline.as_slice(),
-        ))
-    });
-    for (id, net, mask, width, nm, vertices) in widths.chain(patterns).chain(
-        state
-            .pcb
-            .board
-            .primitives
-            .iter()
-            .filter(|p| p.stroke() && p.layers() != 0)
-            .map(|p| {
-                (
-                    p.id,
-                    p.net_id.unwrap_or_default(),
-                    p.layers(),
-                    p.width,
-                    p.width_nm,
-                    p.points.as_slice(),
-                )
-            }),
-    ) {
+    for (id, net, mask, width, nm, vertices) in batch::strokes(state) {
         let resolved = physical::resolve(state, net, mask, &rules);
         // Keep the controlling rule or profile last for the DRC owner link.
         let describe = |hit: &mut Finding, index: usize| {
+            if let Some(i) = resolved.sources[0][index]
+                && (index == 2
+                    || !(state
+                        .pcb
+                        .board
+                        .routing
+                        .profile()
+                        .is_some_and(|p| Some(p.width.native()) == hit.required)
+                        || physical::board_minima(&state.pcb)
+                            .and_then(|b| b.width)
+                            .is_some_and(|w| Some(w.native()) == hit.required)))
+            {
+                batch::identify(hit, state, i, false, net, mask, vertices);
+            }
             if let Some(l) = state
                 .pcb
                 .board

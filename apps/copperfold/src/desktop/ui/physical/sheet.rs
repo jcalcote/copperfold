@@ -85,7 +85,7 @@ impl Row {
             let mut default = false;
             let (mut label, mut owner, stored) = if let Some(i) = source {
                 let rule = &p.rules[i];
-                local = rule.local_cell(net, layer);
+                local = rule.set.is_none() && rule.local_cell(net, layer);
                 custom = rule.net == Some(net);
                 let kind = if local {
                     "Local"
@@ -103,7 +103,15 @@ impl Row {
                 };
                 (
                     format!("{kind} #{}", i + 1),
-                    format!("{kind} #{} {}", i + 1, rule.name),
+                    match p.group(rule.set) {
+                        Some(set) => format!(
+                            "{kind} #{} {} · {} · Edit under All Rules",
+                            i + 1,
+                            rule.name,
+                            set.name
+                        ),
+                        None => format!("{kind} #{} {}", i + 1, rule.name),
+                    },
                     raw.map(Microns::native),
                 )
             } else if let Some(Some((n, name))) = applied.get(col) {
@@ -381,6 +389,13 @@ impl Editor {
                 {
                     edit = Some(Some(value));
                     ui.close();
+                }
+                if v.source
+                    .and_then(|i| p.rules.get(i))
+                    .is_some_and(|r| r.set.is_some())
+                {
+                    ui.add_enabled(false, egui::Button::new("Remove rule for this cell"))
+                        .on_disabled_hover_text("Edit this set member under All Rules.");
                 }
                 if v.local && ui.button("Remove rule for this cell").clicked() {
                     edit = Some(None);
@@ -737,6 +752,31 @@ mod tests {
         }
         assert_eq!(parse("0.36 MM", Some(false)), Some(Microns::whole(360)));
         assert_eq!(parse("10mil", Some(true)), Some(Microns::whole(254)));
+    }
+    #[test]
+    fn set_width_is_owned_by_set_even_on_exact_net_and_layer() {
+        let mut s = eda_engine::fixture::power_io();
+        let net = Id::new_v4();
+        let layer = Layer::TopCopper;
+        let id = Id::new_v4();
+        let p = &mut s.pcb.board.routing;
+        p.sets.push(eda_model::routing::RuleSet {
+            id,
+            name: "Manufacturer".into(),
+            force: false,
+            disabled: false,
+        });
+        p.rules = vec![Rule {
+            name: "Exact".into(),
+            net: Some(net),
+            layer: Some(layer),
+            set: Some(id),
+            width: Some([Some(Microns::whole(360)), None, None]),
+            ..Default::default()
+        }];
+        let row = Row::new(&s, &eda_engine::checks::constraints(&s), net, layer);
+        assert!(!row.values[0].local);
+        assert!(row.values[0].owner.contains("Manufacturer"));
     }
     #[test]
     fn physical_clearance_reset_preserves_sibling_and_shared_floor() {

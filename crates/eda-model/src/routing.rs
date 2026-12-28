@@ -67,6 +67,13 @@ pub struct NetClass {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Rule {
+    /// Legacy rows have implicit Default ownership. Allocate on first edit.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<Id>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub set: Option<Id>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub imported: bool,
     /// Imported process floors still apply below a more specific rule.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub manufacturing: bool,
@@ -96,6 +103,20 @@ pub struct Rule {
     pub drill: Option<[Option<Microns>; 3]>,
 }
 impl Rule {
+    pub fn independent_width(&self) -> bool {
+        !self.imported
+            && !self.manufacturing
+            && !self.class_default
+            && self.width.is_some()
+            && self.diameter.is_none()
+            && self.drill.is_none()
+            && self.clearance.is_none()
+            && self.pair_um.is_empty()
+            && self.opposing_net.is_none()
+            && self.laser.is_none()
+            && !self.ordered_clearance
+    }
+
     /// Only this scope can be reset directly from the per-layer net sheet.
     pub fn local_cell(&self, net: Id, layer: Layer) -> bool {
         !self.disabled
@@ -139,6 +160,10 @@ pub struct ClassContribution {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Policy {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub sets: Vec<RuleSet>,
+    #[serde(skip_serializing_if = "Checker::empty")]
+    pub checker: Checker,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub kicad_default: Option<DefaultScope>,
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
@@ -204,7 +229,150 @@ impl DefaultScope {
     }
 }
 
+/// Saved checker controls. Raw finding IDs can map to a shared or stage-specific control.
+pub const CHECKER_CONTROLS: &[&str] = &[
+    "DRC_UNCONNECTED_PIN",
+    "DRC_PROCESS_OPENING",
+    "DRC_MASK_BRIDGE",
+    "DRC_PASTE_BRIDGE",
+    "DRC_THERMAL_SPOKES",
+    "DRC_HATCH_CONNECTION",
+    "DRC_HATCH_RELIEF",
+    "DRC_DAISY_STUB",
+    "DRC_ACUTE_ANGLE",
+    "DRC_SMD_TO_PLANE",
+    "DRC_HIGH_SPEED",
+    "DRC_ROUTING_PLAN",
+    "DRC_DIFFERENTIAL_PAIR",
+    "DRC_PLACEMENT",
+    "DRC_CLEARANCE",
+    "DRC_POLYGON_CLEARANCE",
+    "DRC_BOARD_KEEPOUT",
+    "DRC_FOOTPRINT_KEEPOUT",
+    "DRC_TRACK_WIDTH",
+    "DRC_TRACK_WIDTH_MAX",
+    "DRC_ROUTING_VIA_STYLE",
+    "DRC_VIA_LAMINATION",
+    "DRC_FABRICATION_SPAN",
+    "DRC_DRILL_COPPER",
+    "DRC_BOARD_EDGE",
+    "DRC_OUTSIDE_BOARD",
+    "DRC_UNROUTED",
+    "DRC_NET_ANTENNAE",
+    "DRC_ANNULAR_RING",
+    "DRC_MIN_HOLE_SIZE",
+    "DRC_MAX_HOLE_SIZE",
+    "DRC_HOLE_CLEARANCE",
+    "DRC_SILK_MASK",
+    "DRC_SILK_CLEARANCE",
+    "DRC_SILK_TEXT_WIDTH",
+    "DRC_MASK_SLIVER",
+    "TESTPOINT_FAB_STYLE",
+    "TESTPOINT_FAB_USAGE",
+    "TESTPOINT_ASSY_STYLE",
+    "TESTPOINT_ASSY_USAGE",
+];
+
+pub fn online_supported(id: &str) -> bool {
+    !matches!(
+        id,
+        "DRC_UNROUTED" | "DRC_HIGH_SPEED" | "DRC_ROUTING_PLAN" | "DRC_DIFFERENTIAL_PAIR"
+    )
+}
+pub const DEFAULT_SET: &str = "Default Rule Set";
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RuleSet {
+    pub id: Id,
+    pub name: String,
+    pub disabled: bool,
+    pub force: bool,
+}
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Checker {
+    pub disabled: std::collections::BTreeSet<String>,
+    pub online: std::collections::BTreeSet<String>,
+    pub master: bool,
+    pub no_markers: bool,
+    pub file: bool,
+    pub health: bool,
+    pub cap: usize,
+}
+impl Checker {
+    fn empty(&self) -> bool {
+        self == &Self::default()
+    }
+}
 impl Policy {
+    pub fn group(&self, id: Option<Id>) -> Option<&RuleSet> {
+        self.sets.iter().find(|s| Some(s.id) == id)
+    }
+    pub fn enabled(&self, r: &Rule) -> bool {
+        !r.disabled
+            && r.set
+                .is_none_or(|id| self.group(Some(id)).is_some_and(|s| !s.disabled))
+    }
+    pub fn matches(&self, p: &Pcb, r: &Rule, net: Option<Id>, mask: u64) -> bool {
+        self.enabled(r)
+            && r.layer.is_none_or(|l| l.bit() & mask != 0)
+            && r.net.is_none_or(|n| Some(n) == net)
+            && net.is_none_or(|id| !r.exclude_nets.contains(&id))
+            && r.class.as_ref().is_none_or(|name| {
+                net.is_some_and(|n| {
+                    self.classes
+                        .iter()
+                        .any(|c| c.name == *name && c.nets.contains(&n))
+                })
+            })
+            && r.component.is_none_or(|id| {
+                net.is_some()
+                    && p.pads
+                        .iter()
+                        .any(|pad| pad.component_id == id && pad.net_id == net)
+            })
+    }
+    /// Check the set's own interval before global rows or fabrication floors
+    /// can mask either bound. Batch filters never make a conflict valid.
+    pub fn forced_interval_valid(&self, p: &Pcb, set: &RuleSet) -> bool {
+        if !set.force || set.disabled {
+            return true;
+        }
+        let rows: Vec<_> = self
+            .rules
+            .iter()
+            .filter(|r| r.set == Some(set.id) && !r.disabled)
+            .collect();
+        if !rows
+            .iter()
+            .any(|r| r.width.is_some_and(|range| range[2].is_some()))
+        {
+            return true;
+        }
+        let layers = p.board.layers();
+        for net in p.nets.iter().map(|n| n.id).chain([Id::nil()]) {
+            for layer in &layers {
+                let bound = |k: usize| {
+                    rows.iter().find_map(|r| {
+                        let value = r.width?[k]?;
+                        self.matches(p, r, Some(net), layer.bit()).then_some(value)
+                    })
+                };
+                if let (Some(min), Some(max)) = (bound(0), bound(2))
+                    && min > max
+                {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+    pub fn portable(&self, p: &Pcb, r: &Rule) -> bool {
+        r.independent_width()
+            && (r.id.is_some()
+                || (p.board.pours.imported_rules.is_none() && self.import_notes.is_empty()))
+            && r.layer.is_none_or(|l| p.board.signal(l))
+    }
     pub fn update_default(&mut self) {
         if let Some(scope) = &self.kicad_default {
             let nets = scope.inherited(&self.classes);
@@ -229,6 +397,42 @@ impl Policy {
         let valid = |n: &str| {
             !n.is_empty() && n.trim() == n && !n.chars().any(char::is_control) && n.len() <= 128
         };
+        let mut ids = HashSet::new();
+        names.insert(DEFAULT_SET.to_lowercase());
+        names.insert("all rules".into());
+        for set in &self.sets {
+            if !valid(&set.name)
+                || !names.insert(set.name.to_lowercase())
+                || set.id.is_nil()
+                || !ids.insert(set.id)
+            {
+                return Err("Use unique rule set identities and distinct names");
+            }
+        }
+        if self
+            .checker
+            .disabled
+            .iter()
+            .chain(&self.checker.online)
+            .any(|id| !CHECKER_CONTROLS.contains(&id.as_str()))
+            || self.checker.online.iter().any(|id| !online_supported(id))
+        {
+            return Err("Unknown or unsupported checker control");
+        }
+        if self.checker.cap > 1_000_000 {
+            return Err("Invalid DRC stop limit");
+        }
+        for r in &self.rules {
+            if r.id.is_some_and(|id| id.is_nil() || !ids.insert(id))
+                || (r.set.is_some()
+                    && (self.group(r.set).is_none() || r.id.is_none() || !self.portable(p, r)))
+            {
+                return Err(
+                    "Missing rule set, duplicate identity or unsupported member. Only independent signal Width rules can move.",
+                );
+            }
+        }
+        names.clear();
         let on_board = |id: Id| p.nets.iter().any(|n| n.id == id);
         for c in &self.classes {
             if !valid(&c.name) || !names.insert(c.name.to_lowercase()) {
@@ -337,6 +541,15 @@ impl Policy {
                 return Err("Via diameter must exceed drill size in each mode");
             }
         }
+        if self
+            .sets
+            .iter()
+            .any(|set| !self.forced_interval_valid(p, set))
+        {
+            return Err(
+                "Conflicting forced Width limits · minimum exceeds maximum within a requested set",
+            );
+        }
         names.clear();
         for f in &self.profiles {
             if !valid(&f.name)
@@ -373,7 +586,7 @@ impl Policy {
             return self.via_ring_um.is_some();
         }
         self.rules.iter().any(|r| {
-            !r.disabled
+            self.enabled(r)
                 && match id {
                     "DRC_ROUTING_VIA_STYLE" => [r.diameter, r.drill]
                         .into_iter()

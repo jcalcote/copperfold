@@ -175,6 +175,9 @@ impl Draft {
             !self.destination.trim().is_empty(),
             "Choose a new or empty destination"
         );
+        if eda_engine::health::affected(&self.settings.generator) && app.health_blocked() {
+            return Ok(());
+        }
         let parent = file.parent().unwrap();
         std::fs::create_dir_all(parent)?;
         let mut temp = tempfile::NamedTempFile::new_in(parent)?;

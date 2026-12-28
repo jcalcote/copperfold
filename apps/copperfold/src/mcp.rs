@@ -371,7 +371,23 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
         let clearance = json!({"type":"number","minimum":0,"maximum":100000,"multipleOf":0.001,"description":"Micrometres"});
         let triple = json!({"type":["array","null"],"minItems":3,"maxItems":3,"items":{"anyOf":[dim,{"type":"null"}]}});
         let class = json!({"type":"object","additionalProperties":false,"required":["name","nets"],"properties":{"name":text,"nets":{"type":"array","uniqueItems":true,"items":id}}});
+        let set = json!({"type":"object","additionalProperties":false,"required":["id","name","disabled","force"],"properties":{
+            "id":id,"name":text,"disabled":{"type":"boolean"},"force":{"type":"boolean"}
+        }});
+        let controls = eda_model::routing::CHECKER_CONTROLS;
+        let online = controls
+            .iter()
+            .copied()
+            .filter(|r| eda_model::routing::online_supported(r))
+            .collect::<Vec<_>>();
+        let checker = json!({"type":"object","additionalProperties":false,"properties":{
+            "disabled":{"type":"array","uniqueItems":true,"items":{"enum":controls}},
+            "online":{"type":"array","uniqueItems":true,"items":{"enum":online}},
+            "master":{"type":"boolean"},"file":{"type":"boolean"},"health":{"type":"boolean"},
+            "no_markers":{"type":"boolean"},"cap":{"type":"integer","minimum":0,"maximum":1000000}
+        }});
         let rule = json!({"type":"object","additionalProperties":false,"required":["name"],"properties":{
+            "id":{"type":["string","null"],"format":"uuid"},"set":{"type":["string","null"],"format":"uuid"},"imported":{"type":"boolean","readOnly":true},
             "class_default":{"type":"boolean"},"manufacturing":{"type":"boolean"},"ordered_clearance":{"type":"boolean"},"pair_um":{"type":"object","propertyNames":{"enum":eda_model::routing::PAIRS},"additionalProperties":clearance},"opposing_net":{"type":["string","null"],"format":"uuid"},
             "name":text,"exclude_nets":{"type":"array","uniqueItems":true,"items":id},"laser":{"type":["boolean","null"]},"disabled":{"type":"boolean"},"class":{"type":["string","null"]},"net":{"type":["string","null"],"format":"uuid"},"component":{"type":["string","null"],"format":"uuid"},
             "layer":{"anyOf":[layer,{"type":"null"}]},"width":triple,"diameter":triple,"drill":triple,"clearance":{"anyOf":[clearance,{"type":"null"}]}
@@ -381,6 +397,9 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
         }});
         let planning = schema("eda.routing_set_plan", &["spec"])["properties"]["spec"].clone();
         properties.insert("policy".into(),json!({"type":"object","additionalProperties":false,"properties":{
+            "checker":checker,"sets":{"type":"array","items":set},
+            "kicad_default":{"type":["object","null"],"readOnly":true},"user_classes":{"type":"object","readOnly":true},
+            "component_classes":{"type":"object","readOnly":true},"generated_classes":{"type":"object","readOnly":true},
             "via_ring_um":{"anyOf":[dim,{"type":"null"}]},"import_notes":{"type":"array","items":{"type":"string"},"readOnly":true},"planning":planning,"generated":{"type":"object","readOnly":true},"classes":{"type":"array","items":class},"rules":{"type":"array","items":rule},"profiles":{"type":"array","items":profile},"active":{"type":["string","null"]}
         }}));
     }
@@ -1799,7 +1818,7 @@ let boards=match args.get("boards"){None=>state.active_bom.as_ref().map_or(1,|d|
  s.manifest.require(&[eda_model::DocumentKind::Pcb])?;
                 use eda_engine::{checks,reporting as r};
                 let base=checks::constraints(&s);
-                let raw=checks::drc(&s);
+                let batch=checks::batch::run(&s);let raw=batch.findings;
                 let review=r::WaiverReview::new(&s.manifest,&raw);
                 let findings:Vec<_>=raw.into_iter().map(|f|{
                     let key=r::finding_key(&f);
@@ -1809,7 +1828,7 @@ let boards=match args.get("boards"){None=>state.active_bom.as_ref().map_or(1,|d|
                 let erc:std::collections::BTreeMap<_,_>=r::ERC_RULES.iter().map(|(id,_)|(*id,r::mode(&s.manifest,id))).collect();
                 let mut pairs:std::collections::BTreeMap<_,_>=r::PIN_TYPES.iter().enumerate().flat_map(|(i,&a)|r::PIN_TYPES[..=i].iter().map(move|&b|(a,b))).map(|(a,b)|(r::pair_key(a,b),r::pair_mode(&s.manifest,a,b).0)).collect();
                 pairs.extend(r::PIN_TYPES.iter().map(|&a|(r::unconnected_key(a),r::unconnected(&s.manifest,a).0)));
-                return Ok(CallToolResult::structured(json!({"project_revision":snapshot.project_revision,"findings":findings,"waivers":r::waivers(&s.manifest),"waiver_metadata":r::waiver_metadata(&s.manifest),"active_count":findings.len()-review.applied.len(),"raw_count":findings.len(),"unavailable":skipped,"erc":erc,"matrix":pairs})));
+                return Ok(CallToolResult::structured(json!({"project_revision":snapshot.project_revision,"findings":findings,"coverage":batch.notes,"incomplete":batch.incomplete,"waivers":r::waivers(&s.manifest),"waiver_metadata":r::waiver_metadata(&s.manifest),"active_count":findings.len()-review.applied.len(),"raw_count":findings.len(),"unavailable":skipped,"erc":erc,"matrix":pairs})));
             }
             "eda.operation_status" => self.client.request(Operation::OperationStatus),
             "eda.drc_run" => self.client.request(Operation::DrcRun),
@@ -2218,6 +2237,52 @@ pub async fn close_background(host: &Host) {
 mod save_tests {
     use super::*;
     use eda_format::project_io::{load_project, save_all};
+
+    #[test]
+    fn routing_policy_schema_covers_document_get_fields() {
+        use eda_model::{
+            Id,
+            routing::{Policy, Rule, RuleSet},
+        };
+        let spec = schema(
+            "eda.pcb_set_routing_policy",
+            &["expected_revision", "policy"],
+        );
+        let policy = &spec["properties"]["policy"];
+        let mut p = Policy::default();
+        let id = Id::new_v4();
+        p.sets.push(RuleSet {
+            id,
+            name: "Manufacturer".into(),
+            disabled: false,
+            force: true,
+        });
+        p.rules.push(Rule {
+            name: "Width".into(),
+            id: Some(Id::new_v4()),
+            set: Some(id),
+            ..Default::default()
+        });
+        p.rules.push(Rule {
+            name: "Imported".into(),
+            imported: true,
+            ..Default::default()
+        });
+        p.checker.master = true;
+        let v = json!(p);
+        let props = &policy["properties"];
+        for (data, schema) in [
+            (&v, policy),
+            (&v["checker"], &props["checker"]),
+            (&v["sets"][0], &props["sets"]["items"]),
+            (&v["rules"][0], &props["rules"]["items"]),
+            (&v["rules"][1], &props["rules"]["items"]),
+        ] {
+            for k in data.as_object().unwrap().keys() {
+                assert!(!schema["properties"][k].is_null(), "missing {k}");
+            }
+        }
+    }
 
     fn invoke(mcp: &EdaMcp, tool: &str, args: Value) -> Value {
         mcp.call(tool, args.as_object().unwrap().clone())

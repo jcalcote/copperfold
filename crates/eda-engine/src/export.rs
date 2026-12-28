@@ -4,7 +4,7 @@ use eda_model::outputs::{Registration, Zeroes};
 pub(crate) use registration::{Cam, checked_footprints};
 pub use registration::{default_registration, effective_registration};
 mod silkscreen;
-use crate::checks::drc;
+
 use crate::geometry::{P, Shape, copper};
 use eda_model::outputs::Generator as G;
 use eda_model::{Id, ProjectRevision, ProjectState};
@@ -1617,6 +1617,11 @@ fn stage_set(
         order.insert(0, G::Pdf);
         None
     };
+    if order.iter().any(crate::health::affected)
+        && let Some(message) = crate::health::blocker(state)
+    {
+        return Err(ExportError::Input(message));
+    }
     if order.iter().any(|g| {
         matches!(
             g,
@@ -2090,17 +2095,28 @@ fn stage_set(
                     }
                 }
                 G::Drc | G::Erc => {
-                    let findings = if generator == G::Drc {
-                        drc(state)
+                    let (findings, incomplete, coverage) = if generator == G::Drc {
+                        let batch = crate::checks::batch::run(state);
+                        (batch.findings, batch.incomplete, batch.notes)
                     } else {
-                        crate::checks::erc(state)
+                        (crate::checks::erc(state), false, Vec::new())
                     };
-                    let status = crate::release::status(&findings);
+                    let status = if incomplete {
+                        "failed"
+                    } else {
+                        crate::release::status(&findings)
+                    };
                     checks.insert(
                         if generator == G::Drc { "drc" } else { "erc" }.to_owned(),
                         status.to_owned(),
                     );
-                    let report = serde_json::json!({ "project_revision": revision, "document_revisions": document_revisions, "findings": findings,"status":status });
+                    let mut report = serde_json::json!({ "project_revision": revision, "document_revisions": document_revisions, "findings": findings,"status":status });
+                    if generator == G::Drc {
+                        report["coverage"] = serde_json::json!(coverage);
+                        if state.pcb.board.routing.checker.health {
+                            report["pcb_health"] = crate::health::report(state);
+                        }
+                    }
                     add(
                         if generator == G::Drc {
                             "drc.json"

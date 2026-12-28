@@ -152,6 +152,10 @@ impl DesktopApp {
                 d.controls(ui);
                 ui.horizontal(|ui| {
                     if ui.button("OK").clicked() {
+                        if self.health_blocked() {
+                            done = true;
+                            return;
+                        }
                         match d.generate(self) {
                             Ok(report) => {
                                 self.status =

@@ -1942,6 +1942,29 @@ impl Engine {
             }
             other => (other, None),
         };
+        if let Command::SetRoutingPolicy { policy } = &command {
+            for prior in [&self.saved.pcb.board.routing, &self.state.pcb.board.routing] {
+                for set in prior.sets.iter().filter(|g| g.force) {
+                    if policy.group(Some(set.id)).is_none()
+                        || prior
+                            .rules
+                            .iter()
+                            .filter(|r| r.set == Some(set.id))
+                            .any(|old| {
+                                !policy
+                                    .rules
+                                    .iter()
+                                    .any(|r| r.set == old.set && r.id == old.id)
+                            })
+                    {
+                        return Err(EngineError::Signal(format!(
+                            "Clear Force Batch Check for {} and save the PCB before removing or replacing its members.",
+                            set.name
+                        )));
+                    }
+                }
+            }
+        }
         if matches!(command, Command::ApplyEco { .. })
             && let Some(msg) = self.eco_warning()
         {

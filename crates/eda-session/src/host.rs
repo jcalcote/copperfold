@@ -792,6 +792,7 @@ fn dispatch(
             &[Schematic]
         }
         Operation::DrcRun
+        | Operation::DrcOrdinary
         | Operation::DirectFabrication { .. }
         | Operation::DirectReport { .. }
         | Operation::Ipc2581 { .. }
@@ -2034,6 +2035,16 @@ fn dispatch_editor(
             checks::validate_circuit(engine.snapshot()),
         ),
         Operation::DrcRun => {
+            let batch = checks::batch::run(engine.snapshot());
+            let mut response = Response::ok(request.request_id, revision, batch.findings);
+            if batch.incomplete {
+                response.error_code = Some("IncompleteDrc".into());
+                response.error_message = Some(batch.notes.join(" · "));
+            }
+            response.warnings = batch.notes;
+            response
+        }
+        Operation::DrcOrdinary => {
             Response::ok(request.request_id, revision, checks::drc(engine.snapshot()))
         }
         Operation::DocumentStatus => {

@@ -1858,6 +1858,7 @@ fn message_steps_follow_visible_rows_in_both_directions() {
         rule_id: rule.into(),
         explanation: text.into(),
         foil: None,
+        width_owner: None,
         dimensions_pm: None,
         probe_rule: None,
         measured: None,

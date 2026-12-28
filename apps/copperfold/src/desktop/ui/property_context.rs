@@ -74,6 +74,15 @@ impl DesktopApp {
     pub(super) fn properties(&mut self, ui: &mut egui::Ui) {
         self.refresh_selection();
         self.post_selection(ui);
+        if self.tab == Tab::Pcb
+            && self.tool == Tool::Select
+            && self.selection.ids.is_empty()
+            && !self.dragging
+            && !self.primitive.placing
+            && self.health_properties(ui)
+        {
+            return;
+        }
         let selection = &self.selection;
         let contextual = self.tool == Tool::Select
             && !selection.ids.is_empty()

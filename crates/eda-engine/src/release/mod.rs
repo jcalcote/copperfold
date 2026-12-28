@@ -379,13 +379,21 @@ pub fn prepare(
     for (dir, set, p, name) in &assignments {
         for g in [G::Erc, G::Drc] {
             progress(&format!("Validate Project · {dir} · {name} · {g:?}"))?;
+            let mut coverage = Vec::new();
             let mut result = "unchecked";
             let mut findings = vec![];
             if p.rows.contains(&g) {
                 findings = if g == G::Erc {
                     checks::erc(s)
                 } else {
-                    checks::drc(s)
+                    let batch = checks::batch::run(s);
+                    coverage = batch.notes;
+                    ensure!(
+                        !batch.incomplete,
+                        "Validate Project failed · incomplete DRC · {}",
+                        coverage.join(" · ")
+                    );
+                    batch.findings
                 };
                 result = status(&findings);
                 if result == "failed" {
@@ -412,7 +420,7 @@ pub fn prepare(
                     .filter(|f| f.severity == Severity::Warning)
                     .map(describe),
             );
-            checks.push(json!({"set":dir,"variant":set.variant,"job":name,"id":p.id,"check":g,"status":result,"findings":findings}));
+            checks.push(json!({"set":dir,"variant":set.variant,"job":name,"id":p.id,"check":g,"coverage":coverage,"status":result,"findings":findings}));
         }
     }
     ensure!(

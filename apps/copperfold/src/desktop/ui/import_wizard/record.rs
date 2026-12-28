@@ -484,6 +484,7 @@ mod tests {
             measured: Some(1),
             required: Some(3),
             explanation: "Clearance below required".into(),
+            width_owner: None,
             dimensions_pm: None,
             foil: None,
             probe_rule: None,

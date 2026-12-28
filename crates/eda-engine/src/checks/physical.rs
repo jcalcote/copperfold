@@ -22,26 +22,8 @@ pub struct Effective {
     pub diameter: Option<usize>,
     pub drill: Option<usize>,
 }
-fn matches(p: &Pcb, r: &Rule, net: Option<Id>, mask: u64) -> bool {
-    !r.disabled
-        && r.layer.is_none_or(|l| l.bit() & mask != 0)
-        && r.net.is_none_or(|n| Some(n) == net)
-        && net.is_none_or(|id| !r.exclude_nets.contains(&id))
-        && r.class.as_ref().is_none_or(|name| {
-            net.is_some_and(|n| {
-                p.board
-                    .routing
-                    .classes
-                    .iter()
-                    .any(|c| c.name == *name && c.nets.contains(&n))
-            })
-        })
-        && r.component.is_none_or(|id| {
-            net.is_some()
-                && p.pads
-                    .iter()
-                    .any(|pad| pad.component_id == id && pad.net_id == net)
-        })
+pub(super) fn matches(p: &Pcb, r: &Rule, net: Option<Id>, mask: u64) -> bool {
+    p.board.routing.matches(p, r, net, mask)
 }
 pub fn board_minima(p: &Pcb) -> Option<&eda_model::pcb::Minima> {
     p.board.pours.imported_rules.as_ref()?.minima.as_ref()
@@ -166,7 +148,7 @@ pub(crate) fn max_gap(p: &Pcb) -> i64 {
         .routing
         .rules
         .iter()
-        .filter(|r| !r.disabled)
+        .filter(|r| p.board.routing.enabled(r))
         .flat_map(|r| r.clearance.into_iter().chain(r.pair_um.values().copied()))
         .max()
         .map_or(0, eda_model::Microns::native)
@@ -213,7 +195,7 @@ pub(crate) fn exact_gap(
         .routing
         .rules
         .iter()
-        .any(|r| !r.disabled && !r.pair_um.is_empty())
+        .any(|r| p.board.routing.enabled(r) && !r.pair_um.is_empty())
         .then(|| {
             let [first, second] = kinds();
             eda_model::routing::pair_name(first, second)

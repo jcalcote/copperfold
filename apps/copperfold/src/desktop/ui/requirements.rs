@@ -838,6 +838,7 @@ impl DesktopApp {
         } else {
             self.physical_ui.cancel_cell();
             self.flow.cell_pending = false;
+            self.physical_ui.reset_sets();
             self.flow.board.load(
                 s.pcb.board.routing.clone(),
                 s.pcb.revision,
@@ -1211,6 +1212,7 @@ impl DesktopApp {
             if i == 0 {
                 d.source.history(redo)
             } else {
+                self.physical_ui.reset_sets();
                 d.board.history(redo)
             }
             self.sync_guard();
@@ -1441,6 +1443,12 @@ impl DesktopApp {
                 }
                 let d = &mut self.flow.board;
                 let before = d.value.clone();
+                let escape = dialog
+                    && !self.physical_ui.set_prompt()
+                    && !self.physical_ui.pending_cell()
+                    && !egui::Popup::is_any_open(ui.ctx())
+                    && !ui.ctx().text_edit_focused()
+                    && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
                 let (apply, ok, cancel, switch) =
                     self.physical_ui
                         .document(ui, s.clone(), &mut d.value, dialog);
@@ -1450,7 +1458,7 @@ impl DesktopApp {
                     self.flow.dialog = false;
                     self.sync_navigation();
                 }
-                if cancel {
+                if cancel || escape {
                     self.end_requirement(1, true);
                 }
                 if (apply || ok) && self.save_requirement(1) && ok {
@@ -1464,7 +1472,7 @@ impl DesktopApp {
                     .open(&mut open)
                     .show(ui.ctx(), show);
                 if !open {
-                    self.review_requirement(1, true);
+                    self.end_requirement(1, true);
                 }
             } else {
                 show(ui)

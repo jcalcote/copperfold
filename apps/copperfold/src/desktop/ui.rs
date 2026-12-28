@@ -32,6 +32,7 @@ mod gestures;
 mod graphical;
 mod graphics;
 mod group;
+mod health;
 mod hierarchy;
 mod history;
 mod holes;
@@ -669,6 +670,7 @@ pub struct DesktopApp {
     object_list: object_list::ObjectList,
     position_draft: Option<placement::PositionDraft>,
     property_context: property_context::Context,
+    health: health::Health,
     jump: jump::Jump,
     jumpers: jumpers::Tools,
     jump_marker: Option<(Tab, Point)>,
@@ -1021,6 +1023,7 @@ impl DesktopApp {
             object_list: Default::default(),
             position_draft: None,
             property_context: Default::default(),
+            health: Default::default(),
             jump: Default::default(),
             jump_marker: None,
             focused: None,
@@ -2011,6 +2014,14 @@ impl DesktopApp {
     }
 
     fn generate_outputs(&mut self) {
+        if self.state.as_ref().is_some_and(|s| {
+            eda_engine::outputs::profile(s)
+                .folder()
+                .is_some_and(|f| f.links.iter().any(eda_engine::health::affected))
+        }) && self.health_blocked()
+        {
+            return;
+        }
         let Some(checked_revision) = self.revision else {
             self.status = "Project is still opening".into();
             return;
@@ -10119,6 +10130,7 @@ impl eframe::App for DesktopApp {
             self.rule_window(ui.ctx());
         }
         self.design_rule_checker(ui.ctx());
+        self.health_windows(ui.ctx());
         self.shortcut_window(ui.ctx());
         self.constraint_manager(ui);
         self.requirement_prompts(ui.ctx());

@@ -457,3 +457,6 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-518 | Review model-changing alternates | Manufacturing | Advanced | Desirable | Large | M25 · Release and variants | - |
 | DC-519 | Define nested variant inheritance | Manufacturing | Specialized | Post-1.0 | Large | M25 · Release and variants | - |
 | DC-520 | Share differential and composite physical rule sets | Rules | Advanced | Desirable | Large | M08 · Constraint transfer | - |
+| DC-521 | Extend grouped rule families and checker settings | Rules | Advanced | Desirable | Large | M03 · Live board checks | - |
+| DC-522 | Extend board health diagnostics and fixes | Rules | Advanced | Desirable | Large | M03 · Live board checks | - |
+| DC-523 | Clarify route transition status | PCB | Usability | Desirable | Small | M07 · Interactive routing depth | - |

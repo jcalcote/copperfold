@@ -3735,3 +3735,10 @@ RUL-003 · [Constraint Manager](https://www.altium.com/documentation/altium-desi
 
 - Design result · Power Top .45 left IO_IN explicitly .4 and Bottom .5. Reopened TP4 route measured 157480 ticks and ECO was empty. Partial retry isolated TP99. Wrong board net identity refused.
 - Interaction · KWin X11 and native Wayland. Constraint Manager, local override, invalid set correction, ECO validation and execution, Save All, Route menu and Ctrl+W, 3, Shift+W, Tab, Escape and Ctrl+S. Internal layers tested through automation. See DC-520 for limits.
+
+### 2026-12-27 · 0.16.0 M7 · Manufacturing checks
+
+RUL-001/004/007/008 · [Rule sets](https://www.altium.com/documentation/altium-designer/pcb/defining-scoping-managing-design-rules) · [Checker](https://www.altium.com/documentation/altium-designer/pcb/drc/setting-up-running) · [Health](https://www.altium.com/documentation/altium-designer/pcb/health-check-monitor) · [H1–4](016-m07.md) · [Acceptance](../verification/016-m07.md)
+
+- Design result · Bank B mismatch gave two errors then warnings, repaired clean. Forced .25 mm caught only the .20 target under .15 ordinary. Routing retained .20. Repair to .25 and fresh batch after reopen cleared the target. Shelved Face stopped direct and job output. After restore the two desktop jobs matched by foil hash.
+- Interaction · KWin X11 and native Wayland. Validate from Project and Projects context, double-click Messages, edit Sheet Entry. Design → Rules, add, priority correction, import preview, stale rejection, disabled and pending deletion, cancel, apply, undo and redo. Tools → Design Rule Check, Batch Used On, testpoint exclusions, report link, Messages, Shift+V on track, waiver and revoke, Properties edit and T,D,R. Board Health, Fix Issues, undo, stale refresh, Gerber warning, F9 and Open PCB Health Check. DC-521/522 limit supported families.

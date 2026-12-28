@@ -19,9 +19,8 @@ The development branch tracks **143 workflows in 13 areas**. The [latest downloa
 | --- | ---: | ---: |
 | Verified | 42 | 42 |
 | Implemented | 4 | 4 |
-| Partial | 79 | 76 |
-| Absent | 6 | 0 |
-| Unassessed | 1 | 0 |
+| Partial | 81 | 76 |
+| Absent | 5 | 0 |
 | Deferred | 11 | 0 |
 | **Total** | **143** | **122** |
 

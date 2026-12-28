@@ -767,6 +767,7 @@ pub(super) fn read(
     }
     let mut used = BTreeSet::new();
     for r in &mut p.rules {
+        r.imported = true;
         let base = r.name.clone();
         let mut i = 1;
         while !used.insert(r.name.to_lowercase()) {

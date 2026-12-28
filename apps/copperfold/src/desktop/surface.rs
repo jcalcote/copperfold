@@ -119,6 +119,27 @@ pub(super) fn document_icon(p: &egui::Painter, center: Pos2, kind: &str, color: 
         block(x + 1., y + 1., 9., 12., white);
     };
     match kind {
+        "Rule Set" | "Default Rule Set" | "Rule Class" => {
+            let tint = match kind {
+                "Rule Set" => mint,
+                "Default Rule Set" => blue,
+                _ => gold,
+            };
+            block(-6., -4., 12., 10., tint);
+            block(-6., -6., 5., 3., tint);
+            for y in [-1., 2.] {
+                line(-3., y, 3., y, ink);
+            }
+        }
+        "Health Warning" => {
+            p.add(egui::Shape::convex_polygon(
+                vec![at(0., -7.), at(7., 6.), at(-7., 6.)],
+                Color32::ORANGE,
+                Stroke::NONE,
+            ));
+            line(0., -3., 0., 1., ink);
+            p.circle_filled(at(0., 3.), 0.9, ink);
+        }
         "Cut" => {
             for sign in [-1., 1.] {
                 p.circle_stroke(at(sign * 3., 5.), 2., (1.4, blue));
@@ -446,6 +467,7 @@ pub(super) fn workspace(
 pub(super) enum Size {
     Form,
     Review,
+    Checker,
     Annotation,
 }
 impl Size {
@@ -454,6 +476,7 @@ impl Size {
         let width: f32 = match self {
             Self::Form => 360.,
             Self::Review => 560.,
+            Self::Checker => 755.,
             Self::Annotation => 1110.,
         };
         Vec2::new(width.min(usable.x), usable.y)

@@ -307,8 +307,8 @@ Linux CI compares the reference row sets, registry, quoted ERC and DRC identifie
 | --- | --- |
 | `Board` | `assembly location_marks drops stack_details timing signals placement primitives fixed_copper graphics legend id outline routing stack copper_layers pours via_tenting mounting_holes allow_soldermask_bridges_in_footprints drawings land_policies parameters patterns via_process` |
 | `NetClass` | `name nets` |
-| `Policy` | `via_ring_um import_notes planning generated classes rules profiles active component_classes generated_classes kicad_default user_classes` |
-| `Rule` | `laser name disabled class net exclude_nets component layer width diameter drill clearance pair_um opposing_net class_default manufacturing ordered_clearance` |
+| `Policy` | `via_ring_um import_notes planning generated classes rules profiles active component_classes generated_classes kicad_default user_classes checker sets` |
+| `Rule` | `laser name disabled class net exclude_nets component layer width diameter drill clearance pair_um opposing_net class_default manufacturing ordered_clearance id set imported` |
 | `Profile` | `mechanical_drill_only name width clearance drill ring build` |
 | `Build` | `Review Standard Reversed ThroughOnly` |
 | `StackDetails` | `symmetry masks foils implicit_gap finish source` |
@@ -379,3 +379,7 @@ Validate Project always warns about each active or disabled compile mask. Maskin
 ### PCB location marks · 2026-12-26
 
 [Numbered marks](014-m07.md) store navigation coordinates in `Board.location_marks`. They have no electrical, clearance or fabrication meaning. No additional ERC or DRC rule applies. The [board history test](../../crates/eda-engine/tests/command_revisions.rs) checks that only the marks and revision differ after save and reopen.
+
+### Rule sets and board health · 2026-12-27
+
+[M7](016-m07.md) · [Evidence](../verification/016-m07.md) · [Engine controls](../../crates/eda-engine/tests/rule_sets.rs). Policy sets and checker settings select passes. Rule ID, set and imported status govern membership and ownership. Track width and maximum keep their existing identifiers. A forced finding retains the set identity separately so a waiver does not cross passes. Suspended or capped required comparisons cannot certify full coverage. Shelved pour readiness is an output check independent of the DRC predicate inventory.

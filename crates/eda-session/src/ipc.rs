@@ -146,6 +146,7 @@ pub enum Operation {
     },
     ErcRun,
     DrcRun,
+    DrcOrdinary,
     OperationStatus,
     StepEdit {
         expected_revision: ProjectRevision,
@@ -218,7 +219,7 @@ pub enum Operation {
 impl Operation {
     pub(crate) fn long_task(&self) -> Option<(&'static str, Option<&Path>)> {
         Some(match self {
-            Self::DrcRun => ("DRC", None),
+            Self::DrcRun | Self::DrcOrdinary => ("DRC", None),
             Self::OutputsGenerate { destination, .. } => ("Output Job", Some(destination)),
             Self::DirectFabrication { destination, .. } => ("Fabrication", Some(destination)),
             Self::DirectReport { destination, .. } => ("Report", Some(destination)),

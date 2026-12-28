@@ -48,6 +48,9 @@ pub fn export(
     path: &Path,
     settings: Settings,
 ) -> Result<Report> {
+    if let Some(reason) = crate::health::blocker(state) {
+        anyhow::bail!(reason);
+    }
     state
         .manifest
         .require(&[eda_model::DocumentKind::Pcb])

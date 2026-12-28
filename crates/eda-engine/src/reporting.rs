@@ -282,6 +282,11 @@ pub fn finding_key(f: &eda_model::Finding) -> String {
     // Preserve saved waiver keys. Existing probe explanations already include
     // stage and face. The new structured discriminator is redundant for hashing.
     f.probe_rule = None;
+    // Priority numbers and labels are display data. The structured Width
+    // owner includes the actual row and measured shape, independent of rank.
+    if f.width_owner.is_some() {
+        f.explanation.clear();
+    }
     f.object_ids.sort_unstable();
     format!(
         "{:x}",
@@ -369,11 +374,16 @@ pub(crate) fn set_waiver(
                 "Give a reason and optional author, each one line up to 512 bytes",
             ));
         }
-        if crate::checks::drc(s)
-            .iter()
-            .filter(|f| finding_key(f) == key)
-            .count()
-            != 1
+        let raw = crate::checks::drc(s);
+        let count = raw.iter().filter(|f| finding_key(f) == key).count();
+        if count != 1
+            && (count > 0
+                || crate::checks::batch::finish(s, raw, &s.pcb.board.routing.checker, None)
+                    .findings
+                    .iter()
+                    .filter(|f| finding_key(f) == key)
+                    .count()
+                    != 1)
         {
             return Err(EngineError::SlideBlocked(
                 "Select a unique current violation. Run DRC again.",

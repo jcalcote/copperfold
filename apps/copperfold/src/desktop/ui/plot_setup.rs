@@ -367,6 +367,9 @@ impl Draft {
             !self.choices.destination.trim().is_empty(),
             "Choose an empty or new destination"
         );
+        if app.health_blocked() {
+            return Ok(true);
+        }
         let parent = path.parent().unwrap();
         std::fs::create_dir_all(parent)?;
         let mut temp = tempfile::NamedTempFile::new_in(parent)?;

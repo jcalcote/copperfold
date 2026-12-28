@@ -533,6 +533,7 @@ pub fn interface_findings(s: &ProjectState) -> Vec<Finding> {
                         };
                         result.push(Finding {
                             foil: None,
+                            width_owner: None,
                             dimensions_pm: None,
                             probe_rule: None,
                             targets: vec![],

@@ -20,7 +20,18 @@ pub struct FindingTarget {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WidthOwner {
+    pub row: Id,
+    pub set: Option<Id>,
+    pub forced: bool,
+    pub fingerprint: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Finding {
+    /// Board-local Width owner and fingerprint of its rule and measured geometry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width_owner: Option<WidthOwner>,
     /// Exact measured and required dimensions in picometres (half-nm annuli
     /// included). The existing measured/required fields remain native ticks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
