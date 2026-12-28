@@ -1,6 +1,10 @@
 //! Direct and logical-job dialogs share controls but never a persistence target.
 use super::*;
 use eda_model::outputs::{Grid, Registration, Zeroes};
+const X2_FORMAT_LABEL: &str =
+    "Single board · X2 pad functions · optional net attributes · unmirrored";
+const X2_NET_LABEL: &str = "Include net object attributes (.N) on copper (extension)";
+const X2_NET_TOOLTIP: &str = "Opt-in extension: writes Gerber X2 %TO.N net object attributes on copper layers when Gerber X2 is selected. Default unchecked so standard X2 output carries no net names.";
 use std::{io::Write, path::PathBuf};
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -214,7 +218,13 @@ impl Draft {
             ui.horizontal_wrapped(|ui| {
                 ui.radio_value(&mut r.x2, false, "Classic");
                 ui.radio_value(&mut r.x2, true, "Gerber X2");
-                ui.label("Single board · X2 copper pad functions · no net or component attributes · unmirrored");
+                ui.label(X2_FORMAT_LABEL);
+            });
+            ui.horizontal_wrapped(|ui| {
+                ui.add_enabled_ui(r.x2, |ui| {
+                    ui.checkbox(&mut r.net_attributes, X2_NET_LABEL)
+                        .on_hover_text(X2_NET_TOOLTIP);
+                });
             });
             ui.small("File names · layer key + .gbr");
         }
@@ -612,6 +622,20 @@ pub(super) fn actions<R>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn x2_format_and_net_labels_reflect_opt_in_checkbox_scope() {
+        assert_eq!(
+            X2_FORMAT_LABEL,
+            "Single board · X2 pad functions · optional net attributes · unmirrored"
+        );
+        assert_eq!(
+            X2_NET_LABEL,
+            "Include net object attributes (.N) on copper (extension)"
+        );
+        assert!(X2_FORMAT_LABEL.contains("optional net attributes"));
+        assert!(!X2_FORMAT_LABEL.contains("no net"));
+        assert!(!eda_model::outputs::Registration::default().net_attributes);
+    }
     #[test]
     fn invalid_origin_keeps_setup_controls_visible_until_repaired() {
         let ctx = egui::Context::default();

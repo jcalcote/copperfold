@@ -272,6 +272,10 @@ pub struct Registration {
     pub format: Grid,
     pub zeroes: Zeroes,
     pub x2: bool,
+    /// Opt-in Gerber X2 net object attributes (`.N`) on copper layers. Defaults
+    /// to `false` so legacy jobs and default X2 exports emit no net names.
+    #[serde(default)]
+    pub net_attributes: bool,
     pub absolute: bool,
     pub origin_nm: [i64; 2],
 }
