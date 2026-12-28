@@ -37,18 +37,14 @@ fn cells<'a>(
             for (i, line) in crate::assembly::bom_for(
                 s,
                 variant.and_then(|id| s.manifest.variants.get(&id)),
-                true,
+                false,
             )
             .iter()
             .enumerate()
             {
                 rows.push(vec![
                     (i + 1).to_string(),
-                    if line.fitted {
-                        line.designators.len().to_string()
-                    } else {
-                        "DNP".into()
-                    },
+                    line.designators.len().to_string(),
                     line.value.into(),
                     line.footprint.into(),
                     line.designators.join(", "),
@@ -172,23 +168,6 @@ fn complete(d: &Drawing, o: &Object, count: usize) -> bool {
     }
     next == count
 }
-// Direct print can omit the entire series. Check its logical coverage
-// without rendering or imposing the print profile on excluded sheets.
-pub(super) fn check_excluded(d: &Drawing, s: &ProjectState, index: usize) -> Result<()> {
-    let sh = &d.sheets[index];
-    for o in sh.items.iter().filter(|o| o.table_series().is_some()) {
-        let text = d.table_text(s, o, index)?;
-        let (_, rows) = cells(s, d.variant, o.kind, &text)?;
-        ensure!(
-            complete(d, o, rows.len()),
-            "{} — {}",
-            sh.name,
-            series_warning(o)
-        );
-    }
-    Ok(())
-}
-
 fn series_warning(o: &Object) -> String {
     format!(
         "{:?} table {} has missing or overlapping rows, an empty continuation or mismatched source. Check ranges or mark an intentional subset.",

@@ -24,6 +24,7 @@ mod printer;
 mod properties;
 pub(super) use properties::{paper, scale};
 mod rendering;
+mod revision;
 mod sheets;
 pub(super) use rendering::Job;
 use rendering::{Content, Renderer};
@@ -109,7 +110,9 @@ pub(super) struct Editor {
     sheets: sheets::Sheets,
     composite: Composite,
 
-    refreshing: Option<Job<String>>,
+    client: Client,
+    refreshing: Option<revision::Import>,
+    issues: revision::Issues,
     output: Option<Job<String>>,
     grid_dialog: Option<String>,
     motion: motion::State,
@@ -174,7 +177,9 @@ impl DesktopApp {
             sheets: sheets::Sheets::new(&source, &book.schematic),
             features: None,
 
+            client: self.client.clone(),
             refreshing: None,
+            issues: Default::default(),
             output: None,
             source: source.into(),
             focus: true,
@@ -1334,23 +1339,18 @@ impl Editor {
                             && o.kind != Kind::Center
                             && self.drag.is_none()
                         {
-                            for (n, line) in a.lines.iter().enumerate() {
-                                let selected = self.branch == Some((o.id, n));
-                                ui.painter().line_segment(
-                                    line.map(screen),
-                                    if selected {
-                                        egui::Stroke::new(3., Color32::DARK_BLUE)
-                                    } else {
-                                        blue
-                                    },
-                                );
-                                if selected {
-                                    ui.painter().circle_filled(
-                                        screen(line[0]),
-                                        5.,
-                                        Color32::DARK_BLUE,
-                                    );
+                            if !a.unresolved {
+                                for line in &a.lines {
+                                    ui.painter().line_segment(line.map(screen), blue);
                                 }
+                            }
+                            if let Some((id, n)) = self.branch
+                                && o.id == id
+                                && let Some(line) = callout::leader(o, a, n)
+                            {
+                                let ink = Color32::from_rgb(224, 101, 12);
+                                ui.painter().line_segment(line.map(screen), (2.5, ink));
+                                ui.painter().circle_filled(screen(line[0]), 5., ink);
                             }
                         }
                         let bounds = if self.title_selection == Some(o.id)
@@ -1412,7 +1412,11 @@ impl Editor {
         } else if c.warnings.is_empty() {
             ui.label(format!("{w:.2} × {h:.2} mm   ·   Page {}", self.index + 1));
         } else {
-            ui.colored_label(Color32::YELLOW, &c.warnings[0]);
+            ui.add(
+                egui::Label::new(egui::RichText::new(&c.warnings[0]).color(Color32::YELLOW))
+                    .truncate(),
+            )
+            .on_hover_text(c.warnings.join("\n"));
         }
     }
 }

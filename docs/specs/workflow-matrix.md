@@ -3742,3 +3742,10 @@ RUL-001/004/007/008 · [Rule sets](https://www.altium.com/documentation/altium-d
 
 - Design result · Bank B mismatch gave two errors then warnings, repaired clean. Forced .25 mm caught only the .20 target under .15 ordinary. Routing retained .20. Repair to .25 and fresh batch after reopen cleared the target. Shelved Face stopped direct and job output. After restore the two desktop jobs matched by foil hash.
 - Interaction · KWin X11 and native Wayland. Validate from Project and Projects context, double-click Messages, edit Sheet Entry. Design → Rules, add, priority correction, import preview, stale rejection, disabled and pending deletion, cancel, apply, undo and redo. Tools → Design Rule Check, Batch Used On, testpoint exclusions, report link, Messages, Shift+V on track, waiver and revoke, Properties edit and T,D,R. Board Health, Fix Issues, undo, stale refresh, Gerber warning, F9 and Open PCB Health Check. DC-521/522 limit supported families.
+
+### 2026-12-27 · 0.16.0 M8 · Drawing revision
+
+DOC-004/005/007/008 · [Tutorial](https://www.altium.com/documentation/altium-designer/tutorial/pcb-drawing) · [Dimensions](https://www.altium.com/documentation/altium-designer/draftsman/dimensioning-tolerances) · [Callouts](https://www.altium.com/documentation/altium-designer/draftsman/drawing-annotation) · [Contract](016-m08.md) · [Acceptance](../verification/016-m08.md)
+
+- Design result · Stable hole edit changed Ø2.540 on 6.000 centers to Ø3.810 on 7.000 centers. Scoped refresh preserved sibling bytes. Identical replacement required explicit repair. D2 exclusion left D1 with quantity one. Fresh readers verified saved anchors, print pages and stale refusal.
+- Interaction · KWin X11 and native Wayland. New, Save As, edge dimensions, shared callout, duplicate and move view, Tools and context import, Escape, issue selection, handle drag, Properties, Ctrl+Z/Y and Ctrl+P. Repaired in compact panel. Rejected stale submission even after opening destination chooser. No physical printer. See review for substitutions and untested routes.

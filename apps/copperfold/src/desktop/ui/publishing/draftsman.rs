@@ -119,6 +119,13 @@ impl DesktopApp {
         let Some(mut e) = self.draftsman.take() else {
             return true;
         };
+        if !e.busy()
+            && e.revision == self.revision
+            && e.book != e.original
+            && let Some(d) = e.book.documents.get_mut(e.doc)
+        {
+            d.remember_references(&e.source);
+        }
         let ok = if e.busy() {
             self.status = "Wait for the drawing task to finish".into();
             false
@@ -170,6 +177,9 @@ impl DesktopApp {
                 self.status =
                     "Project changed during refresh. Retry Import Changes on the current revision."
                         .into();
+            }
+            if e.refreshing.is_some() {
+                e.import_dialog(ctx);
             }
             e.poll_jobs(ctx);
             if !e.busy()
@@ -277,6 +287,14 @@ impl DesktopApp {
     }
     pub(in crate::desktop::ui) fn draftsman_canvas(&mut self, ui: &mut Ui) {
         self.ensure_drawing();
+        if let Some(e) = &mut self.draftsman
+            && e.refreshing.is_some()
+        {
+            ui.disable();
+            let size = ui.available_size();
+            e.canvas(ui, egui::vec2(size.x, (size.y - 35.).max(90.)));
+            return;
+        }
         let rev = self.revision;
         let Some(e) = self.active_drawing() else {
             rendering::loading(ui, "Preparing drawing…");
@@ -326,6 +344,7 @@ impl DesktopApp {
                 );
             }
         });
+        e.issue_bar(ui);
         let grid = e.book.documents[e.doc].grid;
         let status = if grid.snap { "On" } else { "Off" };
         ui.add(
@@ -412,9 +431,9 @@ impl Editor {
             .and_then(|d| std::path::Path::new(&d.path).file_name()?.to_str())
             .unwrap_or("PCB (missing)");
         if ui.button(format!("Import Changes From {file}")).clicked() {
-            self.refreshing = Some(Self::refresh_job(
+            self.refreshing = Some(revision::Import::start(
                 self.source.clone(),
-                self.book.documents[self.doc].clone(),
+                &self.book.documents[self.doc],
             ));
             ui.close();
         }
@@ -748,6 +767,77 @@ mod tests {
         app.select_tab(Tab::Drawing(book.documents[1].id));
         (dir, app)
     }
+    #[test]
+    fn revision_compact_panel_scrolls_to_both_reference_picks() {
+        let (_dir, mut app) = project();
+        let editor = app.active_drawing().unwrap();
+        let mut d = Drawing::standard(&editor.source);
+        let mut line = Object::new(Kind::Horizontal, [100., 50.]);
+        line.view = Some(d.sheets[0].items[0].id);
+        line.anchors = vec!["removed-a".into(), "removed-b".into()];
+        editor.selected = Some(d.sheets[0].items.len());
+        d.sheets[0].items.push(line);
+        editor.book.documents[editor.doc] = d.clone();
+        editor.features = Some(pubdoc::features(&editor.source));
+        let ctx = egui::Context::default();
+        let mut seen = [false; 2];
+        for offset in [0., 120., 220., 300., 360., 440.] {
+            let mut frame = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(264., 400.))),
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::ScrollArea::both()
+                        .vertical_scroll_offset(offset)
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            ui.set_max_width(264.);
+                            ui.set_max_height(400.);
+                            editor.drawing_controls(ui);
+                        });
+                },
+            );
+            frame.textures_delta.clear();
+            for shape in frame.shapes {
+                if let egui::Shape::Text(text) = shape.shape
+                    && shape.clip_rect.contains(text.pos)
+                {
+                    for (i, found) in seen.iter_mut().enumerate() {
+                        *found |= text.galley.text() == format!("Pick feature {} in view", i + 1);
+                    }
+                }
+            }
+        }
+        assert_eq!(seen, [true, true]);
+        assert_eq!(editor.book.documents[editor.doc], d);
+    }
+
+    #[test]
+    fn revision_worker_cannot_overwrite_newer_inputs_or_other_identity() {
+        let (_dir, mut app) = project();
+        let editor = app.active_drawing().unwrap();
+        let before = editor.book.clone();
+        let ctx = egui::Context::default();
+        for replace in [false, true] {
+            editor.refreshing = Some(revision::Import::start(
+                editor.source.clone(),
+                &before.documents[editor.doc],
+            ));
+            let d = &mut editor.book.documents[editor.doc];
+            if replace {
+                d.id = Id::new_v4();
+            } else {
+                d.title = "Later edit".into();
+            }
+            let edited = editor.book.clone();
+            editor.import_dialog(&ctx);
+            assert!(editor.refreshing.is_none());
+            assert_eq!(editor.book, edited);
+            editor.book = before.clone();
+        }
+    }
+
     #[test]
     fn sheet_identity_survives_reorder_history_and_selection_never_follows_a_reused_slot() {
         let (_dir, mut app) = project();

@@ -9,6 +9,7 @@ enum Source {
     Component {
         bottom: bool,
         linked: bool,
+        occurrence: Id,
         outline: Vec<[XY; 2]>,
     },
     Hole,
@@ -108,7 +109,7 @@ pub fn features(s: &ProjectState) -> Vec<Feature> {
             diameter,
         })
     };
-    for h in crate::geometry::nonplated_holes(s) {
+    for h in &s.pcb.board.mounting_holes {
         push(
             h.id.to_string(),
             "Hole".into(),
@@ -136,6 +137,21 @@ pub fn features(s: &ProjectState) -> Vec<Feature> {
         let Some(fp) = footprints.get(&c.footprint_id) else {
             continue;
         };
+        // Footprint bores have no persistent object ID. Their manufacturing
+        // index changes on reordering and is unsafe as a drawing reference.
+        for h in &fp.holes {
+            let delta = crate::geometry::rotate(h.position, c.rotation, c.bottom);
+            push(
+                format!(
+                    "bore:{}:{}:{},{}:{}",
+                    c.id, fp.id, h.position.x, h.position.y, h.diameter
+                ),
+                format!("{} bore", c.designator),
+                Point::new(c.position.x + delta.x, c.position.y + delta.y),
+                Some(h.diameter as f64 * MM),
+                Source::Hole,
+            );
+        }
         let linked = sources.get(&c.designator) == Some(&Some(c.source_component_id));
         let project = |&at: &Point| {
             let offset = crate::geometry::rotate(at, c.rotation, c.bottom);
@@ -175,12 +191,29 @@ pub fn features(s: &ProjectState) -> Vec<Feature> {
             Source::Component {
                 bottom: c.bottom,
                 linked,
+                occurrence: c.source_component_id,
                 outline,
             },
         );
     }
     let pads: std::collections::HashMap<_, _> =
         s.pcb.pads.iter().map(|pad| (pad.id, pad)).collect();
+    let mut identities = std::collections::HashSet::new();
+    let duplicates: std::collections::HashSet<_> = s
+        .pcb
+        .pads
+        .iter()
+        .map(|p| p.id)
+        .chain(
+            s.pcb
+                .board
+                .primitives
+                .iter()
+                .filter(|p| p.land())
+                .map(|p| p.id),
+        )
+        .filter(|id| !identities.insert(*id))
+        .collect();
     let mut seen = std::collections::HashSet::new();
     // stack_land emits extra per-layer discs before the shared land owning the bore.
     let lands = crate::geometry::lands(s);
@@ -196,7 +229,7 @@ pub fn features(s: &ProjectState) -> Vec<Feature> {
         }
     }
     for land in lands.into_iter().rev() {
-        if !seen.insert(land.object_id) {
+        if duplicates.contains(&land.object_id) || !seen.insert(land.object_id) {
             continue;
         }
         let name = if let Some(pad) = pads.get(&land.object_id) {
@@ -239,6 +272,12 @@ pub fn features(s: &ProjectState) -> Vec<Feature> {
             },
         );
     }
+    // An identity collision is never settled by inventory order.
+    let mut counts = std::collections::HashMap::new();
+    for f in &out {
+        *counts.entry(f.key.clone()).or_insert(0usize) += 1;
+    }
+    out.retain(|f| counts[&f.key] == 1);
     out
 }
 impl Feature {
@@ -513,10 +552,17 @@ fn resolve<'a>(
     i: usize,
 ) -> Result<(&'a Feature, XY)> {
     let key = o.anchors.get(i).context("Select a feature")?;
-    let f = features
-        .iter()
-        .find(|f| &f.key == key)
-        .context("Feature removed — reattach or delete dimension")?;
+    let mut candidates = features.iter().filter(|f| &f.key == key);
+    let f = candidates
+        .next()
+        .context("Feature removed or ambiguous — reattach or delete")?;
+    ensure!(candidates.next().is_none(), "Ambiguous feature");
+    ensure!(
+        o.references
+            .get(key)
+            .is_none_or(|r| r.identity == f.identity(view)),
+        "Feature type, layer or component link changed"
+    );
     let q = f
         .target(view, o.kind)
         .context("Feature hidden or incompatible with this view or annotation")?;
@@ -572,6 +618,9 @@ pub fn measure(sh: &DrawingSheet, o: &Object, features: &[Feature]) -> Result<An
         clearance: 0.6 + style.width / 2. + style.height * 0.2,
         ..Default::default()
     };
+    result.handles = (0..o.anchors.len())
+        .map(|i| get(i).ok().map(|(_, q)| q))
+        .collect();
     let mut value = match o.kind {
         Diameter | Radius => {
             let diameter = f.diameter_on(view).context("Choose a round feature")?;
@@ -702,6 +751,7 @@ pub fn measure(sh: &DrawingSheet, o: &Object, features: &[Feature]) -> Result<An
                     for [start, end] in geometry.segments(o.at) {
                         result.lines.push([start, end]);
                     }
+                    result.handles = geometry.handles(o.at).map(Some).into();
                     result.linear = Some(geometry);
                     style.label(v, false)
                 }
@@ -742,11 +792,11 @@ impl Object {
                     .context("Missing drawing variant")
             })
             .transpose()?;
-        let rows = crate::assembly::bom_for(s, variant, true);
+        let rows = crate::assembly::bom_for(s, variant, false);
         let (first, origin) = resolve(self, view, features, 0)?;
         let index = rows
             .iter()
-            .position(|row| row.designators.contains(&first.name))
+            .position(|row| first.in_row(row))
             .context("Component absent from BOM")?;
         let number = index + 1;
         let radius = (number.to_string().len() as f64 + 0.8).max(3.);
@@ -758,7 +808,7 @@ impl Object {
         for i in 0..self.anchors.len() {
             let (f, pt) = resolve(self, view, features, i)?;
             ensure!(
-                rows[index].designators.contains(&f.name),
+                f.in_row(&rows[index]),
                 "Callout sources must share a BOM item"
             );
             ensure!(
@@ -809,6 +859,12 @@ pub(super) fn draw(
         x >= 0. && y >= 0. && x < sh.size[0] && y < sh.size[1],
         "Annotation outside sheet"
     );
+    ensure!(
+        o.anchors.len() == o.kind.targets()
+            || o.kind == Balloon
+            || (o.kind == Angular && o.anchors.len() == 2),
+        "Invalid reference count"
+    );
     let style = &o.dimension;
     let width = style.width;
     let color = "#1c5571";
@@ -827,6 +883,7 @@ pub(super) fn draw(
             );
         }
         Center => {
+            p.annotations.entry(o.id).or_default().handles = vec![Some(a)];
             p.group([0., 0.], 1.);
             let [red, green, blue] = o.center_style.color;
             let color = format!("#{red:02x}{green:02x}{blue:02x}");
@@ -843,6 +900,8 @@ pub(super) fn draw(
         }
         Balloon => {
             let tag = o.callout(s, s.output_job.variant_id, view, features)?;
+            p.annotations.entry(o.id).or_default().handles =
+                tag.arrows.iter().map(|a| Some(a[0])).collect();
             for [a, b] in tag.segments {
                 line(p, a, b);
             }
@@ -898,4 +957,307 @@ pub(super) fn draw(
     value.insert_str(0, &style.prefix);
     p.text([x, y - 0.8], &value, style.height, color);
     Ok(())
+}
+
+// The witness is only a fallback for display. Geometry from a witness must
+// never participate in measuring, target search, BOM lookup or publication.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Reference {
+    identity: String,
+    point: XY,
+}
+impl Reference {
+    pub(super) fn valid(&self) -> bool {
+        self.point.iter().all(|v| v.abs() < 1e9) && self.identity.len() < 512
+    }
+}
+
+impl Feature {
+    fn in_row(&self, row: &crate::assembly::BomLine<'_>) -> bool {
+        matches!(self.source,Source::Component{linked:true,occurrence,..} if row.occurrences.contains(&occurrence))
+    }
+    fn identity(&self, view: &Object) -> String {
+        match self.source {
+            Source::Component { occurrence, .. } => format!("Component {occurrence}"),
+            Source::Rim(..) => format!("Copper {:?}", view.resolved_film()),
+            Source::Land { drilled: true, .. } => "Drill".into(),
+            Source::Land { .. } => "Pad".into(),
+            Source::Hole => "Hole".into(),
+            _ => "Outline".into(),
+        }
+    }
+    pub fn description(&self, view: &Object) -> String {
+        format!(
+            "{} · {} · {} ({:.3}, {:.3})",
+            self.name,
+            self.identity(view),
+            self.key,
+            self.point[0],
+            self.point[1]
+        )
+    }
+}
+
+#[derive(Debug)]
+pub struct Endpoint {
+    pub point: Option<XY>,
+    pub error: Option<String>,
+    pub row: Option<usize>,
+}
+
+fn relative(v: &Object, p: XY) -> XY {
+    std::array::from_fn(|i| (p[i] - v.at[i]) / v.size[i])
+}
+fn absolute(v: &Object, p: XY) -> XY {
+    std::array::from_fn(|i| v.at[i] + p[i] * v.size[i])
+}
+impl Object {
+    /// Recover surviving branches separately. A row conflict concerns every
+    /// member, so there is no privileged "correct" first source.
+    pub fn endpoints(
+        &self,
+        s: &ProjectState,
+        variant: Option<Id>,
+        view: &Object,
+        fs: &[Feature],
+    ) -> Vec<Endpoint> {
+        let rows = (self.kind == Kind::Balloon).then(|| {
+            crate::assembly::bom_for(
+                s,
+                variant.and_then(|id| s.manifest.variants.get(&id)),
+                false,
+            )
+        });
+        let mut ends: Vec<_> = self
+            .anchors
+            .iter()
+            .enumerate()
+            .map(|(i, key)| {
+                let mut end = Endpoint {
+                    point: self.references.get(key).map(|r| absolute(view, r.point)),
+                    error: None,
+                    row: None,
+                };
+                let mut check = || -> Result<()> {
+                    let (f, p) = resolve(self, view, fs, i)?;
+                    end.point = Some(p);
+                    if let Some(rows) = &rows {
+                        ensure!(
+                            variant.is_none_or(|id| s.manifest.variants.contains_key(&id)),
+                            "Variant missing"
+                        );
+                        let mut matches = rows.iter().enumerate().filter(|(_, r)| f.in_row(r));
+                        end.row = Some(matches.next().context("Excluded or not fitted")?.0 + 1);
+                        ensure!(matches.next().is_none(), "Ambiguous BOM row");
+                        ensure!(
+                            self.anchors.iter().filter(|v| *v == key).count() == 1,
+                            "Duplicate source"
+                        );
+                    }
+                    Ok(())
+                };
+                end.error = check().err().map(|e| e.to_string());
+                end
+            })
+            .collect();
+        if let Some(first) = ends.iter().find_map(|e| e.row)
+            && ends.iter().filter_map(|e| e.row).any(|row| row != first)
+        {
+            for e in &mut ends {
+                if let Some(row) = e.row {
+                    e.error = Some(format!("Conflicting BOM item {row}"));
+                }
+            }
+        }
+        ends
+    }
+    pub fn remove_source(&mut self, n: usize) {
+        let old = self.anchors.remove(n);
+        if !self.anchors.contains(&old) {
+            self.references.remove(&old);
+        }
+    }
+
+    /// A repair may leave a *different* missing endpoint. A complete but
+    /// geometrically invalid measurement or disagreeing BOM group must fail.
+    pub fn validate_pick(
+        &self,
+        s: &ProjectState,
+        variant: Option<Id>,
+        sh: &DrawingSheet,
+        fs: &[Feature],
+        n: usize,
+    ) -> Result<()> {
+        let view = sh
+            .items
+            .iter()
+            .find(|v| Some(v.id) == self.view && v.kind.planar())
+            .context("Choose a view")?;
+        let ends = self.endpoints(s, variant, view, fs);
+        if let Some(e) = &ends.get(n).context("Choose a reference")?.error {
+            anyhow::bail!("{e}");
+        }
+        if self.kind == Kind::Angular && self.anchors.len() == 2 {
+            ensure!(
+                resolve(self, view, fs, n)?.0.edge(view).is_some(),
+                "Choose an edge"
+            );
+        }
+        if ends.iter().any(|e| e.error.is_some()) {
+            ensure!(
+                self.anchors
+                    .iter()
+                    .filter(|v| **v == self.anchors[n])
+                    .count()
+                    == 1,
+                "Choose a distinct target"
+            );
+            return Ok(());
+        }
+        if self.kind.measurement() {
+            measure(sh, self, fs)?;
+        }
+        if self.kind == Kind::Balloon {
+            self.callout(s, variant, view, fs)?;
+        }
+        Ok(())
+    }
+}
+
+impl Drawing {
+    pub fn remember_references(&mut self, s: &ProjectState) {
+        let fs = features(s);
+        for sh in &mut self.sheets {
+            sh.sync_projections();
+            for i in 0..sh.items.len() {
+                let o = &sh.items[i];
+                if !(o.kind.measurement() || matches!(o.kind, Kind::Center | Kind::Balloon)) {
+                    continue;
+                }
+                let Some(view) = sh
+                    .items
+                    .iter()
+                    .find(|v| Some(v.id) == o.view && v.kind.planar())
+                else {
+                    continue;
+                };
+                let m = o
+                    .kind
+                    .measurement()
+                    .then(|| measure(sh, o, &fs).ok())
+                    .flatten();
+                let mut refs = std::collections::BTreeMap::new();
+                for (n, key) in o.anchors.iter().enumerate() {
+                    if let Ok((f, p)) = resolve(o, view, &fs, n) {
+                        let at = m
+                            .as_ref()
+                            .and_then(|m| m.handles.get(n).copied().flatten())
+                            .unwrap_or(p);
+                        refs.insert(
+                            key.clone(),
+                            Reference {
+                                identity: f.identity(view),
+                                point: relative(view, at),
+                            },
+                        );
+                    } else if let Some(old) = o.references.get(key) {
+                        refs.insert(key.clone(), old.clone());
+                    }
+                }
+                if let Some(m) = m {
+                    sh.items[i].last_lines = m
+                        .lines
+                        .iter()
+                        .map(|line| line.map(|p| relative(view, p)))
+                        .collect();
+                }
+                sh.items[i].references = refs;
+            }
+        }
+    }
+}
+
+pub(super) fn unresolved(
+    page: &mut Page,
+    s: &ProjectState,
+    sh: &DrawingSheet,
+    o: &Object,
+    fs: &[Feature],
+    err: anyhow::Error,
+) {
+    let mut a = Annotation {
+        unresolved: true,
+        ..Default::default()
+    };
+    let mut faults = Vec::new();
+    let gray = "#777777";
+    if let Some(view) = sh
+        .items
+        .iter()
+        .find(|v| Some(v.id) == o.view && v.kind.planar())
+    {
+        if o.kind.measurement() {
+            a.lines = o
+                .last_lines
+                .iter()
+                .map(|l| l.map(|p| absolute(view, p)))
+                .collect();
+        }
+        for (i, end) in o
+            .endpoints(s, s.output_job.variant_id, view, fs)
+            .into_iter()
+            .enumerate()
+        {
+            a.handles.push(end.point);
+            if o.kind == Kind::Balloon
+                && let Some(pt) = end.point
+            {
+                a.lines.push([pt, o.at]);
+            }
+            if let Some(e) = end.error {
+                faults.push(format!(
+                    "{} {} — {e}",
+                    if o.kind == Kind::Balloon {
+                        "Source"
+                    } else {
+                        "End"
+                    },
+                    i + 1
+                ));
+                if let Some([x, y]) = end.point {
+                    for sign in [-1., 1.] {
+                        page.line([x - 1., y - sign], [x + 1., y + sign], RED, 0.45);
+                    }
+                }
+            }
+        }
+        for [p, q] in &a.lines {
+            page.line(*p, *q, gray, o.dimension.width);
+        }
+    }
+    page.annotations.insert(o.id, a);
+    page.text(
+        o.at,
+        &format!("? {:?} · Broken reference", o.kind),
+        3.,
+        gray,
+    );
+    let ordinal = |id| {
+        sh.items
+            .iter()
+            .position(|v| v.id == id)
+            .map_or(0, |n| n + 1)
+    };
+    let details = if faults.is_empty() {
+        err.to_string()
+    } else {
+        faults.join(", ")
+    };
+    page.warnings.push(format!(
+        "{:?} {} · View {} — {details}",
+        o.kind,
+        ordinal(o.id),
+        ordinal(o.view.unwrap_or_default())
+    ));
 }

@@ -1,5 +1,6 @@
 mod assist;
 mod contract;
+mod documentation;
 mod strict;
 use anyhow::Result;
 use eda_engine::{Command, eco::EcoProposal};
@@ -935,6 +936,7 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
     if tool == "eda.documentation_set" {
         properties.insert("book".into(),json!({"type":"object","description":"Complete version 1 book from documentation_get","required":["version","documents"],"properties":{"version":{"const":1},"documents":{"type":"array","items":{"type":"object"}},"schematic_pdf":{"type":"boolean"},"board_pdf":{"type":"boolean"},"drawing_pdf":{"type":"boolean"},"drawing_output":{"type":"object"},"schematic":{"type":"object"},"board":{"type":"object"}}}));
         properties.insert("refresh".into(),json!({"type":"boolean","description":"Explicitly accept the current source revision for all documents"}));
+        properties.insert("refresh_document".into(),json!({"type":"string","format":"uuid","description":"Refresh one drawing by ID. Supply the unchanged book from documentation_get and omit refresh."}));
     }
     if tool == "eda.documentation_pdf" {
         properties.insert(
@@ -1867,11 +1869,13 @@ let boards=match args.get("boards"){None=>state.active_bom.as_ref().map_or(1,|d|
                     let source=args.get("source").and_then(Value::as_str).ok_or("Missing source")?;
                     let profile=if let Some(v)=args.get("profile"){serde_json::from_value(v.clone()).map_err(|e|e.to_string())?}else if source=="pcb"{book.board}else{book.schematic};
                     let pages=docs::pages(&s,source,&profile).map_err(|e|e.to_string())?;
-                    docs::save_pdf(&pages,&path).map_err(|e|e.to_string())?;
+                    docs::save_pdf_checked(&pages,&path,||{
+                        anyhow::ensure!(self.client.verify()?.project_revision==expected,"Project changed during publication");
+                        Ok(())
+                    }).map_err(|e|e.to_string())?;
                     return Ok(CallToolResult::structured(json!({"project_revision":rev,"pages":pages.len(),"file":path})));
                 }
-                let mut next:docs::Book=serde_json::from_value(args.remove("book").ok_or("Missing documentation")?).map_err(|e|e.to_string())?;
-                if args.get("refresh").and_then(Value::as_bool)==Some(true){for d in &mut next.documents{d.refresh(&s);}}
+                let next=documentation::proposal(&s,&book,&mut args).map_err(|e|e.to_string())?;
                 self.client.execute(expected,Command::SetDocumentation{book:json!(next)})
             }
             "eda.outputs_get"=>{

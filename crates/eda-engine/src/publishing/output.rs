@@ -62,10 +62,24 @@ impl DrawingOutput {
             first > 0 && first <= last && last <= d.sheets.len(),
             "Invalid drawing page range"
         );
-        for i in (0..first - 1).chain(last..d.sheets.len()) {
-            tables::check_excluded(d, s, i)?;
+        let mut selected = Vec::new();
+        for i in 0..d.sheets.len() {
+            let page = d.render(s, i).map_err(|e| {
+                anyhow::anyhow!(
+                    "{} · Sheet {} ({}) — {e}",
+                    d.filename(s),
+                    i + 1,
+                    d.sheets[i].name
+                )
+            })?;
+            ensure!(page.warnings.is_empty(), "{}", page.warnings.join(", "));
+            if (first..=last).contains(&(i + 1)) {
+                selected.push(self.layout_page(page)?);
+            } else {
+                pdf::output_tree(&page)?;
+            }
         }
-        (first - 1..last).map(|i| self.page(d, s, i)).collect()
+        Ok(selected)
     }
     pub fn page(&self, d: &Drawing, s: &ProjectState, i: usize) -> Result<Page> {
         self.layout_page(d.render(s, i)?)

@@ -101,14 +101,14 @@ pub(super) fn draw(
         ]
     };
     let rows = if o.captions.bom {
-        crate::assembly::bom_for(s, crate::assembly::job_variant(s), true)
+        crate::assembly::bom_for(s, crate::assembly::job_variant(s), false)
     } else {
         vec![]
     };
     let numbers: HashMap<_, _> = rows
         .iter()
         .enumerate()
-        .flat_map(|(i, r)| r.designators.iter().map(move |d| (d.as_str(), i + 1)))
+        .flat_map(|(i, r)| r.occurrences.iter().map(move |&id| (id, i + 1)))
         .collect();
     let footprints: HashMap<_, _> = s.footprints.footprints.iter().map(|f| (f.id, f)).collect();
     for c in s.pcb.components.iter().filter(|c| c.bottom == o.bottom) {
@@ -125,7 +125,7 @@ pub(super) fn draw(
         let style = o.captions.style(c.id);
         let mut visible = !style.hidden;
         let value = if o.captions.bom {
-            numbers.get(c.designator.as_str()).map_or_else(
+            numbers.get(&c.source_component_id).map_or_else(
                 || {
                     visible = false;
                     String::new()

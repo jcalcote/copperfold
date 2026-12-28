@@ -66,7 +66,19 @@ impl Request {
             .arg(file);
         cmd
     }
-    pub(super) fn submit(&self, pages: &[Page]) -> Result<String> {
+    pub(super) fn submit(
+        &self,
+        pages: &[Page],
+        check: impl FnOnce() -> Result<()>,
+    ) -> Result<String> {
+        self.submit_using(pages, check, |file| self.send(file))
+    }
+    fn submit_using(
+        &self,
+        pages: &[Page],
+        check: impl FnOnce() -> Result<()>,
+        sink: impl FnOnce(&std::path::Path) -> Result<String>,
+    ) -> Result<String> {
         anyhow::ensure!(
             !self.queue.is_empty() && (1..=999).contains(&self.copies),
             "Choose a printer and copies"
@@ -74,7 +86,11 @@ impl Request {
         let tmp = tempfile::tempdir()?;
         let file = tmp.path().join("drawing.pdf");
         pubdoc::save_pdf(pages, &file)?;
-        let result = self.command(&file).output().map_err(|e| {
+        check()?;
+        sink(&file)
+    }
+    fn send(&self, file: &std::path::Path) -> Result<String> {
+        let result = self.command(file).output().map_err(|e| {
             anyhow::anyhow!(
                 "Cannot start CUPS lp for {} ({e}). Use Export PDF to print from a viewer.",
                 self.queue
@@ -347,5 +363,54 @@ mod tests {
                 "sample.pdf"
             ]
         );
+    }
+    #[cfg(unix)]
+    #[test]
+    fn revision_print_sink_checks_range_sibling_and_last_moment_invalidation() {
+        let s = eda_engine::fixture::power_io();
+        let mut book = Book {
+            documents: vec![Drawing::new(&s, "Clean"), Drawing::new(&s, "Stale")],
+            ..Default::default()
+        };
+        book.documents[1].source.clear();
+        let queue = Request {
+            queue: "disposable".into(),
+            copies: 1,
+        };
+        let sent = std::cell::Cell::new(0);
+        let print = |d: &Drawing, range, current| {
+            let pages = book.drawing_output.print_pages(d, &s, range)?;
+            queue.submit_using(
+                &pages,
+                || {
+                    anyhow::ensure!(current, "Obsolete");
+                    Ok(())
+                },
+                |file| {
+                    assert!(std::fs::read(file)?.starts_with(b"%PDF"));
+                    sent.set(sent.get() + 1);
+                    Ok("Accepted".into())
+                },
+            )
+        };
+        let mut d = book.documents[0].clone();
+        d.sheets.push(DrawingSheet::blank("Hidden"));
+        for range in [None, Some((1, 1))] {
+            assert!(print(&d, range, true).is_ok());
+            assert!(print(&d, range, false).is_err());
+            assert!(print(&book.documents[1], range, true).is_err());
+        }
+        d.sheets[1]
+            .items
+            .push(Object::new(Kind::Diameter, [50., 50.]));
+        for range in [None, Some((1, 1))] {
+            assert!(
+                print(&d, range, true)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("Hidden")
+            );
+        }
+        assert_eq!(sent.get(), 2);
     }
 }

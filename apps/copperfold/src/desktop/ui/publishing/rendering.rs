@@ -395,25 +395,7 @@ impl Renderer {
 }
 
 impl Editor {
-    pub(super) fn refresh_job(source: Arc<ProjectState>, mut d: Drawing) -> Job<String> {
-        Job::start(move || {
-            d.refresh(&source);
-            Ok(d.source)
-        })
-    }
     pub(super) fn poll_jobs(&mut self, ctx: &egui::Context) {
-        if let Some(j) = &self.refreshing
-            && let Some(result) = j.poll(ctx)
-        {
-            self.refreshing = None;
-            match result {
-                Ok(stamp) => {
-                    self.book.documents[self.doc].source = stamp;
-                    self.error = "Views updated. Check annotations before export.".into();
-                }
-                Err(e) => self.error = e.to_string(),
-            }
-        }
         if let Some(j) = &self.output
             && let Some(result) = j.poll(ctx)
         {
@@ -444,6 +426,8 @@ impl Editor {
             path.set_extension("pdf");
             Some(path)
         };
+        let client = self.client.clone();
+        let revision = self.revision;
         let range = self.range;
         let (s, mode, mut book, doc) =
             (self.source.clone(), self.mode, self.book.clone(), self.doc);
@@ -484,8 +468,15 @@ impl Editor {
                 .map(|p| p.title.as_str())
                 .collect::<Vec<_>>()
                 .join(", ");
+            let check = || {
+                if mode == Mode::Drawing {
+                    super::revision::check_live(&client, revision)
+                } else {
+                    Ok(())
+                }
+            };
             if let Some(path) = path {
-                pubdoc::save_pdf(&pages, &path).map_err(|e| {
+                pubdoc::save_pdf_checked(&pages, &path, check).map_err(|e| {
                     anyhow::anyhow!(
                         "{names} · {} · {e}. Choose a new filename in a writable folder.",
                         path.display()
@@ -507,7 +498,7 @@ impl Editor {
             #[cfg(unix)]
             if let Some(request) = print {
                 return request
-                    .submit(&pages)
+                    .submit(&pages, check)
                     .map(|msg| format!("{msg} · {names}"))
                     .map_err(|e| {
                         anyhow::anyhow!(

@@ -24,9 +24,8 @@ pub(super) fn nearest<'a, 'v>(
     pos: Pos2,
     screen: impl Fn([f64; 2]) -> Pos2,
     painter: &egui::Painter,
-) -> Option<(&'v Object, &'a Feature)> {
-    let mut best = None;
-    let mut distance = 11.;
+) -> Result<Option<(&'v Object, &'a Feature)>, ()> {
+    let mut hits = Vec::new();
     for v in views
         .iter()
         .rev()
@@ -36,6 +35,8 @@ pub(super) fn nearest<'a, 'v>(
             let Some(at) = f.target(v, k) else {
                 continue;
             };
+            let mut best = None;
+            let mut distance = 11.;
             let center = screen(at);
             if matches!(k, Kind::Diameter | Kind::Radius | Kind::Center)
                 && let Some(radius) = f.rim(v)
@@ -86,47 +87,63 @@ pub(super) fn nearest<'a, 'v>(
                     best = Some((v, f, Some([a, b]), pt));
                 }
             }
+            if let Some(hit) = best {
+                hits.push((distance, hit));
+            }
         }
     }
-    best.map(|(v, f, edge, pt)| {
-        let stroke = Stroke::new(2., Color32::from_rgb(232, 110, 10));
-        if matches!(k, Kind::Diameter | Kind::Radius | Kind::Center)
-            && let Some(radius) = f.rim(v)
-        {
-            painter.circle_stroke(pt, screen([radius, 0.]).distance(screen([0., 0.])), stroke);
+    hits.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let Some(&(distance, (v, f, edge, pt))) = hits.first() else {
+        return Ok(None);
+    };
+    if hits.get(1).is_some_and(|(d, _)| *d - distance < 0.01) {
+        painter.text(
+            pos + egui::vec2(6., -10.),
+            egui::Align2::LEFT_BOTTOM,
+            "Ambiguous · Zoom or use Properties",
+            egui::FontId::proportional(13.),
+            Color32::DARK_RED,
+        );
+        return Err(());
+    }
+
+    let stroke = Stroke::new(2., Color32::from_rgb(232, 110, 10));
+    if matches!(k, Kind::Diameter | Kind::Radius | Kind::Center)
+        && let Some(radius) = f.rim(v)
+    {
+        painter.circle_stroke(pt, screen([radius, 0.]).distance(screen([0., 0.])), stroke);
+    }
+    if k == Kind::Center {
+        for delta in [egui::vec2(6., 0.), egui::vec2(0., 6.)] {
+            painter.line_segment([pt - delta, pt + delta], stroke);
         }
-        if k == Kind::Center {
-            for delta in [egui::vec2(6., 0.), egui::vec2(0., 6.)] {
-                painter.line_segment([pt - delta, pt + delta], stroke);
-            }
+    }
+    if k == Kind::Balloon {
+        for line in f.projection_edges(v) {
+            painter.line_segment(line.map(&screen), stroke);
         }
-        if k == Kind::Balloon {
-            for line in f.projection_edges(v) {
-                painter.line_segment(line.map(&screen), stroke);
-            }
-        }
-        if let Some(e) = edge {
-            painter.line_segment(e, stroke);
-        }
-        let pt = if k == Kind::FeatureControl && f.edge(v).is_none() {
-            f.target(v, k).map(&screen).unwrap_or(pt)
-        } else {
-            pt
-        };
-        if edge.is_none() && !matches!(k, Kind::Radius | Kind::Diameter) {
-            painter.circle_stroke(pt, 5., stroke);
-        }
-        if !k.measurement() || f.edge(v).is_none() {
-            painter.text(
-                pt + egui::vec2(8., -8.),
-                egui::Align2::LEFT_BOTTOM,
-                &f.name,
-                egui::FontId::proportional(14.),
-                Color32::DARK_RED,
-            );
-        }
-        (v, f)
-    })
+    }
+    if let Some(e) = edge {
+        painter.line_segment(e, stroke);
+    }
+    let pt = if k == Kind::FeatureControl && f.edge(v).is_none() {
+        f.target(v, k).map(&screen).unwrap_or(pt)
+    } else {
+        pt
+    };
+    if edge.is_none() && !matches!(k, Kind::Radius | Kind::Diameter) {
+        painter.circle_stroke(pt, 5., stroke);
+    }
+    if !k.measurement() || f.edge(v).is_none() {
+        painter.text(
+            pt + egui::vec2(8., -8.),
+            egui::Align2::LEFT_BOTTOM,
+            format!("{} · {}", f.name, &f.key[..f.key.len().min(12)]),
+            egui::FontId::proportional(14.),
+            Color32::DARK_RED,
+        );
+    }
+    Ok(Some((v, f)))
 }
 
 pub(super) fn paint_grid(ui: &Ui, paper: egui::Rect, z: f32, grid: pubdoc::DrawingGrid) {
@@ -258,68 +275,50 @@ impl Editor {
         if idle
             && self.group.ids.len() <= 1
             && let Some(o) = self.selected.and_then(|i| sh.items.get(i))
-            && matches!(o.kind, Kind::Balloon | Kind::Center)
             && let Some(a) = annotations.get(&o.id)
         {
-            let origin = ui.input(|i| i.pointer.press_origin());
-            let handles: Vec<_> = if o.kind == Kind::Center {
-                vec![Rect::from_two_pos(screen(a.bounds[0]), screen(a.bounds[1])).center()]
-            } else {
-                a.lines
-                    .iter()
-                    .take(o.anchors.len())
-                    .map(|line| screen(line[0]))
-                    .collect()
-            };
-            for pt in &handles {
-                ui.painter().rect_filled(
-                    Rect::from_center_size(*pt, Vec2::splat(7.)),
+            let handles: Vec<_> = a
+                .handles
+                .iter()
+                .enumerate()
+                .filter_map(|(i, p)| Some((i, screen((*p)?))))
+                .collect();
+            for &(n, pt) in &handles {
+                let chosen = self.branch == Some((o.id, n));
+                let ink = if chosen {
+                    Color32::from_rgb(224, 101, 12)
+                } else {
+                    Color32::from_rgb(16, 133, 210)
+                };
+                let painter = ui.painter_at(r.rect);
+                painter.rect_filled(
+                    Rect::from_center_size(pt, Vec2::splat(if chosen { 10. } else { 7. })),
                     1.,
-                    Color32::BLUE,
-                );
-            }
-            if r.drag_started_by(egui::PointerButton::Primary)
-                && let Some(pos) = origin
-                && let Some((n, _)) = handles
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, pt)| pt.distance(pos) <= 6.)
-                    .min_by(|a, b| a.1.distance(pos).total_cmp(&b.1.distance(pos)))
-            {
-                self.pick = Some((o.id, n));
-                self.dragging_reference = true;
-            }
-        }
-        if self.pick.is_none()
-            && self.group.ids.len() <= 1
-            && idle
-            && let Some(o) = self.selected.and_then(|i| sh.items.get(i))
-            && let Some(a) = annotations.get(&o.id)
-            && let Some(linear) = a.linear
-        {
-            let [lo, hi] = a.bounds.map(screen);
-            let handles = linear.handles(o.at).map(screen);
-            for pt in handles {
-                ui.painter().rect_filled(
-                    Rect::from_center_size(pt, Vec2::splat(7.)),
-                    1.,
-                    Color32::from_rgb(16, 133, 210),
+                    ink,
                 );
             }
             if r.drag_started_by(egui::PointerButton::Primary)
                 && let Some(pos) = ui.input(|i| i.pointer.press_origin())
-                && !Rect::from_min_max(lo, hi).expand(2.).contains(pos)
-                && let Some(n) =
-                    (0..2)
-                        .filter(|&n| handles[n].distance(pos) <= 6.)
-                        .min_by(|&a, &b| {
-                            handles[a]
-                                .distance(pos)
-                                .total_cmp(&handles[b].distance(pos))
-                        })
+                && (o.kind == Kind::Center
+                    || !Rect::from_two_pos(screen(a.bounds[0]), screen(a.bounds[1])).contains(pos))
             {
-                self.pick = Some((o.id, n));
-                self.dragging_reference = true;
+                let mut hits: Vec<_> = handles
+                    .iter()
+                    .filter_map(|&(n, pt)| {
+                        let distance = pt.distance(pos);
+                        (distance <= 6.).then_some((n, distance))
+                    })
+                    .collect();
+                hits.sort_by(|a, b| a.1.total_cmp(&b.1));
+                if let Some(&(n, distance)) = hits.first() {
+                    if hits.get(1).is_some_and(|(_, d)| *d - distance < 0.01) {
+                        self.error =
+                            "Overlapping handles. Choose Pick feature in Properties.".into();
+                        return true;
+                    }
+                    self.pick = Some((o.id, n));
+                    self.dragging_reference = true;
+                }
             }
         }
         if let Some((id, n)) = self.pick {
@@ -356,7 +355,7 @@ impl Editor {
                 let mut valid = false;
                 if !cancel
                     && let Some(pos) = pos
-                    && let Some((_, f)) = nearest(
+                    && let Ok(Some((_, f))) = nearest(
                         features,
                         std::slice::from_ref(view),
                         &Default::default(),
@@ -366,6 +365,7 @@ impl Editor {
                         ui.painter(),
                     )
                 {
+                    next.references.remove(&f.key);
                     if n == next.anchors.len() {
                         next.anchors.push(f.key.clone());
                     } else {
@@ -378,41 +378,35 @@ impl Editor {
                         let q = (pos - r.rect.min) / z;
                         next.control.edge_fraction = f.fraction(view, [q.x as f64, q.y as f64]);
                     }
-                    valid = true;
-                    if next.kind == Kind::Center
-                        && let Some(center) = f.target(view, Kind::Center)
-                    {
-                        next.at = center;
-                        let [red, g, b] = next.center_style.color;
-                        let stroke = Stroke::new(
-                            (next.dimension.width as f32 * z).max(1.),
-                            Color32::from_rgb(red, g, b),
-                        );
-                        for line in next.center_style.strokes(center) {
-                            ui.painter_at(r.rect).line_segment(line.map(screen), stroke);
-                        }
-                    } else if next.kind == Kind::Balloon {
-                        match next.callout(&self.source, variant, view, features) {
-                            Ok(tag) => {
-                                callout::paint(ui.painter(), &tag, screen(next.at), z, screen)
-                            }
-                            Err(err) => {
-                                valid = false;
-                                if done {
-                                    self.error = err.to_string();
-                                }
+                    match next.validate_pick(&self.source, variant, sh, features, n) {
+                        Err(error) => {
+                            if done {
+                                self.error = error.to_string();
                             }
                         }
-                    } else if held && next.kind.measurement() {
-                        match pubdoc::measure(sh, &next, features) {
-                            Ok(m) => {
-                                paint_measurement(&ui.painter_at(r.rect), r.rect.min, z, &next, &m)
-                            }
-                            Err(e) => {
-                                valid = false;
-                                if done {
-                                    self.error = e.to_string();
+                        Ok(()) => {
+                            valid = true;
+                            if next.kind == Kind::Center
+                                && let Some(center) = f.target(view, Kind::Center)
+                            {
+                                next.at = center;
+                                let [red, g, b] = next.center_style.color;
+                                let stroke = Stroke::new(
+                                    (next.dimension.width as f32 * z).max(1.),
+                                    Color32::from_rgb(red, g, b),
+                                );
+                                for line in next.center_style.strokes(center) {
+                                    ui.painter_at(r.rect).line_segment(line.map(screen), stroke);
                                 }
+                            } else if next.kind == Kind::Balloon {
+                                if let Ok(tag) = next.callout(&self.source, variant, view, features)
+                                {
+                                    callout::paint(ui.painter(), &tag, screen(next.at), z, screen);
+                                }
+                            } else if next.kind.measurement()
+                                && let Ok(m) = pubdoc::measure(sh, &next, features)
+                            {
+                                paint_measurement(&ui.painter_at(r.rect), r.rect.min, z, &next, &m);
                             }
                         }
                     }
@@ -421,13 +415,37 @@ impl Editor {
                     && !valid
                     && next.kind.measurement()
                     && let Some(a) = annotations.get(&id)
+                    && !a.unresolved
                 {
                     paint_measurement(&ui.painter_at(r.rect), r.rect.min, z, &sh.items[i], a);
                 }
+                if !cancel && let Some(pos) = pos {
+                    let color = if valid {
+                        Color32::from_rgb(0, 120, 76)
+                    } else {
+                        Color32::DARK_RED
+                    };
+                    let painter = ui.painter_at(r.rect);
+                    painter.line_segment([screen(next.at), pos], (1., color));
+                    painter.circle_stroke(pos, 6., (1.8, color));
+                    if held {
+                        painter.text(
+                            pos + egui::vec2(7., 12.),
+                            egui::Align2::LEFT_TOP,
+                            if valid {
+                                "Release to attach"
+                            } else {
+                                "Invalid target"
+                            },
+                            egui::FontId::proportional(13.),
+                            color,
+                        );
+                    }
+                }
                 if done && valid {
+                    self.error.clear();
                     if next.kind == Kind::Balloon {
                         self.branch = Some((next.id, n));
-                        self.error.clear();
                     }
                     sh.items[i] = next;
                 }
@@ -537,7 +555,13 @@ impl Editor {
         let hit = if positioning {
             None
         } else {
-            nearest(features, items, p, k, pos, screen, ui.painter())
+            let Ok(hit) = nearest(features, items, p, k, pos, screen, ui.painter()) else {
+                if clicked {
+                    p.message = "Ambiguous targets. Zoom or use Properties.".into();
+                }
+                return;
+            };
+            hit
         };
         if k.measurement()
             && let Some(view) = items.iter().find(|v| Some(v.id) == p.view)
@@ -564,17 +588,18 @@ impl Editor {
                 {
                     // The view lock must not turn a target on another
                     // view into empty paper for single-edge completion.
-                    if nearest(
-                        features,
-                        items,
-                        &Picks::default(),
-                        k,
-                        pos,
-                        screen,
-                        ui.painter(),
-                    )
-                    .is_some()
-                    {
+                    if !matches!(
+                        nearest(
+                            features,
+                            items,
+                            &Picks::default(),
+                            k,
+                            pos,
+                            screen,
+                            ui.painter(),
+                        ),
+                        Ok(None)
+                    ) {
                         if clicked {
                             p.message = "Choose geometry in the same view or empty paper".into();
                         }
@@ -760,7 +785,8 @@ mod tests {
                     point,
                     screen,
                     &painter,
-                );
+                )
+                .unwrap();
                 if picks.view.is_none() {
                     let (view, f) = hit.unwrap();
                     assert_eq!(view.id, views[1].id);
@@ -769,6 +795,58 @@ mod tests {
                 } else {
                     assert!(hit.is_none());
                 }
+            }
+        });
+        output.textures_delta.clear();
+    }
+    #[test]
+    fn revision_coincident_targets_and_parents_refuse_both_orders() {
+        let mut s = eda_engine::fixture::power_io();
+        let origin = s.pcb.board.outline[0];
+        let hole = eda_model::pcb::MountingHole {
+            id: Id::new_v4(),
+            position: eda_model::Point::new(origin.x + 1000000, origin.y + 1000000),
+            diameter: 1000000,
+            mask_open: [false; 2],
+        };
+        let mut another = hole.clone();
+        another.id = Id::new_v4();
+        s.pcb.board.mounting_holes = vec![hole.clone(), another];
+        let mut features = pubdoc::features(&s);
+        let mut views = [
+            Object::new(Kind::Drill, [10., 20.]),
+            Object::new(Kind::Drill, [10., 20.]),
+        ];
+        let screen = |[x, y]: [f64; 2]| egui::pos2(x as f32 * 6., y as f32 * 6.);
+        let f = features
+            .iter()
+            .find(|f| f.key == hole.id.to_string())
+            .unwrap()
+            .clone();
+        let p = screen(f.target(&views[0], Kind::Diameter).unwrap());
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            let hits = |fs: &[Feature], vs: &[Object]| {
+                nearest(
+                    fs,
+                    vs,
+                    &Picks::default(),
+                    Kind::Diameter,
+                    p,
+                    screen,
+                    ui.painter(),
+                )
+                .map(|v| v.map(|(_, f)| f.key.clone()))
+            };
+            for _ in 0..2 {
+                assert!(hits(&features, &views[..1]).is_err());
+                assert!(hits(std::slice::from_ref(&f), &views).is_err());
+                assert_eq!(
+                    hits(std::slice::from_ref(&f), &views[..1]).unwrap(),
+                    Some(f.key.clone())
+                );
+                features.reverse();
+                views.reverse();
             }
         });
         output.textures_delta.clear();

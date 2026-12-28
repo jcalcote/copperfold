@@ -73,7 +73,14 @@ impl Editor {
                     )
                     .clicked()
                 {
-                    match dialog.apply(&mut self.book.documents[self.doc].sheets[self.index]) {
+                    let result=(||{
+                        if dialog.export {
+                            pubdoc::DrawingOutput::default().print_pages(&self.book.documents[self.doc],&self.source,None)?;
+                            super::revision::check_live(&self.client,self.revision)?;
+                        }
+                        dialog.apply(&mut self.book.documents[self.doc].sheets[self.index])
+                    })();
+                    match result {
                         Ok(first) => {
                             done = true;
                             if let Some(i) = first {

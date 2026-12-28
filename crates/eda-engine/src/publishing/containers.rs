@@ -287,11 +287,6 @@ pub fn print_output(s: &ProjectState, g: G, settings: &PrintSettings) -> Result<
                     "{} has a different variant. Match the Draftsman output to the drawing",
                     d.title
                 );
-                ensure!(
-                    !d.stale(s),
-                    "{} — Import Changes From PCB before publishing",
-                    d.title
-                );
                 if d.sheets
                     .iter()
                     .flat_map(|sh| &sh.items)

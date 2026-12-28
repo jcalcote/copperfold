@@ -290,6 +290,10 @@ pub struct Object {
     pub text: String,
     pub view: Option<Id>,
     pub anchors: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub references: BTreeMap<String, Reference>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub last_lines: Vec<[XY; 2]>,
     pub focus: XY,
     pub start: usize,
     pub rows: usize,
@@ -331,6 +335,8 @@ impl Object {
             text: text.into(),
             view: None,
             anchors: vec![],
+            references: BTreeMap::new(),
+            last_lines: vec![],
             focus: [0., 0.],
             start: 0,
             rows: 0,
@@ -537,11 +543,28 @@ impl Drawing {
         d.sheets = pages;
         d
     }
+    fn assign_legacy_sheet_ids(&mut self) -> Result<()> {
+        for (index, sheet) in self.sheets.iter_mut().enumerate() {
+            if sheet.id.is_nil() {
+                sheet.id =
+                    Id::from_slice(&Sha256::digest(format!("{}:sheet:{index}", self.id))[..16])?;
+            }
+        }
+        Ok(())
+    }
+    pub fn filename<'a>(&'a self, s: &'a ProjectState) -> &'a str {
+        s.manifest
+            .documents
+            .iter()
+            .find(|r| r.id == self.id)
+            .map_or(self.title.as_str(), |r| r.path.as_str())
+    }
     fn stamp(&self, s: &ProjectState) -> String {
         let data = (
             &s.pcb,
             &s.footprints,
             &s.schematic,
+            &s.symbols,
             &s.manifest.variants,
             self.variant,
         );
@@ -552,6 +575,7 @@ impl Drawing {
     }
     pub fn refresh(&mut self, s: &ProjectState) {
         self.source = self.stamp(s);
+        self.remember_references(s);
     }
     pub fn stale(&self, s: &ProjectState) -> bool {
         self.source != self.stamp(s)
@@ -815,17 +839,7 @@ impl Drawing {
         for o in sh.items.iter().filter(|o| o.kind.targets() > 0) {
             let start = page.svg.len();
             if let Err(e) = dimensions::draw(&mut page, s, sh, o, &targets) {
-                if o.kind.measurement() {
-                    page.text(
-                        o.at,
-                        &format!("?  {:?} · Broken reference", o.kind),
-                        3.,
-                        "#777777",
-                    );
-                } else {
-                    page.text(o.at, "?  Broken reference", 3., RED);
-                }
-                page.warnings.push(format!("{:?} — {e}", o.kind));
+                dimensions::unresolved(&mut page, s, sh, o, &targets, e);
             }
             frames.annotation(o, &page.svg[start..], sh.size);
             if labels.is_some() && page.annotations.get(&o.id).is_some_and(|a| a.measurement) {
@@ -833,6 +847,14 @@ impl Drawing {
             }
         }
         frames.check(&mut page, labels)?;
+        for warning in &mut page.warnings {
+            *warning = format!(
+                "{} · Sheet {} ({}) — {warning}",
+                self.filename(s),
+                index + 1,
+                sh.name
+            );
+        }
         Ok(page.finish())
     }
     pub fn check(&self) -> Result<()> {
@@ -877,6 +899,13 @@ impl Drawing {
                         && (o.kind == Kind::Center || o.center_style.is_default())
                         && o.center_style.rotation.abs() <= 360.
                         && o.dimension.valid()
+                        && o.last_lines.len() <= 128
+                        && o.last_lines
+                            .iter()
+                            .flatten()
+                            .flatten()
+                            .all(|v| v.abs() < 1e9)
+                        && o.references.values().all(Reference::valid)
                         && o.graphic.valid()
                         && match o.kind {
                             Kind::Line => o.graphic.points.len() == 2,
@@ -930,12 +959,7 @@ impl Book {
             }
         }
         for d in &mut b.documents {
-            for (index, sheet) in d.sheets.iter_mut().enumerate() {
-                if sheet.id.is_nil() {
-                    sheet.id =
-                        Id::from_slice(&Sha256::digest(format!("{}:sheet:{index}", d.id))[..16])?;
-                }
-            }
+            d.assign_legacy_sheet_ids()?;
         }
         b.check_settings()?;
         Ok(b)
@@ -1008,15 +1032,24 @@ pub(crate) fn set_book(s: &mut ProjectState, value: serde_json::Value) -> Result
                 path: format!("Drawing-{}.cfdwf", &id.to_string()[..8]),
             });
         s.manifest.documents.push(reference);
-        let content = serde_json::to_value(d)?;
-        if existing.as_ref().is_none_or(|v| v.content != content) {
-            changed.push(id);
+        // Reading a legacy sibling can supply omitted defaults or synthetic
+        // sheet IDs. Its original bytes belong to its own edit history.
+        let revision = existing.as_ref().map_or(0, |v| v.revision);
+        if let Some(previous) = existing {
+            let mut normalized: Drawing = serde_json::from_value(previous.content.clone())?;
+            normalized.assign_legacy_sheet_ids()?;
+            if normalized == d {
+                s.drawings.insert(id, previous);
+                continue;
+            }
         }
+        let content = serde_json::to_value(d)?;
+        changed.push(id);
         s.drawings.insert(
             id,
             eda_model::project::DrawingFile {
                 id,
-                revision: existing.map_or(0, |v| v.revision),
+                revision,
                 content,
             },
         );
@@ -1108,6 +1141,8 @@ impl Drawing {
             v.clear();
         }
         for o in d.sheets.iter_mut().flat_map(|s| &mut s.items) {
+            o.references.clear();
+            o.last_lines.clear();
             o.projection.reference = None;
             o.iso_variant = None;
             o.captions.overrides.clear();

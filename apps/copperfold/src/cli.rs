@@ -117,7 +117,9 @@ pub fn run(arguments: &[String]) -> Result<()> {
                 "pdf requires schematics, pcb or drawings, output path and optional JSON print profile"
             )
         };
-        let s = client.snapshot()?;
+        let snapshot = client.request(Operation::Snapshot)?;
+        let revision = snapshot.project_revision;
+        let s = serde_json::from_value(snapshot.result.context("Missing project")?)?;
         let book = eda_engine::publishing::Book::read(&s)?;
         let print = match options {
             [] if source == "pcb" => book.board,
@@ -126,7 +128,13 @@ pub fn run(arguments: &[String]) -> Result<()> {
             _ => bail!("Expected one print profile"),
         };
         let pages = eda_engine::publishing::pages(&s, source, &print)?;
-        eda_engine::publishing::save_pdf(&pages, Path::new(file))?;
+        eda_engine::publishing::save_pdf_checked(&pages, Path::new(file), || {
+            anyhow::ensure!(
+                client.request(Operation::Ready)?.project_revision == revision,
+                "Project changed during publication"
+            );
+            Ok(())
+        })?;
         println!("{}", serde_json::json!({"pages":pages.len(),"file":file}));
         return Ok(());
     }

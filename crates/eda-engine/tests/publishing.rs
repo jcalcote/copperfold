@@ -2193,3 +2193,311 @@ fn center_mark_strokes_match_editor_output_history_and_native_reopen() {
     book.documents[0].sheets[0].items[1].center_style.rotation = 361.;
     assert!(book.check().is_err());
 }
+
+#[test]
+fn revision_lost_ends_survive_reopen_and_block_a_different_page_range() {
+    let mut s = routed();
+    let p = s.pcb.board.outline[0];
+    let holes = [1000000, 3000000].map(|dx| MountingHole {
+        id: Id::new_v4(),
+        position: Point::new(p.x + dx, p.y + 1000000),
+        diameter: 1000000,
+        mask_open: [false; 2],
+    });
+    s.pcb.board.mounting_holes = holes.to_vec();
+    let mut d = Drawing::new(&s, "Two endpoints");
+    let view = Object::new(Kind::Drill, [15., 22.]);
+    let mut line = Object::new(Kind::Horizontal, [60., 145.]);
+    line.view = Some(view.id);
+    line.anchors = holes.each_ref().map(|h| h.id.to_string()).into();
+    line.dimension.precision = Some(2);
+    let id = line.id;
+    let mut second = DrawingSheet::blank("Hidden");
+    second.items = vec![view, line];
+    d.sheets.push(second);
+    d.refresh(&s);
+    let initial = d.render(&s, 1).unwrap();
+    assert_eq!(initial.annotations[&id].value, "5.08");
+    let output = DrawingOutput::default();
+    assert_eq!(output.print_pages(&d, &s, Some((1, 1))).unwrap().len(), 1);
+    for h in &mut s.pcb.board.mounting_holes {
+        h.id = Id::new_v4();
+    }
+    assert!(d.stale(&s));
+    d.refresh(&s);
+    let mut d: Drawing = serde_json::from_slice(&serde_json::to_vec(&d).unwrap()).unwrap();
+    let ghost = d.render(&s, 1).unwrap();
+    assert!(ghost.annotations[&id].unresolved && !ghost.annotations[&id].lines.is_empty());
+    assert!(ghost.annotations[&id].value.is_empty());
+    for (i, pt) in ghost.annotations[&id].handles.iter().enumerate() {
+        for j in 0..2 {
+            assert!(
+                (pt.unwrap()[j] - initial.annotations[&id].handles[i].unwrap()[j]).abs() < 1e-6
+            );
+        }
+    }
+    let fs = features(&s);
+    for i in 0..2 {
+        let message = output
+            .print_pages(&d, &s, Some((1, 1)))
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(
+            message.contains("Hidden") && message.contains(&format!("End {}", i + 1)),
+            "{message}"
+        );
+        let sh = &mut d.sheets[1];
+        sh.items[1].anchors[i] = s.pcb.board.mounting_holes[i].id.to_string();
+        sh.items[1].validate_pick(&s, None, sh, &fs, i).unwrap();
+        d.remember_references(&s);
+        assert_eq!(d.render(&s, 1).unwrap().annotations[&id].unresolved, i == 0);
+    }
+    assert_eq!(d.render(&s, 1).unwrap().annotations[&id].value, "5.08");
+    let mut conflict = fs.clone();
+    conflict.push(
+        fs.iter()
+            .find(|f| f.key == d.sheets[1].items[1].anchors[0])
+            .unwrap()
+            .clone(),
+    );
+    for _ in 0..2 {
+        conflict.reverse();
+        assert!(measure(&d.sheets[1], &d.sheets[1].items[1], &conflict).is_err());
+    }
+    let duplicate = s.pcb.board.mounting_holes[0].clone();
+    s.pcb.board.mounting_holes.push(duplicate);
+    d.refresh(&s);
+    assert!(output.print_pages(&d, &s, None).is_err());
+}
+
+#[test]
+fn revision_callout_tracks_occurrences_and_excludes_unfitted_rows() {
+    use eda_model::project::{AssemblyVariant, PartVariation};
+    let mut s = routed();
+    let mut d = Drawing::new(&s, "Callout");
+    let view = Object::new(Kind::Assembly, [10., 22.]);
+    let mut o = Object::new(Kind::Balloon, [160., 32.]);
+    o.view = Some(view.id);
+    let [a, b] = ["J1", "J2"].map(|name| {
+        let part = s
+            .pcb
+            .components
+            .iter()
+            .find(|c| c.designator == name)
+            .unwrap();
+        o.anchors.push(part.id.to_string());
+        part.source_component_id
+    });
+    let first = s
+        .schematic
+        .components
+        .iter()
+        .find(|c| c.id == a)
+        .unwrap()
+        .clone();
+    let other = s
+        .schematic
+        .components
+        .iter_mut()
+        .find(|c| c.id == b)
+        .unwrap();
+    other.symbol_id = first.symbol_id;
+    other.value = first.value;
+    other.footprint_id = first.footprint_id;
+    other.part_options = first.part_options;
+    let variant = Id::new_v4();
+    s.manifest.variants.insert(
+        variant,
+        AssemblyVariant {
+            name: "Minimal".into(),
+            description: String::new(),
+            vary_paste: false,
+            parts: Default::default(),
+        },
+    );
+    d.variant = Some(variant);
+    d.sheets[0].items = vec![view, o];
+    d.refresh(&s);
+    let branch = |d: &Drawing, s: &ProjectState| {
+        let sh = &d.sheets[0];
+        sh.items[1].endpoints(s, d.variant, &sh.items[0], &features(s))
+    };
+    let ends = branch(&d, &s);
+    assert!(ends[0].row.is_some() && ends[0].row == ends[1].row);
+    s.manifest.variants.get_mut(&variant).unwrap().parts.insert(
+        b,
+        PartVariation {
+            comment: Some("Different".into()),
+            ..Default::default()
+        },
+    );
+    d.refresh(&s);
+    let ends = branch(&d, &s);
+    assert_ne!(ends[0].row, ends[1].row);
+    assert!(ends.iter().all(|e| e.error.is_some()));
+    assert!(pdf(&[d.render(&s, 0).unwrap()]).is_err());
+    s.manifest.variants.get_mut(&variant).unwrap().parts.insert(
+        b,
+        PartVariation {
+            not_fitted: true,
+            ..Default::default()
+        },
+    );
+    d.refresh(&s);
+    let ends = branch(&d, &s);
+    assert!(ends[0].error.is_none() && ends[1].row.is_none());
+    assert!(pdf(&[d.render(&s, 0).unwrap()]).is_err());
+    d.sheets[0].items[1].remove_source(1);
+    d.sheets[0].items[0].captions.bom = true;
+    let page = d.render(&s, 0).unwrap();
+    let rows = eda_engine::assembly::bom_for(&s, s.manifest.variants.get(&variant), false);
+    assert!(
+        !page
+            .captions
+            .iter()
+            .find(|c| c.name == "J2")
+            .unwrap()
+            .visible
+    );
+    for caption in page.captions.iter().filter(|c| c.visible) {
+        let component = s
+            .pcb
+            .components
+            .iter()
+            .find(|c| c.id == caption.component)
+            .unwrap();
+        let item = rows
+            .iter()
+            .position(|r| r.occurrences.contains(&component.source_component_id))
+            .unwrap()
+            + 1;
+        let [x, y] = caption.at;
+        let text = page
+            .svg
+            .split_once(&format!("translate({x} {y})"))
+            .unwrap()
+            .1
+            .split_once("</text>")
+            .unwrap()
+            .0;
+        assert!(text.ends_with(&format!(">{item}")), "{text}");
+    }
+    assert!(pdf(&[page]).is_ok());
+    s.pcb
+        .components
+        .iter_mut()
+        .find(|c| c.source_component_id == a)
+        .unwrap()
+        .id = Id::new_v4();
+    d.refresh(&s);
+    assert!(branch(&d, &s)[0].error.is_some());
+    assert!(pdf(&[d.render(&s, 0).unwrap()]).is_err());
+}
+
+#[test]
+fn revision_copper_layer_and_bore_are_distinct_and_guarded() {
+    let s = routed();
+    let fs = features(&s);
+    let mut d = Drawing::new(&s, "Copper");
+    let view = Object::new(Kind::Fabrication, [10., 20.]);
+    let (rim, bore) = fs
+        .iter()
+        .find_map(|rim| {
+            let id = rim.key.strip_prefix("rim:")?;
+            let bore = fs.iter().find(|f| f.key == id)?;
+            (rim.target(&view, Kind::Diameter).is_some()
+                && bore.target(&view, Kind::Diameter).is_some())
+            .then_some((rim, bore))
+        })
+        .unwrap();
+    let mut o = Object::new(Kind::Diameter, [160., 120.]);
+    o.view = Some(view.id);
+    o.anchors = vec![rim.key.clone()];
+    d.sheets[0].items = vec![view, o];
+    d.refresh(&s);
+    let sh = &mut d.sheets[0];
+    let copper = measure(sh, &sh.items[1], &fs).unwrap().value;
+    sh.items[0].bottom = true;
+    assert!(measure(sh, &sh.items[1], &fs).is_err());
+    sh.items[1].anchors[0] = bore.key.clone();
+    assert_ne!(measure(sh, &sh.items[1], &fs).unwrap().value, copper);
+}
+
+#[test]
+fn revision_selective_job_rejects_stale_sibling_only_when_included() {
+    let s = routed();
+    let a = Drawing::new(&s, "Current");
+    let mut b = Drawing::new(&s, "Stale");
+    b.source.clear();
+    let mut book = Book {
+        drawing_pdf: true,
+        drawing_output: DrawingOutput {
+            selected: vec![a.id],
+            ..Default::default()
+        },
+        documents: vec![a, b],
+        ..Default::default()
+    };
+    let mut e = Engine::new(s);
+    let set = |e: &mut Engine, book: &Book| {
+        e.execute(
+            e.revision(),
+            Command::SetDocumentation {
+                book: serde_json::json!(book),
+            },
+        )
+        .unwrap()
+    };
+    set(&mut e, &book);
+    let dir = tempfile::tempdir().unwrap();
+    let output = dir.path().join("selected");
+    export::generate(e.snapshot(), e.revision(), &output).unwrap();
+    let path = output.join("Drawings.pdf");
+    let original = std::fs::read(&path).unwrap();
+    book.drawing_output.selected.clear();
+    set(&mut e, &book);
+    let all = dir.path().join("all");
+    assert!(export::generate(e.snapshot(), e.revision(), &all).is_err());
+    assert!(!all.exists());
+    assert!(export::generate(e.snapshot(), e.revision(), &output).is_err());
+    assert_eq!(std::fs::read(path).unwrap(), original);
+}
+
+#[test]
+fn revision_legacy_sibling_keeps_omitted_fields_and_native_revision() {
+    let s = routed();
+    let a = Drawing::new(&s, "Current");
+    let b = Drawing::new(&s, "Other");
+    let sibling = b.id;
+    let book = Book {
+        documents: vec![a, b],
+        ..Default::default()
+    };
+    let mut e = Engine::new(s);
+    e.execute(
+        e.revision(),
+        Command::SetDocumentation {
+            book: serde_json::json!(book),
+        },
+    )
+    .unwrap();
+    let mut s = e.snapshot().clone();
+    let raw = &mut s.drawings.get_mut(&sibling).unwrap().content;
+    raw.as_object_mut().unwrap().remove("grid");
+    raw["sheets"][0].as_object_mut().unwrap().remove("id");
+    let mut edited = Book::read(&s).unwrap();
+    edited.documents[0].title = "Changed".into();
+    let previous = s.drawings[&sibling].clone();
+    let mut e = Engine::new(s);
+    let result = e
+        .execute(
+            e.revision(),
+            Command::SetDocumentation {
+                book: serde_json::json!(edited),
+            },
+        )
+        .unwrap();
+    assert_eq!(result.changed_document_ids, vec![edited.documents[0].id]);
+    assert_eq!(e.snapshot().drawings[&sibling], previous);
+}

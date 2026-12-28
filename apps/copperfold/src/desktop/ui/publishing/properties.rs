@@ -208,6 +208,9 @@ impl Editor {
         self.sheets.controls(ui, &self.source, p);
     }
     pub(in crate::desktop::ui) fn drawing_controls(&mut self, ui: &mut Ui) {
+        // The docking host owns scrolling and initially constrains children to
+        // one viewport. Lay out every row before it measures the scroll extent.
+        ui.set_max_height(f32::INFINITY);
         if self.group.ids.len() <= 1
             && let Some(i) = self.selected
             && self.book.documents[self.doc].sheets[self.index]
@@ -488,7 +491,40 @@ impl Editor {
                 pair(ui, "Position", &mut o.at, -3000.);
                 graphics::controls(ui, o, &mut self.error);
             } else {
-                let old = (sh.items[i].kind == Kind::Balloon).then(|| sh.items[i].clone());
+                let fs = self.features.as_deref().unwrap_or_default();
+                if sh.items[i].kind == Kind::Balloon {
+                    let o = &sh.items[i];
+                    let mut remove = None;
+                    if let Some(view) = sh.items.iter().find(|v| Some(v.id) == o.view) {
+                        for (n, end) in o
+                            .endpoints(&self.source, d.variant, view, fs)
+                            .iter()
+                            .enumerate()
+                        {
+                            let row = end.row.map_or("N/A".into(), |row| row.to_string());
+                            ui.horizontal_wrapped(|ui| {
+                                ui.selectable_value(
+                                    &mut self.branch,
+                                    Some((o.id, n)),
+                                    format!("Source {} · BOM {row}", n + 1),
+                                );
+                                if o.anchors.len() > 1 && ui.button("Delete Source").clicked() {
+                                    remove = Some(n);
+                                }
+                            });
+                            if let Some(error) = &end.error {
+                                ui.colored_label(Color32::LIGHT_RED, error);
+                            }
+                        }
+                    }
+                    if let Some(n) = remove {
+                        sh.items[i].remove_source(n);
+                        self.branch = None;
+                        self.pick = None;
+                        return;
+                    }
+                }
+                let old = (sh.items[i].kind.targets() > 0).then(|| sh.items[i].clone());
                 properties(
                     ui,
                     sh,
@@ -499,17 +535,21 @@ impl Editor {
                     &self.source,
                 );
                 if let Some(old) = old
-                    && old.anchors != sh.items[i].anchors
-                    && let Some(view) = sh.items.iter().find(|v| Some(v.id) == sh.items[i].view)
-                    && let Err(err) = sh.items[i].callout(
-                        &self.source,
-                        d.variant,
-                        view,
-                        self.features.as_deref().unwrap_or_default(),
-                    )
+                    && let Some(n) = old
+                        .anchors
+                        .iter()
+                        .zip(&sh.items[i].anchors)
+                        .position(|(a, b)| a != b)
                 {
-                    sh.items[i] = old;
-                    self.error = err.to_string();
+                    if let Err(err) = sh.items[i].validate_pick(&self.source, d.variant, sh, fs, n)
+                    {
+                        sh.items[i] = old;
+                        self.error = err.to_string();
+                    } else {
+                        self.branch = Some((old.id, n));
+                        self.pick = None;
+                        self.error.clear();
+                    }
                 }
                 if self.pick.is_some() {
                     self.placing = None;
@@ -789,7 +829,12 @@ fn properties(
         .iter()
         .enumerate()
         .filter(|(_, v)| v.kind.planar())
-        .map(|(n, v)| (v.clone(), format!("{}  {:?}", n + 1, v.kind)))
+        .map(|(n, v)| {
+            (
+                v.clone(),
+                format!("{}  {:?} · {}", n + 1, v.kind, &v.id.to_string()[..8]),
+            )
+        })
         .collect();
     let datums: Vec<_> = sh
         .items
@@ -870,8 +915,16 @@ fn properties(
             {
                 *pick = Some((o.id, n));
             }
-            let name = |f: &Feature| format!("{} ({:.2}, {:.2})", f.name, f.point[0], f.point[1]);
+            let name = |f: &Feature| {
+                view.map_or_else(String::new, |(v, label)| {
+                    format!("{} · View {label}", f.description(v))
+                })
+            };
+            ui.small(format!("{} · {:.16}", n + 1, key))
+                .on_hover_text(key.as_str());
             egui::ComboBox::from_id_salt(("target", n))
+                .width(ui.available_width())
+                .truncate()
                 .selected_text(
                     features
                         .iter()
@@ -881,7 +934,9 @@ fn properties(
                 )
                 .show_ui(ui, |ui| {
                     for f in features.iter().filter(|f| f.reference_choice(o.kind)) {
-                        ui.selectable_value(key, f.key.clone(), name(f));
+                        if ui.selectable_value(key, f.key.clone(), name(f)).clicked() {
+                            o.references.remove(key);
+                        }
                     }
                 });
         }
@@ -953,7 +1008,9 @@ fn properties(
                     }
                 });
         } else if o.kind.planar() && o.view.is_none() {
-            ui.checkbox(&mut o.bottom, "Bottom view");
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut o.bottom, "Bottom view");
+            });
         }
         if matches!(o.kind, Kind::Detail | Kind::Section) {
             egui::ComboBox::from_label("Source view")
@@ -1545,4 +1602,41 @@ fn selected_center_mark_properties_expose_style_and_rotation_without_editing() {
         assert!(labels.contains(&name), "{labels:?}");
     }
     assert_eq!(mark, old);
+}
+
+#[test]
+fn revision_assembly_side_precedes_title_in_compact_panel() {
+    let s = eda_engine::fixture::power_io();
+    let mut d = Drawing::new(&s, "Assembly");
+    d.sheets[0]
+        .items
+        .push(Object::new(Kind::Assembly, [10., 20.]));
+    let mut frame = egui::Context::default().run_ui(
+        egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(258., 320.))),
+            ..Default::default()
+        },
+        |ui| {
+            ui.set_max_height(f32::INFINITY);
+            properties(ui, &mut d.sheets[0], 0, &[], &mut None, d.title_font, &s);
+        },
+    );
+    frame.textures_delta.clear();
+    let bounds = |label: &str| {
+        frame
+            .shapes
+            .iter()
+            .find_map(|shape| {
+                if let egui::Shape::Text(text) = &shape.shape
+                    && text.galley.text() == label
+                {
+                    Some(Rect::from_min_size(text.pos, text.galley.size()))
+                } else {
+                    None
+                }
+            })
+            .unwrap()
+    };
+    assert!(bounds("Size").bottom() <= bounds("Bottom view").top());
+    assert!(bounds("Bottom view").bottom() <= bounds("Title").top());
 }

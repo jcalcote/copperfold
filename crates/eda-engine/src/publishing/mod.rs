@@ -25,7 +25,9 @@ pub use drawings::*;
 mod dimensions;
 mod drills;
 mod tables;
-pub use dimensions::{Callout, Feature, Linear, angle_sector, features, linear_kind, measure};
+pub use dimensions::{
+    Callout, Endpoint, Feature, Linear, Reference, angle_sector, features, linear_kind, measure,
+};
 mod captions;
 pub use captions::*;
 mod titles;
@@ -126,6 +128,8 @@ impl Print {
 /// Page-space interaction geometry derived from this exact render, never serialized.
 #[derive(Default, Clone)]
 pub struct Annotation {
+    pub unresolved: bool,
+    pub handles: Vec<Option<XY>>,
     pub measurement: bool,
     pub value: String,
     pub rotation: f64,
@@ -260,6 +264,15 @@ pub fn pages(s: &ProjectState, source: &str, print: &Print) -> Result<Vec<Page>>
     }
 }
 pub fn save_pdf(pages: &[Page], file: &std::path::Path) -> Result<()> {
+    save_pdf_checked(pages, file, || Ok(()))
+}
+/// A live caller can reject an obsolete snapshot after vector conversion,
+/// immediately before the completed file becomes visible at its destination.
+pub fn save_pdf_checked(
+    pages: &[Page],
+    file: &std::path::Path,
+    check: impl FnOnce() -> Result<()>,
+) -> Result<()> {
     use std::io::Write;
     let bytes = pdf(pages)?;
     let mut temp = tempfile::NamedTempFile::new_in(
@@ -269,6 +282,7 @@ pub fn save_pdf(pages: &[Page], file: &std::path::Path) -> Result<()> {
     )?;
     temp.write_all(&bytes)?;
     temp.as_file().sync_all()?;
+    check()?;
     temp.persist_noclobber(file)?;
     Ok(())
 }

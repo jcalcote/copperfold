@@ -35,6 +35,19 @@ pub(super) fn paint(
     );
 }
 
+// Missing legacy branches have a slot but no segment. Hit testing and
+// highlighting both use the source slot, never the compact stroke index.
+pub(super) fn leader(o: &Object, a: &pubdoc::Annotation, n: usize) -> Option<[[f64; 2]; 2]> {
+    if o.kind != Kind::Balloon || n >= o.anchors.len() {
+        return None;
+    }
+    if a.unresolved {
+        Some([a.handles.get(n).copied().flatten()?, o.at])
+    } else {
+        a.lines.get(n).copied()
+    }
+}
+
 pub(super) fn branch(
     o: &Object,
     a: &pubdoc::Annotation,
@@ -45,14 +58,10 @@ pub(super) fn branch(
     if o.kind != Kind::Balloon || Rect::from_two_pos(lo, hi).expand(2.).contains(pos) {
         return None;
     }
-    let mut hits = a
-        .lines
-        .iter()
-        .take(o.anchors.len())
-        .enumerate()
-        .map(|(n, line)| {
-            let [start, end] = line.map(&screen);
-            (n, pos.distance(annotation::closest(pos, [start, end])))
+    let mut hits = (0..o.anchors.len())
+        .filter_map(|n| {
+            let line = leader(o, a, n)?;
+            Some((n, pos.distance(annotation::closest(pos, line.map(&screen)))))
         })
         .filter(|(_, d)| *d <= 3.)
         .collect::<Vec<_>>();
@@ -81,8 +90,7 @@ impl Editor {
             if delete {
                 if let Some(n) = self.removable() {
                     self.book.documents[self.doc].sheets[self.index].items[self.selected.unwrap()]
-                        .anchors
-                        .remove(n);
+                        .remove_source(n);
                     self.branch = None;
                 }
             } else {
@@ -131,5 +139,35 @@ fn hit_selects_only_a_distinct_source_not_the_elbow_or_tag() {
     assert_eq!(hit([10., 35.]), Some((o.id, 1)));
     for p in [[60., 20.], [40., 20.], [45., 20.], [80., 80.]] {
         assert_eq!(hit(p), None);
+    }
+}
+
+#[test]
+fn revision_legacy_missing_branch_does_not_shift_hit_highlight_or_delete() {
+    let screen = |[x, y]: [f64; 2]| egui::pos2(x as f32, y as f32);
+    for count in [2, 3] {
+        let mut o = Object::new(Kind::Balloon, [80., 40.]);
+        o.anchors = vec!["missing".into(), "first".into(), "second".into()];
+        o.anchors.truncate(count);
+        let handles = [None, Some([10., 10.]), Some([10., 70.])][..count].to_vec();
+        let a = pubdoc::Annotation {
+            unresolved: true,
+            lines: handles.iter().flatten().map(|p| [*p, o.at]).collect(),
+            handles,
+            ..Default::default()
+        };
+        assert_eq!(leader(&o, &a, 0), None);
+        for n in 1..count {
+            let expected = a.lines[n - 1];
+            let (id, index) = branch(&o, &a, screen(expected[0]), screen).unwrap();
+            assert_eq!((id, index), (o.id, n));
+            assert_eq!(leader(&o, &a, index), Some(expected));
+            let mut copy = o.clone();
+            copy.remove_source(index);
+            assert_eq!(copy.anchors[0], "missing");
+            assert!(!copy.anchors.contains(&o.anchors[n]));
+        }
+        o.kind = Kind::Horizontal;
+        assert_eq!(leader(&o, &a, 1), None);
     }
 }
