@@ -766,6 +766,7 @@ impl Command {
             | Self::TransformSchematicComponent { .. }
             | Self::MoveSchematicComponent { .. }
             | Self::SetSheetDrawing { .. }
+            | Self::NumberSheets { .. }
             | Self::SetSchematicPage { .. }
             | Self::SetSchematicGrid { .. }
             | Self::DeleteSchematicSelection { .. }

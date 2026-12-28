@@ -20,6 +20,15 @@ pub fn schematic_page(s: &ProjectState, print: &Print, index: usize) -> Result<P
 }
 fn render(s: &ProjectState, print: &Print, only: Option<usize>) -> Result<Vec<Page>> {
     let sch = &s.schematic;
+    let numbering = if s
+        .manifest
+        .extensions
+        .contains_key(crate::numbering::SECTION)
+    {
+        crate::numbering::load(&s.manifest, sch)?
+    } else {
+        Default::default()
+    };
     eda_model::schematic::validate_images(sch.sheets.iter().flat_map(|s| &s.graphics))?;
     let lettering = crate::directives::display_overrides(s);
     let mut sheets = sch
@@ -62,14 +71,15 @@ fn render(s: &ProjectState, print: &Print, only: Option<usize>) -> Result<Vec<Pa
             .find(|d| d.id == sch.file_id(sheet))
             .map(|d| d.path.rsplit('/').next().unwrap_or(&d.path))
             .unwrap_or("Schematic");
-        let fields = s.manifest.sheet_title_block(sheet, file);
-        p.border(
-            &fields,
-            dims,
-            i + 1,
-            sheets.len(),
-            sheet.page.document_number.is_empty(),
+        let fields = crate::numbering::resolve(
+            &s.manifest,
+            sheet,
+            file,
+            (i + 1, sheets.len()),
+            &numbering,
+            None,
         );
+        p.border(&fields.page, dims, &fields.pagination, fields.file_number);
         let areas: Vec<_> = sheet
             .directives
             .iter()
@@ -686,8 +696,7 @@ impl Page {
         &mut self,
         f: &eda_model::schematic::PageStyle,
         [w, h]: XY,
-        i: usize,
-        total: usize,
+        pagination: &str,
         file_number: bool,
     ) {
         let [l, t, r, b] = f.margins.map(|n| n as f64 * MM);
@@ -778,7 +787,7 @@ impl Page {
                 &f.document_number,
             );
             cell(0.47, 0.76, 7., "DRAWN BY", &f.drawn_by);
-            cell(0.76, 1., 7., "SHEET", &format!("{i} / {total}"));
+            cell(0.76, 1., 7., "SHEET", pagination);
             self.end();
             self.end();
         }

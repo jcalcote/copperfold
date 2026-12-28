@@ -3700,3 +3700,10 @@ LAY-005 · DC-506 · [Public sources and contract](015-m10.md) · [Checks](../ve
 
 - Design result · Audit baseline only. Generating Channel Demo and exporting its schematic PDF produced four logical pages, including one Bank page. This does not establish distinct compiled occurrences. Check identities through saved design, reviewed ECO, prints and released assemblies in M2–13.
 - Interaction · B1–B6 inventory describes public workflows and local alternatives. No change to the application and no gesture or visual parity credit. Reproduce entry, intermediate states, completion and recovery under the individual contracts.
+
+### 2026-12-27 · 0.16.0 M2 · Sheet numbering
+
+SCH-005/013/016, DOC-001, DC-008/050 · [Altium numbering](https://www.altium.com/documentation/altium-designer/schematic/numbering-sheets) · [N1–5](016-m02.md) · [Evidence](../verification/016-m02.md).
+
+- Design result · Channel Demo retained independent project positions, logical and physical overrides through save and reopen. Independent sibling exchange PDF extraction verified DC-008. See N3–5 tests for traversal, identity and save recovery. Compiled output and cross-references await M3.
+- Interaction · KWin X11 and native Wayland. Tools → Annotation opened both tables, Shift and context Edit changed a range, Cancel discarded it, OK persisted custom numbers on Save All. Project Options and sheet dialog reflected the same automatic mode. Projects drag and Undo updated badges. Narrow layout retained actions. Remaining clipboard and alternate keyboard coverage listed in the review.

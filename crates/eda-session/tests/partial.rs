@@ -1412,3 +1412,83 @@ fn nested_snapshot_keeps_owner_history_without_source_folder_or_neighbor_archive
     fs::remove_dir_all(root)?;
     Ok(())
 }
+
+#[test]
+fn numbering_read_only_and_interrupted_save_retry() {
+    let root = std::env::temp_dir().join(format!("numbering-{}", Id::new_v4()));
+    let path = root.join("numbering.cfproj");
+    let s = load_project(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/power_io_hierarchical/power_io.edaproj"),
+    )
+    .unwrap();
+    save_all(&path, &s).unwrap();
+    let s = load_project(&path).unwrap();
+    let mut settings = eda_engine::numbering::load(&s.manifest, &s.schematic).unwrap();
+    settings.automatic = true;
+    settings.refresh();
+    let documents = settings
+        .order
+        .iter()
+        .enumerate()
+        .map(|(i, &id)| (id, format!("Document {i}")))
+        .collect();
+    let command = Command::NumberSheets {
+        edit: Box::new(eda_engine::numbering::Edit {
+            settings,
+            documents,
+        }),
+    };
+    let host = Host::start(&path, SessionMode::Visible).unwrap();
+    let c = Client::attach_as(&path, Origin::Desktop).unwrap();
+    let rev = c.request(Operation::ProjectGet).unwrap().project_revision;
+    let sheets: Vec<_> = s
+        .manifest
+        .documents
+        .iter()
+        .filter(|d| d.kind == Schematic)
+        .collect();
+    let locked = root.join(&sheets[1].path);
+    let prior = fs::metadata(&locked).unwrap().permissions();
+    let mut locked_mode = prior.clone();
+    locked_mode.set_readonly(true);
+    fs::set_permissions(&locked, locked_mode).unwrap();
+    assert_eq!(
+        c.execute(rev, command.clone())
+            .unwrap()
+            .error_code
+            .as_deref(),
+        Some("ReadOnly")
+    );
+    fs::set_permissions(&locked, prior).unwrap();
+    assert_eq!(c.execute(rev, command).unwrap().error_message, None);
+    let blocked = eda_format::history::member_dir(&root, &s.manifest, sheets[1].id).unwrap();
+    fs::create_dir_all(blocked.parent().unwrap()).unwrap();
+    fs::write(&blocked, b"history failure").unwrap();
+    let failed = c.request(Operation::SaveAll).unwrap();
+    assert!(failed.error_message.is_some());
+    let intent = eda_format::project_io::inspect_save_intent(&path)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        intent.iter().map(|i| i.state).collect::<Vec<_>>(),
+        ["target", "prior", "prior"]
+    );
+    fs::remove_file(blocked).unwrap();
+    assert_eq!(c.request(Operation::SaveAll).unwrap().error_message, None);
+    assert_eq!(
+        c.request(Operation::DocumentStatus).unwrap().result,
+        Some(serde_json::json!([]))
+    );
+    drop(host);
+    let reopened = load_project(&path).unwrap();
+    assert!(eda_engine::numbering::automatic(&reopened.manifest));
+    assert!(
+        reopened
+            .schematic
+            .sheets
+            .iter()
+            .all(|s| s.page.document_number.starts_with("Document "))
+    );
+    fs::remove_dir_all(root).unwrap();
+}

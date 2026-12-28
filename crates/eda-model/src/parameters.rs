@@ -76,7 +76,7 @@ impl Manifest {
         if sheet.page.title.is_empty() {
             page.title.clone_from(&sheet.name);
         }
-        if sheet.page.document_number.is_empty() {
+        if sheet.page.document_number.is_empty() && !sheet.page.document_blank {
             page.document_number = file.into();
         }
         page

@@ -322,6 +322,7 @@ pub fn parse_project(source: &str) -> Result<Manifest, FormatError> {
         return Err(FormatError::Invalid("Unknown constraint workflow".into()));
     }
     manifest.parameters().map_err(FormatError::Invalid)?;
+    eda_model::numbering::Numbering::read(&manifest).map_err(FormatError::Invalid)?;
     Ok(manifest)
 }
 
@@ -357,6 +358,7 @@ fn validate_panel(m: &Manifest) -> Result<(), FormatError> {
 pub fn write_project(manifest: &Manifest) -> Result<String, FormatError> {
     validate_panel(manifest)?;
     manifest.parameters().map_err(FormatError::Invalid)?;
+    eda_model::numbering::Numbering::read(manifest).map_err(FormatError::Invalid)?;
     let mut sections = manifest.extensions.clone();
     if !manifest.display_order.is_empty() || !manifest.addition_order.is_empty() {
         sections.insert(

@@ -7,6 +7,7 @@ pub mod directives;
 pub mod ids;
 pub mod marks;
 pub mod mechanical;
+pub mod numbering;
 pub mod outputs;
 pub mod parameters;
 pub mod pcb;

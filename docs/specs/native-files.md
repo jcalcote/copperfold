@@ -595,3 +595,9 @@ Field 23 stores standalone electrical placements’ imported assembly flags as r
 ### Free mechanical bodies · 2026-12-27
 
 [M11](015-m11.md) · [ADR 0194](../adr/0194-board-assembly-bodies.md). Board/Data 40 field 31 stores the required assembly when nonempty. Its absence denotes no free bodies or scoped clearance rules. Body identity, source basename, accepted STEP data, link flag, board position and side, millidegree rotations, mirror flags, signed micrometer standoff, opacity, visibility and lock travel with the board. Scope references retain IDs on deletion to avoid accidental retargeting. The local refresh path, parsed meshes and computed clearance results are outside the file.
+
+## Sheet numbering · 2026-12-27
+
+[ADR 0195](../adr/0195-sheet-numbering.md) · [SCH-016](016-m02.md). The manifest extension `extension.copperfold.numbering` stores the numbering record in `data` as quoted JSON. Logical order and numbers use sheet IDs. Compiled order and overrides use occurrence IDs derived through the hierarchy. Display labels, path strings and row indices are never keys. An absent section preserves legacy pagination. Omitted numbering differs from an explicit empty string.
+
+Schematic Main tag 1, field 34 is an optional Boolean marking an intentionally empty document number. Omit when false. When the number is empty and this flag is absent, retain the historical document filename fallback. The project extension stores no competing document number.

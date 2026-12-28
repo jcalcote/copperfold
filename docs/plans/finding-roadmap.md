@@ -4,7 +4,7 @@ The [retrospective register](deferred-capabilities.md) supplies the user impact,
 
 ## 0.16.0 engineering revisions
 
-[Revision sequence](0.16.0.md). Eleven initial closure candidates span logical and physical numbering (DC-008, DC-050, DC-329, DC-447), per-channel variants (DC-103, DC-104), constraint transfer (DC-068), jobs and reports (DC-101, DC-102), fabrication (DC-130) and historical comparison (DC-151). Keep each original assignment until its closure check passes independently.
+[Revision sequence](0.16.0.md). Twelve initial closure candidates span logical and physical numbering (DC-008, DC-050, DC-062, DC-329, DC-447), per-channel variants (DC-103, DC-104), constraint transfer (DC-068), jobs and reports (DC-101, DC-102), fabrication (DC-130) and historical comparison (DC-151). Keep each original assignment until its closure check passes independently.
 
 ## 0.14.0 desktop scope
 
@@ -227,7 +227,6 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-201 | Inspect closely spaced signals | Schematic | Verification | Required | Medium | M14 · Schematic wiring | - |
 | DC-202 | Exchange schematic coordinates | Schematic | Advanced | Desirable | Medium | M14 · Schematic wiring | - |
 | DC-283 | Report live schematic violations | Rules | Fundamental | Required | Large | M14 · Schematic wiring | - |
-| DC-008 | Number sheets by position | Schematic | Usability | Desirable | Medium | M15 · Hierarchy and annotation | - |
 | DC-009 | Retarget one shared sheet | Schematic | Fundamental | Desirable | Large | M15 · Hierarchy and annotation | - |
 | DC-050 | Maintain document numbering | Schematic | Usability | Desirable | Medium | M15 · Hierarchy and annotation | - |
 | DC-059 | Convert parts to hierarchy | Schematic | Advanced | Desirable | Large | M15 · Hierarchy and annotation | - |

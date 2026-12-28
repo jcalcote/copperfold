@@ -541,3 +541,34 @@ fn duplicate_and_ordinary_paste_block_conflicting_label_without_dropping_preview
         app.block_editor.cancel();
     }
 }
+
+#[test]
+fn numbering_is_not_copied_into_a_clipboard_template() {
+    let s = eda_engine::fixture::power_io();
+    let mut settings = eda_engine::numbering::load(&s.manifest, &s.schematic).unwrap();
+    settings
+        .numbers
+        .insert(s.schematic.sheets[0].id, "PRIVATE-SHEET-IDENTITY".into());
+    let mut engine = Engine::new(s);
+    engine
+        .execute(
+            engine.revision(),
+            Command::NumberSheets {
+                edit: Box::new(eda_engine::numbering::Edit {
+                    settings,
+                    ..Default::default()
+                }),
+            },
+        )
+        .unwrap();
+    let s = engine.snapshot();
+    let mut clip = Native::capture(s, &[s.schematic.components[0].id], s.manifest.id).unwrap();
+    clip.seal(s, true).unwrap();
+    assert!(clip.marker.starts_with(SVG));
+    assert!(!clip.marker.contains("PRIVATE-SHEET-IDENTITY"));
+    assert!(
+        s.manifest
+            .extensions
+            .contains_key(eda_engine::numbering::SECTION)
+    );
+}

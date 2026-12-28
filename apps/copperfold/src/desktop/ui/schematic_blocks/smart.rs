@@ -78,8 +78,13 @@ impl Native {
         page.page.title.clear();
         page.page.revision.clear();
         page.page.document_number.clear();
+        page.page.document_blank = false;
         page.page.drawn_by.clear();
         state.manifest.documents.clear();
+        state
+            .manifest
+            .extensions
+            .remove(eda_engine::numbering::SECTION);
         let print = eda_engine::publishing::Print {
             sheets: vec![page.id],
             ..Default::default()

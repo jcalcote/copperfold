@@ -981,6 +981,10 @@ fn catalog_save_links(before: &ProjectState, after: &ProjectState) -> Vec<(Id, I
 
 pub(crate) fn save_group(saved: &ProjectState, current: &ProjectState, ids: &[Id]) -> Vec<Id> {
     let mut result: BTreeSet<_> = ids.iter().copied().collect();
+    let numbered = crate::numbering::linked(saved, current);
+    if numbered.iter().any(|id| result.contains(id)) {
+        result.extend(numbered);
+    }
     // Saving a completed board swap also saves the changed sub-part assignments.
     if saved.pcb != current.pcb {
         let previous: HashMap<_, _> = saved

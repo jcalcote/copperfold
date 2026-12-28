@@ -267,7 +267,7 @@ fn known_fields(kind: u8, stream: &str, tag: u16) -> Option<&'static [u16]> {
     match (kind, stream, tag) {
         (1, "Main", 1) => Some(&[
             1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24,
-            25, 26, 27, 28, 29, 30, 31, 32, 33,
+            25, 26, 27, 28, 29, 30, 31, 32, 33, 34,
         ]),
         (1, "Main", 7) => Some(&[1, 2, 3, 4, 5, 6, 7, 8]),
         (1, "Main", 8 | 9) => Some(&[1, 2, 3, 4, 5, 6, 7]),
@@ -524,6 +524,12 @@ pub fn encode_schematic(model: &Schematic) -> Result<NativeDocument, FormatError
             appearance(&mut fields, 21, &sheet.net_colors)?;
         }
         let page = &sheet.page;
+        if page.document_blank {
+            fields.push(Field {
+                required: false,
+                ..boolean(34, true)
+            });
+        }
         if !page.appearance.plain() {
             appearance(&mut fields, 27, &page.appearance)?;
         }
@@ -776,6 +782,7 @@ pub fn decode_schematic(doc: &NativeDocument) -> Result<Schematic, FormatError> 
                 }
                 let mut page = PageStyle {
                     appearance: read_appearance(row, 27)?,
+                    document_blank: read_optional_bool(row, 34)?.unwrap_or(false),
                     ..Default::default()
                 };
                 for field in row.fields.iter().filter(|f| (6..=18).contains(&f.id)) {
@@ -805,7 +812,9 @@ pub fn decode_schematic(doc: &NativeDocument) -> Result<Schematic, FormatError> 
                 }
                 let width = read_number(row, 2)?;
                 let height = read_number(row, 3)?;
-                if page != PageStyle::default() && !page.fits(width, height) {
+                if page.document_blank && !page.document_number.is_empty()
+                    || page != PageStyle::default() && !page.fits(width, height)
+                {
                     return Err(FormatError::Invalid("sheet page options".into()));
                 }
                 model.sheets.push(Sheet {

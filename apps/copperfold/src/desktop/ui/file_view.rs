@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 #[serde(default)]
 pub(super) struct Options {
     position: bool,
+    numbers: bool,
     pub paths: bool,
     pub vcs: bool,
     pub hierarchy: bool,
@@ -21,6 +22,7 @@ impl Default for Options {
     fn default() -> Self {
         Self {
             position: false,
+            numbers: true,
             paths: true,
             vcs: true,
             hierarchy: true,
@@ -59,11 +61,7 @@ impl Options {
         ui.checkbox(&mut self.position, "Show project position");
         ui.checkbox(&mut self.paths, "Show full path hints");
         ui.checkbox(&mut self.vcs, "Show VCS status");
-        ui.add_enabled(
-            false,
-            egui::Checkbox::new(&mut false, "Automatic sheet numbers"),
-        );
-        ui.small("Project sheet numbering is not available yet.");
+        ui.checkbox(&mut self.numbers, "Automatic sheet numbers");
         ui.checkbox(&mut self.hierarchy, "Show Project Structure");
         ui.checkbox(&mut self.folders, "Show Document Structure");
         choose(
@@ -110,6 +108,11 @@ impl Options {
 impl DesktopApp {
     pub(super) fn decorate(&self, id: Id, label: &mut String) {
         let f = self.preferences.files;
+        if f.numbers
+            && let Some(number) = self.documents.nav.insight.numbers.get(&id)
+        {
+            label.insert_str(0, &format!("[{number}] "));
+        }
         if f.position
             && let Some(i) = self.documents.nav.insight.positions.get(&id)
         {
@@ -193,6 +196,22 @@ impl DesktopApp {
             .iter()
             .copied()
             .collect::<HashSet<_>>();
+        let numbers = &self.documents.nav.insight.numbers;
+        if !numbers.is_empty() {
+            let mut numbered: Vec<_> = items
+                .iter()
+                .filter(|m| numbers.contains_key(&m.id))
+                .cloned()
+                .collect();
+            numbered.sort_by_key(|m| numbers[&m.id]);
+            for (slot, row) in items
+                .iter_mut()
+                .filter(|m| numbers.contains_key(&m.id))
+                .zip(numbered)
+            {
+                *slot = row;
+            }
+        }
         match f.sort {
             1 => items.reverse(),
             2 => items.sort_by_cached_key(|m| m.name.to_lowercase()),

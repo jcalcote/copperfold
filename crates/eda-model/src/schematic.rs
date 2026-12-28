@@ -457,6 +457,9 @@ pub struct PageStyle {
     pub show_zones: bool,
     pub title_block: bool,
     pub title: String,
+    /// Distinguish an intentional blank from legacy file-name fallback.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub document_blank: bool,
     pub document_number: String,
     pub revision: String,
     pub drawn_by: String,
@@ -473,6 +476,7 @@ impl Default for PageStyle {
             show_zones: true,
             title_block: true,
             title: String::new(),
+            document_blank: false,
             document_number: String::new(),
             revision: String::new(),
             drawn_by: String::new(),

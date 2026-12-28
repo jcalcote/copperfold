@@ -508,7 +508,12 @@ pub enum Command {
         reason: String,
         enabled: bool,
     },
+    NumberSheets {
+        edit: Box<crate::numbering::Edit>,
+    },
     SetProjectOptions {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        automatic: Option<bool>,
         #[serde(default)]
         buses: Option<eda_model::project::BusOptions>,
         #[serde(default)]
@@ -1678,6 +1683,8 @@ impl Engine {
         single: bool,
         resume: bool,
     ) -> Result<(), eda_format::FormatError> {
+        crate::numbering::check_group(&self.saved, &self.state, ids)
+            .map_err(eda_format::FormatError::Invalid)?;
         // A documentation edit (including a legacy job migration) can create
         // named members without going through the new-document dialog. Only
         // the linked manifest save may authorize those first publications.
@@ -1733,6 +1740,7 @@ impl Engine {
 
     /// Validate the entire proposed discard together, including cross-document references.
     pub fn prepare_discard(&self, ids: &[Id]) -> Result<PreparedDiscard, String> {
+        crate::numbering::check_group(&self.saved, &self.state, ids)?;
         let mut next = self.state.clone();
         let mut ids = ids.to_vec();
         if ids.contains(&self.state.manifest.id) {
@@ -4649,7 +4657,9 @@ fn apply_reporting(
             crate::reporting::set_waiver(state, key, reason, enabled, author)?;
             Ok((vec![state.manifest.id], vec![state.manifest.id], vec![]))
         }
+        Command::NumberSheets { edit } => crate::numbering::apply(state, *edit),
         Command::SetProjectOptions {
+            automatic,
             buses,
             parameters,
             modes,
@@ -4679,6 +4689,9 @@ fn apply_reporting(
                 crate::reporting::set(&mut next, &key, mode)?;
             }
             state.manifest = next;
+            if let Some(enabled) = automatic {
+                crate::numbering::set_automatic(state, enabled)?;
+            }
             Ok((vec![state.manifest.id], vec![state.manifest.id], vec![]))
         }
         Command::SetProjectParameters { parameters } => {
@@ -6753,6 +6766,9 @@ fn apply_reporting(
                 .ok_or(EngineError::UnknownId)?;
             sheet.width = width_native;
             sheet.height = height_native;
+            let mut page = page;
+            page.document_blank = page.document_number.is_empty()
+                && (sheet.page.document_blank || !sheet.page.document_number.is_empty());
             sheet.page = page;
             Ok((vec![sheet_id], vec![state.schematic.id], vec![]))
         }

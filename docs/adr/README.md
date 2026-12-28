@@ -197,3 +197,4 @@ Each dated ADR records a decision, its reason, consequences, and the specificati
 | [0192](0192-update-activation.md) | Switch the stable application entry after a verified sibling acknowledges startup. |
 | [0193](0193-hatch-contact-policy.md) | Store automatic hatch contacts with the pour to keep prior artwork reproducible. |
 | [0194](0194-board-assembly-bodies.md) | Own independent STEP occurrences in the PCB, retain accepted geometry offline and distinguish actual fit from bounds. |
+| [0195](0195-sheet-numbering.md) | Keep sheet numbering and compiled overrides separate from board identities. |

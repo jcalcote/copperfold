@@ -1907,6 +1907,18 @@ fn dispatch_editor(
             expected_revision,
             command,
         } => {
+            if matches!(
+                command.as_ref(),
+                eda_engine::Command::NumberSheets { .. }
+                    | eda_engine::Command::SetProjectOptions {
+                        automatic: Some(_),
+                        ..
+                    }
+            ) && let Err(e) =
+                eda_engine::numbering::writable(&engine.snapshot().manifest, manifest_path)
+            {
+                return Response::error(request.request_id, revision, "ReadOnly", e);
+            }
             let comparison = match command.as_ref() {
                 eda_engine::Command::ApplyEco {
                     proposal,

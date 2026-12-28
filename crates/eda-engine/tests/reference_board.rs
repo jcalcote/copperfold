@@ -2743,6 +2743,7 @@ fn sheet_page_edit_roundtrips_and_undo_restores_the_original_drawing() {
         show_zones: false,
         title_block: true,
         title: "Power distribution".into(),
+        document_blank: false,
         document_number: "P-24".into(),
         revision: "C".into(),
         drawn_by: "EE".into(),

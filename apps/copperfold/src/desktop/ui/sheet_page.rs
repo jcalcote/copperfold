@@ -41,6 +41,7 @@ impl From<&Sheet> for PageFormat {
 impl PageFormat {
     pub(super) fn template(&self) -> Self {
         let mut t = self.clone();
+        t.style.document_blank = false;
         for field in [
             &mut t.style.title,
             &mut t.style.document_number,
@@ -72,6 +73,7 @@ impl PageFormat {
         }
     }
     fn apply_template(&mut self, mut style: Self) {
+        style.style.document_blank = self.style.document_blank;
         style.style.title.clone_from(&self.style.title);
         style
             .style
@@ -525,6 +527,7 @@ fn save_page(path: &std::path::Path, page: &PageFormat) -> anyhow::Result<()> {
     // field starts with '='. Defaults keep their separate expression rules.
     format.style.title.clear();
     format.style.document_number.clear();
+    format.style.document_blank = false;
     format.style.drawn_by.clear();
     format.style.revision.clear();
     let bytes = serde_json::to_vec_pretty(&format)?;
@@ -845,12 +848,11 @@ fn graph_paper_tracks_snap_or_explicit_pitch_and_preserves_phase() {
 }
 
 pub(super) fn draw(
-    manifest: &eda_model::Manifest,
+    title: eda_engine::numbering::Title,
     p: &egui::Painter,
     view: &View,
     sheet: &Sheet,
-    file: &str,
-    pagination: (usize, usize),
+
     wiring: &wire_settings::Settings,
 ) {
     let (paper, frame) = page_rects(view, sheet);
@@ -938,7 +940,7 @@ pub(super) fn draw(
         }
     }
     if sheet.page.title_block {
-        let page = manifest.sheet_title_block(sheet, file);
+        let page = title.page;
         let size = Vec2::new(
             (77. * scale).min(frame.width()),
             (14. * scale).min(frame.height()),
@@ -988,7 +990,7 @@ pub(super) fn draw(
             0.47,
             row,
             block.bottom(),
-            if sheet.page.document_number.is_empty() {
+            if title.file_number {
                 "DOCUMENT"
             } else {
                 "NUMBER"
@@ -996,14 +998,7 @@ pub(super) fn draw(
             number,
         );
         cell(0.47, 0.76, row, block.bottom(), "DRAWN BY", &page.drawn_by);
-        cell(
-            0.76,
-            1.,
-            row,
-            block.bottom(),
-            "SHEET",
-            &format!("{} / {}", pagination.0, pagination.1),
-        );
+        cell(0.76, 1., row, block.bottom(), "SHEET", &title.pagination);
     }
 }
 

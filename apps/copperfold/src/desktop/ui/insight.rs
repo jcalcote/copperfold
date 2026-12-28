@@ -675,6 +675,7 @@ fn visible_page<T>(
 /// membership changes. Sheet indices refer to the unprojected schematic.
 #[derive(Default)]
 pub(super) struct Index {
+    pub numbers: HashMap<Id, usize>,
     pub positions: HashMap<Id, usize>,
     pub display: HashMap<Id, usize>,
     pub missing: std::collections::BTreeSet<String>,
@@ -754,6 +755,19 @@ impl Index {
                 .any(|v| v.kind == DocumentKind::Drawing)
                 .then(|| Arc::new(state.clone())),
             parents,
+            numbers: if eda_engine::numbering::automatic(m)
+                && let Ok(n) = eda_engine::numbering::load(m, &state.schematic)
+            {
+                let mut badges = HashMap::new();
+                for (i, id) in n.order.iter().enumerate() {
+                    if let Some(page) = state.schematic.sheets.iter().find(|p| p.id == *id) {
+                        badges.entry(state.schematic.file_id(page)).or_insert(i + 1);
+                    }
+                }
+                badges
+            } else {
+                HashMap::new()
+            },
             positions,
             display,
             docs,

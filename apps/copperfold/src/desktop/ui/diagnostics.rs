@@ -894,6 +894,7 @@ impl DesktopApp {
                         "ECO Generation",
                         "Class Generation",
                         "Bus Aliases",
+                        "Options",
                     ]
                     .into_iter()
                     .enumerate()
@@ -915,7 +916,9 @@ impl DesktopApp {
                 if !draft.error.is_empty() {
                     ui.colored_label(Color32::LIGHT_RED, &draft.error);
                 }
-                if self.diagnostics.page == 6 {
+                if self.diagnostics.page == 7 {
+                    ui.checkbox(&mut draft.automatic, "Automatic Sheet Numbering");
+                } else if self.diagnostics.page == 6 {
                     draft.buses.aliases(ui,self.documents.full_schematic.as_ref().unwrap_or(&state.schematic),&state.symbols);
                 } else if self.diagnostics.page == 5 {
                     draft.buses.generation(ui);
@@ -965,8 +968,15 @@ impl DesktopApp {
             .then_some(draft.net_colors);
             let buses = (draft.buses.options != state.manifest.bus_options())
                 .then(|| draft.buses.options.clone());
-            if (!pending && modes.is_empty() && net_colors.is_none() && buses.is_none())
+            let automatic = (draft.automatic != eda_engine::numbering::automatic(&state.manifest))
+                .then_some(draft.automatic);
+            if (automatic.is_none()
+                && !pending
+                && modes.is_empty()
+                && net_colors.is_none()
+                && buses.is_none())
                 || self.execute_result(Command::SetProjectOptions {
+                    automatic,
                     buses,
                     net_colors,
                     parameters: pending.then_some(parameters),

@@ -727,7 +727,9 @@ impl DesktopApp {
             && drag.2.session_id == self.session()
             && drag.0 != id
         {
-            if self.preferences.files.sort != 0 || drag.1 != group {
+            let badges = &self.documents.nav.insight.numbers;
+            let order = badges.get(&drag.0).copied().zip(badges.get(&id).copied());
+            if self.preferences.files.sort != 0 || drag.1 != group && order.is_none() {
                 self.status = "Reorder requires ascending project order in the same folder".into();
                 return;
             }
@@ -742,6 +744,38 @@ impl DesktopApp {
                 y,
                 (2., ui.visuals().selection.stroke.color),
             );
+            if let Some((from, to)) = order {
+                self.status = "Reorder automatic sheet numbers · Esc cancels".into();
+                if r.dnd_release_payload::<Drag>().is_some()
+                    && let Some(state) = &self.state
+                {
+                    if Some(drag.2) != self.revision {
+                        self.status = "Sheet order has changed. Drag again.".into();
+                        return;
+                    }
+                    let full = self
+                        .documents
+                        .full_schematic
+                        .as_ref()
+                        .unwrap_or(&state.schematic);
+                    match eda_engine::numbering::load(&state.manifest, full) {
+                        Ok(mut settings) => {
+                            let index = to - 1 + usize::from(after) - usize::from(from < to);
+                            let moved = settings.order.remove(from - 1);
+                            settings.order.insert(index, moved);
+                            settings.refresh();
+                            self.execute_result(Command::NumberSheets {
+                                edit: Box::new(eda_engine::numbering::Edit {
+                                    settings,
+                                    ..Default::default()
+                                }),
+                            });
+                        }
+                        Err(e) => self.status = e.to_string(),
+                    }
+                }
+                return;
+            }
             if r.dnd_release_payload::<Drag>().is_some()
                 && let Err(e) = self.save_membership(
                     drag.2,

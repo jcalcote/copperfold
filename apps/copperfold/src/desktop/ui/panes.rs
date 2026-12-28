@@ -52,10 +52,12 @@ impl DesktopApp {
         selection: &Selection,
     ) -> captions::SheetHits {
         if let Some(sheet) = state.schematic.sheets.first() {
-            sheet_page::draw(
+            let title = eda_engine::numbering::title(
                 &state.manifest,
-                painter,
-                view,
+                self.documents
+                    .full_schematic
+                    .as_ref()
+                    .unwrap_or(&state.schematic),
                 sheet,
                 &self.document_name(sheet.file.map_or(Tab::Schematic, |f| Tab::Child(f.0))),
                 self.documents.full_schematic.as_ref().map_or(
@@ -67,8 +69,9 @@ impl DesktopApp {
                         )
                     },
                 ),
-                &self.preferences.wiring,
+                self.documents.hierarchy.compiled,
             );
+            sheet_page::draw(title, painter, view, sheet, &self.preferences.wiring);
         }
         let channel = self.color_channel();
         let exact = state.manifest.exact_names();

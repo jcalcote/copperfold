@@ -894,7 +894,7 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
                         "columns":{"type":"integer","minimum":1,"maximum":99},"rows":{"type":"integer","minimum":1,"maximum":26},
                         "origin":{"enum":["top_left","top_right","bottom_left","bottom_right"]},
                         "margins":{"type":"array","minItems":4,"maxItems":4,"items":{"type":"integer","minimum":0}},
-                        "show_zones":{"type":"boolean"},"title_block":{"type":"boolean"},"title":{"type":"string"},"document_number":{"type":"string"},"revision":{"type":"string"},"drawn_by":{"type":"string"},"appearance":{"type":"object"}
+                        "show_zones":{"type":"boolean"},"title_block":{"type":"boolean"},"title":{"type":"string"},"document_number":{"type":"string"},"document_blank":{"type":"boolean"},"revision":{"type":"string"},"drawn_by":{"type":"string"},"appearance":{"type":"object"}
                     }})
                 }
                 _ => {}

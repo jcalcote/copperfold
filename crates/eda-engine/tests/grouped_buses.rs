@@ -68,6 +68,7 @@ fn pairs(s: &ProjectState) -> Vec<String> {
 }
 fn settings(options: BusOptions) -> Command {
     Command::SetProjectOptions {
+        automatic: None,
         buses: Some(options),
         net_colors: None,
         parameters: None,

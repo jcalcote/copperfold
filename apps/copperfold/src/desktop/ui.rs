@@ -123,6 +123,7 @@ mod drill_plots;
 mod drop_feedback;
 mod exchange;
 mod missing;
+mod numbering;
 mod pad_masks;
 mod panel_groups;
 mod panel_tools;
@@ -820,6 +821,7 @@ pub struct DesktopApp {
     board_edge: Option<(board_shape::Handle, Vec<Point>)>,
     wire_vertices: Option<vertices::Vertices>,
     annotate: Option<annotation::Draft>,
+    numbering: Option<numbering::Draft>,
     annotation_settings: Option<annotation::Settings>,
     git: source_control::Panel,
     releaser: Option<releaser::Panel>,
@@ -1172,6 +1174,7 @@ impl DesktopApp {
             board_edge: None,
             wire_vertices: None,
             annotate: None,
+            numbering: None,
             annotation_settings: None,
             git: Default::default(),
             releaser: None,
@@ -1838,6 +1841,7 @@ impl DesktopApp {
                 Command::ApplyEco { .. }
                     | Command::SetDocumentation { .. }
                     | Command::SetProjectOptions { .. }
+                    | Command::NumberSheets { .. }
                     | Command::SetProjectParameters { .. }
             )
             && !matches!(&command,Command::SetSchematicAppearance{edits} if edits.iter().all(|e|matches!(e,eda_engine::appearance::Edit::Net{..}|eda_engine::appearance::Edit::ClearNets)))
@@ -3026,6 +3030,8 @@ impl DesktopApp {
                 if self.tab.is_schematic() && active {
                     ui.menu_button("Annotation", |ui| {
                         self.annotation_menu(ui);
+                        ui.separator();
+                        self.number_menu(ui);
                     });
                 }
                 if active
@@ -10127,6 +10133,7 @@ impl eframe::App for DesktopApp {
         self.selected_length_dialog(ui.ctx());
         self.vertex_dialog(ui.ctx());
         self.annotation_dialog(ui.ctx());
+        self.number_dialog(ui.ctx());
         self.project_library_dialog(ui.ctx());
         if self.model_wizard.is_none() {
             self.component_editor_dialog(ui.ctx());

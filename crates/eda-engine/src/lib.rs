@@ -52,6 +52,7 @@ pub mod kicad_project;
 pub mod library;
 pub mod multipart;
 pub mod multipart_modes;
+pub mod numbering;
 pub mod queries;
 pub mod reporting;
 pub mod route_nodes;
