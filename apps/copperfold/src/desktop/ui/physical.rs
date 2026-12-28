@@ -607,11 +607,38 @@ impl Editor {
         let base = eda_engine::checks::constraints(s);
         let r = eda_engine::checks::physical::resolve(s, id, layer.bit(), &base);
         let v = &r.settings;
-        if let Ok(cells) = eda_engine::requirements::scoped(&s.pcb.applied_constraints, id) {
+        let rows = &s.pcb.applied_constraints;
+        for c in rows {
+            if let Some(g) = eda_engine::requirements::group(c)
+                && (c.scope_kind == "project" || g.nets.contains(&id))
+            {
+                let set = g
+                    .set
+                    .and_then(|k| eda_engine::requirements::definition(rows, k))
+                    .map_or(String::new(), |g| format!(" · Constraint Set {}", g.name));
+                ui.label(format!("{}{} · {}", g.name, set, g.comment))
+                    .on_hover_text(format!(
+                        "Scope {} · compiled {:?} · PCB {:?}",
+                        c.scope_id, g.compiled, g.nets
+                    ));
+            }
+        }
+        if let Ok(mut cells) = eda_engine::requirements::scoped_on(rows, id, Some(layer)) {
+            for (v, p) in cells
+                .iter_mut()
+                .zip(eda_engine::requirements::project_cells(rows, Some(layer)))
+            {
+                if v.is_none() {
+                    *v = p;
+                }
+            }
             ui.label(format!(
                 "Source widths · min / preferred / max · {}",
                 cells
-                    .map(|v| v.map_or("All Nets".to_owned(), |(_, name)| name))
+                    .map(|v| v.map_or("Default".to_owned(), |(v, name)| format!(
+                        "{name} {} mm",
+                        super::requirements::length(v, true)
+                    )))
                     .join(" / ")
             ));
         }

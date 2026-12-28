@@ -429,7 +429,9 @@ pub fn unavailable(
     if id == "DRC_TRACK_WIDTH_MAX"
         && s.pcb.applied_constraints.iter().any(|c| {
             (c.scope_kind == "net" && c.rule_id == id)
-                || crate::requirements::group(c).is_some_and(|g| g.width[2].is_some())
+                || crate::requirements::group(c).is_some_and(|g| {
+                    g.width[2].is_some() || g.layers.iter().any(|(_, w)| w[2].is_some())
+                })
         })
     {
         return None;

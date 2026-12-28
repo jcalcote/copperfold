@@ -437,6 +437,7 @@ fn requirements_template_preserves_class_and_refuses_lossy_override() -> Result<
         name: "Power".into(),
         nets: requirements::nets(&s).into_keys().take(2).collect(),
         width: [None, Some(196850), None],
+        ..Default::default()
     };
     let row = group.row(Id::new_v4(), false);
     s.manifest.constraints.push(row.clone());

@@ -51,6 +51,93 @@ impl Review {
     }
 }
 
+// Capture the actual scope contributions on each affected layer, including
+// overrides that intentionally stay at their old value after a set edit.
+fn set_impact(state: &ProjectState, key: Id) -> String {
+    use eda_engine::requirements::{self as req, Group};
+    let old = &state.pcb.applied_constraints;
+    let new = &state.manifest.constraints;
+    let before = req::definition(old, key);
+    let after = req::definition(new, key);
+    let users = old
+        .iter()
+        .chain(new)
+        .filter_map(|c| {
+            let g = req::group(c)?;
+            (g.set == Some(key)).then_some(c.scope_id)
+        })
+        .collect::<std::collections::BTreeSet<_>>();
+    let mut text = String::new();
+    let get = |rows: &[eda_model::Constraint], id| {
+        rows.iter()
+            .find(|c| c.scope_id == id && c.rule_id == req::GROUP)
+            .and_then(req::group)
+    };
+    for l in state
+        .pcb
+        .board
+        .layers()
+        .into_iter()
+        .filter(|l| state.pcb.board.signal(*l))
+    {
+        let layer = Some(l);
+        let values = |g: Option<&Group>, rows: &[eda_model::Constraint]| {
+            g.map_or([None; 3], |g| {
+                g.contributions(rows, layer).map(|x| x.map(|x| x.0))
+            })
+        };
+        let a = values(before.as_ref(), old);
+        let b = values(after.as_ref(), new);
+        for i in 0..3 {
+            if a[i] == b[i] {
+                continue;
+            }
+            let show = |n: Option<i64>| {
+                n.map_or("inherit".into(), |v| super::requirements::length(v, true))
+            };
+            let field = ["Min", "Preferred", "Max"][i];
+            text.push_str(&format!(
+                "\n{} · {field} {} to {} mm",
+                state.pcb.board.title(l),
+                show(a[i]),
+                show(b[i])
+            ));
+            for &id in &users {
+                let origin = get(old, id);
+                let target = get(new, id);
+                let Some(group) = target.as_ref().or(origin.as_ref()) else {
+                    continue;
+                };
+                let local = |g: &Group| g.width[i].is_some() || g.local(layer)[i].is_some();
+                let note = if target.as_ref().is_some_and(local) {
+                    " (local override)"
+                } else if origin.as_ref().is_some_and(local) {
+                    " (was local)"
+                } else {
+                    ""
+                };
+                let prior = values(origin.as_ref(), old)[i];
+                let next = values(target.as_ref(), new)[i];
+                text.push_str(&format!(
+                    "\n{} {} to {}{note}",
+                    group.name,
+                    show(prior),
+                    show(next)
+                ));
+            }
+        }
+    }
+    if text.is_empty() && !users.is_empty() {
+        let names = users
+            .into_iter()
+            .filter_map(|id| get(new, id).or_else(|| get(old, id)))
+            .map(|g| g.name)
+            .collect::<Vec<_>>();
+        text.push_str(&format!(" · Subscribers {}", names.join(", ")));
+    }
+    text
+}
+
 // Capture names at comparison time so deleted/renamed objects remain recognizable in the receipt.
 pub(super) fn describe(
     operation: &EcoOperation,
@@ -88,15 +175,56 @@ pub(super) fn describe(
                         .unwrap_or_else(|| id.to_string())
                 })
                 .collect::<Vec<_>>();
-            return format!(
-                "{} · {} · {} · width (mm) {}",
-                c.scope_kind,
-                g.name,
-                members.join(", "),
-                g.width
+            let show = |values: eda_engine::requirements::Width| {
+                values
                     .map(|v| v.map_or("inherit".into(), |v| super::requirements::length(v, true)))
                     .join(" / ")
+            };
+            let mut text = format!(
+                "{} · {} · {} · width (mm) {}",
+                match c.scope_kind.as_str() {
+                    eda_engine::requirements::SET => "Width Set",
+                    "source_net" => "Net",
+                    "class" => "Class",
+                    "project" => "Project",
+                    other => other,
+                },
+                g.name,
+                members.join(", "),
+                show(g.width)
             );
+            if c.scope_kind == eda_engine::requirements::SET
+                && let Some(s) = state
+            {
+                text.push_str(&set_impact(s, c.scope_id));
+            }
+            let shared = g.set.and_then(|id| {
+                state.and_then(|s| {
+                    let rows = if matches!(operation, EcoOperation::RemoveConstraint { .. }) {
+                        &s.pcb.applied_constraints
+                    } else {
+                        &s.manifest.constraints
+                    };
+                    eda_engine::requirements::definition(rows, id)
+                })
+            });
+            for rule in std::iter::once(&g).chain(shared.as_ref()) {
+                if !std::ptr::eq(rule, &g) {
+                    text.push_str(&format!(" · Set {} {}", rule.name, show(rule.width)));
+                }
+                for (l, w) in &rule.layers {
+                    let title = state.map_or_else(|| l.key(), |s| s.pcb.board.title(*l));
+                    text.push_str(&format!(" · {title} {}", show(*w)));
+                }
+            }
+            if !g.comment.is_empty() {
+                text.push_str(&format!(" · Comment {}", g.comment));
+            }
+            text.push_str(&format!(" · Scope {}", c.scope_id));
+            if let Some(id) = g.set {
+                text.push_str(&format!(" · Set {id}"));
+            }
+            return text;
         }
         let scope = if c.scope_kind == "net" {
             state
@@ -1058,6 +1186,77 @@ mod tests {
         assert_eq!(
             (executed.check, executed.done),
             (Status::Passed, Status::Done)
+        );
+    }
+    #[test]
+    fn requirements_set_impact_includes_unchanged_overrides_and_previous_definition() {
+        use eda_engine::requirements::{self as req, Group};
+        let mut state = eda_engine::fixture::power_io();
+        state.manifest.set_workflow(true);
+        let set = Id::new_v4();
+        let preferred = |n| [None, Some(eda_model::Microns::whole(n).native()), None];
+        let shared = |n| {
+            let mut c = Group {
+                name: "Shared".into(),
+                layers: vec![(Layer::TopCopper, preferred(n))],
+                stack: Some(req::Stack::new(&state.pcb)),
+                ..Default::default()
+            }
+            .row(set, false);
+            c.scope_kind = req::SET.into();
+            c
+        };
+        let old = shared(400);
+        let new = shared(450);
+        let rows = ["Power", "IO_IN", "IO_OUT"].map(|name| {
+            Group {
+                name: name.into(),
+                set: Some(set),
+                width: if name == "IO_IN" {
+                    preferred(400)
+                } else {
+                    [None; 3]
+                },
+                ..Default::default()
+            }
+            .row(Id::new_v4(), false)
+        });
+        state.pcb.applied_constraints = vec![old];
+        state.pcb.applied_constraints.extend(rows.clone());
+        state.manifest.constraints = vec![new.clone()];
+        state.manifest.constraints.extend(rows.clone());
+        let proposal = eda_engine::eco::propose(
+            &state,
+            eda_model::ProjectRevision {
+                session_id: Id::new_v4(),
+                sequence: 0,
+            },
+        );
+        let text = describe(
+            &EcoOperation::UpsertConstraint { constraint: new },
+            &proposal,
+            Some(&state),
+        )
+        .1;
+        for expected in [
+            "Top Layer",
+            "Power 0.4 to 0.45",
+            "IO_OUT 0.4 to 0.45",
+            "IO_IN 0.4 to 0.4 (local override)",
+        ] {
+            assert!(text.contains(expected), "{text}");
+        }
+        let removal = describe(
+            &EcoOperation::RemoveConstraint {
+                constraint_id: rows[0].id,
+            },
+            &proposal,
+            Some(&state),
+        )
+        .1;
+        assert!(
+            removal.contains("0.4") && !removal.contains("0.45"),
+            "{removal}"
         );
     }
 }

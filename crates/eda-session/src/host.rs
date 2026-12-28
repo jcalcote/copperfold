@@ -1697,7 +1697,12 @@ fn dispatch_editor(
                     "rows": s.manifest.constraints,
                     "nets": eda_engine::requirements::nets(s),
                     "pcb_nets": s.pcb.nets.iter().map(|n| (n.id, &n.name)).collect::<std::collections::BTreeMap<_,_>>(),
+                    "stack": eda_engine::requirements::Stack::linked(s),
                     "applied_rows": s.pcb.applied_constraints,
+                    "applied_widths": s.pcb.nets.iter().flat_map(|n|s.pcb.board.layers().into_iter().filter(|l|s.pcb.board.signal(*l)).map(move |l|{
+                        let v=eda_engine::checks::physical::settings(s,n.id,l.bit());
+                        serde_json::json!({"net":n.id,"layer":l,"name":s.pcb.board.title(l),"width":[Some(v.default_track_width),v.preferred_track_width,v.maximum_track_width]})
+                    })).collect::<Vec<_>>(),
                     "scope_ids": {
                         "project": "project_id",
                         "net": "PCB UUID from pcb_nets (constraints_set or legacy rows)",
@@ -1823,7 +1828,7 @@ fn dispatch_editor(
                 Response::ok(
                     request.request_id,
                     revision,
-                    serde_json::json!({"source_widths":eda_engine::requirements::scoped(&s.pcb.applied_constraints,net_id),"settings":r.settings,"dimensions_um":{"width":r.sizes[0],"diameter":r.sizes[1],"drill":r.sizes[2],"clearance":r.gap,"ring":r.ring},"profile":policy.profile(),"size_sources":{"width":r.sources[0].map(name),"diameter":r.sources[1].map(name),"drill":r.sources[2].map(name)},"overrides":{"width":name(r.width),"clearance":name(r.clearance),"diameter":name(r.diameter),"drill":name(r.drill)}}),
+                    serde_json::json!({"source_widths":eda_engine::requirements::scoped_on(&s.pcb.applied_constraints,net_id,Some(layer)),"project_widths":eda_engine::requirements::project_cells(&s.pcb.applied_constraints,Some(layer)),"settings":r.settings,"dimensions_um":{"width":r.sizes[0],"diameter":r.sizes[1],"drill":r.sizes[2],"clearance":r.gap,"ring":r.ring},"profile":policy.profile(),"size_sources":{"width":r.sources[0].map(name),"diameter":r.sources[1].map(name),"drill":r.sources[2].map(name)},"overrides":{"width":name(r.width),"clearance":name(r.clearance),"diameter":name(r.diameter),"drill":name(r.drill)}}),
                 )
             }
         }

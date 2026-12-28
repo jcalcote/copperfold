@@ -1,5 +1,6 @@
 //! Separate working copies for the project and PCB editors.
 use super::*;
+mod sets;
 mod widths;
 use eda_engine::requirements::{self as req, Group, WIDTH};
 use eda_model::{Constraint, Unit, routing::Policy, units::parse_length};
@@ -13,6 +14,7 @@ pub(super) struct Flow {
     pub active: Option<usize>,
     pub open: [bool; 2],
     source: Draft<Vec<Constraint>>,
+    source_stack: Option<req::Stack>,
     board: Draft<Policy>,
     cell_pending: bool,
     pub dialog: bool,
@@ -61,6 +63,7 @@ impl<T: Default + Clone + PartialEq> Draft<T> {
 }
 #[derive(Default)]
 struct Source {
+    studio: sets::Studio,
     rows: RowActions,
     filter: String,
     copied: Option<i64>,
@@ -168,6 +171,21 @@ impl Source {
             return false;
         }
         let id = cell.scope;
+        if let Some(i) = WIDTH.iter().position(|k| *k == cell.rule)
+            && self.studio.stack.is_some()
+        {
+            if value.is_some_and(|v| v <= 0) {
+                cell.error = "Use a positive width".into();
+                cell.focus = true;
+                return false;
+            }
+            if !self.studio.write_cell(rows, id, i, value) {
+                cell.error = "Missing scope. Refresh to review.".into();
+                return false;
+            }
+            self.edit = None;
+            return true;
+        }
         if id == project
             && value.is_some()
             && rows.iter().any(|c| {
@@ -259,12 +277,14 @@ impl Source {
                 "—".into()
             }
         });
+        let text = self.studio.range.take().unwrap_or(text);
         let effective = explicit.or_else(|| fallback.as_ref().map(|v| v.0));
         let scope = width.map_or(id, |v| v.0);
         let active = self
             .active
             .as_ref()
-            .is_some_and(|(at, rule)| *at == scope && rule == key);
+            .is_some_and(|(at, rule)| *at == scope && rule == key)
+            && self.studio.active_layer == self.studio.drawing;
         let invalid = width.is_some_and(|v| v.1)
             || (active && self.edit.as_ref().is_some_and(|c| !c.error.is_empty()));
         let text = if invalid {
@@ -274,7 +294,7 @@ impl Source {
         } else {
             egui::RichText::new(text)
         };
-        let mut button = egui::Button::new(text).selected(active);
+        let mut button = egui::Button::new(text).selected(active).frame(active);
         if invalid {
             button = button.stroke(egui::Stroke::new(1., Color32::LIGHT_RED));
         }
@@ -288,9 +308,65 @@ impl Source {
         let mut start = cell.clicked() || cell.double_clicked();
         let mut replacement = None;
         let unlocked = self.edit.as_ref().is_none_or(|c| c.text == c.initial);
+        if width.is_some() {
+            ui.painter().line_segment(
+                [cell.rect.left_top(), cell.rect.left_bottom()],
+                egui::Stroke::new(0.5, Color32::from_gray(86)),
+            );
+        }
+        if active
+            && self.edit.as_ref().is_some_and(|e| e.text.is_empty())
+            && ui.input(|i| i.events.contains(&egui::Event::Copy))
+            && let Some(v) = effective
+        {
+            self.copied = Some(v);
+            ui.ctx().copy_text(length(v, self.mm));
+        }
+        if active
+            && self.studio.keyboard
+            && !self.apply_cell
+            && !ui.ctx().text_edit_focused()
+            && self.edit.is_none()
+            && self.studio.dialog.is_none()
+        {
+            if ui.input(|i| i.events.contains(&egui::Event::Copy))
+                && let Some(v) = effective
+            {
+                self.copied = Some(v);
+                ui.ctx().copy_text(length(v, self.mm));
+            }
+            if let Some(text) = ui.input(|i| {
+                i.events.iter().find_map(|e| match e {
+                    egui::Event::Paste(t) => Some(t.clone()),
+                    _ => None,
+                })
+            }) {
+                replacement = Some(text);
+            }
+            start |= ui.input(|i| i.key_pressed(egui::Key::Enter));
+            self.studio.keyboard = false;
+        }
+        if width.is_some()
+            && self
+                .studio
+                .scopes
+                .get(&scope)
+                .is_some_and(|s| s.group.set.is_some())
+        {
+            let edge = cell.rect.right_top();
+            ui.painter().add(egui::Shape::convex_polygon(
+                vec![edge, edge - egui::vec2(6., 0.), edge + egui::vec2(0., 6.)],
+                if explicit.is_some() {
+                    Color32::GOLD
+                } else {
+                    Color32::LIGHT_BLUE
+                },
+                egui::Stroke::NONE,
+            ));
+        }
         cell.context_menu(|ui| {
             if let Some(v) = effective
-                && ui.button("Copy").clicked()
+                && ui.button("Copy Values").clicked()
             {
                 self.copied = Some(v);
                 ui.ctx().copy_text(length(v, self.mm));
@@ -301,7 +377,7 @@ impl Source {
                 return;
             }
             if let Some(v) = self.copied
-                && ui.button("Paste copied cell").clicked()
+                && ui.button("Paste Values").clicked()
             {
                 replacement = Some(length(v, self.mm));
                 ui.close();
@@ -310,6 +386,10 @@ impl Source {
                 replacement = Some(String::new());
                 ui.close();
             }
+            if width.is_some() {
+                let ids = self.targets(scope);
+                self.studio.menu(ui, &ids);
+            }
             if ui.button("Edit…").clicked() {
                 start = true;
                 ui.close();
@@ -317,10 +397,18 @@ impl Source {
         });
         if (start || replacement.is_some()) && unlocked {
             self.active = Some((scope, key.into()));
+            self.studio.active_layer = self.studio.drawing;
+            if width.is_some() {
+                self.selected = HashSet::from([scope]);
+            }
             let initial = explicit.map(|v| length(v, self.mm)).unwrap_or_default();
             self.apply_cell = replacement.is_some();
             self.edit = Some(Cell {
-                scope: id,
+                scope: if self.studio.stack.is_some() {
+                    scope
+                } else {
+                    id
+                },
                 rule: key.into(),
                 text: replacement.unwrap_or_else(|| initial.clone()),
                 initial,
@@ -332,33 +420,86 @@ impl Source {
         }
     }
     fn show(&mut self, ui: &mut egui::Ui, s: &ProjectState, d: &mut Draft<Vec<Constraint>>) {
+        self.studio.load(s, &d.value, &d.nets);
+        self.studio.keyboard =
+            self.edit.is_none() && self.class.is_none() && self.studio.comment.is_none();
+        ui.add_enabled_ui(self.studio.comment.is_none(), |ui| self.grid(ui, s, d));
+        if self.page == 1 && self.studio.stack.is_some() {
+            let targets = self
+                .studio
+                .comment
+                .as_ref()
+                .map(|x| x.0.clone())
+                .or_else(|| {
+                    self.active
+                        .as_ref()
+                        .filter(|(id, key)| {
+                            self.studio.scopes.contains_key(id) && WIDTH.contains(&key.as_str())
+                        })
+                        .map(|(id, _)| self.targets(*id))
+                });
+            if let Some(ids) = targets {
+                let pending = self.edit.as_ref().is_some_and(|c| c.text != c.initial);
+                ui.add_enabled_ui(!pending, |ui| self.studio.comments(ui, &mut d.value, &ids));
+            }
+        }
+    }
+    fn grid(&mut self, ui: &mut egui::Ui, s: &ProjectState, d: &mut Draft<Vec<Constraint>>) {
         let project = s.manifest.id;
         let rows = &mut d.value;
         let nets = &d.nets;
-        let managed = s.manifest.managed() == Some(true);
         let pending = self
             .edit
             .as_ref()
             .is_some_and(|entry| entry.initial != entry.text);
         ui.horizontal_wrapped(|ui| {
             for (i, k) in ["Clearances", "Physical", "Electrical"].iter().enumerate() {
-                ui.selectable_value(&mut self.page, i as u8, *k);
+                ui.add_enabled_ui(!pending, |ui| {
+                    ui.selectable_value(&mut self.page, i as u8, *k)
+                });
             }
             ui.checkbox(&mut self.defaults, "Show Default Values");
-            ui.menu_button("Properties", |ui| self.units(ui));
+            if self.page == 1 {
+                ui.add_enabled(
+                    !pending,
+                    egui::Checkbox::new(&mut self.studio.custom, "Custom only"),
+                );
+            }
+            ui.menu_button("Properties", |ui| {
+                self.units(ui);
+                if self.studio.stack.is_some()
+                    && ui
+                        .add_enabled(!pending, egui::Button::new("Constraint Sets…"))
+                        .clicked()
+                {
+                    self.studio.dialog =
+                        Some(sets::Dialog::List(self.studio.sets.keys().next().copied()));
+                    ui.close();
+                }
+            });
             ui.label(if self.mm { "mm" } else { "mil" });
         });
         ui.small("Explicit cells override (inherited values). Click to edit below, Enter to set, clear to inherit.");
         if self.page == 1 {
-            ui.horizontal(|ui| {
-                ui.label("Filter nets and classes");
-                ui.text_edit_singleline(&mut self.filter);
-                if ui.button("Clear").clicked() {
-                    self.filter.clear()
-                }
+            ui.add_enabled_ui(!pending, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Filter nets and classes");
+                    ui.text_edit_singleline(&mut self.filter);
+                    if ui.button("Clear").clicked() {
+                        self.filter.clear()
+                    }
+                    if ui.button("Expand All").clicked() {
+                        self.studio.collapsed = false;
+                        self.expanded.extend(self.studio.scopes.keys().copied());
+                    }
+                    if ui.button("Collapse All").clicked() {
+                        self.studio.collapsed = true;
+                        self.expanded.clear();
+                    }
+                })
             });
         }
-        let query = self.filter.trim().to_lowercase();
+
         let defaults = eda_model::RuleSettings::default();
         let project_value = |key: &str| {
             rows.iter()
@@ -367,8 +508,13 @@ impl Source {
         };
         egui::ScrollArea::both()
             .id_salt("source matrix")
+            .auto_shrink([false, true])
+            .max_width(ui.available_width())
             .max_height((ui.available_height() - 205.).max(95.))
             .show(ui, |ui| {
+                if self.page == 1 {
+                    ui.set_min_width(765.);
+                }
                 egui::Grid::new(("matrix", self.page))
                     .striped(true)
                     .show(ui, |ui| match self.page {
@@ -387,142 +533,7 @@ impl Source {
                             );
                             ui.end_row();
                         }
-                        1 => {
-                            for k in [
-                                "Width",
-                                "Min",
-                                "Preferred",
-                                "Max",
-                                "Via Style · Diameter",
-                                "Hole",
-                            ] {
-                                ui.strong(k);
-                            }
-                            ui.end_row();
-                            ui.strong("All Nets");
-                            WidthRow::new(s, rows, project, "All Nets", None).cells(ui, self);
-                            for key in ["VIA_DIAMETER_PREFERRED", "VIA_DRILL_PREFERRED"] {
-                                self.cell(ui, project, key, project_value(key), None, None);
-                            }
-                            ui.end_row();
-                            for c in rows.iter().filter(|c| c.scope_kind == "class") {
-                                if let Some(g) = req::group(c)
-                                    && g.name.to_lowercase().contains(&query)
-                                {
-                                    ui.horizontal(|ui| {
-                                        if ui
-                                            .small_button(format!(
-                                                "{} {}",
-                                                if self.expanded.contains(&c.scope_id) {
-                                                    "[-]"
-                                                } else {
-                                                    "[+]"
-                                                },
-                                                g.name
-                                            ))
-                                            .clicked()
-                                            && !self.expanded.insert(c.scope_id)
-                                        {
-                                            self.expanded.remove(&c.scope_id);
-                                        }
-                                        if ui
-                                            .add_enabled(
-                                                !pending,
-                                                egui::Button::new("Members…").small(),
-                                            )
-                                            .clicked()
-                                        {
-                                            self.edit = None;
-                                            self.class = Some((c.scope_id, g.clone()))
-                                        }
-                                    });
-                                    WidthRow::new(s, rows, c.scope_id, &g.name, Some(&g))
-                                        .cells(ui, self);
-                                    ui.end_row();
-                                    if self.expanded.contains(&c.scope_id) {
-                                        let mut members = g.nets.iter().collect::<Vec<_>>();
-                                        members.sort_by_key(|id| nets.get(id));
-                                        for &id in members {
-                                            if let Some(name) = nets.get(&id) {
-                                                ui.label(format!("    - {name}"));
-                                                WidthRow::new(s, rows, id, name, None)
-                                                    .cells(ui, self);
-                                            } else {
-                                                ui.colored_label(Color32::ORANGE, "Missing member");
-                                            }
-                                            ui.end_row();
-                                        }
-                                    }
-                                }
-                            }
-                            let mut sorted = nets.iter().collect::<Vec<_>>();
-                            sorted.sort_by_key(|(_, v)| *v);
-                            for (&id, name) in sorted {
-                                if !name.to_lowercase().contains(&query) {
-                                    continue;
-                                }
-                                let r = ui.selectable_label(self.selected.contains(&id), name);
-                                if self.rows.scroll && self.selected.contains(&id) {
-                                    r.scroll_to_me(Some(egui::Align::Center));
-                                    self.rows.scroll = false;
-                                }
-                                if r.clicked() {
-                                    self.rows.changed = true;
-                                    if !ui.input(|i| i.modifiers.command || i.modifiers.shift) {
-                                        self.selected.clear();
-                                    }
-                                    if !self.selected.insert(id) {
-                                        self.selected.remove(&id);
-                                    }
-                                }
-                                if managed {
-                                    r.context_menu(|ui| {
-                                        if ui.button("Cross Probe").clicked() {
-                                            self.rows.probe = Some(id);
-                                            ui.close();
-                                        }
-                                        ui.menu_button("Classes", |ui| {
-                                            ui.menu_button("Add Selected to Class", |ui| {
-                                                if ui
-                                                    .add_enabled(
-                                                        !pending,
-                                                        egui::Button::new("New Class"),
-                                                    )
-                                                    .clicked()
-                                                {
-                                                    if !self.selected.contains(&id) {
-                                                        self.selected = HashSet::from([id]);
-                                                    }
-                                                    self.edit = None;
-                                                    self.focus_class = true;
-                                                    self.class = Some((
-                                                        Id::new_v4(),
-                                                        Group {
-                                                            nets: self
-                                                                .selected
-                                                                .iter()
-                                                                .copied()
-                                                                .collect(),
-                                                            ..Default::default()
-                                                        },
-                                                    ));
-                                                    ui.close();
-                                                }
-                                            });
-                                        });
-                                    });
-                                }
-                                WidthRow::new(s, rows, id, name, None).cells(ui, self);
-                                ui.end_row();
-                            }
-                            for c in rows.iter().filter(|c| {
-                                c.scope_kind == "source_net" && !nets.contains_key(&c.scope_id)
-                            }) {
-                                ui.colored_label(Color32::ORANGE, "Missing net · review");
-                                ui.label(&c.value);
-                                ui.end_row();
-                            }
-                        }
+                        1 => self.physical_grid(ui, s, rows, nets, pending),
                         _ => {
                             for key in [
                                 "DRC_DRILL_COPPER",
@@ -597,13 +608,28 @@ impl Source {
             }
             let mut apply = false;
             let mut cancel = false;
-            let entry_id = ui.make_persistent_id(("source entry", c.scope, &c.rule, c.mm));
+            let entry_id = ui.make_persistent_id((
+                "source entry",
+                c.scope,
+                &c.rule,
+                c.mm,
+                self.studio.active_layer.map(|l| l.bit()),
+            ));
             c.apply_history(ui.ctx(), entry_id);
             ui.horizontal_wrapped(|ui| {
                 if let Some(row) = &width {
                     ui.strong(row.name());
                 }
-                ui.label(&c.rule);
+                if let Some(i) = WIDTH.iter().position(|k| *k == c.rule) {
+                    ui.label(
+                        self.studio
+                            .active_layer
+                            .map_or_else(|| "All layers".to_owned(), |l| s.pcb.board.title(l)),
+                    );
+                    ui.label(["Min Width", "Preferred Width", "Max Width"][i]);
+                } else {
+                    ui.label(&c.rule);
+                }
                 let r = ui.add(
                     egui::TextEdit::singleline(&mut c.text)
                         .id(entry_id)
@@ -647,8 +673,12 @@ impl Source {
         if self.page == 1
             && let Some(width) = width
         {
-            width.detail(ui, s, self);
+            width.detail(ui, s, self, rows);
         }
+        if self.studio.dialog.is_some() {
+            self.edit = None;
+        }
+        self.studio.dialogs(ui.ctx(), s, rows, self.mm);
         if let Some((id, g)) = &mut self.class {
             let mut close = false;
             surface::dialog(ui.ctx(), "class members").show(ui.ctx(), |ui| {
@@ -707,7 +737,10 @@ impl Source {
                         if let Some(i) = index {
                             rows[i].value = serde_json::to_string(g).unwrap()
                         } else {
-                            rows.push(g.row(*id, false))
+                            rows.push(g.row(*id, false));
+                            self.selected = HashSet::from([*id]);
+                            self.active = Some((*id, WIDTH[1].into()));
+                            self.studio.active_layer = None;
                         }
                         close = true;
                     }
@@ -738,6 +771,8 @@ impl Flow {
                         .as_ref()
                         .is_some_and(|c| c.text != c.initial)
                     || self.source_ui.class.is_some()
+                    || self.source_ui.studio.comment.is_some()
+                    || self.source_ui.studio.dialog.is_some()
             } else {
                 self.cell_pending || self.board.value != self.board.base
             }
@@ -772,6 +807,8 @@ impl DesktopApp {
     fn load_requirement(&mut self, i: usize) {
         let s = self.requirement_state();
         if i == 0 {
+            self.flow.source_stack = req::Stack::linked(&s);
+            self.flow.source_ui.studio = Default::default();
             self.flow.source.load(
                 s.manifest.constraints.clone(),
                 s.manifest.revision,
@@ -914,6 +951,7 @@ impl DesktopApp {
         if i == 0 {
             self.flow.source.revision != s.manifest.revision
                 || self.flow.source.nets != req::nets(s)
+                || self.flow.source_stack != req::Stack::linked(s)
         } else {
             self.flow.board.revision != s.pcb.revision
         }
@@ -941,6 +979,8 @@ impl DesktopApp {
             let before = d.value.clone();
             ensure!(
                 self.flow.source_ui.class.is_none()
+                    && self.flow.source_ui.studio.comment.is_none()
+                    && self.flow.source_ui.studio.dialog.is_none()
                     && self
                         .flow
                         .source_ui
@@ -1143,6 +1183,13 @@ impl DesktopApp {
             return;
         }
         let d = &mut self.flow;
+        if i == 0
+            && (d.source_ui.studio.dialog.is_some()
+                || d.source_ui.studio.comment.is_some()
+                || d.source_ui.class.is_some())
+        {
+            return;
+        }
         if i == 0
             && let Some(cell) = &mut d.source_ui.edit
         {
@@ -1352,7 +1399,13 @@ impl DesktopApp {
                 } else {
                     self.physical_ui.selected_nets.len()
                 };
-                ui.strong(format!("{count} nets selected"));
+                let noun = match (i, count) {
+                    (0, 1) => "scope",
+                    (0, _) => "scopes",
+                    (_, 1) => "net",
+                    _ => "nets",
+                };
+                ui.strong(format!("{count} {noun} selected"));
                 if ui.button("Clear Selection").clicked() {
                     if i == 0 {
                         self.flow.source_ui.selected.clear();
@@ -1543,6 +1596,7 @@ mod tests {
                 .map(|(&id, _)| id)
                 .collect(),
             width: Default::default(),
+            ..Default::default()
         };
         d.load(vec![g.row(id, false)], 1, nets);
         let mut source = Source {
@@ -1876,7 +1930,9 @@ impl DesktopApp {
                 HashSet::from([id]),
                 Some((origin, p.select, p.zoom, p.shade)),
             );
-        } else if std::mem::take(&mut actions.changed) {
+        } else if std::mem::take(&mut actions.changed)
+            && (board || ids.iter().all(|id| self.flow.source.nets.contains_key(id)))
+        {
             self.select_networks(board, ids, None);
         }
     }

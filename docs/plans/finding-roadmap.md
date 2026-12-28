@@ -161,7 +161,6 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-297 | Check adjacent-layer coupling | Rules | Advanced | Post-1.0 | Large | M07 · Interactive routing depth | - |
 | DC-298 | Limit vias by class | Rules | Advanced | Desirable | Medium | M07 · Interactive routing depth | - |
 | DC-176 | Transfer supply directives | Schematic | Advanced | Desirable | Medium | M08 · Constraint transfer | - |
-| DC-068 | Scope constraints by layer and set | Rules | Fundamental | Required | Large | M08 · Constraint transfer | - |
 | DC-222 | Transfer rule libraries | Rules | Advanced | Desirable | Large | M08 · Constraint transfer | - |
 | DC-232 | Define classes under blankets | Rules | Advanced | Desirable | Large | M08 · Constraint transfer | - |
 | DC-292 | Preserve impedance by layer | Rules | Advanced | Undecided | Large | M08 · Constraint transfer | - |
@@ -457,3 +456,4 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-517 | Edit compiled fields and customize population markings | Manufacturing | Advanced | Desirable | Large | M25 · Release and variants | - |
 | DC-518 | Review model-changing alternates | Manufacturing | Advanced | Desirable | Large | M25 · Release and variants | - |
 | DC-519 | Define nested variant inheritance | Manufacturing | Specialized | Post-1.0 | Large | M25 · Release and variants | - |
+| DC-520 | Share differential and composite physical rule sets | Rules | Advanced | Desirable | Large | M08 · Constraint transfer | - |

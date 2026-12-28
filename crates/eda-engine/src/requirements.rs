@@ -8,7 +8,10 @@ use eda_model::{Constraint, Id, ProjectState, Unit};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
-pub use eda_model::requirements::{GROUP, Group, WIDTH, group, number, scoped};
+pub use eda_model::requirements::{
+    GROUP, Group, SET, Stack, WIDTH, Width, definition, group, number, project_cells, scoped,
+    scoped_on, valid_width,
+};
 /// A name may change. A split, merge or changed pin set needs explicit review.
 pub fn nets(s: &ProjectState) -> BTreeMap<Id, String> {
     net_members(s)
@@ -144,27 +147,36 @@ fn width_ranges(
     rows: &[Constraint],
     map: impl IntoIterator<Item = (Id, String)>,
 ) -> Result<(), String> {
-    let defaults = WIDTH.map(|key| {
-        rows.iter()
-            .find(|c| c.scope_kind == "project" && c.rule_id == key)
-            .and_then(number)
-    });
+    let mut layers = vec![None];
+    for g in rows.iter().filter_map(group) {
+        for (l, _) in g.layers {
+            if !layers.contains(&Some(l)) {
+                layers.push(Some(l))
+            }
+        }
+    }
     for (id, name) in map.into_iter().chain([(Id::nil(), "All Nets".into())]) {
-        let cells = scoped(rows, id)?;
-        let mut limits = [0, 1, 2].map(|i| cells[i].as_ref().map(|v| v.0).or(defaults[i]));
-        limits[0] = Some(
-            cells[0]
-                .as_ref()
-                .map_or_else(|| inherited_minimum(s, &name, defaults[0]), |v| v.0),
-        );
-        if !limits.into_iter().flatten().is_sorted() {
-            let values = ["minimum", "preferred", "maximum"]
-                .into_iter()
-                .zip(limits)
-                .filter_map(|(label, width)| width.map(|v| format!("{label} {} mm", width_mm(v))))
-                .collect::<Vec<_>>()
-                .join(", ");
-            return Err(format!("{name} width conflict · {values}"));
+        for &layer in &layers {
+            let defaults = project_cells(rows, layer).map(|v| v.map(|v| v.0));
+            let cells = scoped_on(rows, id, layer)?;
+            let mut limits = [0, 1, 2].map(|i| cells[i].as_ref().map(|v| v.0).or(defaults[i]));
+            limits[0] = Some(
+                cells[0]
+                    .as_ref()
+                    .map_or_else(|| inherited_minimum(s, &name, defaults[0]), |v| v.0),
+            );
+            if !limits.into_iter().flatten().is_sorted() {
+                let values = ["minimum", "preferred", "maximum"]
+                    .into_iter()
+                    .zip(limits)
+                    .filter_map(|(label, width)| {
+                        width.map(|v| format!("{label} {} mm", width_mm(v)))
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let face = layer.map_or(String::new(), |l| format!(" · {}", s.pcb.board.title(l)));
+                return Err(format!("{name} width conflict · {values}{face}"));
+            }
         }
     }
     Ok(())

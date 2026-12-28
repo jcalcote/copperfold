@@ -776,50 +776,51 @@ fn project_constraints(state: &ProjectState) -> RuleSettings {
 }
 
 pub fn applied_widths(s: &ProjectState, id: Id, base: &RuleSettings) -> [Option<i64>; 3] {
-    let p = &s.pcb;
-    let minimum = if let Some(imported) = &p.board.pours.imported_rules
-        && !p.applied_constraints.iter().any(|c| {
-            c.rule_id == "DRC_TRACK_WIDTH" && (c.scope_kind == "project" || c.scope_id == id)
-        }) {
-        imported.min_track
-    } else {
-        route_width(s, id, base)
-    };
-    let mut widths = [
-        Some(minimum),
+    applied_on(s, id, base, None)
+}
+pub fn applied_on(
+    s: &ProjectState,
+    id: Id,
+    base: &RuleSettings,
+    layer: Option<eda_model::Layer>,
+) -> [Option<i64>; 3] {
+    let rows = &s.pcb.applied_constraints;
+    let project = crate::requirements::project_cells(rows, layer);
+    let mut values = [
+        Some(route_width(s, id, base)),
         base.preferred_track_width,
         base.maximum_track_width,
     ];
-    for c in s
-        .pcb
-        .applied_constraints
-        .iter()
-        .filter(|c| c.scope_kind == "net" && c.scope_id == id)
-    {
-        let slot = match c.rule_id.as_str() {
-            "TRACK_WIDTH_PREFERRED" => 1,
-            "DRC_TRACK_WIDTH_MAX" => 2,
-            _ => continue,
-        };
-        if let Ok(v) = parse_length(
-            &c.value,
-            if c.unit == "mil" {
-                Unit::Mil
-            } else {
-                Unit::Millimeter
-            },
-        ) {
-            widths[slot] = Some(v);
+    if s.manifest.managed().is_some() {
+        let name = s
+            .pcb
+            .nets
+            .iter()
+            .find(|n| n.id == id)
+            .map_or("", |n| n.name.as_str());
+        values[0] = Some(crate::requirements::inherited_minimum(
+            s,
+            name,
+            project[0].as_ref().map(|v| v.0),
+        ));
+        for i in 1..3 {
+            if let Some((v, _)) = project[i] {
+                values[i] = Some(v);
+            }
         }
+    } else if let Some(imported) = &s.pcb.board.pours.imported_rules
+        && project[0].is_none()
+    {
+        values[0] = Some(imported.min_track);
     }
-    if let Ok(values) = crate::requirements::scoped(&p.applied_constraints, id) {
-        for (cell, source) in widths.iter_mut().zip(values) {
+    if let Ok(cells) = crate::requirements::scoped_on(rows, id, layer) {
+        for (cell, source) in values.iter_mut().zip(cells) {
             if let Some((v, _)) = source {
                 *cell = Some(v);
             }
         }
     }
-    widths
+    values
 }
 
 pub fn route_width(state: &ProjectState, net_id: Id, rules: &RuleSettings) -> i64 {
@@ -1587,6 +1588,31 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
             }),
     ) {
         let resolved = physical::resolve(state, net, mask, &rules);
+        // Keep the controlling rule or profile last for the DRC owner link.
+        let describe = |hit: &mut Finding, index: usize| {
+            if let Some(l) = state
+                .pcb
+                .board
+                .layers()
+                .into_iter()
+                .find(|l| l.bit() == mask)
+            {
+                hit.explanation
+                    .push_str(&format!(" · {}", state.pcb.board.title(l)));
+                let rows = &state.pcb.applied_constraints;
+                if resolved.sources[0][index].is_none()
+                    && let Ok(cells) = crate::requirements::scoped_on(rows, net, Some(l))
+                    && let Some((_, name)) = cells[index]
+                        .clone()
+                        .or_else(|| {
+                            crate::requirements::project_cells(rows, Some(l))[index].clone()
+                        })
+                        .filter(|(v, _)| Some(*v) == hit.required)
+                {
+                    hit.explanation.push_str(&format!(" · Source {name}"));
+                }
+            }
+        };
         let actual = eda_model::dimension::scalar(width, nm);
         let required = resolved.sizes[0][0].unwrap();
         if let Some(maximum) = resolved.sizes[0][2]
@@ -1605,6 +1631,7 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
                 ),
             );
             hit.dimensions_pm = Some([actual, maximum].map(|v| v.nm() as i64 * 1000));
+            describe(&mut hit, 2);
             physical::explain(&mut hit, &state.pcb, resolved.sources[0][2]);
             hit.position = vertices.first().copied();
             findings.push(hit);
@@ -1623,6 +1650,7 @@ pub fn drc(state: &ProjectState) -> Vec<Finding> {
                 ),
             );
             hit.dimensions_pm = Some([actual, required].map(|v| v.nm() as i64 * 1000));
+            describe(&mut hit, 0);
             physical::explain(
                 &mut hit,
                 &state.pcb,

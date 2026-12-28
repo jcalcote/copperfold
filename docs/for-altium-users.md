@@ -328,6 +328,12 @@ Use **Project → Project Options → Error Reporting** to configure schematic f
 
 When creating a project, **Constraint Management** enables **Design → Constraint Manager**. On the schematic, save the project constraints and review **Design → Update PCB Document**. Copperfold stores source constraints in the project manifest. On the PCB, **Save to PCB** applies edits to the board in memory. Save the PCB to keep them. Use **Physical** to inspect widths.
 
+On the managed schematic's **Physical** tab, click a scope name to show **Values by Layer**. Enter each width separately. Ctrl+Q switches units. Parentheses indicate inheritance. Press Enter to commit a cell to the draft, Escape to cancel, or clear a local cell to inherit again. Width changes use the actual signal layers of the linked PCB.
+
+Right-click a scope with custom widths and choose **Save as Constraint Set…**. Name the set and click **Create**. Ctrl-click additional scope names or Shift-click a range, then right-click **Select Constraint Set** and review the replacements. Use **Edit Set** for shared changes. Typing a value directly creates a local override even if the number matches the set. Comments stay on their own scopes. Use **Apply** to replace selected comments together.
+
+**Not Selected** detaches a scope and keeps its widths. **Remove Width rule…** clears its link and local widths to inherit again. **Properties → Constraint Sets…** in the grid lists sets and lets you delete one while keeping its values on all subscribers. Save the schematic constraints, validate and execute the ECO, then inspect **Applicable Rules** on each affected PCB layer. Existing tracks keep their geometry. Rerun the width checks before release.
+
 With the box clear, use schematic **Design → Source Rules** and PCB **Design → Rules**. The PCB dialog’s **Switch to Document View** changes presentation. **Migrate Project to Constraint Manager Flow** changes the project permanently. Save a separate copy before migration.
 
 The packaged **Power IO** example uses **Design → Constraint Manager → Physical by Net**. On **Top Layer**, click **IO_IN** to inspect **Applicable Rules**. The untouched example inherits a 0.25 mm minimum width and 0.20 mm clearance. Its preferred and maximum widths are unset.

@@ -70,8 +70,9 @@ impl Row {
             Some(v.copper_clearance),
         ];
         let applied =
-            eda_engine::requirements::scoped(&s.pcb.applied_constraints, net).unwrap_or_default();
-        let inherited = eda_engine::checks::applied_widths(s, net, base);
+            eda_engine::requirements::scoped_on(&s.pcb.applied_constraints, net, Some(layer))
+                .unwrap_or_default();
+        let inherited = eda_engine::checks::applied_on(s, net, base, Some(layer));
         let cells = std::array::from_fn(|col| {
             let native = values[col];
             let source = if col == 3 {
@@ -111,8 +112,11 @@ impl Row {
                         && c.scope_id == net
                         && c.rule_id == eda_engine::requirements::WIDTH[col])
                         || (c.scope_kind == "source_net"
-                            && eda_engine::requirements::group(c)
-                                .is_some_and(|g| g.nets.contains(&net) && g.width[col].is_some()))
+                            && eda_engine::requirements::group(c).is_some_and(|g| {
+                                g.nets.contains(&net)
+                                    && g.contributions(&s.pcb.applied_constraints, Some(layer))[col]
+                                        .is_some()
+                            }))
                 });
                 let kind = if custom { "Source net" } else { "Source class" };
                 (kind.into(), format!("{kind} · {name}"), Some(*n))

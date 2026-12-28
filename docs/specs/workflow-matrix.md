@@ -3728,3 +3728,10 @@ MFG-003/006 · [Variant Manager](https://www.altium.com/documentation/altium-des
 
 - Design result · Saved, reopened and generated from both B3 copies. Lite omitted D2 only. Plus chose LED-Amber SKU-1 there and retained LED-Red SKU-0 at D1. Four versus five placements, two Silver versus two Gold overrides. Direct MCP edits kept the PCB unchanged and ECO empty.
 - Interaction · KWin X11 and Wayland. C,V, Project and Projects context, Right group, Shift and Ctrl selection, option copy and rename, subscriber review and cancellation, Ctrl+S, compiled cross-probe, hovered toggle, multi-toggle and Undo, selected PCB scope and compact class/document creation. DC-516–519 record remaining differences.
+
+### 2026-12-27 · 0.16.0 M6 · Layer widths
+
+RUL-003 · [Constraint Manager](https://www.altium.com/documentation/altium-designer/sch-pcb/constraint-manager) · [Transfer](https://www.altium.com/documentation/altium-designer/sch-pcb/keeping-synchronized) · [Scope](016-m06.md) · [Acceptance](../verification/016-m06.md)
+
+- Design result · Power Top .45 left IO_IN explicitly .4 and Bottom .5. Reopened TP4 route measured 157480 ticks and ECO was empty. Partial retry isolated TP99. Wrong board net identity refused.
+- Interaction · KWin X11 and native Wayland. Constraint Manager, local override, invalid set correction, ECO validation and execution, Save All, Route menu and Ctrl+W, 3, Shift+W, Tab, Escape and Ctrl+S. Internal layers tested through automation. See DC-520 for limits.

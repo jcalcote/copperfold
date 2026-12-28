@@ -663,7 +663,7 @@ pub fn validate_project(state: &ProjectState) -> Result<(), FormatError> {
         .constraints
         .iter()
         .chain(&state.pcb.applied_constraints)
-        .filter(|c| c.scope_kind == "class")
+        .filter(|c| matches!(c.scope_kind.as_str(), "class" | "width_set"))
         .map(|c| c.scope_id)
         .collect::<HashSet<_>>()
     {
@@ -1262,7 +1262,10 @@ pub fn validate_project(state: &ProjectState) -> Result<(), FormatError> {
     for rule in &state.pcb.applied_constraints {
         unique(rule.id)?;
         let scope_valid = (rule.rule_id == "SOURCE_WIDTHS"
-            && matches!(rule.scope_kind.as_str(), "class" | "source_net")
+            && matches!(
+                rule.scope_kind.as_str(),
+                "class" | "source_net" | "width_set"
+            )
             && state.manifest.managed().is_some())
             || (rule.scope_kind == "project" && rule.scope_id == state.manifest.id)
             || (rule.scope_kind == "net" && pcb_net_ids.contains(&rule.scope_id));

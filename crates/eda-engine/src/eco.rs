@@ -1218,12 +1218,22 @@ fn propose_with_id(state: &ProjectState, revision: ProjectRevision, id: Id) -> E
         return proposal;
     }
     if state.manifest.managed().is_some() {
+        let used: HashSet<_> = sources
+            .iter()
+            .filter_map(crate::requirements::group)
+            .filter_map(|g| g.set)
+            .collect();
+        sources.retain(|r| r.scope_kind != crate::requirements::SET || used.contains(&r.scope_id));
         let names = crate::requirements::nets(state);
         for row in &mut sources {
             let Some(mut g) = crate::requirements::group(row) else {
                 continue;
             };
             let mut deps = vec![];
+            g.compiled.clone_from(&g.nets);
+            if row.scope_kind == "source_net" {
+                g.name.clone_from(&names[&row.scope_id]);
+            }
             for id in &mut g.nets {
                 let name = &names[id];
                 if let Some((target,dep))=rows.iter().find_map(|r|match &r.operation{EcoOperation::UpsertNet{net} if net.name==*name=>Some((net.id,r.id)),_=>None}){
@@ -1245,6 +1255,7 @@ fn propose_with_id(state: &ProjectState, revision: ProjectRevision, id: Id) -> E
                     Some(format!("Rename local class {} before transfer", g.name));
                 return proposal;
             }
+            g.record_mapping();
             row.value = serde_json::to_string(&g).unwrap();
             members.insert(row.id, deps);
         }
@@ -1292,7 +1303,7 @@ fn propose_with_id(state: &ProjectState, revision: ProjectRevision, id: Id) -> E
         });
     }
     for target in &state.pcb.applied_constraints {
-        if !state.manifest.constraints.iter().any(|source| {
+        if !sources.iter().any(|source| {
             source.rule_id == target.rule_id
                 && source.scope_kind == target.scope_kind
                 && source.scope_id == target.scope_id
@@ -1310,11 +1321,50 @@ fn propose_with_id(state: &ProjectState, revision: ProjectRevision, id: Id) -> E
         }
     }
     order_width_updates(&mut rows[first_rule..], &state.pcb.applied_constraints);
+    link_width_changes(&mut rows[first_rule..], &state.pcb.applied_constraints);
     proposal.rows = rows;
     crate::signals::propose(state, &mut proposal, next_id());
     classes::propose(state, &mut proposal, next_id(), &compiled);
     classes::user_defined(state, &mut proposal, next_id);
     proposal
+}
+
+// A changed definition and the subscriber edits that depend on it form
+// one transaction. The same applies when a project switches between legacy
+// scalars and a group. Unrelated edits, including other sets, stay independent.
+fn link_width_changes(changes: &mut [EcoRow], applied: &[Constraint]) {
+    use crate::requirements::{GROUP, SET, WIDTH, group};
+    let mut owners = HashMap::new();
+    let mut links = Vec::new();
+    for row in changes.iter() {
+        let (id, new) = match &row.operation {
+            EcoOperation::UpsertConstraint { constraint: c } => (c.id, Some(c)),
+            EcoOperation::RemoveConstraint { constraint_id } => (*constraint_id, None),
+            _ => continue,
+        };
+        for c in applied.iter().find(|c| c.id == id).into_iter().chain(new) {
+            if c.scope_kind == SET || (c.scope_kind == "project" && c.rule_id == GROUP) {
+                owners.insert(c.scope_id, row.id);
+            }
+            if let Some(key) = group(c).and_then(|g| g.set) {
+                links.push((row.id, key));
+            }
+            if c.scope_kind == "project" && WIDTH.contains(&c.rule_id.as_str()) {
+                links.push((row.id, c.scope_id));
+            }
+        }
+    }
+    for (member, key) in links {
+        if let Some(&owner) = owners.get(&key) {
+            for (id, dep) in [(member, owner), (owner, member)] {
+                if let Some(row) = changes.iter_mut().find(|r| r.id == id)
+                    && !row.dependencies.contains(&dep)
+                {
+                    row.dependencies.push(dep);
+                }
+            }
+        }
+    }
 }
 
 // A partial ECO must never tighten one end of a range past an existing limit.
@@ -1396,7 +1446,22 @@ pub struct RowCheck {
 }
 pub fn validate_rows(proposal: &EcoProposal, enabled: &[Id]) -> Vec<RowCheck> {
     let selected: HashSet<_> = enabled.iter().copied().collect();
-    let mut executable = HashSet::new();
+    // Validate prerequisites to a fixed point so linked width changes can
+    // require one another even when the user disables a later row.
+    let mut executable:HashSet<_>=proposal.rows.iter().filter(|r|{
+        r.enabled && r.valid && selected.contains(&r.id) && !matches!(&r.operation,EcoOperation::ReviewNets{change} if change.problem().is_some())
+    }).map(|r|r.id).collect();
+    loop {
+        let before = executable.len();
+        for row in &proposal.rows {
+            if row.dependencies.iter().any(|id| !executable.contains(id)) {
+                executable.remove(&row.id);
+            }
+        }
+        if executable.len() == before {
+            break;
+        }
+    }
     proposal
         .rows
         .iter()
@@ -1408,9 +1473,6 @@ pub fn validate_rows(proposal: &EcoProposal, enabled: &[Id]) -> Vec<RowCheck> {
                 _ => None,
             };
             let valid = row.valid && blocked.is_none() && review_problem.is_none();
-            if enabled && valid {
-                executable.insert(row.id);
-            }
             RowCheck {
                 row_id: row.id,
                 valid,
@@ -1434,7 +1496,7 @@ pub fn validate_rows(proposal: &EcoProposal, enabled: &[Id]) -> Vec<RowCheck> {
                                 Some(
                                     EcoOperation::UpsertConstraint { .. }
                                     | EcoOperation::RemoveConstraint { .. },
-                                ) => "Requires the related width change to keep the range ordered"
+                                ) => "Requires the related width change for consistent values and links"
                                     .into(),
                                 _ => format!("Requires enabled and valid change {id}"),
                             }

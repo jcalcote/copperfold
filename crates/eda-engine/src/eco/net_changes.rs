@@ -512,6 +512,7 @@ impl super::EcoProposal {
                             *id = old.id
                         }
                     }
+                    group.record_mapping();
                     constraint.value = serde_json::to_string(&group).unwrap();
                 }
                 if let EcoOperation::DifferentialPairs { pairs } = &mut row.operation {

@@ -253,7 +253,8 @@ pub(crate) fn resolve_process(
     r.annular_ring = r
         .annular_ring
         .max(p.board.routing.via_ring_um.map(eda_model::Microns::native));
-    let widths = super::applied_widths(s, net, base);
+    let layer = p.board.layers().into_iter().find(|l| l.bit() == mask);
+    let widths = super::applied_on(s, net, base, layer);
     let mut sizes =
         [widths, r.via_diameter, r.via_drill].map(|row| row.map(|v| v.map(|n| scalar(n, None))));
     let board = board_minima(p);
@@ -555,10 +556,10 @@ fn guard_width(
 ) -> Result<(), crate::EngineError> {
     let r = resolve(s, net, mask, base);
     let rows = &s.pcb.applied_constraints;
-    let explicit_minimum = rows
-        .iter()
-        .any(|c| c.scope_kind == "project" && c.rule_id == "DRC_TRACK_WIDTH")
-        || crate::requirements::scoped(rows, net).map_err(crate::EngineError::Signal)?[0].is_some();
+    let layer = s.pcb.board.layers().into_iter().find(|l| l.bit() == mask);
+    let explicit_minimum = crate::requirements::project_cells(rows, layer)[0].is_some()
+        || crate::requirements::scoped_on(rows, net, layer).map_err(crate::EngineError::Signal)?[0]
+            .is_some();
     let width = scalar(width, nm);
     if ((explicit_minimum
         || r.width.is_some()
@@ -581,8 +582,9 @@ pub(crate) fn has_source_bounds(p: &Pcb) -> bool {
             matches!(
                 c.rule_id.as_str(),
                 "DRC_TRACK_WIDTH" | "DRC_TRACK_WIDTH_MAX"
-            ) || crate::requirements::group(c)
-                .is_some_and(|g| g.width[0].is_some() || g.width[2].is_some())
+            ) || crate::requirements::group(c).is_some_and(|g| {
+                g.width[0].is_some() || g.width[2].is_some() || !g.layers.is_empty()
+            })
         })
 }
 

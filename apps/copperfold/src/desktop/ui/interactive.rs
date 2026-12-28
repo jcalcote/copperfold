@@ -905,4 +905,68 @@ mod tests {
             [start, mid]
         );
     }
+    #[test]
+    fn requirements_routing_resolves_new_layer_after_via_and_retract() {
+        use eda_engine::requirements::{Group, Stack};
+        use route_pick::WidthMode;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("layers.cfproj");
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/power_io_routed/power_io.edaproj");
+        let mut state = eda_format::project_io::load_project(&fixture).unwrap();
+        state.manifest.set_workflow(true);
+        state.pcb.board.stack = eda_model::stack::preset(4);
+        state.pcb.board.copper_layers = 4;
+        let track = state.pcb.tracks.remove(0);
+        let start = track.vertices[0];
+        let end = track.vertices[1];
+        let mid = Point::new(start.x.midpoint(end.x), start.y);
+        let inner = Layer::Inner(1);
+        let target = eda_model::Microns::whole(320).native();
+        let mut row = Group {
+            name: "All Nets".into(),
+            width: [
+                Some(eda_model::Microns::whole(250).native()),
+                Some(track.width),
+                None,
+            ],
+            stack: Some(Stack::new(&state.pcb)),
+            layers: vec![(inner, [None, Some(target), Some(target)])],
+            ..Default::default()
+        }
+        .row(state.manifest.id, false);
+        row.scope_kind = "project".into();
+        state.pcb.applied_constraints = vec![row];
+        eda_format::project_io::save_all(&path, &state).unwrap();
+        let host = Host::start(&path, SessionMode::Visible).unwrap();
+        let mut app = DesktopApp::new(Client::attach(&path).unwrap(), Some(host));
+        app.tab = Tab::Pcb;
+        app.tool = Tool::Route;
+        app.net = Some(track.net_id);
+        app.layer = track.layer;
+        app.path = vec![start];
+        app.set_width_mode(WidthMode::Preferred);
+        let before = app.width.clone();
+        app.place_run(&[start, mid], false);
+        assert_eq!(app.path, [mid], "{}", app.status);
+        app.switch_route_layer(inner);
+        assert_eq!(app.gesture.transition, Some(inner));
+        app.place_run(&[mid], false);
+        assert_eq!(app.layer, inner, "{}", app.status);
+        assert_eq!(app.width_mode, WidthMode::Preferred);
+        assert_eq!(app.width, "0.32");
+        let (_, segments) = eda_engine::commands::preview_route_copper(
+            app.state.as_ref().unwrap(),
+            app.route_command(&[mid, end]).unwrap(),
+        )
+        .unwrap();
+        assert!(
+            segments
+                .iter()
+                .any(|t| t.layer == inner && t.width == target)
+        );
+        app.retract_run();
+        assert_eq!(app.layer, track.layer);
+        assert_eq!(app.width, before);
+    }
 }
