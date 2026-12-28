@@ -452,6 +452,20 @@ fn gerber(l: &mut Layer, lines: &[&str]) -> Result<()> {
                     region = Some(vec![]);
                     continue;
                 }
+                s if s.starts_with("%TO.N,") => {
+                    // Ucamco X2 net object attribute: skip without adding features.
+                    let value = s
+                        .strip_prefix("%TO.N,")
+                        .and_then(|rest| rest.strip_suffix("*%"))
+                        .context("bad TO.N attribute")?;
+                    ensure!(
+                        value
+                            .bytes()
+                            .all(|b| (0x20..=0x7e).contains(&b) && b != b'%' && b != b'*'),
+                        "invalid TO.N attribute value"
+                    );
+                    continue;
+                }
                 _ => {
                     if let Some(n) = s.strip_prefix('D').and_then(|s| s.strip_suffix('*')) {
                         let n = tool(n, 10)?;

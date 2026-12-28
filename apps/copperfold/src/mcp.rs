@@ -534,7 +534,7 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
  {"required":["action","separate"],"properties":{"action":{"const":"set_separate"},"separate":{"type":"boolean"}}},
  {"required":["action","generator","variant_id"],"properties":{"action":{"const":"set_population"},"generator":generator,"variant_id":{"type":["string","null"]}}},
  {"required":["action","generator","report","flags"],"properties":{"action":{"const":"configure_report"},"generator":{"enum":["bom","pick_place"]},"report":{"type":"object","properties":{"columns":{"type":"array","items":{"type":"string"}},"designators":{"type":"array","items":{"type":"string"}},"bottom":{"type":["boolean","null"]},"exclude_filter":{"type":"boolean"},"flat":{"type":"boolean"},"no_bom":{"type":"boolean"},"show_units":{"type":"boolean"},"space":{"type":"boolean"},"text":{"type":"boolean"},"omit_csv":{"type":"boolean"},"placement_origin_nm":{"type":"array","minItems":2,"maxItems":2,"items":{"type":"integer","minimum":-1000000000000i64,"maximum":1000000000000i64}}},"description":"columns (ordered strings), designators (exact strings), bottom (bool or null), exclude_filter, flat, no_bom, show_units, space, text, omit_csv (booleans)"},"flags":{"type":"array","items":{"enum":["bom_not_fitted","placement_centers","placement_pad_one","placement_mils","flip_bottom_y"]}}}},
- {"required":["action","registration","layers"],"properties":{"action":{"enum":["configure_plots","configure_reviewed_plots"]},"all_copper":{"type":"boolean"},"layers":{"type":"array","uniqueItems":true,"items":{"type":"string"}},"registration":{"type":"object","additionalProperties":false,"required":["format","zeroes","x2","absolute","origin_nm"],"properties":{"format":{"enum":eda_model::outputs::Grid::ALL},"zeroes":{"enum":["keep","suppress_leading","suppress_trailing"]},"x2":{"type":"boolean"},"absolute":{"type":"boolean"},"origin_nm":{"type":"array","minItems":2,"maxItems":2,"items":{"type":"integer"},"description":"Relative X,Y in nm. Use [0,0] for absolute."}}}}},
+ {"required":["action","registration","layers"],"properties":{"action":{"enum":["configure_plots","configure_reviewed_plots"]},"all_copper":{"type":"boolean"},"layers":{"type":"array","uniqueItems":true,"items":{"type":"string"}},"registration":{"type":"object","additionalProperties":false,"required":["format","zeroes","x2","absolute","origin_nm"],"properties":{"format":{"enum":eda_model::outputs::Grid::ALL},"zeroes":{"enum":["keep","suppress_leading","suppress_trailing"]},"x2":{"type":"boolean"},"net_attributes":{"type":"boolean","description":"Opt-in extension: Gerber X2 net object attributes (.N) on copper layers when x2 is true (default false)."},"absolute":{"type":"boolean"},"origin_nm":{"type":"array","minItems":2,"maxItems":2,"items":{"type":"integer"},"description":"Relative X,Y in nm. Use [0,0] for absolute."}}}}},
  {"required":["action","links"],"properties":{"action":{"const":"set_links"},"links":{"type":"array","uniqueItems":true,"items":generator}}}
  ]}));
     }
@@ -2221,6 +2221,77 @@ mod save_tests {
             .unwrap()
             .structured_content
             .unwrap()
+    }
+
+    #[test]
+    fn configure_plots_mcp_net_attributes_optional_and_defaults_false() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("NetAttr.edaproj");
+        let state = load_project(
+            &Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../fixtures/power_io_routed/power_io.edaproj"),
+        )?;
+        save_all(&path, &state)?;
+        let _host = Host::start(&path, SessionMode::Visible)?;
+        let mcp = EdaMcp {
+            client: Client::attach(&path)?,
+            routing: Default::default(),
+            assist: Default::default(),
+            update_review: Default::default(),
+        };
+        let mut rev = invoke(&mcp, "eda.project_open", json!({}))["project_revision"].clone();
+        let mut reg = json!({
+            "format": "mm46",
+            "zeroes": "suppress_leading",
+            "x2": true,
+            "absolute": true,
+            "origin_nm": [0, 0]
+        });
+        let r = invoke(
+            &mcp,
+            "eda.outputs_edit",
+            json!({"expected_revision": rev, "edit": {"action": "configure_plots", "registration": reg, "layers": ["top_copper", "bottom_copper", "board_outline"]}}),
+        );
+        assert!(
+            r["error_code"].is_null(),
+            "legacy 5-field registration must pass schema: {r}"
+        );
+        rev = r["project_revision"].clone();
+        let got = mcp.client.snapshot()?.output_job.registration.unwrap();
+        assert!(got.x2 && !got.net_attributes);
+
+        reg["net_attributes"] = json!(true);
+        let r = invoke(
+            &mcp,
+            "eda.outputs_edit",
+            json!({"expected_revision": rev, "edit": {"action": "configure_plots", "registration": reg, "layers": ["top_copper", "bottom_copper", "board_outline"]}}),
+        );
+        assert!(
+            r["error_code"].is_null(),
+            "explicit net_attributes must pass schema: {r}"
+        );
+        rev = r["project_revision"].clone();
+        assert!(
+            mcp.client
+                .snapshot()?
+                .output_job
+                .registration
+                .unwrap()
+                .net_attributes
+        );
+
+        let mut bad_reg = reg.clone();
+        bad_reg["net_attributes_typo"] = json!(true);
+        let before = mcp.client.snapshot()?.output_job.registration.unwrap();
+        let bad_args = json!({"expected_revision": rev, "edit": {"action": "configure_plots", "registration": bad_reg, "layers": ["top_copper", "bottom_copper", "board_outline"]}});
+        let bad = mcp.call("eda.outputs_edit", bad_args.as_object().unwrap().clone());
+        assert!(bad.is_err(), "unknown registration field must be rejected");
+        let after = mcp.client.snapshot()?.output_job.registration.unwrap();
+        assert_eq!(
+            before, after,
+            "rejected unknown-field edit must not mutate job registration"
+        );
+        Ok(())
     }
 
     #[test]

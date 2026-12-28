@@ -120,6 +120,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     format,
                     zeroes,
                     x2: true,
+                    net_attributes: false,
                     absolute: false,
                     origin_nm: [254000, -508000],
                 });

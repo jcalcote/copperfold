@@ -142,12 +142,19 @@ pub fn fill(s: &ProjectState) -> Rc<Vec<Island>> {
 /// Merge overlapping dark regions before assigning film polarity, while
 /// retaining separate source contours for editing and diagnostics.
 pub(crate) fn film(s: &ProjectState, bit: u64) -> Areas {
+    film_with_nets(s, bit)
+        .into_iter()
+        .map(|(area, _)| area)
+        .collect()
+}
+/// Same film contours as `film`, paired with the contributing net IDs of each
+/// outer ring (`Area` outer contour index 0). Merged cross-net unions list all
+/// contributing nets so callers never mislabel a merged contour with one net.
+pub(crate) fn film_with_nets(s: &ProjectState, bit: u64) -> Vec<(Area, Vec<Id>)> {
     let fills = fill(s);
-    let mut areas: Areas = fills
-        .iter()
-        .filter(|i| i.bit == bit)
-        .map(|i| i.contours.clone())
-        .collect();
+    let islands: Vec<_> = fills.iter().filter(|i| i.bit == bit).collect();
+    let mut areas: Areas = islands.iter().map(|i| i.contours.clone()).collect();
+    let all_island_nets: Vec<Id> = islands.iter().map(|i| i.net).collect();
     if areas.len() > 1
         && s.pcb.board.pours.polygons.iter().any(|z| {
             z.bit() == bit
@@ -165,9 +172,43 @@ pub(crate) fn film(s: &ProjectState, bit: u64) -> Areas {
         })
     {
         let last = areas.pop().unwrap();
-        return last.overlay(&areas, Union, FillRule::NonZero);
+        let merged: Areas = last.overlay(&areas, Union, FillRule::NonZero);
+        return merged
+            .into_iter()
+            .map(|out_area| {
+                let mut nets = std::collections::BTreeSet::new();
+                if !out_area.is_empty() {
+                    // Include hole contours in the subject (EvenOdd parity excludes
+                    // voids) so an isolated net island inside a moat hole does NOT
+                    // get tagged onto the surrounding plane's outer ring.
+                    let subject: Area = out_area.clone();
+                    for isl in &islands {
+                        let hit: Vec<Area> =
+                            subject.overlay(&isl.contours, Intersect, FillRule::EvenOdd);
+                        let overlaps_area = hit
+                            .iter()
+                            .flat_map(|shape| shape.iter())
+                            .any(|ring| area(ring).abs() > 0.0);
+                        if overlaps_area {
+                            nets.insert(isl.net);
+                        }
+                    }
+                }
+                let mut ids: Vec<Id> = if nets.is_empty() {
+                    all_island_nets.clone()
+                } else {
+                    nets.into_iter().collect()
+                };
+                ids.sort();
+                ids.dedup();
+                (out_area, ids)
+            })
+            .collect();
     }
     areas
+        .into_iter()
+        .zip(islands.iter().map(|i| vec![i.net]))
+        .collect()
 }
 pub(crate) fn area(r: &Ring) -> f64 {
     r.iter()
@@ -1641,5 +1682,100 @@ fn filtered_contact_matches_full_outline_with_holes_and_tangencies() {
                 assert_eq!(contact(shape), touches(shape, &outline));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod film_net_unit_tests {
+    use super::*;
+    use crate::fixture;
+    use eda_model::pcb::{Polygon, Zone};
+
+    #[test]
+    fn film_with_nets_matches_film_and_isolates_nested_moat_island() {
+        let mut st = fixture::empty_project("PoursNetMoat");
+        st.pcb.components.clear();
+        st.pcb.pads.clear();
+        let na = Id::from_u128(101);
+        let nb = Id::from_u128(102);
+        for (id, name) in [(na, "NetA"), (nb, "NetB")] {
+            st.pcb.nets.push(eda_model::Net {
+                id,
+                color: Default::default(),
+                member_pad_ids: vec![],
+                preserve_loops: false,
+                name: name.into(),
+            });
+        }
+        let mm = |x: i64, y: i64| eda_model::Point::new(x * 393701, y * 393701);
+        let rect = |a: i64, b: i64, c: i64, d: i64| vec![mm(a, b), mm(c, b), mm(c, d), mm(a, d)];
+        st.pcb.board.outline = rect(0, 0, 40, 32);
+        st.pcb.board.stack = eda_model::stack::preset(2);
+        st.pcb.board.copper_layers = 2;
+        let mut q1 = Polygon::new(
+            eda_model::Layer::BottomCopper,
+            Zone::Pour(na),
+            rect(2, 2, 38, 30),
+        );
+        q1.id = Id::from_u128(201);
+        q1.remove_dead = false;
+        q1.voids = vec![rect(10, 8, 26, 20)];
+        let mut q2 = Polygon::new(
+            eda_model::Layer::BottomCopper,
+            Zone::Pour(na),
+            rect(4, 3, 34, 5),
+        );
+        q2.id = Id::from_u128(202);
+        q2.remove_dead = false;
+        let mut q3 = Polygon::new(
+            eda_model::Layer::BottomCopper,
+            Zone::Pour(nb),
+            rect(12, 10, 24, 18),
+        );
+        q3.id = Id::from_u128(203);
+        q3.remove_dead = false;
+        st.pcb.board.pours.polygons = vec![q1, q2, q3];
+        let bit = eda_model::Layer::BottomCopper.bit();
+        let merged = film_with_nets(&st, bit);
+        assert!(
+            merged.len() >= 2,
+            "expected outer plane plus nested island: {}",
+            merged.len()
+        );
+        let via_film = film(&st, bit);
+        let contours_only: Areas = merged.iter().map(|(a, _)| a.clone()).collect();
+        assert_eq!(
+            via_film, contours_only,
+            "film must return exact film_with_nets contours"
+        );
+
+        let mut saw_pure_na_outer = false;
+        let mut saw_pure_nb_island = false;
+        for (out_area, nets) in &merged {
+            if out_area.len() > 1 {
+                assert_eq!(
+                    nets.as_slice(),
+                    &[na],
+                    "outer plane must not include moat NetB"
+                );
+                saw_pure_na_outer = true;
+            } else {
+                assert!(
+                    nets.len() == 1,
+                    "each single-contour island has one net, got {nets:?}"
+                );
+                if nets[0] == nb {
+                    saw_pure_nb_island = true;
+                }
+            }
+        }
+        assert!(saw_pure_na_outer && saw_pure_nb_island);
+
+        let mut single = st.clone();
+        single.pcb.board.pours.polygons.truncate(1);
+        single.pcb.board.pours.polygons[0].voids = vec![];
+        let sep = film_with_nets(&single, bit);
+        assert!(!sep.is_empty());
+        assert!(sep.iter().all(|(_, nets)| nets.as_slice() == [na]));
     }
 }

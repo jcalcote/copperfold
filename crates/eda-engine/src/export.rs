@@ -445,7 +445,7 @@ fn items_for_layer(
     state: &ProjectState,
     layer: &str,
     grid: Option<Cam>,
-) -> Result<Vec<Item>, ExportError> {
+) -> Result<Vec<(Item, Vec<Id>)>, ExportError> {
     let shapes = copper(state);
     let bit = eda_model::Layer::from_plot(layer).map_or_else(
         || if layer.starts_with("top") { 1 } else { 2 },
@@ -565,68 +565,77 @@ fn items_for_layer(
     } else {
         Default::default()
     };
-    let mut items: Vec<_> = shapes
+    let mut items: Vec<(Item, Vec<Id>)> = shapes
         .into_iter()
         .filter(|s| s.layers & bit != 0)
-        .map(|shape| match shape.shape {
-            Shape::Circle(at, radius) => Item::Flash {
-                function: functions.get(&shape.object_id).copied(),
-                exact: precise.contains(&shape.object_id),
-                shape: "C",
-                width: 2.0 * radius,
-                height: 2.0 * radius,
-                at,
-            },
-            Shape::Oriented(min, max, radius, angle) => Item::RoundedFlash {
-                function: functions.get(&shape.object_id).copied(),
-                angle,
-                width: max.x - min.x,
-                height: max.y - min.y,
-                radius,
-                at: shape.shape.midpoint(),
-            },
-            Shape::RoundedRect(min, max, radius) => Item::RoundedFlash {
-                function: functions.get(&shape.object_id).copied(),
-                angle: 0.,
-                width: max.x - min.x,
-                height: max.y - min.y,
-                radius,
-                at: P {
-                    x: (min.x + max.x) / 2.0,
-                    y: (min.y + max.y) / 2.0,
+        .map(|shape| {
+            let nets: Vec<Id> = shape.net_id.into_iter().collect();
+            let item = match shape.shape {
+                Shape::Circle(at, radius) => Item::Flash {
+                    function: functions.get(&shape.object_id).copied(),
+                    exact: precise.contains(&shape.object_id),
+                    shape: "C",
+                    width: 2.0 * radius,
+                    height: 2.0 * radius,
+                    at,
                 },
-            },
-            Shape::Rect(min, max) => Item::Flash {
-                function: functions.get(&shape.object_id).copied(),
-                exact: false,
-                shape: "R",
-                width: max.x - min.x,
-                height: max.y - min.y,
-                at: P {
-                    x: (min.x + max.x) / 2.0,
-                    y: (min.y + max.y) / 2.0,
+                Shape::Oriented(min, max, radius, angle) => Item::RoundedFlash {
+                    function: functions.get(&shape.object_id).copied(),
+                    angle,
+                    width: max.x - min.x,
+                    height: max.y - min.y,
+                    radius,
+                    at: shape.shape.midpoint(),
                 },
-            },
-            Shape::Capsule(from, to, radius) => Item::Draw {
-                exact: precise.contains(&shape.object_id),
-                width: 2.0 * radius,
-                from,
-                to,
-            },
+                Shape::RoundedRect(min, max, radius) => Item::RoundedFlash {
+                    function: functions.get(&shape.object_id).copied(),
+                    angle: 0.,
+                    width: max.x - min.x,
+                    height: max.y - min.y,
+                    radius,
+                    at: P {
+                        x: (min.x + max.x) / 2.0,
+                        y: (min.y + max.y) / 2.0,
+                    },
+                },
+                Shape::Rect(min, max) => Item::Flash {
+                    function: functions.get(&shape.object_id).copied(),
+                    exact: false,
+                    shape: "R",
+                    width: max.x - min.x,
+                    height: max.y - min.y,
+                    at: P {
+                        x: (min.x + max.x) / 2.0,
+                        y: (min.y + max.y) / 2.0,
+                    },
+                },
+                Shape::Capsule(from, to, radius) => Item::Draw {
+                    exact: precise.contains(&shape.object_id),
+                    width: 2.0 * radius,
+                    from,
+                    to,
+                },
+            };
+            (item, nets)
         })
         .collect();
     for path in paths {
         let mut points: Vec<_> = path.vertices.into_iter().map(P::from).collect();
         if path.filled {
             points.push(points[0]);
-            items.push(Item::Region(points.clone()));
+            items.push((Item::Region(points.clone()), Vec::new()));
         }
         if path.width > 0 {
-            items.extend(points.windows(2).map(|p| Item::Draw {
-                exact: false,
-                width: path.width as f64,
-                from: p[0],
-                to: p[1],
+            items.extend(points.windows(2).map(|p| {
+                (
+                    Item::Draw {
+                        exact: false,
+                        width: path.width as f64,
+                        from: p[0],
+                        to: p[1],
+                    },
+                    Vec::new(),
+                )
             }));
         }
     }
@@ -808,10 +817,40 @@ fn pour_contour(cam: Cam, ring: &[[f64; 2]]) -> Result<(Vec<eda_model::Point>, b
     Ok((grid, changed))
 }
 
+/// Encode one CAD net name as an unquoted Ucamco X2 field (printable ASCII only).
+/// Build an unquoted `.N` object attribute value from resolved raw net names.
+/// Deduplicates and sorts raw names before escaping, then joins with `,` fields.
+fn net_to_value<'a>(names: impl IntoIterator<Item = &'a str>) -> String {
+    names
+        .into_iter()
+        .filter(|name| !name.is_empty())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .map(net_field)
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+fn net_field(name: &str) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::new();
+    for c in name.chars() {
+        let code = c as u32;
+        if (0x20..=0x7e).contains(&code) && !matches!(c, ',' | '%' | '*' | '\\') {
+            out.push(c);
+        } else if code <= 0xFFFF {
+            let _ = write!(out, "\\u{code:04X}");
+        } else {
+            let _ = write!(out, "\\U{code:08X}");
+        }
+    }
+    out
+}
+
 fn gerber(
     cam: Cam,
     state: &ProjectState,
-    items: &[Item],
+    items: &[(Item, Vec<Id>)],
     title: &str,
 ) -> Result<Vec<u8>, ExportError> {
     if let Some(issue) = state.pcb.board.drops.unresolved.values().next() {
@@ -823,7 +862,7 @@ fn gerber(
         ));
     }
     let mut keys = BTreeSet::new();
-    for item in items {
+    for (item, _) in items {
         keys.insert(item.key(cam)?);
     }
     let aperture_ids: BTreeMap<_, _> = keys
@@ -831,11 +870,16 @@ fn gerber(
         .enumerate()
         .map(|(i, key)| (key, i + 10))
         .collect();
+    // Net object attributes (.N) are an opt-in extension on top of Gerber X2,
+    // emitted only on copper layers when both flags are true.
+    let copper_x2 = cam.settings().x2
+        && cam.settings().net_attributes
+        && eda_model::Layer::from_plot(title).is_some();
     let mut output = cam.header(state, title);
     let coord = |p| cam.coord(p, true);
     if items
         .iter()
-        .any(|item| matches!(item, Item::RoundedFlash {width,height,radius,angle:0.,..} if (2.0*radius-width.min(*height)).abs()>=0.01))
+        .any(|(item, _)| matches!(item, Item::RoundedFlash {width,height,radius,angle:0.,..} if (2.0*radius-width.min(*height)).abs()>=0.01))
     {
         // $1/$2 are the full extents, $3 the corner radius. Gerber macros use the selected file unit.
         output.push_str(concat!(
@@ -859,9 +903,42 @@ fn gerber(
         }
     }
     output.push_str("G01*\n");
-    for item in items {
+    let net_names: BTreeMap<Id, &str> = if copper_x2 {
+        state
+            .pcb
+            .nets
+            .iter()
+            .map(|n| (n.id, n.name.as_str()))
+            .collect()
+    } else {
+        BTreeMap::new()
+    };
+    let mut last_to_field: Option<String> = None;
+    for (item, net_ids) in items {
         let id = aperture_ids[&item.key(cam)?];
         output.push_str(&format!("D{id}*\n"));
+        if copper_x2 {
+            // Ucamco .N object attribute: empty field for netless/clear items so
+            // no object inherits a previous net's dictionary value.
+            let value = if matches!(item, Item::Clear(_)) {
+                String::new()
+            } else {
+                net_to_value(net_ids.iter().filter_map(|id| net_names.get(id).copied()))
+            };
+            if last_to_field.as_deref() != Some(value.as_str()) {
+                let line = format!("%TO.N,{value}*%");
+                // Internal reader guard in cam/decode.rs: s.len() < 1024 excluding '\n'.
+                if line.len() >= 1024 {
+                    return Err(ExportError::Input(
+                        "Net attribute exceeds Copperfold CAM reader line limit (1023 bytes max)"
+                            .into(),
+                    ));
+                }
+                output.push_str(&line);
+                output.push('\n');
+                last_to_field = Some(value);
+            }
+        }
         match item {
             Item::Region(points) | Item::Clear(points) => {
                 let mut contour = points
@@ -1222,6 +1299,18 @@ fn plot_for(
     art: &crate::artwork::Artwork,
     gerber_grid: bool,
 ) -> Result<Vec<Item>, ExportError> {
+    Ok(plot_for_net_items(cam, state, layer, art, gerber_grid)?
+        .into_iter()
+        .map(|(item, _)| item)
+        .collect())
+}
+fn plot_for_net_items(
+    cam: Cam,
+    state: &ProjectState,
+    layer: &str,
+    art: &crate::artwork::Artwork,
+    gerber_grid: bool,
+) -> Result<Vec<(Item, Vec<Id>)>, ExportError> {
     use eda_model::primitive::Face;
     if let Some(foil) = eda_model::Layer::from_plot(layer) {
         crate::captions::check_film(&state.pcb, foil)?;
@@ -1258,23 +1347,31 @@ fn plot_for(
             }
         }
     }
-    let mut items = if layer == "mechanical_1" {
+    let mut items: Vec<(Item, Vec<Id>)> = if layer == "mechanical_1" {
         crate::legend::drawing(state, eda_model::primitive::Face::Mechanical)
             .into_iter()
-            .map(|s| Item::Draw {
-                exact: false,
-                width: s.width,
-                from: s.from,
-                to: s.to,
+            .map(|s| {
+                (
+                    Item::Draw {
+                        exact: false,
+                        width: s.width,
+                        from: s.from,
+                        to: s.to,
+                    },
+                    Vec::new(),
+                )
             })
             .collect()
     } else if layer == "board_outline" {
         outline_items(state)
+            .into_iter()
+            .map(|item| (item, Vec::new()))
+            .collect()
     } else if matches!(layer, "top_silkscreen" | "bottom_silkscreen") {
         crate::legend::strokes(state, layer == "bottom_silkscreen")
             .into_iter()
             .map(|s| {
-                if s.from.x == s.to.x && s.from.y == s.to.y {
+                let item = if s.from.x == s.to.x && s.from.y == s.to.y {
                     Item::Flash {
                         function: None,
                         exact: false,
@@ -1290,7 +1387,8 @@ fn plot_for(
                         from: s.from,
                         to: s.to,
                     }
-                }
+                };
+                (item, Vec::new())
             })
             .collect()
     } else {
@@ -1308,45 +1406,67 @@ fn plot_for(
             .filter(|r| r.legend == silk && r.bit == bit)
         {
             let mut path: Vec<P> = r.points.iter().copied().map(Into::into).collect();
+            let nets: Vec<Id> = if silk {
+                Vec::new()
+            } else {
+                r.net.into_iter().collect()
+            };
             if r.filled && !path.is_empty() {
                 path.push(path[0]);
-                items.push(Item::Region(path.clone()));
+                items.push((Item::Region(path.clone()), nets.clone()));
             }
             if r.width > 0 {
-                items.extend(path.windows(2).map(|p| Item::Draw {
-                    exact: false,
-                    width: r.width as f64,
-                    from: p[0],
-                    to: p[1],
+                items.extend(path.windows(2).map(|p| {
+                    (
+                        Item::Draw {
+                            exact: false,
+                            width: r.width as f64,
+                            from: p[0],
+                            to: p[1],
+                        },
+                        nets.clone(),
+                    )
                 }));
             }
         }
     }
     if silk {
-        items = silkscreen::clip(cam, items, &state.pcb.board.outline)?;
+        let plain: Vec<Item> = items.drain(..).map(|(item, _)| item).collect();
+        let clipped = silkscreen::clip(cam, plain, &state.pcb.board.outline)?;
+        items = clipped.into_iter().map(|item| (item, Vec::new())).collect();
         for fill in &state.pcb.board.graphics {
             if fill.material == eda_model::pcb::GraphicMaterial::Overlay
                 && fill.bottom == (bit == 2)
             {
-                items.extend(silkscreen::graphic(cam, fill, &state.pcb.board.outline)?);
+                items.extend(
+                    silkscreen::graphic(cam, fill, &state.pcb.board.outline)?
+                        .into_iter()
+                        .map(|item| (item, Vec::new())),
+                );
             }
         }
         for cut in state.pcb.board.primitives.iter().filter(|o| o.cut()) {
             let mut path = cut.path();
             path.push(path[0]);
-            items.push(Item::Clear(path.into_iter().map(Into::into).collect()));
+            items.push((
+                Item::Clear(path.into_iter().map(Into::into).collect()),
+                Vec::new(),
+            ));
         }
     }
     if layer.ends_with("_copper") {
-        let fills = crate::pours::film(state, bit);
-        let mut rings: Vec<_> = fills.iter().flat_map(|i| i.iter().enumerate()).collect();
+        let fills = crate::pours::film_with_nets(state, bit);
+        let mut rings: Vec<_> = fills
+            .iter()
+            .flat_map(|(area, nets)| area.iter().enumerate().map(move |(idx, r)| (nets, idx, r)))
+            .collect();
         rings.sort_by(|a, b| {
-            crate::pours::area(b.1)
+            crate::pours::area(b.2)
                 .abs()
-                .total_cmp(&crate::pours::area(a.1).abs())
+                .total_cmp(&crate::pours::area(a.2).abs())
         });
         let mut pours = Vec::with_capacity(rings.len());
-        for (hole, r) in rings {
+        for (nets, hole, r) in rings {
             let mut points: Vec<_> = r
                 .iter()
                 .chain(r.first())
@@ -1369,9 +1489,9 @@ fn plot_for(
                 }
             }
             pours.push(if hole == 0 {
-                Item::Region(points)
+                (Item::Region(points), nets.clone())
             } else {
-                Item::Clear(points)
+                (Item::Clear(points), Vec::new())
             });
         }
         items.splice(..0, pours);
@@ -1826,7 +1946,7 @@ fn stage_set(
                     cam.check(state)?;
                     let art = crate::artwork::placed(state);
                     for layer in &state.output_job.gerber_layers {
-                        let items = plot_for(cam, state, layer, &art, true)?;
+                        let items = plot_for_net_items(cam, state, layer, &art, true)?;
                         add(&format!("{layer}.gbr"), &gerber(cam, state, &items, layer)?)?;
                     }
                     let notes = crate::captions::notes(&state.pcb, &state.output_job.gerber_layers);
@@ -2434,5 +2554,166 @@ fn adjacent_distinct_jogs_keep_their_common_edge() {
             raw.rotate_left(1);
         }
         raw.reverse();
+    }
+}
+
+#[cfg(test)]
+mod net_attr_unit_tests {
+    use super::*;
+    use crate::fixture;
+    use eda_model::outputs::{Grid, Registration};
+
+    #[test]
+    fn net_field_escapes_reserved_and_non_ascii() {
+        assert_eq!(net_field("GND"), "GND");
+        assert_eq!(net_field("Net 1"), "Net 1");
+        assert_eq!(net_field("A,B"), "A\\u002CB");
+        assert_eq!(net_field("P%Q"), "P\\u0025Q");
+        assert_eq!(net_field("R*S"), "R\\u002AS");
+        assert_eq!(net_field("back\\slash"), "back\\u005Cslash");
+        assert_eq!(net_field("µ"), "\\u00B5");
+        assert_eq!(net_field("Ω"), "\\u03A9");
+        assert_eq!(net_field("🔌"), "\\U0001F50C");
+    }
+
+    #[test]
+    fn net_to_value_sorts_raw_names_and_joins_fields() {
+        assert_eq!(net_to_value([",a", "Z"]), "\\u002Ca,Z");
+        assert_eq!(net_to_value(["NetB", "NetA", "NetB", ""]), "NetA,NetB");
+        assert_eq!(net_to_value(["", ""]), "");
+        assert_eq!(net_to_value(std::iter::empty()), "");
+    }
+
+    #[test]
+    fn gerber_writes_multinet_in_order_and_resets_on_clear() {
+        let mut s = fixture::empty_project("TO-Net");
+        let a = Id::new_v4();
+        let b = Id::new_v4();
+        s.pcb.nets = vec![
+            eda_model::Net {
+                id: a,
+                color: Default::default(),
+                member_pad_ids: vec![],
+                preserve_loops: false,
+                name: "NetA".into(),
+            },
+            eda_model::Net {
+                id: b,
+                color: Default::default(),
+                member_pad_ids: vec![],
+                preserve_loops: false,
+                name: "NetB".into(),
+            },
+        ];
+        let reg = Registration {
+            x2: true,
+            net_attributes: true,
+            format: Grid::Mm46,
+            ..Default::default()
+        };
+        let cam = Cam(Some(reg));
+        let p = |x: f64, y: f64| P { x, y };
+        let rows = vec![
+            (
+                Item::Draw {
+                    exact: false,
+                    width: 200000.,
+                    from: p(1e6, 1e6),
+                    to: p(2e6, 1e6),
+                },
+                vec![b, a],
+            ),
+            (Item::Clear(vec![p(0., 0.), p(1., 0.), p(1., 1.)]), vec![a]),
+            (
+                Item::Draw {
+                    exact: false,
+                    width: 200000.,
+                    from: p(3e6, 3e6),
+                    to: p(4e6, 3e6),
+                },
+                vec![a],
+            ),
+        ];
+        let bytes = gerber(cam, &s, &rows, "bottom_copper").unwrap();
+        let text = String::from_utf8(bytes).unwrap();
+        let to_lines: Vec<_> = text.lines().filter(|l| l.starts_with("%TO.N,")).collect();
+        assert_eq!(to_lines, ["%TO.N,NetA,NetB*%", "%TO.N,*%", "%TO.N,NetA*%"]);
+    }
+
+    #[test]
+    fn gerber_never_emits_to_on_non_copper_or_classic() {
+        let s = fixture::empty_project("No-TO");
+        let reg = Registration {
+            x2: true,
+            net_attributes: true,
+            format: Grid::Mm46,
+            ..Default::default()
+        };
+        for title in [
+            "top_mask",
+            "top_silkscreen",
+            "board_outline",
+            "mechanical_1",
+        ] {
+            let bytes = gerber(Cam(Some(reg)), &s, &[], title).unwrap();
+            assert!(!String::from_utf8(bytes).unwrap().contains("%TO."));
+        }
+        let classic = Registration {
+            net_attributes: true,
+            ..Registration::default()
+        };
+        let bytes = gerber(Cam(Some(classic)), &s, &[], "bottom_copper").unwrap();
+        let text = String::from_utf8(bytes).unwrap();
+        assert!(!text.contains("%TO.") && !text.contains("%TF."));
+    }
+
+    #[test]
+    fn x2_default_net_attributes_is_false_and_serde_defaults_when_missing() {
+        assert!(!Registration::default().net_attributes);
+        let mut value = serde_json::to_value(Registration {
+            x2: true,
+            ..Registration::default()
+        })
+        .unwrap();
+        assert_eq!(value["net_attributes"], false);
+        value.as_object_mut().unwrap().remove("net_attributes");
+        let decoded: Registration = serde_json::from_value(value).unwrap();
+        assert!(!decoded.net_attributes && decoded.x2);
+    }
+
+    #[test]
+    fn gerber_x2_opt_in_false_emits_no_to_on_copper() {
+        let mut s = fixture::empty_project("OptInOff");
+        let n = Id::new_v4();
+        s.pcb.nets = vec![eda_model::Net {
+            id: n,
+            color: Default::default(),
+            member_pad_ids: vec![],
+            preserve_loops: false,
+            name: "GND".into(),
+        }];
+        let reg = Registration {
+            x2: true,
+            net_attributes: false,
+            format: Grid::Mm46,
+            ..Default::default()
+        };
+        let p = |x: f64, y: f64| P { x, y };
+        let rows = vec![(
+            Item::Draw {
+                exact: false,
+                width: 200000.,
+                from: p(1e6, 1e6),
+                to: p(2e6, 1e6),
+            },
+            vec![n],
+        )];
+        let bytes = gerber(Cam(Some(reg)), &s, &rows, "bottom_copper").unwrap();
+        let text = String::from_utf8(bytes).unwrap();
+        assert!(
+            !text.contains("%TO."),
+            "default-off X2 must not emit TO: {text}"
+        );
+        assert!(text.contains("%TF.FileFunction,Copper"));
     }
 }
