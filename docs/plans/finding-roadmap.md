@@ -324,7 +324,6 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-475 | Configure clipboard monitoring | Desktop | Usability | Undecided | Medium | M23 · Navigation and editing | - |
 | DC-128 | Review clipped silkscreen | Manufacturing | Fundamental | Required | Medium | M24 · Board artwork and fabrication | - |
 | DC-129 | Control mask expansion | Manufacturing | Fundamental | Required | Large | M24 · Board artwork and fabrication | - |
-| DC-130 | Verify additional output modes | Manufacturing | Verification | Undecided | Large | M24 · Board artwork and fabrication | - |
 | DC-168 | Separate artwork groups | PCB | Usability | Desirable | Medium | M24 · Board artwork and fabrication | - |
 | DC-169 | Inspect PCB unions | PCB | Usability | Desirable | Large | M24 · Board artwork and fabrication | - |
 | DC-170 | Import alternate logo formats | PCB | Advanced | Desirable | Medium | M24 · Board artwork and fabrication | - |
@@ -458,3 +457,6 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-521 | Extend grouped rule families and checker settings | Rules | Advanced | Desirable | Large | M03 · Live board checks | - |
 | DC-522 | Extend board health diagnostics and fixes | Rules | Advanced | Desirable | Large | M03 · Live board checks | - |
 | DC-523 | Clarify route transition status | PCB | Usability | Desirable | Small | M07 · Interactive routing depth | - |
+| DC-524 | Extend film and NC profiles | Manufacturing | Advanced | Desirable | Large | M24 · Board artwork and fabrication | - |
+| DC-525 | Save and compare edited CAM data | Manufacturing | Advanced | Desirable | Large | M24 · Board artwork and fabrication | - |
+| DC-526 | Extend CAM layer panel navigation | Manufacturing | Usability | Desirable | Medium | M24 · Board artwork and fabrication | - |

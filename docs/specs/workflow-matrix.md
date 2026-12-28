@@ -3756,3 +3756,10 @@ MFG-001 and DOC-008 · [Tutorial](https://www.altium.com/documentation/altium-de
 
 - Design result · Power IO fabrication remained byte-identical through assembly edits and partial save. Compared separate and combined PDF, changed heading and link order, relocated project and repeated from fresh processes. Confirmed filtered Lite BOM on Dual and mismatch refusal.
 - Interaction · KWin X11 and native Wayland. Projects Add New, Save As to subdirectory, tab Close, reopen, F9, double-click Gerber, NC and Pick and Place, enable links, change PDF path, Alt+Enter Report Manager, template, Columns, preview, reset and cancel. Tested at 1280×800 and selected compact states. Project-sourced report with portable JSON layout. Managed templates, other spreadsheet layouts and extended publication remain DC-020/105/376.
+
+### 2026-12-27 · 0.16.0 M10 · Fabrication registration
+
+MFG-005 · [Tutorial](https://www.altium.com/documentation/altium-designer/tutorial/output-documentation-project-release) · [Verification](https://www.altium.com/documentation/altium-designer/preparing-for-manufacture/cam/imported-data-verification) · [Contract](016-m10.md) · [Evidence](../verification/016-m10.md)
+
+- Design result · Checked registration, layers, stencil, mask, slots and intentional translation on 24 combinations, independent readback and restoration. KiCad custom origin and two slots matched on relocation.
+- Interaction · KWin X11 and native Wayland. Direct and saved setups, occupied destination recovery, F9, Quick Load, Cancel, layer tables, context Isolate and All On, Q, Snap and Shift+M, Locate, malformed reload, correction and refresh. Left did not isolate. Extended plotting, saved CAM editing and navigation remain DC-524–526. No physical fabrication or certification.

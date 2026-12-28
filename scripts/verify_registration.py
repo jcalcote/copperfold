@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Run from repo root with Gerbonara 1.6.3. No Copperfold readers used."""
+"""Run from repo root with Gerbonara 1.6.3. Gerbonara geometry and separate live CAM checks."""
+import argparse
 import csv
 import json
 import math
@@ -13,6 +14,7 @@ from gerbonara import GerberFile, ExcellonFile
 from gerbonara.apertures import CircleAperture, RectangleAperture
 from gerbonara.graphic_objects import Flash, Line, Region
 from power_io_cam import GLYPHS
+from registration_coupon import verify_coupon
 from gerbonara.utils import MM
 
 # Fixture coordinates in hundredths of an inch. No measurements taken
@@ -199,6 +201,11 @@ REGISTRATION_SETS = {
 
 
 def main():
+    if not __debug__:
+        raise SystemExit("Python assertions required")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--keep-coupon", type=Path, help="retain coupon cases in a new directory")
+    args = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp:
         subprocess.run(["cargo", "run", "--locked", "-p", "eda-engine", "--example",
                         "registration_reference", "--", tmp], check=True)
@@ -228,6 +235,7 @@ def main():
                 raise AssertionError(f"Undetected change in {file}: {before}")
             path.write_text(clean)
         print(f"{len(REGISTRATION_SETS)} decoded board/format/zero combinations and 10 negative controls passed")
+        verify_coupon(args.keep_coupon or Path(tmp) / "coupon")
 
 
 if __name__ == "__main__":
