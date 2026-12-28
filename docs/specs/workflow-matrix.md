@@ -3784,3 +3784,10 @@ IO-001, SCH-013, LAY-004, COL-001, MFG-004/005 · [KiCad import](https://www.alt
 
 - Design result · CM5 IO and multichannel mixer imported from pinned copies. Verified XML groups, physical placements, drill registration, scoped width change, assembly omission and refit and retained output fields. Historical pairs excluded live edits. Both external projects blocked at release validation. Power IO and Dual delivered original, changed and restored copies. Partial. Glasgow and One-Air-Max stopped at net ties, HackRF at legacy sheet fields. DC-529–536. Source fill equality unverified.
 - Interaction · Isolated KWin X11 and native Wayland. File → Import Wizard, Enter, Next, recover missing key with Remove, Back, output tree, layer mapping, reduced frame, save and Finish. Cancel and repeat. Mixer overlapping track, Width, Apply, Save, Undo, Save, reopen. Storage Manager and Releaser context, jobs, preparation, refusal. Fixed misleading pending ECO count. See evidence for substitutions and exit timeouts.
+
+### 2026-12-28 · 0.16.0 M14 · Local qualification
+
+ENV-008, LAY-004, RUL-005, MFG-001/002/004/005 · [Contract](016-m14.md) · [Acceptance](../verification/016-m14.md) · [Tutorial and controls](../verification/016-m14-discovery.md)
+
+- Design result · Fresh Linux package. Power IO 1 mm slide after reopen changed only top copper, original export recovered. Deleted segment produced one +5V split, undo cleared it, 15 checks omitted. Separate saved revision 6 verified 24 released payloads. CM5 C retained one ERC, ten DRC and zero ECO. Both disposable updater profiles retained project bytes through rollback and restore.
+- Interaction · KWin X11 and native Wayland. Page Up, slide, undo/redo, active PCB save, reopen, Tools checker, Messages navigation, recovery and Project Releaser review to Execution Report. Startup dismissal, Help update, restart and recovery. Local controls replace managed delivery. Native Windows, macOS, hosted update and alternate save commands untested here.

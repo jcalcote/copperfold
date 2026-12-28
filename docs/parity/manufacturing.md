@@ -21,6 +21,8 @@
 
 [0.15.0 packaged board revision](../verification/015-m13.md) · [Matrix](../specs/workflow-matrix.md#2026-12-27--0150-m13--lay-004-rul-005-mfg-001002) · 2026-12-27. LAY-004, RUL-005 and MFG-001/002 exercise one saved slide, deletion and repair, regenerated artwork and restoration. Scope unchanged.
 
+[0.16.0 local qualification](../verification/016-m14.md) · [Matrix](../specs/workflow-matrix.md#2026-12-28--0160-m14--local-qualification) · 2026-12-28. Power IO revision, checker and delivery evidence. Parent scope unchanged.
+
 ## Tasks
 
 | ID and user task | Altium source and date | Required for 1.0 | Status | Counterpart | Design evidence | Interaction evidence | Gap, next release or deferral reason |

@@ -13,7 +13,7 @@ Copperfold is an independent project. It is not affiliated with, sponsored by or
 <!-- parity:start -->
 ## Progress toward 1.0
 
-The development branch tracks **143 workflows in 13 areas**. The [latest download](https://github.com/jcalcote/copperfold/releases/latest) may have fewer features. The latest audit snapshot is dated 2026-12-27.
+The development branch tracks **143 workflows in 13 areas**. The [latest download](https://github.com/jcalcote/copperfold/releases/latest) may have fewer features. The latest audit snapshot is dated 2026-12-28.
 
 | Workflow status | All tracked | Required for 1.0 |
 | --- | ---: | ---: |
@@ -33,9 +33,9 @@ Know a workflow that behaves differently? Choose **Report a discrepancy** on the
 
 ## Preview status
 
-The [0.15.0 developer preview](https://github.com/jcalcote/copperfold/releases/tag/v0.15.0) link is staged for publication. Local qualification covers large projects, recovery after external edits, hatched copper and STEP enclosure checks. [Try a track slide](docs/releases/0.15.0.md#try-a-track-slide) on Power IO, reopen the board and check the revised route.
+The [0.16.0 developer preview](https://github.com/jcalcote/copperfold/releases/tag/v0.16.0) link is staged for publication. [Try a board revision](docs/releases/0.16.0.md#try-a-board-revision) on Power IO. Move a track, find and repair a broken connection and compare the new Gerber with the original. Review check coverage and variant outputs before creating a local release. Always inspect the generated files independently. Imported pours can differ even when there are no pending engineering changes.
 
-For a published build use [GitHub Releases](https://github.com/jcalcote/copperfold/releases/latest). The [0.14.0 desktop preview](https://github.com/jcalcote/copperfold/releases/tag/v0.14.0) includes [bulk editing](docs/releases/0.14.0.md#try-a-bulk-edit). For KiCad designs see the [0.13.0 import walkthrough](docs/releases/0.13.0.md#try-an-import).
+For a published build use [GitHub Releases](https://github.com/jcalcote/copperfold/releases/latest). See the [0.15.0 notes](docs/releases/0.15.0.md) for project recovery, hatched copper and enclosure checks. The [0.14.0 desktop preview](https://github.com/jcalcote/copperfold/releases/tag/v0.14.0) includes [bulk editing](docs/releases/0.14.0.md#try-a-bulk-edit). For KiCad designs see the [0.13.0 import walkthrough](docs/releases/0.13.0.md#try-an-import).
 
 ## Get started
 
@@ -45,15 +45,15 @@ Already have a KiCad design? Start with [the Import Wizard](https://jcalcote.git
 
 ### Run a download
 
-**Upgrading from 0.13.0 or earlier?** Download the latest published archive manually. Keep your existing installation, back up the whole project and extract the new archive into a fresh folder. Keep the bundled ngspice simulator with the application.
+**Back up your entire project before saving with a newer build.** Keep your existing installation. From 0.13.0 or earlier, download the latest published archive manually. Extract each archive into a fresh folder. Keep the bundled ngspice simulator with the application.
 
 - On Linux x86-64 run `./copperfold`. On Windows x86-64 open `copperfold.exe`. On Apple silicon move **Copperfold.app** to your own Applications folder and open it there.
 - Stay portable or choose **Help → Install Copperfold…** for a per-user copy. Use the new shortcut and keep working copies of the examples outside the installation.
-- Starting with 0.14.0, the desktop checks GitHub at startup by default. Cancel and use **Help → Check for Updates…** later. **Update now** verifies the matching download against a signed manifest. After restart choose **Done** in 0.15.0 or **Keep previous** in 0.14.0. **Help → Installation & Recovery…** can roll back the program. Your documents keep their saved changes.
+- Starting with 0.14.0, the desktop checks GitHub at startup by default. Cancel and use **Help → Check for Updates…** later. **Update now** verifies the matching download against a signed manifest. After restart choose **Done** in 0.15.0 and later or **Keep previous** in 0.14.0. **Help → Installation & Recovery…** can roll back the program. Your documents keep their saved changes.
 
 New features may require a newer file format. Saving an older project keeps its filenames but may prevent an earlier application from opening it.
 
-Linux tests used locally signed update packages. Public delivery and native Windows and macOS installation remain unverified. Windows Smart App Control may block the unsigned executable. The Mac app lacks Developer ID signing and notarization. Respect OS restrictions. See [installation and recovery](docs/for-altium-users.md) for the manual fallback.
+Linux tests used locally signed update packages. Public delivery of 0.16.0 and native Windows and macOS installation remain unverified. Windows Smart App Control may block the unsigned executable. The Mac app lacks Developer ID signing and notarization. Respect OS restrictions. See [installation and recovery](docs/for-altium-users.md) for the manual fallback.
 
 Choose **New Project…** to start from scratch. The location you select is the parent folder for the new project directory. Choose **Open Project…** to open an existing `.cfproj` or legacy `.edaproj`.
 

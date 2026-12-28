@@ -63,6 +63,12 @@ header img{float:left;margin-right:18px}
 </div></header>
 <main>
 <section id="metrics"></section>
+<section id="board-revision">
+<h2>0.16.0 · Revise a board and check the release</h2>
+<p><b>Before sending files.</b> Inspect batch rule coverage, compare the fitted parts in each assembly and check that a fresh copy of the saved sources reproduces the manufacturing files. Review actual films and drills separately.</p>
+<p><b>What can still go wrong?</b> Both converted test designs showed no pending engineering changes. Design errors blocked checked release on both, and regenerated pours differed on the CM5 IO carrier. Compare copper with the source before relying on an import.</p>
+<a href="../docs/verification/016-m12.md">Review local delivery checks</a> · <a href="../docs/verification/016-m13.md">Compare the converted designs</a> · <a href="../docs/verification/016-m14.md">Check preview qualification</a>
+</section>
 <section id="scale-recovery">
 <h2>0.15.0 · Scale, reliability and recovery</h2>
 <p><b>Tested on Linux.</b> We revised Power IO projects from 0.10.0 through 0.14.0 on KWin X11 and native Wayland. When an external edit moved C1 down and an unsaved edit moved it up, we recovered both positions in separate projects.</p>

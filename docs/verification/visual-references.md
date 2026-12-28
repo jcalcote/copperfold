@@ -440,3 +440,7 @@ REF-111 continued · [Width comment](https://files.doc.altium.com/sites/default/
 ## REF-118 · Import Wizard · 2026-12-27
 
 [KiCad import](https://www.altium.com/documentation/altium-designer/design-tools-interfacing/kicad-import). [Type](https://files.doc.altium.com/sites/default/files/wiki_attachments/320786/ImpWiz_FileType_Kicad_AD21.webp) shows selected KiCad row among file types, descriptions and fixed bottom controls. [Analyzing](https://files.doc.altium.com/sites/default/files/wiki_attachments/320786/KiCad_Log_Analyzing_20_1_2.webp) shows project messages under the stage caption. [Finished](https://files.doc.altium.com/sites/default/files/wiki_attachments/320786/KiCad_Finished_20_1.webp) shows explicit completion and lower right Finish. Public AD21 and 20.1 stills. Timing and keyboard behavior unobserved. See also REF-117 for release.
+
+## REF-119 · Local qualification · 2026-12-28
+
+[Discovery and stills](016-m14-discovery.md) · [Contract](../specs/016-m14.md) · [Comparison](016-m14.md). Compare the available update and current version, enabled checker configuration, selected report entry and reviewed output identity. Reuse REF-101/112/115/117 for earlier control families. Platform update services and workspace delivery have local substitutes. No licensed session.

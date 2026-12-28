@@ -117,6 +117,30 @@ def validate_solver(directory, platform, native, expected_sha256=None):
     return files
 
 
+def stage_documents(stage, version):
+    """Bundle user-facing resources and point engineering references at the repository."""
+    docs = ROOT / "docs"
+    for source, destination, references in (
+        ("for-altium-users.md", "Copperfold for Altium users.md",
+         ("specs/assembly-variants.md", "specs/016-m05.md")),
+        ("filter-expressions.md", "filter-expressions.md",
+         ("specs/014-m09.md", "../crates/eda-engine/src/filter.rs")),
+    ):
+        text = (docs / source).read_text(encoding="utf-8")
+        for link in references:
+            path = (docs / link).resolve(strict=True).relative_to(ROOT).as_posix()
+            text = text.replace(f"({link})", f"(https://github.com/jcalcote/copperfold/blob/main/{path})")
+        text = text.replace("for-altium-users.md#", "Copperfold%20for%20Altium%20users.md#")
+        (stage / destination).write_text(text, encoding="utf-8")
+    (stage / "examples").mkdir()
+    shutil.copyfile(docs / "examples/assembly-bom.json", stage / "examples/assembly-bom.json")
+    screenshots = stage / "images/desktop"
+    screenshots.mkdir(parents=True)
+    for image in ("constraint-grid.png", "applicable-rules.png", "spi-harness.png", "channel-demo.png"):
+        shutil.copyfile(docs / "images/desktop" / image, screenshots / image)
+    shutil.copyfile(docs / f"releases/{version}.md", stage / "Release notes.md")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--solver", type=Path, default=ROOT / "target/solver",
@@ -160,17 +184,7 @@ def main():
         for license_name in ("LICENSE-MIT", "LICENSE-APACHE"):
             shutil.copyfile(ROOT / license_name, stage / license_name)
         shutil.copyfile(ROOT / "fixtures/libraries/LibrePCB_Base.lplib/LICENSE.txt", stage / "LibrePCB-CC0.txt")
-        shutil.copyfile(ROOT / "docs/for-altium-users.md", stage / "Copperfold for Altium users.md")
-        filters = (ROOT / "docs/filter-expressions.md").read_text(encoding="utf-8")
-        for link in ("specs/014-m09.md", "../crates/eda-engine/src/filter.rs"):
-            filters = filters.replace(f"({link})", f"(https://github.com/jcalcote/copperfold/blob/main/docs/{link})")
-        filters = filters.replace("for-altium-users.md#", "Copperfold%20for%20Altium%20users.md#")
-        (stage / "filter-expressions.md").write_text(filters, encoding="utf-8")
-        screenshots = stage / "images/desktop"
-        screenshots.mkdir(parents=True)
-        for image in ("constraint-grid.png", "applicable-rules.png", "spi-harness.png", "channel-demo.png"):
-            shutil.copyfile(ROOT / "docs/images/desktop" / image, screenshots / image)
-        shutil.copyfile(ROOT / f"docs/releases/{version}.md", stage / "Release notes.md")
+        stage_documents(stage, version)
         subprocess.run([sys.executable, ROOT / "scripts/generic_catalog.py",
                         stage / "Generic Components.html"], check=True)
         if args.fixture_version:

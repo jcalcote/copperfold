@@ -16,6 +16,8 @@
 
 [0.15 M6 recovery](../verification/015-m06.md) · ENV-003 · External file changes, reload preferences, undo protection and recovery copies. [Contract](../specs/015-m06.md).
 
+[0.16.0 installation exercise](../verification/016-m14.md) · [Matrix](../specs/workflow-matrix.md#2026-12-28--0160-m14--local-qualification) · 2026-12-28. ENV-008, isolated Linux profiles.
+
 ## Tasks
 
 | ID and user task | Altium source and date | Required for 1.0 | Status | Counterpart | Design evidence | Interaction evidence | Gap, next release or deferral reason |

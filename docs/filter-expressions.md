@@ -1,6 +1,6 @@
 # Filter expressions
 
-Copperfold 0.15.0 developer preview · 2026-12-27 · [M9](specs/014-m09.md) · [Guide](for-altium-users.md#find-similar-objects-and-reuse-filters)
+Copperfold 0.16.0 developer preview · 2026-12-28 · [M9](specs/014-m09.md) · [Guide](for-altium-users.md#find-similar-objects-and-reuse-filters)
 
 The desktop, CLI filter and `eda.filter_objects` use the same [engine](../crates/eda-engine/src/filter.rs). The table describes Copperfold's supported subset, based on [Find Similar Objects](https://www.altium.com/documentation/altium-designer/using-find-similar-objects-tools) and [Working with the Query Language](https://www.altium.com/documentation/altium-designer/query-language), checked 2026-12-26. The public language is broader. The compatibility choices below apply to Copperfold only.
 

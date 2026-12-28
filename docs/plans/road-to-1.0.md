@@ -22,7 +22,7 @@ The [0.14.0 audit](../verification/0.14.0-audit.md) records Linux shortcut, navi
 
 The [0.15.0 qualification](../verification/015-m13.md) brings together [large project measurements](../verification/015-m03.md), [interruption recovery](../verification/015-m06.md) and [edited older projects](../verification/015-m07.md). Linux checks also cover 64-layer output, hatch connections, enclosure clearance, a simulated print queue and local update recovery. [Publication checks](../verification/015-m13.md#publication-follow-up--2026-12-27) cover native CI and public Linux upgrades. Physical printing and end-user Windows and macOS upgrades remain open.
 
-In [0.16.0](0.16.0.md) revise and renumber repeated sheets through print, revisit component and drawing edits, constraint transfer, validation, report templates, CAM and local collaboration, and decide remaining single-board scope questions. Repeat the [comprehensive review](../parity/README.md#reports-and-recurring-reviews) in 0.17.0 or 0.18.0.
+The [0.16.0 revision plan](0.16.0.md) follows repeated sheets through print, component and drawing edits, constraint transfer, validation, report templates, CAM and local collaboration. Compare the [local release checks](../verification/016-m12.md) with [converted boards](../verification/016-m13.md) and [preview qualification](../verification/016-m14.md). Repeat the [comprehensive review](../parity/README.md#reports-and-recurring-reviews) in 0.17.0 or 0.18.0.
 
 ## Development releases
 
@@ -38,7 +38,8 @@ In [0.16.0](0.16.0.md) revise and renumber repeated sheets through print, revisi
 | 0.13.0 | KiCad migration and format assessment | Compare connectivity and geometry, report losses and reopen independently of the source. Assess other formats under the [reference boundary](../specs/reference-provenance.md). |
 | 0.14.0 | Desktop familiarity, customization and productivity | Exercise routine work using documented menus, shortcuts, panels, mouse gestures and cancellation on each supported OS. |
 | 0.15.0 | Scale, reliability and recovery | Measure large projects, long sessions, undo and save performance. Test interrupted saves and recovery on all supported platforms. |
-| 0.16.0 onward | Real-world qualification and remaining gaps | Repeat professional design journeys, resolve blockers and rerun affected acceptance checks. Add releases as needed. |
+| 0.16.0 | Revise a manufactured single board | Follow a saved revision through validation, variant outputs and a reproducible local release. Check where converted boards differ or block release. |
+| 0.17.0 onward | Real-world qualification and remaining gaps | Repeat professional design journeys, resolve blockers and rerun affected acceptance checks. Add releases as needed. |
 | 1.0.0 | General-purpose production release | Meet the release criteria below. |
 
 Every release includes regression fixes, desktop interaction checks, relevant MCP coverage and updated evidence. Address defects when found even if the broader area has a later release assigned.

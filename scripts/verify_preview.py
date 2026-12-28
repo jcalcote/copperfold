@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -13,7 +14,7 @@ import tomllib
 import unittest
 from unittest.mock import patch
 
-from package_preview import ROOT, validate_solver, write_notices
+from package_preview import ROOT, stage_documents, validate_solver, write_notices
 from smoke_package import verify, verify_documents, verify_guide_links, verify_notices
 
 
@@ -50,6 +51,27 @@ class Preview(unittest.TestCase):
             (folder / "layers.png").unlink()
             with self.assertRaisesRegex(ValueError, "layers.png"):
                 verify_guide_links(folder, guide)
+
+    def test_preview_identity(self):
+        version = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))["workspace"]["package"]["version"]
+        guide = (ROOT / "docs/for-altium-users.md").read_text(encoding="utf-8")
+        filters = (ROOT / "docs/filter-expressions.md").read_text(encoding="utf-8")
+        self.assertIn(f"This guide describes the {version} developer preview.", guide)
+        self.assertIn(f"Copperfold {version} developer preview", filters)
+        self.assertEqual(re.findall(r"https?://(?:www\.)?altium\.com/[^)\s]+", guide),
+                         ["https://www.altium.com/documentation/altium-designer"])
+
+    def test_staged_guide(self):
+        version = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))["workspace"]["package"]["version"]
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            stage_documents(folder, version)
+            verify_documents(folder, version)
+            template = folder / "examples/assembly-bom.json"
+            self.assertEqual(template.read_bytes(), (ROOT / "docs/examples/assembly-bom.json").read_bytes())
+            template.unlink()
+            with self.assertRaisesRegex(ValueError, "Missing offline guide target: examples/assembly-bom"):
+                verify_documents(folder, version)
 
     def test_packaged_documents(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -69,7 +69,7 @@ def build(directory, versions, solver):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
-    parser.add_argument("--versions", nargs="+", default=["0.14.0", "0.15.0"])
+    parser.add_argument("--versions", nargs="+", default=["0.15.0", "0.16.0"])
     parser.add_argument("--solver", type=Path, default=ROOT / "target/solver")
     parser.add_argument("--latest")
     args = parser.parse_args()
