@@ -19,13 +19,13 @@ The development branch tracks **143 workflows in 13 areas**. The [latest downloa
 | --- | ---: | ---: |
 | Verified | 42 | 42 |
 | Implemented | 4 | 4 |
-| Partial | 78 | 75 |
+| Partial | 79 | 76 |
 | Absent | 6 | 0 |
-| Unassessed | 2 | 0 |
+| Unassessed | 1 | 0 |
 | Deferred | 11 | 0 |
-| **Total** | **143** | **121** |
+| **Total** | **143** | **122** |
 
-Verified means the recorded example passed its design and interaction checks. Scope is still open for 11 workflows. Counts cover the inventoried tasks only.
+Verified means the recorded example passed its design and interaction checks. Scope is still open for 10 workflows. Counts cover the inventoried tasks only.
 
 [Interactive dashboard](https://jcalcote.github.io/copperfold/progress/) · [Guide for Altium users](docs/for-altium-users.md) · [Roadmap](docs/plans/road-to-1.0.md) · [Workflow inventory](docs/parity/README.md)
 

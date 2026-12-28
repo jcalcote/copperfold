@@ -453,3 +453,5 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-511 | Revisit optional stacks beyond 64 foils | PCB | Specialized | Post-1.0 | Architectural | M33 · Advanced fabrication | - |
 | DC-512 | Match 3D body routes and model controls | PCB | Advanced | Desirable | Large | M27 · Board mechanics | - |
 | DC-513 | Match interactive component clearance rules | PCB | Advanced | Desirable | Large | M27 · Board mechanics | - |
+| DC-514 | Filter component columns by values and operators | Library | Advanced | Desirable | Medium | M12 · Part discovery and replacement | - |
+| DC-515 | Refresh managed definition templates and models | Library | Advanced | Desirable | Large | M12 · Part discovery and replacement | - |

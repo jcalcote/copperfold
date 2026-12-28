@@ -3714,3 +3714,10 @@ SCH-005/016, DOC-001/002, MFG-001, DC-050/062/329/447 · [Printed data](https://
 
 - Design result · Compared logical and compiled sets for Dual and Channel Demo. Reopened the job, checked saved selections, separate name expansions, printed identifiers, paths, ordinals, bookmarks and destinations. The two-page subset omits Left and links Right to page 2. [Focused regressions](../../crates/eda-engine/tests/physical_prints.rs) and independent omitted, moved, renamed, mixed-case and reordered probes. No claim for a hardware printer.
 - Interaction · KWin X11 and native Wayland. Ctrl+P from shared and compiled views, Current versus browsing, Add New Documentation Output, Configure, F9 and re-open. Project Options, Reports and Sheet Actions reached reference controls. Properties eye toggled the annotation. Ctrl+double-click offered choices and Port Actions landed on the parent entry. See review for interaction limits, narrow window and recovery evidence. DC-500 retains multi-sheet symbol scope and conversion.
+
+### 2026-12-27 · 0.16.0 M4 · Portable component batches
+
+CMP-006/007/010 · [Batch editing](https://www.altium.com/documentation/altium-designer/components-libraries/batch-component-editing) · [Item Manager](https://www.altium.com/documentation/altium-designer/schematic/item-manager) · [C1–6](016-m04.md) · [Acceptance](../verification/016-m04.md)
+
+- Design result · Two new 0805, 250 mW definitions retained their respective 10k and 22k values. Both reopened projects contained R51 r2, R52–54 r1 and the original PCB. The reversed diode name control requires affirmative function approval. A stale string and absent approval left history unchanged.
+- Interaction · KWin X11 and native Wayland. Components → Component revisions → Shift selection → Edit, filtered multi-cell paste, model drag, invalid cut, Validate, undo, duplicate, cancel and confirmation. Tools → Item Manager scanned the saved directory. Compared affected and locked rows, used Back and rescan, chose one, reviewed and applied. Reversed functions required fresh approval after Back. Advanced filters and managed refresh remain DC-514/515.

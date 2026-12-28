@@ -767,6 +767,7 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
         "eda.library_scan" | "eda.library_preview_updates" | "eda.library_apply_updates"
     ) {
         if tool == "eda.library_apply_updates" {
+            properties.insert("function_approvals".into(),json!({"type":"object","description":"Only after explicit approval of each changed pin function or polarity, map its component_id to the function_approval string from preview.","additionalProperties":{"type":"string"}}));
             properties.insert("review".into(), json!({"type":"string","format":"uuid"}));
         }
         let entries = json!({"type":"array","items":{"type":"object"},"description":"Validated .cfrev JSON entries. Successor indices are zero-based."});
@@ -1555,8 +1556,9 @@ impl EdaMcp {
     let retry="Run eda.library_preview_updates again and return its review with the identical plan and expected_revision.";
     let reviewed=prior.ok_or(retry)?;
     let revision=arg_revision(&mut args)?;
+    let function_approvals=strict::decode(&args.remove("function_approvals").unwrap_or(json!({})))?;
     if args.remove("review")!=Some(json!(reviewed.token)) || revision!=reviewed.revision || args.remove("plan").as_ref()!=Some(&reviewed.plan) || !args.is_empty(){return Err(retry.into());}
-    self.client.execute(revision,Command::UpdateFromLibraries{plan:Box::new(strict::decode(&reviewed.plan)?)})
+    self.client.execute(revision,Command::UpdateFromLibraries{function_approvals,plan:Box::new(strict::decode(&reviewed.plan)?)})
  },
  "eda.library_scan"|"eda.library_preview_updates"=>{
  use eda_engine::component_library::updates;
@@ -1573,6 +1575,7 @@ impl EdaMcp {
  let mut result=json!(updates::preview(&s,resp.project_revision,&plan).map_err(|e|format!("{e:#}"))?.0);
  let token=Id::new_v4();
  result["review"]=json!(token);
+ result["approval_guidance"]=json!("For each non-null function_approval inspect pin, net, pad and polarity changes. Only if explicitly approved, include component_id: function_approval in function_approvals on apply.");
  *slot.unwrap()=Some(UpdateReview{token,revision:resp.project_revision,plan:raw});
  result
  };

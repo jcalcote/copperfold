@@ -1,4 +1,5 @@
 //! Immutable, portable revisions of generic designs. Projects retain local copies.
+pub mod batch;
 pub mod updates;
 use crate::{
     active_bom as bom,
@@ -223,6 +224,10 @@ impl Entry {
         let key = design(&self.spec)?;
         if let Some(id) = id {
             let c = local(s, id)?;
+            ensure!(
+                !c.part_options.locked && !c.part_options.lock_part && c.package_id.is_none(),
+                "Unlock the single-part component before changing its revision"
+            );
             let mut local_spec = current(s, id, &self.spec)?;
             if restore {
                 ensure!(

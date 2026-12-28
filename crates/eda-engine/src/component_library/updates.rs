@@ -11,6 +11,7 @@ pub struct Row {
     pub component_id: Id,
     pub sheet_id: Id,
     pub sheet: String,
+    pub paths: Vec<String>,
     pub restore: Option<usize>,
     pub references: Vec<String>,
     pub revision: Option<u32>,
@@ -36,6 +37,7 @@ fn footprint(s: &ProjectState, id: Id) -> Result<&Footprint> {
 pub(super) fn same_symbol(old: &Symbol, new: &Symbol) -> bool {
     old.id == new.id
         && old.pins == new.pins
+        && old.display.pin_functions == new.display.pin_functions
         && old.artwork == new.artwork
         && old.annotations == new.annotations
         && old
@@ -74,7 +76,20 @@ pub fn scan(s: &ProjectState, entries: &[Entry]) -> Result<Vec<Row>> {
         }
     }
     let mut refs = HashMap::<Id, Vec<String>>::new();
-    for (c, _, name) in crate::channels::occurrences(&s.schematic) {
+    let mut paths = HashMap::<Id, Vec<String>>::new();
+    let views: HashMap<_, _> = s
+        .schematic
+        .sheets
+        .iter()
+        .flat_map(|sheet| crate::channels::views(&s.schematic, sheet.id))
+        .collect();
+    for (c, _, tab, name) in crate::channels::physical_occurrences(&s.schematic) {
+        if let Some(path) = tab.and_then(|id| views.get(&id)) {
+            paths
+                .entry(c.id)
+                .or_default()
+                .push(format!("{path} / {name}"));
+        }
         refs.entry(c.id).or_default().push(name);
     }
     let mut rows = vec![];
@@ -123,7 +138,8 @@ pub fn scan(s: &ProjectState, entries: &[Entry]) -> Result<Vec<Row>> {
         } else {
             "Project library"
         };
-        let selectable = c.package_id.is_none() && !c.part_options.lock_part;
+        let selectable =
+            c.package_id.is_none() && !c.part_options.lock_part && !c.part_options.locked;
         if !selectable {
             successor = None;
         }
@@ -141,9 +157,12 @@ pub fn scan(s: &ProjectState, entries: &[Entry]) -> Result<Vec<Row>> {
                 .name
                 .clone(),
             references: refs.remove(&c.id).unwrap_or_default(),
+            paths: paths.remove(&c.id).unwrap_or_default(),
             revision: old.map(|r| r.number),
             status: if c.part_options.lock_part {
-                "Locked".into()
+                "Locked · Part".into()
+            } else if c.part_options.locked {
+                "Locked · Component".into()
             } else {
                 status.into()
             },
@@ -518,8 +537,82 @@ fn replace(
     Ok((changed, vec![s.schematic.id], vec![]))
 }
 
-pub(crate) fn apply(s: &mut ProjectState, plan: &Plan) -> Result<ApplyEffects> {
-    execute(s, plan, &mut HashMap::new())
+pub(crate) fn apply(
+    s: &mut ProjectState,
+    revision: ProjectRevision,
+    plan: &Plan,
+    approvals: &BTreeMap<Id, String>,
+) -> Result<ApplyEffects> {
+    let (report, mut trial, effects) = review(s, revision, plan)?;
+    let required: BTreeMap<_, _> = report
+        .changes
+        .into_iter()
+        .filter_map(|c| Some((c.component_id, c.function_approval?)))
+        .collect();
+    ensure!(
+        &required == approvals,
+        "Review and explicitly approve each changed terminal function or polarity for this exact plan"
+    );
+    std::mem::swap(s, &mut trial);
+    Ok(effects)
+}
+
+fn function(sym: &Symbol, c: &Component, p: &eda_model::Pin) -> String {
+    let active = sym.active_function(p, &c.part_options);
+    let graphic = active.map_or_else(
+        || {
+            sym.display
+                .pin_functions
+                .get(&p.id)
+                .map_or(Default::default(), |v| v.graphic)
+        },
+        |f| f.graphic,
+    );
+    format!(
+        "{} {:?} · active {} {:?} {graphic:?}{}",
+        p.name,
+        p.electrical_type,
+        active.map_or(&p.name, |f| &f.name),
+        sym.effective_type(p, &c.part_options),
+        if p.inversion.is_some() {
+            " inverted"
+        } else {
+            ""
+        }
+    )
+}
+
+fn check_mapping(s: &ProjectState, c: &Component) -> Result<()> {
+    let sym = symbol(s, c.symbol_id)?;
+    let fp = footprint(s, c.footprint_id.context("Missing footprint mapping")?)?;
+    let mut used = HashSet::new();
+    for pin in &sym.pins {
+        ensure!(
+            !pin.hidden && !pin.shared && pin.hidden_net.is_none() && sym.unit.is_none(),
+            "Hidden, shared and multi-part pins require package review"
+        );
+        if let Some(a) = c.part_options.pin_assignments.get(&pin.number) {
+            ensure!(
+                a.unresolved.is_none(),
+                "Unresolved pin function {}",
+                pin.number
+            );
+            sym.validate_assignment(&pin.number, a)
+                .map_err(anyhow::Error::msg)?;
+        }
+        let pads = eco::mapped_footprint_pads(s, c.id, pin.id, &pin.number);
+        ensure!(
+            !pads.is_empty()
+                && pads.iter().all(|id| used.insert(*id))
+                && pin.pad_numbers().all(|n| fp
+                    .pads
+                    .iter()
+                    .any(|p| p.number == *n && pads.contains(&p.id))),
+            "Missing or conflicting pad mapping for terminal {}",
+            pin.number
+        );
+    }
+    Ok(())
 }
 fn execute(
     s: &mut ProjectState,
@@ -538,7 +631,7 @@ fn execute(
         let c = local(s, edit.component_id)?.clone();
         ensure!(done.insert(c.id), "Duplicate edit for {}", c.designator);
         ensure!(
-            c.package_id.is_none() && !c.part_options.lock_part,
+            c.package_id.is_none() && !c.part_options.lock_part && !c.part_options.locked,
             "{} is locked or part of a multi-part package",
             c.designator
         );
@@ -586,6 +679,12 @@ fn execute(
             } => replace(s, &c, *symbol_id, *footprint_id, value, pin_map),
         }
         .with_context(|| c.designator.clone())?;
+        if rows[&c.id].paths.len() > 1 {
+            notes.entry(c.id).or_default().push(format!(
+                "Shared definition · {}",
+                rows[&c.id].paths.join(", ")
+            ));
+        }
         effects.0.extend(result.0);
         effects.1.extend(result.1);
     }
@@ -613,6 +712,8 @@ pub struct Summary {
 }
 #[derive(Debug, Serialize)]
 pub struct Change {
+    /// Return under function_approvals[component_id] only after explicit review.
+    pub function_approval: Option<String>,
     pub component_id: Id,
     pub notes: Vec<String>,
     pub references: Vec<String>,
@@ -653,10 +754,9 @@ fn describe(
             .collect::<Vec<_>>()
             .join(",");
         terminals.push(format!(
-            "{} {} · {:?} -> {} · {}{}",
+            "{} {} -> pad {} · {}{}",
             p.number,
-            p.name,
-            p.electrical_type,
+            function(sym, c, p),
             numbers,
             nets.get(&(id, p.id)).map_or("—", String::as_str),
             if c.part_options.no_connect.contains(&p.number) {
@@ -749,9 +849,17 @@ pub fn preview(
     revision: ProjectRevision,
     plan: &Plan,
 ) -> Result<(Review, ProjectState)> {
+    let (report, trial, _) = review(s, revision, plan)?;
+    Ok((report, trial))
+}
+fn review(
+    s: &ProjectState,
+    revision: ProjectRevision,
+    plan: &Plan,
+) -> Result<(Review, ProjectState, ApplyEffects)> {
     let mut trial = s.clone();
     let mut details = HashMap::new();
-    execute(&mut trial, plan, &mut details)?;
+    let effects = execute(&mut trial, plan, &mut details)?;
     let mut refs = HashMap::<Id, HashSet<String>>::new();
     for (c, _, name) in crate::channels::occurrences(&s.schematic) {
         refs.entry(c.id).or_default().insert(name);
@@ -770,8 +878,11 @@ pub fn preview(
             .context("No physical instance for this sheet")?;
         let mut notes = details.remove(&id).unwrap_or_default();
         let c = local(&trial, id)?;
+        let old = local(s, id)?;
+        check_mapping(s, old).with_context(|| old.designator.clone())?;
+        check_mapping(&trial, c).with_context(|| c.designator.clone())?;
+        let mut changed_function = false;
         if let Action::Replace { pin_map, .. } = &edit.action {
-            let old = local(s, id)?;
             notes.push(format!(
                 "Replacement · symbol {} -> {} · footprint {} -> {}",
                 old.symbol_id,
@@ -790,10 +901,13 @@ pub fn preview(
                     .iter()
                     .find(|q| q.number == pin_map[&p.number])
                     .context("Missing mapped pin")?;
-                if p.electrical_type != q.electrical_type || p.name != q.name {
+                let a = function(symbol(s, old.symbol_id)?, old, p);
+                let b = function(dest, c, q);
+                if a != b {
+                    changed_function = true;
                     notes.push(format!(
-                        "Verify function · {} {} {:?} -> {} {} {:?}",
-                        p.number, p.name, p.electrical_type, q.number, q.name, q.electrical_type
+                        "Verify function · {} {a} -> {} {b}",
+                        p.number, q.number
                     ));
                 }
             }
@@ -821,7 +935,28 @@ pub fn preview(
                 .filter(|f| f.object_ids.contains(&id))
                 .map(|f| format!("{} · {}", f.rule_id, f.explanation)),
         );
+        let before_summary = describe(s, id, &before, &original_nets, references)?;
+        let after_summary = describe(&trial, id, &after, &resulting_nets, references)?;
+        let function_approval = if changed_function {
+            Some(hash((
+                "terminal review/v1",
+                revision,
+                plan,
+                id,
+                old,
+                c,
+                symbol(s, old.symbol_id)?,
+                symbol(&trial, c.symbol_id)?,
+                footprint(s, old.footprint_id.unwrap())?,
+                footprint(&trial, c.footprint_id.unwrap())?,
+                &before_summary.terminals,
+                &after_summary.terminals,
+            ))?)
+        } else {
+            None
+        };
         changes.push(Change {
+            function_approval,
             notes,
             references: {
                 let mut names = references.iter().cloned().collect::<Vec<_>>();
@@ -829,8 +964,8 @@ pub fn preview(
                 names
             },
             component_id: id,
-            before: describe(s, id, &before, &original_nets, references)?,
-            after: describe(&trial, id, &after, &resulting_nets, references)?,
+            before: before_summary,
+            after: after_summary,
         });
     }
     let eco = eco::propose(&trial, revision);
@@ -875,5 +1010,5 @@ pub fn preview(
             .filter(|(a, b)| a != b)
             .count(),
     };
-    Ok((report, trial))
+    Ok((report, trial, effects))
 }

@@ -199,3 +199,4 @@ Each dated ADR records a decision, its reason, consequences, and the specificati
 | [0194](0194-board-assembly-bodies.md) | Own independent STEP occurrences in the PCB, retain accepted geometry offline and distinguish actual fit from bounds. |
 | [0195](0195-sheet-numbering.md) | Keep sheet numbering and compiled overrides separate from board identities. |
 | [0196](0196-physical-schematic-output.md) | Select schematic occurrences independently of which names to expand on each page. |
+| [0197](0197-portable-batches.md) | Publish local definitions independently of project updates and require affirmative review of changed terminal functions. |

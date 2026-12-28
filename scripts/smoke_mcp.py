@@ -634,7 +634,14 @@ def main():
         plan = dict(edits=[dict(component_id=c1["component_id"],action=action)])
         review = call("eda.library_preview_updates", {"plan":plan})
         assert review["changes"][0]["after"]["value"] == "10uF", review
-        updated = variant_call("eda.library_apply_updates",review["project_revision"],plan=plan,review=review["review"])
+        token = review["changes"][0]["function_approval"]
+        assert token
+        refused = variant_call("eda.library_apply_updates", review["project_revision"], plan=plan, review=review["review"])
+        assert refused["error_code"], refused
+        review = call("eda.library_preview_updates", {"plan":plan})
+        assert review["changes"][0]["function_approval"] == token
+        updated = variant_call("eda.library_apply_updates",review["project_revision"],plan=plan,review=review["review"],
+                               function_approvals={c1["component_id"]:token})
         assert updated["error_code"] is None, updated
         trunk = dict(sheet_id=part["sheet_id"], vertices=[anchor, dict(anchor, y="80")],
                      entry=False, width_um=450)

@@ -737,6 +737,8 @@ pub enum Command {
         previous: Option<String>,
     },
     UpdateFromLibraries {
+        #[serde(default)]
+        function_approvals: std::collections::BTreeMap<Id, String>,
         plan: Box<crate::component_library::updates::Plan>,
     },
     UseRevision {
@@ -2120,6 +2122,18 @@ impl Engine {
             if let Some((original, changed)) = inverse {
                 next.schematic.clone_from(original);
                 (changed.clone(), vec![next.schematic.id], Vec::new())
+            } else if let Command::UpdateFromLibraries {
+                plan,
+                function_approvals,
+            } = command
+            {
+                crate::component_library::updates::apply(
+                    &mut next,
+                    expected,
+                    &plan,
+                    &function_approvals,
+                )
+                .map_err(|e| EngineError::LibraryImport(format!("{e:#}")))?
             } else {
                 apply_reporting(
                     &mut next,
@@ -5480,10 +5494,9 @@ fn apply_reporting(
             }
             apply(state, Command::ImportLibraryPart { part })
         }
-        Command::UpdateFromLibraries { plan } => {
-            crate::component_library::updates::apply(state, &plan)
-                .map_err(|e| EngineError::LibraryImport(format!("{e:#}")))
-        }
+        Command::UpdateFromLibraries { .. } => Err(EngineError::LibraryImport(
+            "Review library updates as a separate transaction".into(),
+        )),
         Command::UseRevision { entry, target } => {
             crate::component_library::apply(state, *entry, target)
                 .map_err(|e| EngineError::LibraryImport(e.to_string()))

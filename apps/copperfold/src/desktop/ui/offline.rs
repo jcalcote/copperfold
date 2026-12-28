@@ -1,4 +1,5 @@
 use crate::desktop::surface;
+mod batch;
 mod evidence;
 mod physical;
 use super::*;
@@ -101,6 +102,9 @@ pub(super) struct Browser {
     pub(super) reselected_order: bool,
     pub(super) directory: String,
     selected: Option<Selected>,
+    selection: std::collections::BTreeMap<std::path::PathBuf, Entry>,
+    anchor: Option<std::path::PathBuf>,
+    pub(super) batch: Option<batch::Editor>,
     source: String,
     saved: String,
     failed_load: bool,
@@ -730,6 +734,8 @@ impl Browser {
     }
 
     fn reset_selection(&mut self) {
+        self.selection.clear();
+        self.anchor = None;
         self.selected = None;
         if self.entry.is_some() || self.failed_load {
             self.clear_draft();
@@ -754,10 +760,71 @@ impl Browser {
         Ok(())
     }
 
+    pub(super) fn use_folder(&mut self, directory: &str) {
+        if directory != self.directory {
+            self.directory = directory.into();
+            self.reset_selection();
+            self.files.clear();
+            self.library_status = "Refresh to list files".into();
+        }
+    }
+    fn select_revision(
+        &mut self,
+        path: &std::path::Path,
+        m: egui::Modifiers,
+        filter: &str,
+    ) -> anyhow::Result<()> {
+        let mut selected = std::mem::take(&mut self.selection);
+        let anchor = self.anchor.take();
+        self.reset_selection();
+        let mut paths = vec![path.to_owned()];
+        if m.shift
+            && let Some(a) = anchor.as_deref()
+        {
+            let (min, max) = if a < path { (a, path) } else { (path, a) };
+            paths = self
+                .files
+                .iter()
+                .filter(|p| {
+                    p.as_path() >= min
+                        && p.as_path() <= max
+                        && p.file_name()
+                            .unwrap_or_default()
+                            .to_string_lossy()
+                            .to_lowercase()
+                            .contains(filter)
+                })
+                .cloned()
+                .collect();
+            if !m.command {
+                selected.clear();
+            }
+        } else if m.command {
+            if selected.remove(path).is_some() {
+                paths.clear();
+            }
+        } else {
+            selected.clear();
+        }
+        for p in paths {
+            if let std::collections::btree_map::Entry::Vacant(v) = selected.entry(p) {
+                let entry = read_entry(v.key())
+                    .map_err(|e| anyhow::anyhow!("{} · {e}", v.key().display()))?;
+                v.insert(entry);
+            }
+        }
+        self.anchor = if m.shift && anchor.is_some() {
+            anchor
+        } else {
+            Some(path.to_owned())
+        };
+        self.selection = selected;
+        Ok(())
+    }
     pub(super) fn library(&mut self, ui: &mut egui::Ui, state: &ProjectState, owner: Owner) {
         ui.collapsing("Component revisions", |ui| {
             if self.selected.as_ref().is_some_and(|s| s.owner != owner) {
-                self.selected = None;
+                self.reset_selection();
             }
             if ui
                 .add(egui::TextEdit::singleline(&mut self.directory).hint_text("Library directory"))
@@ -790,6 +857,7 @@ impl Browser {
             {
                 self.reset_selection();
             }
+            let mut edit=false;
             let mut pick = None;
             let mut review = false;
             let filter = self.filter.to_lowercase();
@@ -804,7 +872,7 @@ impl Browser {
                             continue;
                         }
                         any = true;
-                        let selected = self.selected.as_ref().is_some_and(|s| s.path == *p);
+                        let selected = self.selection.contains_key(p);
                         let row = ui.add(
                             egui::Button::selectable(selected, name.as_ref())
                                 .sense(egui::Sense::click_and_drag())
@@ -812,6 +880,11 @@ impl Browser {
                         );
                         let mut place = false;
                         row.context_menu(|ui| {
+                            if ui.button("Edit…").clicked(){
+                                if !selected{pick=Some((p.clone(),false));}
+                                edit=true;
+                                ui.close();
+                            }
                             if ui.button("Place").clicked() {
                                 place = true;
                                 ui.close();
@@ -826,18 +899,19 @@ impl Browser {
                         }
                     }
                     if !any {
-                        ui.weak("No matching revisions");
+                        ui.weak("Browse to a folder of .cfrev files or save a new revision from Configure Generic. Clear the filter to show all files.");
                     }
                 });
             if let Some((path, drag)) = pick {
-                if self.selected.as_ref().is_none_or(|s| s.path != path) {
-                    self.reset_selection();
-                    match Selected::read(state, None, path.clone(), owner) {
-                        Ok(s) => {
-                            self.library_status = format!("{} revisions", self.files.len());
-                            self.selected = Some(s);
-                        }
-                        Err(e) => self.library_status = format!("{} · {e}", path.display()),
+                let m=if drag || review || edit{egui::Modifiers::NONE}else{ui.input(|i|i.modifiers)};
+                if let Err(e)=self.select_revision(&path,m,&filter){
+                    edit=false;
+                    self.library_status=format!("{e:#}");
+                }else if let Some(entry)=self.selection.get(&path){
+                    self.library_status=format!("{} revisions",self.files.len());
+                    match entry.compare(state,None){
+                        Ok(summary)=>self.selected=Some(Selected{owner,path:path.clone(),entry:entry.clone(),summary}),
+                        Err(e)=>self.library_status=format!("Placement · {e}"),
                     }
                 }
                 if drag && let Some(sel) = &self.selected {
@@ -845,6 +919,17 @@ impl Browser {
                         ui.ctx(),
                         RevisionDrop(owner, path, sel.entry.identity.digest.clone()),
                     );
+                }
+            }
+            ui.horizontal_wrapped(|ui|{
+                edit|=ui.add_enabled(!self.selection.is_empty(),egui::Button::new("Edit…")).on_hover_text("Edit selected local revisions in the Component Editor").clicked();
+                ui.label(format!("{} selected",self.selection.len()));
+                for e in self.selection.values(){ui.small(format!("{} r{} · {:.8}",e.spec.family,e.identity.number,e.identity.family_id.to_string()));}
+            });
+            if edit{
+                match batch::Editor::new(self.selection.clone().into_iter().collect()){
+                    Ok(editor)=>self.batch=Some(editor),
+                    Err(e)=>self.library_status=format!("{e:#}"),
                 }
             }
             if let Some(s) = &self.selected {
@@ -996,17 +1081,7 @@ fn write_entry(path: &std::path::Path, entry: &Entry) -> anyhow::Result<()> {
     Ok(())
 }
 pub(super) fn read_entry(path: &std::path::Path) -> anyhow::Result<Entry> {
-    use std::io::Read;
-    anyhow::ensure!(revision_path(path), "Choose a .cfrev file");
-    anyhow::ensure!(path.is_file(), "Choose a regular .cfrev file");
-    let mut text = String::new();
-    let f = std::fs::File::open(path)?;
-    anyhow::ensure!(f.metadata()?.len() <= 4_000_000, "Revision exceeds 4 MB");
-    f.take(4_000_001).read_to_string(&mut text)?;
-    anyhow::ensure!(text.len() <= 4_000_000, "Revision exceeds 4 MB");
-    let entry: Entry = serde_json::from_str(&text)?;
-    entry.validate()?;
-    Ok(entry)
+    eda_engine::component_library::batch::read(path)
 }
 
 #[cfg(test)]

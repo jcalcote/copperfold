@@ -113,6 +113,7 @@ fn distinct_devices_stay_distinct_across_both_routes() -> anyhow::Result<()> {
             engine.execute(
                 engine.revision(),
                 Command::UpdateFromLibraries {
+                    function_approvals: Default::default(),
                     plan: Box::new(plan),
                 },
             )?;

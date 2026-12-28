@@ -8993,6 +8993,9 @@ impl DesktopApp {
     }
 
     fn editor_keys(&mut self, ui: &mut egui::Ui) {
+        if self.offline.batch.is_some() {
+            return;
+        }
         if self.body_keys(ui) {
             return;
         }
@@ -10097,6 +10100,7 @@ impl eframe::App for DesktopApp {
             self.cam = None;
         }
         self.library_update_dialog(ui.ctx());
+        self.offline.batch_dialog(ui.ctx());
         self.generic_dialog(ui.ctx());
         if self.library_browser.open
             && let Some((part, chosen, symbol_id)) =

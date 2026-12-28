@@ -47,6 +47,7 @@ fn change(component_id: Id) -> Edit {
 }
 fn command(plan: &Plan) -> Command {
     Command::UpdateFromLibraries {
+        function_approvals: Default::default(),
         plan: Box::new(plan.clone()),
     }
 }
@@ -211,7 +212,16 @@ fn replace_a_routed_device_by_explicit_terminal_mapping() {
     pin_map.insert("2".into(), "1".into());
     let (review, _) = preview(e.snapshot(), e.revision(), &plan).unwrap();
     assert!(review.eco_after > 0);
-    let applied = run(&mut e, command(&plan));
+    let approved = approved_command(&plan, &review);
+    let rev = e.revision();
+    assert!(e.execute(rev, command(&plan)).is_err());
+    let mut altered = plan.clone();
+    if let Action::Replace { value, .. } = &mut altered.edits[0].action {
+        *value = "21k".into();
+    }
+    assert!(e.execute(rev, approved_command(&altered, &review)).is_err());
+    assert_eq!(e.snapshot(), &state);
+    let applied = run(&mut e, approved);
     assert_eq!(state.pcb, e.snapshot().pcb);
     let edited = e
         .snapshot()
@@ -317,7 +327,18 @@ fn replace_vertical_capacitor_from_horizontal_library_symbol() {
             .iter()
             .any(|line| line.contains("ERC_GENERIC_COMPONENT"))
     );
-    run(&mut e, command(&plan));
+    assert!(e.execute(e.revision(), command(&plan)).is_err());
+    run(&mut e, approved_command(&plan, &review));
+}
+fn approved_command(plan: &Plan, review: &Review) -> Command {
+    Command::UpdateFromLibraries {
+        plan: Box::new(plan.clone()),
+        function_approvals: review
+            .changes
+            .iter()
+            .map(|c| (c.component_id, c.function_approval.clone().unwrap()))
+            .collect(),
+    }
 }
 
 #[test]
@@ -837,4 +858,268 @@ fn retained_designator_cannot_run_the_wrong_passive_after_replacement() {
     let path = dir.path().join("rc.edaproj");
     save_all(&path, e.snapshot()).unwrap();
     check(&load_project(&path).unwrap());
+}
+
+#[test]
+fn same_numbers_reversed_polarity_needs_fresh_approval_on_routed_led() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/catalog_power_io/design.edaproj");
+    let mut state = load_project(&root).unwrap();
+    let diode = state
+        .schematic
+        .components
+        .iter()
+        .find(|c| c.designator.starts_with('D'))
+        .unwrap()
+        .clone();
+    let mut other = state
+        .symbols
+        .symbols
+        .iter()
+        .find(|s| s.id == diode.symbol_id)
+        .unwrap()
+        .clone();
+    assert_eq!(other.pins.len(), 2);
+    let old = other.id;
+    other.id = Id::new_v4();
+    let new = other.id;
+    other.name.push_str(" reversed functions");
+    let mut map = std::collections::BTreeMap::new();
+    other.renew_geometry_ids();
+    let reversed = [other.pins[1].name.clone(), other.pins[0].name.clone()];
+    for (p, name) in other.pins.iter_mut().zip(reversed) {
+        p.name = name;
+        map.insert(p.number.clone(), p.number.clone());
+    }
+    state.symbols.symbols.push(other);
+    let plan_for = |symbol_id| Plan {
+        entries: vec![],
+        edits: vec![Edit {
+            component_id: diode.id,
+            action: Action::Replace {
+                symbol_id,
+                footprint_id: diode.footprint_id.unwrap(),
+                value: diode.value.clone(),
+                pin_map: map.clone(),
+            },
+        }],
+    };
+    let plan = plan_for(new);
+    let mut engine = Engine::new(state.clone());
+    let revision = engine.revision();
+    let (report, _) = preview(&state, revision, &plan).unwrap();
+    assert!(
+        report.changes[0]
+            .notes
+            .iter()
+            .any(|line| line.contains("Verify function"))
+    );
+    let approved = approved_command(&plan, &report);
+    // Base pin names and numbers stay equal here. Only the assigned
+    // alternate changes from input to output on the new symbol.
+    let mut active = state.clone();
+    let source = active
+        .symbols
+        .symbols
+        .iter()
+        .find(|s| s.id == old)
+        .unwrap()
+        .clone();
+    for sym in active
+        .symbols
+        .symbols
+        .iter_mut()
+        .filter(|s| s.id == old || s.id == new)
+    {
+        for (p, q) in sym.pins.iter_mut().zip(&source.pins) {
+            p.name.clone_from(&q.name);
+        }
+        sym.display
+            .pin_functions
+            .entry(sym.pins[0].id)
+            .or_default()
+            .alternatives
+            .push(eda_model::schematic::PinFunction {
+                name: "GPIO".into(),
+                electrical_type: if sym.id == old {
+                    eda_model::ElectricalType::Input
+                } else {
+                    eda_model::ElectricalType::Output
+                },
+                graphic: Default::default(),
+            });
+    }
+    let c = active
+        .schematic
+        .components
+        .iter_mut()
+        .find(|c| c.id == diode.id)
+        .unwrap();
+    c.part_options
+        .pin_assignments
+        .entry(source.pins[0].number.clone())
+        .or_default()
+        .active = Some("GPIO".into());
+    let changed = preview(&active, revision, &plan).unwrap().0;
+    assert!(changed.changes[0].function_approval.is_some());
+    assert_ne!(
+        changed.changes[0].function_approval,
+        report.changes[0].function_approval
+    );
+    assert!(
+        changed.changes[0]
+            .notes
+            .iter()
+            .any(|n| n.contains("GPIO Input") && n.contains("GPIO Output"))
+    );
+    for damage in 0..4 {
+        let mut broken = state.clone();
+        let sym = broken.symbols.symbols.last_mut().unwrap();
+        match damage {
+            0 => {
+                sym.pins.pop();
+            }
+            1 => sym.pins[0].hidden = true,
+            2 => sym.pins[0].shared = true,
+            _ => sym.pins[0].additional_pad_numbers.push("missing".into()),
+        }
+        assert!(preview(&broken, revision, &plan).is_err());
+    }
+    let mut swapped = plan.clone();
+    if let Action::Replace { pin_map, .. } = &mut swapped.edits[0].action {
+        for (a, b) in map.keys().zip(map.keys().rev()) {
+            pin_map.insert(a.clone(), b.clone());
+        }
+    }
+    assert!(
+        engine
+            .execute(revision, approved_command(&swapped, &report))
+            .is_err()
+    );
+    assert!(engine.execute(revision, command(&plan)).is_err());
+    assert_eq!(engine.snapshot(), &state);
+    let tx = run(&mut engine, approved.clone()).transaction_id.unwrap();
+    let check = |project: &eda_model::ProjectState| {
+        assert_eq!(project.pcb.tracks, state.pcb.tracks);
+        assert_eq!(project.pcb.pads, state.pcb.pads);
+        let placed = project
+            .pcb
+            .components
+            .iter()
+            .find(|b| b.source_component_id == diode.id)
+            .unwrap();
+        let pads = project
+            .pcb
+            .pads
+            .iter()
+            .filter(|p| p.component_id == placed.id)
+            .collect::<Vec<_>>();
+        assert_eq!(pads.len(), 2);
+        let c = project
+            .schematic
+            .components
+            .iter()
+            .find(|c| c.id == diode.id)
+            .unwrap();
+        assert_eq!(c.position, diode.position);
+        let symbol = project
+            .symbols
+            .symbols
+            .iter()
+            .find(|s| s.id == c.symbol_id)
+            .unwrap();
+        for pin in &symbol.pins {
+            let land = eco::mapped_footprint_pad(project, diode.id, pin.id, &pin.number).unwrap();
+            let pad = pads.iter().find(|p| p.footprint_pad_id == land).unwrap();
+            assert_eq!(pad.number, pin.number);
+            let center = eda_engine::geometry::copper(project)
+                .iter()
+                .find(|c| c.object_id == pad.id)
+                .unwrap()
+                .shape
+                .center();
+            assert!(
+                project
+                    .pcb
+                    .tracks
+                    .iter()
+                    .any(|t| Some(t.net_id) == pad.net_id
+                        && (t.vertices.first() == Some(&center)
+                            || t.vertices.last() == Some(&center)))
+            );
+        }
+    };
+    check(engine.snapshot());
+    run(&mut engine, Command::Undo { transaction_id: tx });
+    assert!(engine.execute(engine.revision(), approved).is_err());
+    run(&mut engine, Command::Redo { transaction_id: tx });
+    let proposal = eco::propose(engine.snapshot(), engine.revision());
+    if !proposal.rows.is_empty() {
+        let enabled_row_ids = proposal.rows.iter().map(|r| r.id).collect();
+        run(
+            &mut engine,
+            Command::ApplyEco {
+                proposal,
+                enabled_row_ids,
+            },
+        );
+    }
+    check(engine.snapshot());
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("reopened.edaproj");
+    save_all(&path, engine.snapshot()).unwrap();
+    let mut engine = Engine::new(load_project(&path).unwrap());
+    check(engine.snapshot());
+    let again = plan_for(old);
+    assert!(engine.execute(engine.revision(), command(&again)).is_err());
+    let (next, _) = preview(engine.snapshot(), engine.revision(), &again).unwrap();
+    run(&mut engine, approved_command(&again, &next));
+    check(engine.snapshot());
+}
+
+#[test]
+fn one_peer_updates_while_both_lock_types_remain_protected() {
+    let mut engine = Engine::new(fixture::empty_project("four peers"));
+    let sheet = engine.snapshot().schematic.sheets[0].id;
+    let mut spec = generic::family("r").unwrap().draft();
+    let first = capture(engine.snapshot(), spec.clone(), None, None).unwrap();
+    let ids = (1..=4)
+        .map(|i| place(&mut engine, sheet, &format!("R{i}"), i * 30, &first))
+        .collect::<Vec<_>>();
+    spec.value = "42k".into();
+    let next = capture(engine.snapshot(), spec, None, Some(&first)).unwrap();
+    let mut s = engine.snapshot().clone();
+    s.schematic.components[2].part_options.locked = true;
+    s.schematic.components[3].part_options.lock_part = true;
+    let entries = vec![next, first];
+    let rows = scan(&s, &entries).unwrap();
+    let mut e = Engine::new(s.clone());
+    for &id in &ids[2..] {
+        let row = rows.iter().find(|r| r.component_id == id).unwrap();
+        assert!(!row.selectable && row.successor.is_none() && row.status.contains("Locked"));
+        assert!(entries[0].compare(&s, Some(id)).is_err());
+        assert!(
+            e.execute(
+                e.revision(),
+                command(&Plan {
+                    entries: entries.clone(),
+                    edits: vec![change(ids[0]), change(id)]
+                })
+            )
+            .is_err()
+        );
+        assert_eq!(e.snapshot(), &s);
+    }
+    run(
+        &mut e,
+        command(&Plan {
+            entries,
+            edits: vec![change(ids[0])],
+        }),
+    );
+    assert_eq!(e.snapshot().schematic.components[0].value, "42k");
+    assert_eq!(
+        &e.snapshot().schematic.components[1..],
+        &s.schematic.components[1..]
+    );
 }

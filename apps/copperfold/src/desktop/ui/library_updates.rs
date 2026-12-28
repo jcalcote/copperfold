@@ -34,8 +34,9 @@ fn displayed_status(r: &Row) -> std::borrow::Cow<'_, str> {
 }
 fn matches_filter(r: &Row, filter: &str) -> bool {
     format!(
-        "{} {} {}",
+        "{} {} {} {}",
         r.references.join(", "),
+        r.paths.join(" "),
         r.sheet,
         displayed_status(r)
     )
@@ -76,6 +77,8 @@ pub(super) struct Dialog {
     refine: bool,
     page: usize,
     complete: bool,
+    item_manager: bool,
+    approvals: std::collections::BTreeMap<Id, String>,
 }
 fn load(directory: &str) -> anyhow::Result<Vec<Entry>> {
     if directory.trim().is_empty() {
@@ -115,6 +118,7 @@ impl Dialog {
         self.scanned.clone_from(&self.directory);
         self.error.clear();
         self.trial = None;
+        self.approvals.clear();
         self.edits.clear();
         self.entries.clear();
         self.rows.clear();
@@ -338,8 +342,8 @@ impl Dialog {
                         "Update",
                         "References",
                         "Sheet",
-                        "Placed",
-                        "Library",
+                        "Current Settings",
+                        "New Settings",
                         "Source status",
                         "Action",
                     ] {
@@ -371,7 +375,11 @@ impl Dialog {
                         {
                             self.focus = Some(id);
                         }
-                        ui.label(&r.sheet);
+                        ui.label(if r.paths.len() > 1 {
+                            format!("{} · {}", r.sheet, r.paths.join(", "))
+                        } else {
+                            r.sheet.clone()
+                        });
                         let (symbol, value) = &self.placed[&id];
                         ui.label(format!(
                             "{symbol} {value} {}",
@@ -413,7 +421,7 @@ impl Dialog {
             return;
         };
         ui.strong(format!("{}   {}   {}", c.designator, old.name, c.value));
-        if c.package_id.is_some() || c.part_options.lock_part {
+        if c.package_id.is_some() || c.part_options.lock_part || c.part_options.locked {
             ui.label("Locked and multi-part components require separate package review.");
             return;
         }
@@ -707,11 +715,10 @@ impl DesktopApp {
             .collect()
     }
     pub(super) fn item_manager(&mut self) {
-        let directory = std::mem::take(&mut self.offline.directory);
         self.start_updates(None, false);
-        self.offline.directory = directory;
         if let Some(d) = &mut self.library_updates {
             d.refine = true;
+            d.item_manager = true;
         }
     }
     pub(super) fn open_updates(&mut self, id: Option<Id>) {
@@ -774,7 +781,7 @@ impl DesktopApp {
             ui.set_width((ctx.content_rect().width()-80.).clamp(370.,930.));
             if !d.complete {ui.set_height((ctx.content_rect().height()-75.).clamp(300.,640.));}
             ui.horizontal(|ui|{
-                ui.heading(if choosing{"Replace Component"}else if d.restricted{"Update Selected From Libraries"}else{"Update From Libraries"});
+                ui.heading(if choosing{"Replace Component"}else if d.item_manager{"Item Manager"}else if d.restricted{"Update Selected From Libraries"}else{"Update From Libraries"});
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui|if ui.button("×").on_hover_text("Close").clicked(){close=true;});
             });
             ui.separator();
@@ -804,7 +811,7 @@ impl DesktopApp {
             content(ui, &mut d, s, rev, self.preferences.iec_symbols, &mut apply,&mut close);
         });
         if !d.directory.is_empty() && d.directory == d.scanned && d.error.is_empty() {
-            self.offline.directory.clone_from(&d.directory);
+            self.offline.use_folder(&d.directory);
         }
         close |= modal.should_close();
         if choosing
@@ -823,6 +830,7 @@ impl DesktopApp {
         if apply && !close {
             if self.execute_result(Command::UpdateFromLibraries {
                 plan: Box::new(d.plan()),
+                function_approvals: std::mem::take(&mut d.approvals),
             }) {
                 d.complete = true;
                 d.trial = None;
@@ -899,7 +907,7 @@ fn content(
         let id = change.component_id;
         egui::ScrollArea::vertical()
             .id_salt(("compare", id))
-            .max_height((ui.available_height() - 45.).max(120.))
+            .max_height((ui.available_height() - 74.).max(100.))
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.strong(format!(
@@ -922,8 +930,8 @@ fn content(
                     ui.label(note);
                 }
                 ui.columns(2, |cols| {
-                    cols[0].heading("Current");
-                    cols[1].heading("Effective result");
+                    cols[0].heading("Current Settings");
+                    cols[1].heading("New Settings");
                     column(&mut cols[0], s, id, &change.before, iec);
                     column(&mut cols[1], trial, id, &change.after, iec);
                 });
@@ -1001,13 +1009,42 @@ fn content(
                     }
                 });
             });
+        if let Some(token) = &change.function_approval {
+            let mut approved = d.approvals.contains_key(&id);
+            if ui
+                .checkbox(
+                    &mut approved,
+                    format!(
+                        "I approve the changed pin function or polarity for {}",
+                        change.references.join(", ")
+                    ),
+                )
+                .changed()
+            {
+                if approved {
+                    d.approvals.insert(id, token.clone());
+                } else {
+                    d.approvals.remove(&id);
+                }
+            }
+        }
+        let pending = review
+            .changes
+            .iter()
+            .filter(|c| c.function_approval.is_some() && !d.approvals.contains_key(&c.component_id))
+            .count();
         ui.separator();
         ui.horizontal(|ui| {
             *close = ui.button("Cancel").clicked() || *close;
             if ui.button("Back").clicked() {
                 d.trial = None;
             } else {
-                *apply = ui.button("Apply Changes").clicked();
+                *apply = ui
+                    .add_enabled(pending == 0, egui::Button::new("Apply Changes"))
+                    .clicked();
+                if pending > 0 {
+                    ui.colored_label(Color32::ORANGE, format!("{pending} awaiting pin approval"));
+                }
             }
         });
         return;
@@ -1018,6 +1055,20 @@ fn content(
         .auto_shrink([false, false])
         .show(ui, |ui| {
             if d.refine {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(if d.directory.is_empty() {
+                        "Library folder · Back to choose a folder".into()
+                    } else {
+                        format!("Library folder · {}", d.directory)
+                    });
+                    if ui
+                        .button("Rescan")
+                        .on_hover_text("Read files again and clear staged choices")
+                        .clicked()
+                    {
+                        d.refresh(s, rev);
+                    }
+                });
                 let before = d.edits.clone();
                 d.instances(ui, s);
                 if before != d.edits {
@@ -1062,6 +1113,7 @@ fn content(
         {
             d.error.clear();
             d.page = 0;
+            d.approvals.clear();
             match preview(s, rev, &d.plan()) {
                 Ok(t) => d.trial = Some(Box::new(t)),
                 Err(err) => {
@@ -1156,6 +1208,7 @@ fn filter_matches_displayed_local_edit_status() {
         component_id: Id::new_v4(),
         sheet_id: Id::new_v4(),
         sheet: "Power".into(),
+        paths: vec![],
         references: vec!["C72".into()],
         revision: Some(1),
         successor: Some(1),
