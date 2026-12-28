@@ -640,6 +640,7 @@ fn build_power_io(starter_library: bool) -> ProjectState {
         attachments: Default::default(),
         display_order: Default::default(),
         addition_order,
+        variant_groups: Default::default(),
         variants: Default::default(),
         id: Id::new_v4(),
         name: "Power IO".into(),
@@ -905,6 +906,7 @@ pub fn project_only(name: &str) -> ProjectState {
         documents: vec![],
         constraints: vec![],
         extensions: Default::default(),
+        variant_groups: Default::default(),
         variants: Default::default(),
     };
     crate::connectivity::use_local_labels(&mut manifest);

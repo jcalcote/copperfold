@@ -586,7 +586,7 @@ fn schema(tool: &str, required: &[&str]) -> Map<String, Value> {
         properties.insert("variant_id".into(), json!({"type":["string","null"]}));
     }
     if tool == "eda.variant_set_components" {
-        properties.insert("change".into(),json!({"oneOf":[{"const":"reset"},{"type":"object","required":["alternate"],"properties":{"alternate":{"type":["object","null"],"required":["design","manufacturer","mpn","source"],"description":"Approved design UUID, manufacturer, MPN and source designator. Null clears."}}},{"type":"object","required":["not_fitted"],"properties":{"not_fitted":{"type":"boolean"}},"additionalProperties":false},{"type":"object","required":["comment"],"properties":{"comment":{"type":["string","null"]}},"additionalProperties":false}]}));
+        properties.insert("change".into(),json!({"oneOf":[{"enum":["reset","toggle","inherit_fit"]},{"type":"object","required":["alternate"],"properties":{"alternate":{"type":["object","null"],"required":["design","manufacturer","mpn","source"],"description":"Approved design UUID, manufacturer, MPN and source designator. Null clears."}}},{"type":"object","required":["parameter"],"properties":{"parameter":{"type":"object","required":["name","value"],"properties":{"name":{"type":"string"},"value":{"type":["string","null"]}},"additionalProperties":false}},"additionalProperties":false},{"type":"object","required":["not_fitted"],"properties":{"not_fitted":{"type":"boolean"}},"additionalProperties":false},{"type":"object","required":["comment"],"properties":{"comment":{"type":["string","null"]}},"additionalProperties":false}]}));
     }
     if matches!(tool, "eda.pcb_set_testpoint" | "eda.pcb_manage_testpoints") {
         properties.insert("stage".into(), json!({"enum":["fabrication","assembly"]}));
@@ -976,7 +976,7 @@ fn definitions() -> Vec<Tool> {
         ("eda.variant_edit","Edit variant name and description without changing its identity.",vec!["expected_revision","variant_id","name","description"]),
         ("eda.variant_set_paste","Control whether Not Fitted components receive stencil openings in this variant.",vec!["expected_revision","variant_id","enabled"]),
         ("eda.variant_delete","Remove a variant that is not selected by the Output Job.",vec!["expected_revision","variant_id"]),
-        ("eda.variant_set_components","Edit fitted state, alternate or comment, or reset component variations by schematic ID.",vec!["expected_revision","variant_id","component_ids","change"]),
+        ("eda.variant_set_components","Edit fitted state, alternate, comment or descriptive parameter by physical ID from project_get.variant_occurrences. Source IDs address only the original. Null parameter value restores inheritance.",vec!["expected_revision","variant_id","component_ids","change"]),
         ("eda.outputs_set_variant","Select a saved variant for assembly outputs. Null selects the base design.",vec!["expected_revision","variant_id"]),
         ("eda.history_actions","Describe the undo and redo tips, including action, origin and transaction ID.",vec![]),
         ("eda.mechanical_report","Report fitted components and free bodies, missing models, scoped Component Clearance and global bounding-box warnings in mm for the output variant. Board penetration is not checked.",vec![]),
@@ -986,7 +986,7 @@ fn definitions() -> Vec<Tool> {
         ("eda.simulation_run","Run a typed simulation setup against the current schematic without saving it. No raw SPICE accepted.",vec!["setup"]),
         ("eda.project_git_status","Read saved Git status, branches and local history for the attached project.",vec![]),
         ("eda.project_git_compare","Compare the editor design to a full Git commit ID.",vec!["commit"]),
-        ("eda.project_get", "Read the project tree and revision token.", vec![]),
+        ("eda.project_get", "Read the project tree, revision token and variant_occurrences with physical IDs, paths and designators.", vec![]),
         ("eda.pcb_set_via_tenting","Cover or expose selected vias on each face; null leaves that face unchanged.",vec!["expected_revision","via_ids","top","bottom"]),
         ("eda.pcb_set_pad_probe_access","Declare a placed pad accessible on the component side after assembly.",vec!["expected_revision","pad_id","enabled"]),
         ("eda.arrange_components","Align or equally space schematic or PCB components in one transaction.",vec!["expected_revision","arrangement"]),
@@ -2224,6 +2224,50 @@ mod save_tests {
             .unwrap()
             .structured_content
             .unwrap()
+    }
+
+    #[test]
+    fn variant_occurrences_mcp_are_independent_and_revision_guarded() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("Dual.cfproj");
+        let (s, _) = eda_engine::kicad_project::convert_project(
+            &Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../fixtures/variant_channels/Dual.kicad_pro"),
+        )?;
+        save_all(&path, &s)?;
+        let _host = Host::start(&path, SessionMode::Visible)?;
+        let mcp = EdaMcp {
+            client: Client::attach(&path)?,
+            routing: Default::default(),
+            assist: Default::default(),
+            update_review: Default::default(),
+        };
+        let read = || invoke(&mcp, "eda.project_get", json!({}));
+        let start = read();
+        let rows = start["result"]["variant_occurrences"].as_array().unwrap();
+        assert_eq!(rows.len(), 5);
+        let d2 = rows.iter().find(|r| r["designator"] == "D2").unwrap();
+        assert_ne!(d2["source_id"], d2["id"]);
+        let variant = invoke(
+            &mcp,
+            "eda.variant_create",
+            json!({"expected_revision":start["project_revision"],"name":"Test","description":""}),
+        );
+        let id = &variant["result"]["changed_object_ids"][0];
+        let args = json!({"expected_revision":variant["project_revision"],"variant_id":id,"component_ids":[d2["id"]],"change":{"not_fitted":true}});
+        let write = |args| invoke(&mcp, "eda.variant_set_components", args);
+        let result = write(args.clone());
+        assert!(result["error_code"].is_null(), "{result}");
+        assert_eq!(write(args)["error_code"], "StaleRevision");
+        let after = read();
+        let parts = &after["result"]["variants"][id.as_str().unwrap()]["parts"];
+        assert_eq!(parts.as_object().unwrap().len(), 1);
+        assert_eq!(parts[d2["id"].as_str().unwrap()]["not_fitted"], true);
+        let result = write(
+            json!({"expected_revision":after["project_revision"],"variant_id":id,"component_ids":[d2["id"]],"change":{"parameter":{"name":"Finish","value":""}}}),
+        );
+        assert!(result["error_code"].is_null(), "{result}");
+        Ok(())
     }
 
     #[test]

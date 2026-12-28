@@ -1,8 +1,10 @@
+mod groups;
 use crate::EngineError;
 use eda_model::{
     Id, ProjectState,
     project::{AssemblyVariant, PartVariation},
 };
+pub use groups::*;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
@@ -10,6 +12,9 @@ use std::collections::HashSet;
 #[serde(rename_all = "snake_case")]
 pub enum VariationEdit {
     NotFitted(bool),
+    Toggle,
+    InheritFit,
+    Parameter { name: String, value: Option<String> },
     Comment(Option<String>),
     Alternate(Option<eda_model::project::Alternate>),
     Reset,
@@ -39,85 +44,148 @@ pub(crate) fn edit_parts(
     edit: VariationEdit,
 ) -> Result<(), EngineError> {
     let variant = s.manifest.variants.get(&id).ok_or(EngineError::UnknownId)?;
-    if let VariationEdit::Alternate(Some(a)) = &edit {
-        for source in parts {
-            let c = s
-                .schematic
-                .components
-                .iter()
-                .find(|c| c.id == *source)
-                .ok_or(EngineError::UnknownId)?;
-            if !alternatives(s, Some(variant), c).contains(a) {
-                return Err(EngineError::InvalidVariant(format!(
-                    "{}: choose an approved part for a unique, fitted occurrence",
-                    c.designator
-                )));
+    let targets = rows(s);
+    if edit != VariationEdit::Reset && !matches!(edit, VariationEdit::Alternate(None)) {
+        for g in s
+            .manifest
+            .variant_groups
+            .values()
+            .filter(|g| g.subscribers.contains_key(&id))
+        {
+            if let Some(issue) = drift(s, g) {
+                return Err(EngineError::InvalidVariant(issue));
             }
         }
     }
-    let v = s.manifest.variants.get_mut(&id).unwrap();
-    if matches!(edit, VariationEdit::Reset | VariationEdit::Alternate(None))
-        && parts.len() == 1
-        && v.parts.contains_key(&parts[0])
-        && !s
+    let mut resolved = vec![];
+    let mut seen = HashSet::new();
+    if parts.is_empty() {
+        return Err(EngineError::InvalidVariant("Select a component".into()));
+    }
+    for requested in parts {
+        let source = s
             .schematic
             .components
             .iter()
-            .any(|p| p.physical_id() == parts[0] || p.id == parts[0])
-    {
-        let part = v.parts.get_mut(&parts[0]).unwrap();
-        part.alternate = None;
-        if edit == VariationEdit::Reset || *part == PartVariation::default() {
-            v.parts.remove(&parts[0]);
+            .find(|c| c.id == *requested)
+            .map_or(*requested, |c| c.physical_id());
+        let row = targets.iter().find(|r| r.id == source);
+        if !seen.insert(source) {
+            return Err(EngineError::InvalidVariant(
+                "Duplicate physical target".into(),
+            ));
         }
-        return Ok(());
-    }
-    let ids: HashSet<_> = parts.iter().copied().collect();
-    let current = s
-        .schematic
-        .components
-        .iter()
-        .filter(|p| ids.contains(&p.id))
-        .count();
-    if ids.is_empty() || ids.len() != parts.len() || current != ids.len() {
-        return Err(EngineError::InvalidVariant(
-            "Select existing schematic components for the variation".into(),
-        ));
-    }
-    let physical: HashSet<_> = s
-        .schematic
-        .components
-        .iter()
-        .filter(|c| ids.contains(&c.id))
-        .map(|c| c.physical_id())
-        .collect();
-    for id in &physical {
-        let part = v.parts.entry(*id).or_default();
-        match &edit {
-            VariationEdit::NotFitted(value) => {
-                part.not_fitted = *value;
-                // A fitted selection also overrides an independent PCB DNP,
-                // even if the linked schematic hardware was already fitted.
-                part.refit = !value
-                    && s.schematic.components.iter().any(|c| {
-                        c.physical_id() == *id
-                            && (c.part_options.dnp
-                                || c.part_options.linked_hardware
-                                || s.pcb.components.iter().any(|p| {
-                                    p.source_component_id == *id
-                                        && p.assembly_flags().is_some_and(|h| h.dnp)
-                                }))
-                    });
+        let mut change = edit.clone();
+        if let Some(r) = row {
+            let c = &r.component;
+            if edit == VariationEdit::Toggle {
+                change = VariationEdit::NotFitted(
+                    population(Some(variant), r.id, &c.value, c.part_options.dnp).0,
+                )
             }
-            VariationEdit::Comment(value) => part.comment = value.clone(),
-            VariationEdit::Alternate(a) => part.alternate = a.clone(),
-            VariationEdit::Reset => *part = PartVariation::default(),
+            if let VariationEdit::Alternate(Some(a)) = &change
+                && !alternatives(s, Some(variant), c).contains(a)
+            {
+                return Err(EngineError::InvalidVariant(format!(
+                    "{}: choose an approved part for a unique, fitted occurrence",
+                    r.designator
+                )));
+            }
+            if edit != VariationEdit::Reset
+                && variant
+                    .parts
+                    .get(&source)
+                    .and_then(|p| p.binding.as_ref())
+                    .is_some_and(|b| b.path != r.binding.path)
+            {
+                return Err(EngineError::InvalidVariant(format!(
+                    "{}: changed source path. Reset to Base first",
+                    r.designator
+                )));
+            }
+            if matches!(change, VariationEdit::NotFitted(_))
+                && s.manifest.variant_groups.values().any(|g| {
+                    g.subscribers
+                        .get(&id)
+                        .and_then(|opt| g.options.get(opt))
+                        .and_then(|o| o.parts.get(&source))
+                        .is_some_and(|p| p.refit || p.not_fitted)
+                })
+            {
+                return Err(EngineError::InvalidVariant(format!(
+                    "{} · Fitted conflicts with a shared option. Detach it first.",
+                    r.designator
+                )));
+            }
+        } else if parts.len() != 1
+            || !variant.parts.contains_key(&source)
+            || !matches!(edit, VariationEdit::Reset | VariationEdit::Alternate(None))
+        {
+            return Err(EngineError::InvalidVariant(
+                "Select existing physical components for the variation".into(),
+            ));
         }
-        if *part == PartVariation::default() {
-            v.parts.remove(id);
+        resolved.push((source, row, change));
+    }
+    s.manifest
+        .project_options(true)
+        .map_err(EngineError::InvalidVariant)?;
+    let v = s.manifest.variants.get_mut(&id).unwrap();
+    // A direct reset must not report success for a shared field. Allow
+    // heterogeneous selections to reset their direct edits together.
+    let resets = |p: &PartVariation| match &edit {
+        VariationEdit::Parameter { name, value: None } => {
+            Some((name.as_str(), p.parameters.contains_key(name)))
+        }
+        VariationEdit::Comment(None) => Some(("Comment", p.comment.is_some())),
+        VariationEdit::Alternate(None) => Some(("Alternate Part", p.alternate.is_some())),
+        VariationEdit::InheritFit => Some(("Fitted", p.refit || p.not_fitted)),
+        VariationEdit::Reset => Some(("Variation", !p.empty())),
+        _ => None,
+    };
+    if !resolved.iter().any(|(source, ..)| {
+        v.parts
+            .get(source)
+            .and_then(resets)
+            .is_some_and(|(_, present)| present)
+    }) {
+        for group in s.manifest.variant_groups.values() {
+            let Some(option) = group
+                .subscribers
+                .get(&id)
+                .and_then(|key| group.options.get(key))
+            else {
+                continue;
+            };
+            for (source, ..) in &resolved {
+                if let Some((field, true)) = option.parts.get(source).and_then(resets) {
+                    return Err(EngineError::InvalidVariant(format!(
+                        "{} · {field} inherited from {} / {}. Edit the option or detach it first.",
+                        group.members[source].label, group.name, option.name
+                    )));
+                }
+            }
         }
     }
-    Ok(())
+    for (source, row, change) in resolved {
+        let p = v.parts.entry(source).or_default();
+        if let Some(r) = row {
+            set_field(p, &change, r, false)?;
+            if !r.binding.path.is_empty() {
+                p.binding = Some(r.binding.clone());
+            }
+        } else if edit == VariationEdit::Reset {
+            *p = PartVariation::default()
+        } else {
+            p.alternate = None
+        }
+        if p.empty() {
+            v.parts.remove(&source);
+        }
+    }
+    s.manifest
+        .project_options(false)
+        .map_err(EngineError::InvalidVariant)
 }
 pub fn sorted(s: &ProjectState) -> Vec<(Id, &AssemblyVariant)> {
     let mut rows: Vec<_> = s.manifest.variants.iter().map(|(id, v)| (*id, v)).collect();
@@ -139,10 +207,25 @@ pub fn population<'a>(
 }
 
 pub fn absent(s: &ProjectState, variant: Option<&AssemblyVariant>) -> HashSet<Id> {
-    let mut ids: HashSet<_> = crate::channels::occurrences(&s.schematic)
-        .filter(|(c, id, _)| !population(variant, *id, &c.value, c.part_options.dnp).0)
-        .map(|(_, id, _)| id)
+    let expanded = crate::channels::expanded(s);
+    let mut ids: HashSet<_> = expanded
+        .schematic
+        .components
+        .iter()
+        .filter(|c| !population(variant, c.physical_id(), &c.value, c.part_options.dnp).0)
+        .map(|c| c.physical_id())
         .collect();
+    // Imported PCB flags are independent until an explicit assembly ECO.
+    // Shared and direct fit edits override either inherited source.
+    for c in &s.pcb.components {
+        if let Some(h) = c.assembly_flags() {
+            if population(variant, c.source_component_id, "", h.dnp).0 {
+                ids.remove(&c.source_component_id);
+            } else {
+                ids.insert(c.source_component_id);
+            }
+        }
+    }
     if let Some(v) = variant {
         ids.extend(
             v.parts
@@ -292,12 +375,10 @@ pub(crate) fn escape_markup(text: &str) -> String {
 }
 
 pub fn detail_report(s: &ProjectState, v: Option<&AssemblyVariant>) -> String {
-    let expanded = crate::channels::expanded(s);
-    let s = expanded.as_ref();
     use std::fmt::Write;
     let title = v.map_or("Base design", |v| &v.name);
     let mut out = format!(
-        "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>{}</title><h1>{}</h1><p>{}</p><table><thead><tr><th>Designator</th><th>Base comment</th><th>Variant comment</th><th>Assembly</th></tr></thead><tbody>",
+        "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>{}</title><h1>{}</h1><p>{}</p><table><thead><tr><th>Designator</th><th>Base comment</th><th>Variant comment</th><th>Assembly</th><th>Source path</th><th>Parameters</th></tr></thead><tbody>",
         escape_markup(title),
         escape_markup(title),
         escape_markup(v.map_or("", |v| &v.description))
@@ -318,24 +399,39 @@ pub fn detail_report(s: &ProjectState, v: Option<&AssemblyVariant>) -> String {
         )
     }
     let excluded = crate::assembly::assembly_exclusions(s);
-    let mut parts: Vec<_> = s
-        .schematic
-        .components
-        .iter()
-        .filter(|c| {
-            c.part_options.linked_hardware
-                || !c.footprint_id.is_some_and(|id| excluded.contains(&id))
-        })
-        .collect();
-    parts.sort_by_key(|p| (&p.designator, p.id));
-    let mut seen = HashSet::new();
-    for p in parts.into_iter().filter(|c| seen.insert(c.physical_id())) {
-        let (fitted, comment) = population(v, p.physical_id(), &p.value, p.part_options.dnp);
+    for row in rows(s) {
+        let p = &row.component;
+        if !p.part_options.linked_hardware
+            && p.footprint_id.is_some_and(|id| excluded.contains(&id))
+        {
+            continue;
+        }
+        let (fitted, comment) = population(v, row.id, &p.value, p.part_options.dnp);
+        let mut metadata = String::new();
+        let overrides = v.and_then(|v| v.parts.get(&row.id)).map(|p| &p.parameters);
+        let mut parameters = row.parameters;
+        if let Some(fields) = overrides {
+            parameters.extend(fields.clone())
+        }
+        for (key, value) in parameters {
+            let origin = if overrides.is_some_and(|m| m.contains_key(&key)) {
+                "varied"
+            } else {
+                "inherited"
+            };
+            write!(
+                metadata,
+                "<div>{} = {} ({origin})</div>",
+                escape_markup(&key),
+                escape_markup(&value)
+            )
+            .unwrap();
+        }
         let mut extra = String::new();
         if sourced {
             let fields = lines
                 .iter()
-                .find(|l| l.designators.contains(&p.designator))
+                .find(|l| l.occurrences.contains(&row.id))
                 .map_or([""; 4], |l| crate::active_bom::cells(s, l));
             let source = match v
                 .and_then(|v| v.parts.get(&p.physical_id()))
@@ -345,6 +441,7 @@ pub fn detail_report(s: &ProjectState, v: Option<&AssemblyVariant>) -> String {
                 Some(a) if !fitted => {
                     format!("{} {}", alternate_status(s, v, p, a), a.mpn)
                 }
+                Some(_) if fields[2].is_empty() => "Alternate · supplier offer unavailable".into(),
                 Some(_) => "Alternate".into(),
             };
             extra = format!(
@@ -356,11 +453,11 @@ pub fn detail_report(s: &ProjectState, v: Option<&AssemblyVariant>) -> String {
         }
         writeln!(
             out,
-            "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td>{extra}</tr>",
+            "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{metadata}</td>{extra}</tr>",
             escape_markup(&p.designator),
             escape_markup(&p.value),
             escape_markup(comment),
-            if fitted { "Fitted" } else { "Not Fitted" }
+            if fitted { "Fitted" } else { "Not Fitted" }, escape_markup(&row.path)
         )
         .unwrap();
     }
@@ -482,18 +579,17 @@ fn reviewed_choices(
     c: &eda_model::Component,
 ) -> Vec<eda_model::project::Alternate> {
     use crate::active_bom::*;
-    if crate::channels::occurrences(&s.schematic)
-        .filter(|(p, _, name)| {
-            p.id == c.id || (name == &c.designator && p.physical_id() != c.physical_id())
-        })
-        .count()
-        != 1
+    if !crate::channels::occurrences(&s.schematic)
+        .any(|(_, id, name)| id == c.physical_id() && name == c.designator)
+        || !valid_mapping(s, c)
+        || crate::channels::occurrences(&s.schematic)
+            .any(|(_, id, name)| name.eq_ignore_ascii_case(&c.designator) && id != c.physical_id())
     {
         return vec![];
     }
     let Some(line) = crate::assembly::bom_for(s, v, true)
         .into_iter()
-        .find(|l| l.designators.contains(&c.designator))
+        .find(|l| l.occurrences.contains(&c.physical_id()))
     else {
         return vec![];
     };
@@ -528,21 +624,51 @@ pub fn alternate_status(
     }
 }
 pub fn check_alternates(s: &ProjectState, v: &AssemblyVariant) -> Result<(), String> {
+    if let Some((&variant, _)) = s
+        .manifest
+        .variants
+        .iter()
+        .find(|(_, other)| other.name == v.name)
+    {
+        for g in s
+            .manifest
+            .variant_groups
+            .values()
+            .filter(|g| g.subscribers.contains_key(&variant))
+        {
+            if let Some(msg) = drift(s, g) {
+                return Err(msg);
+            }
+        }
+    }
+    if v.parts.is_empty() {
+        return Ok(());
+    }
+    let targets = rows(s);
     for (&id, part) in &v.parts {
-        let Some(c) = s
-            .schematic
-            .components
-            .iter()
-            .find(|c| c.physical_id() == id)
-        else {
-            return Err(match &part.alternate {
-                Some(a) => format!("{}: missing source for {}", a.source, a.mpn),
-                None => format!(
-                    "{}: missing source {id}. Reset to Base in Variant Management",
-                    v.name
-                ),
-            });
+        let Some(row) = targets.iter().find(|r| {
+            r.id == id
+                && part
+                    .binding
+                    .as_ref()
+                    .is_none_or(|b| b.path == r.binding.path)
+        }) else {
+            let label = part.binding.as_ref().map_or(v.name.as_str(), |b| &b.label);
+            return Err(format!(
+                "{label}: missing source {id}. Reset to Base in Variant Management"
+            ));
         };
+        if let Some(name) = part.parameters.keys().find(|name| {
+            row.parameters
+                .keys()
+                .any(|key| key != *name && key.to_lowercase() == name.to_lowercase())
+        }) {
+            return Err(format!(
+                "{} · duplicate parameter {name}. Reset it in Variant Management.",
+                row.designator
+            ));
+        }
+        let c = &row.component;
         let Some(a) = &part.alternate else { continue };
         if population(Some(v), id, &c.value, c.part_options.dnp).0
             && !alternatives(s, Some(v), c).iter().any(|other| {
@@ -558,4 +684,68 @@ pub fn check_alternates(s: &ProjectState, v: &AssemblyVariant) -> Result<(), Str
         }
     }
     Ok(())
+}
+
+fn valid_mapping(s: &ProjectState, c: &eda_model::Component) -> bool {
+    let expanded = crate::channels::expanded(s);
+    let mut found = false;
+    for unit in expanded
+        .schematic
+        .components
+        .iter()
+        .filter(|p| p.physical_id() == c.physical_id())
+    {
+        let Some(sym) = s.symbols.symbols.iter().find(|x| x.id == unit.symbol_id) else {
+            return false;
+        };
+        let Some(fp) = s
+            .footprints
+            .footprints
+            .iter()
+            .find(|x| Some(x.id) == unit.footprint_id)
+        else {
+            return false;
+        };
+        if unit.footprint_id != c.footprint_id || sym.pins.is_empty() {
+            return false;
+        }
+        let mut expected = vec![];
+        if crate::commands::bind_library_pins(sym, fp, unit.id, &mut expected, &mut vec![]).is_err()
+            || expected.is_empty()
+        {
+            return false;
+        }
+        let mut wanted = expected
+            .iter()
+            .map(|b| (b.symbol_pin_id, b.footprint_pad_id))
+            .collect::<Vec<_>>();
+        let mut actual = expanded
+            .schematic
+            .bindings
+            .iter()
+            .filter(|b| b.component_id == unit.id)
+            .map(|b| (b.symbol_pin_id, b.footprint_pad_id))
+            .collect::<Vec<_>>();
+        wanted.sort();
+        actual.sort();
+        if actual != wanted {
+            return false;
+        }
+        found = true;
+    }
+    found
+}
+
+pub fn occurrence_report(s: &ProjectState, v: Option<&AssemblyVariant>) -> String {
+    let lines = crate::assembly::bom_for(s, v, true);
+    let records=rows(s).into_iter().map(|row|{
+        let c=&row.component;
+        let (fitted,comment)=population(v,row.id,&c.value,c.part_options.dnp);
+        let variation=v.and_then(|v|v.parts.get(&row.id));
+        let mut parameters=row.parameters;
+        if let Some(p)=variation{parameters.extend(p.parameters.clone())}
+        let cells=lines.iter().find(|l|l.occurrences.contains(&row.id)&&fitted).map_or(["";4],|l|crate::active_bom::cells(s,l));
+        serde_json::json!({"id":row.id,"designator":row.designator,"path":row.path,"fitted":fitted,"comment":comment,"parameters":parameters,"override":variation,"manufacturer":cells[0],"mpn":cells[1],"supplier":cells[2],"order_code":cells[3]})
+    }).collect::<Vec<_>>();
+    serde_json::to_string_pretty(&records).unwrap()
 }

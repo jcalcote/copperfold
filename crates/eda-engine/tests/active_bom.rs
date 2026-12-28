@@ -402,6 +402,8 @@ fn variants_do_not_order_unfitted_or_different_value() {
             parts: [(
                 r,
                 PartVariation {
+                    parameters: Default::default(),
+                    binding: None,
                     refit: false,
                     alternate: None,
                     not_fitted: true,

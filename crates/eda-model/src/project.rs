@@ -39,6 +39,8 @@ pub struct Manifest {
     pub constraints: Vec<Constraint>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub variants: BTreeMap<Id, AssemblyVariant>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub variant_groups: BTreeMap<Id, VariantGroup>,
     pub extensions: BTreeMap<String, BTreeMap<String, String>>,
 }
 
@@ -64,6 +66,14 @@ impl AssemblyVariant {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PartVariation {
+    #[serde(
+        default,
+        skip_serializing_if = "BTreeMap::is_empty",
+        deserialize_with = "unique_map"
+    )]
+    pub parameters: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub binding: Option<OccurrenceBinding>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub alternate: Option<Alternate>,
     /// Explicit refit of a base Not Fitted occurrence.
@@ -549,5 +559,280 @@ impl Manifest {
             .entry("extension.buses".into())
             .or_default()
             .insert("settings".into(), serde_json::to_string(&data).unwrap());
+    }
+}
+
+/// Include the original sheet-symbol chain. Its package id is the logical
+/// id and cannot on its own distinguish replacement of the original path.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OccurrenceBinding {
+    pub path: Vec<Id>,
+    pub label: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum GroupSource {
+    Document(Id),
+    SheetSymbol(Id),
+    Class(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VariantGroup {
+    pub name: String,
+    pub source: GroupSource,
+    #[serde(deserialize_with = "unique_map")]
+    pub members: BTreeMap<Id, OccurrenceBinding>,
+    #[serde(deserialize_with = "unique_map")]
+    pub options: BTreeMap<Id, GroupOption>,
+    /// Variant ID to option ID. No entry means unchanged.
+    #[serde(deserialize_with = "unique_map")]
+    pub subscribers: BTreeMap<Id, Id>,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GroupOption {
+    pub name: String,
+    #[serde(deserialize_with = "unique_map")]
+    pub parts: BTreeMap<Id, PartVariation>,
+}
+
+// serde's ordinary map decoder silently overwrites repeated JSON keys.
+fn unique_map<'de, D, K, V>(d: D) -> Result<BTreeMap<K, V>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    K: Ord + Deserialize<'de>,
+    V: Deserialize<'de>,
+{
+    struct Unique<K, V>(std::marker::PhantomData<(K, V)>);
+    impl<'de, K: Ord + Deserialize<'de>, V: Deserialize<'de>> serde::de::Visitor<'de> for Unique<K, V> {
+        type Value = BTreeMap<K, V>;
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("unique variant keys")
+        }
+        fn visit_map<M: serde::de::MapAccess<'de>>(
+            self,
+            mut map: M,
+        ) -> Result<Self::Value, M::Error> {
+            let mut result = BTreeMap::new();
+            while let Some((key, value)) = map.next_entry()? {
+                if result.insert(key, value).is_some() {
+                    return Err(serde::de::Error::custom("duplicate variant key"));
+                }
+            }
+            Ok(result)
+        }
+    }
+    d.deserialize_map(Unique(std::marker::PhantomData))
+}
+
+impl PartVariation {
+    pub fn empty(&self) -> bool {
+        !self.not_fitted
+            && !self.refit
+            && self.comment.is_none()
+            && self.alternate.is_none()
+            && self.parameters.is_empty()
+    }
+    pub fn valid_parameter(key: &str) -> bool {
+        if key.is_empty()
+            || key.len() > 128
+            || key.trim() != key
+            || !key.starts_with(char::is_alphabetic)
+            || key
+                .chars()
+                .any(|c| !c.is_alphanumeric() && !" _-./()".contains(c))
+        {
+            return false;
+        }
+        let normalized: String = key
+            .chars()
+            .filter(|c| c.is_alphanumeric())
+            .flat_map(char::to_lowercase)
+            .collect();
+        // Also reserve qualified forms, e.g. PCB Footprint and BOM MPN.
+        let mut normalized = normalized.as_str();
+        while let Some(rest) = [
+            "component",
+            "device",
+            "pcb",
+            "schematic",
+            "assembly",
+            "bom",
+            "physical",
+            "logical",
+            "part",
+        ]
+        .into_iter()
+        .find_map(|p| {
+            normalized
+                .strip_prefix(p)
+                .filter(|s| !s.is_empty() && !s.starts_with("number") && !s.starts_with("choice"))
+        }) {
+            normalized = rest;
+        }
+        ![
+            "designator",
+            "reference",
+            "refdes",
+            "value",
+            "comment",
+            "id",
+            "uuid",
+            "uniqueid",
+            "componentid",
+            "library",
+            "libref",
+            "symbol",
+            "model",
+            "manufacturer",
+            "partnumber",
+            "mpn",
+            "mfr",
+            "mf",
+            "mp",
+            "supplier",
+            "vendor",
+            "sku",
+            "order",
+            "price",
+            "cost",
+            "stock",
+            "purchase",
+            "sourcing",
+            "source",
+            "approval",
+            "approved",
+            "revision",
+            "pin",
+            "pad",
+            "footprint",
+            "package",
+            "fit",
+            "dnp",
+            "notfitted",
+            "quantity",
+            "alternate",
+            "class",
+            "net",
+            "datasheet",
+            "lifecycle",
+            "rating",
+            "tolerance",
+            "voltage",
+            "power",
+            "current",
+            "partchoice",
+            "solution",
+            "offer",
+            "link",
+            "supplierpartnumber",
+        ]
+        .iter()
+        .any(|prefix| normalized.starts_with(prefix))
+    }
+    pub fn validate(&self) -> Result<(), String> {
+        let mut seen = std::collections::HashSet::new();
+        for name in self.parameters.keys() {
+            if !Self::valid_parameter(name) || !seen.insert(name.to_lowercase()) {
+                return Err(format!("Invalid, reserved or duplicate parameter “{name}”"));
+            }
+        }
+        if self.refit && self.not_fitted {
+            return Err("Contradictory fitted state".into());
+        }
+        Ok(())
+    }
+
+    // Add shared fields to a direct edit or remove exactly those fields
+    // before saving/editing. A reset never erases a different owner's data.
+    fn project(&mut self, option: &Self, remove: bool) -> Result<(), String> {
+        if option.not_fitted || option.refit {
+            if (self.not_fitted, self.refit)
+                != if remove {
+                    (option.not_fitted, option.refit)
+                } else {
+                    (false, false)
+                }
+            {
+                return Err("Fitted".into());
+            }
+            self.not_fitted = !remove && option.not_fitted;
+            self.refit = !remove && option.refit;
+        }
+        if option.comment.is_some() {
+            if self.comment.as_ref() != option.comment.as_ref().filter(|_| remove) {
+                return Err("Comment".into());
+            }
+            self.comment = option.comment.clone().filter(|_| !remove);
+        }
+        if option.alternate.is_some() {
+            if self.alternate.as_ref() != option.alternate.as_ref().filter(|_| remove) {
+                return Err("Alternate Part".into());
+            }
+            self.alternate = option.alternate.clone().filter(|_| !remove);
+        }
+        for (key, value) in &option.parameters {
+            if remove {
+                if self.parameters.remove(key).as_ref() != Some(value) {
+                    return Err(key.clone());
+                }
+            } else {
+                if self
+                    .parameters
+                    .keys()
+                    .any(|name| name.to_lowercase() == key.to_lowercase())
+                {
+                    return Err(key.clone());
+                }
+                self.parameters.insert(key.clone(), value.clone());
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Manifest {
+    /// In memory every reader sees one resolved population. Native files
+    /// persist only direct overrides, option definitions and subscriptions.
+    pub fn project_options(&mut self, remove: bool) -> Result<(), String> {
+        let mut groups = std::collections::HashSet::new();
+        for g in self.variant_groups.values() {
+            if g.members.is_empty()
+                || !AssemblyVariant::valid_name(&g.name)
+                || !groups.insert(g.name.to_lowercase())
+            {
+                return Err("Use a unique group name and nonempty membership".into());
+            }
+            let mut names = std::collections::HashSet::new();
+            for o in g.options.values() {
+                if !AssemblyVariant::valid_name(&o.name)
+                    || o.name.eq_ignore_ascii_case("Fitted")
+                    || o.name.eq_ignore_ascii_case("(Fitted)")
+                    || !names.insert(o.name.to_lowercase())
+                {
+                    return Err("Use a unique option name distinct from Fitted".into());
+                }
+                for (id, p) in &o.parts {
+                    p.validate()?;
+                    if !g.members.contains_key(id) || p.empty() || p.binding.is_some() {
+                        return Err(format!("Invalid member in {}", o.name));
+                    }
+                }
+            }
+            for (variant, option) in &g.subscribers {
+                let v = self.variants.get_mut(variant).ok_or("Missing subscriber")?;
+                let o = g.options.get(option).ok_or("Missing group option")?;
+                for (&id, edit) in &o.parts {
+                    let part = v.parts.entry(id).or_default();
+                    part.project(edit,remove).map_err(|field|format!("{} · {} · {} conflicts with {} / {}. Reset the direct field or detach an option.", v.name,g.members[&id].label,field,g.name,o.name))?;
+                    if part.empty() {
+                        v.parts.remove(&id);
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 }

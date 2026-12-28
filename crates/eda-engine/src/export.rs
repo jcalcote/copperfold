@@ -2048,6 +2048,10 @@ fn stage_set(
                         "variant-report.html",
                         crate::variants::detail_report(state, variant).as_bytes(),
                     )?;
+                    add(
+                        "variant-occurrences.json",
+                        crate::variants::occurrence_report(state, variant).as_bytes(),
+                    )?;
                 }
                 G::Drawings => {
                     for (bottom, file) in

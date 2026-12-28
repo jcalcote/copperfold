@@ -1714,6 +1714,8 @@ fn dispatch_editor(
         Operation::ProjectGet => {
             let mut result = serde_json::to_value(&engine.snapshot().manifest).unwrap();
             result["workflow"] = engine.snapshot().manifest.workflow().into();
+            result["variant_occurrences"] =
+                serde_json::to_value(eda_engine::variants::rows(engine.snapshot())).unwrap();
             Response::ok(request.request_id, revision, result)
         }
         Operation::EditorDocuments => Response::ok(

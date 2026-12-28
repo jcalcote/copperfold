@@ -95,6 +95,17 @@ fn split_quad_nor_uses_one_package_across_sheets_and_reopens_offline() {
     let first = &targets.packages["U1"];
     let second = &targets.packages["U1_Supply2"];
     assert_ne!(first.physical, second.physical);
+    let rows = eda_engine::variants::rows(repeated.snapshot());
+    assert_eq!(rows.len(), 2);
+    assert_eq!((rows[0].id, rows[1].id), (first.physical, second.physical));
+    assert_eq!(
+        eda_engine::variants::members(
+            repeated.snapshot(),
+            &eda_model::project::GroupSource::Document(rows[0].document)
+        )
+        .len(),
+        2
+    );
     assert_ne!(first.sections[&1].component, second.sections[&1].component);
     assert_eq!(
         targets.occurrence(second.sections[&2].component),
@@ -114,6 +125,30 @@ fn split_quad_nor_uses_one_package_across_sheets_and_reopens_offline() {
             .is_err()
     );
     apply(&mut eng, make(5, a.package_id, child, "U1"));
+    {
+        use eda_engine::variants::{members, rows};
+        use eda_model::project::GroupSource::{Document, SheetSymbol};
+        let mut split = eng.snapshot().clone();
+        let schematic = &split.schematic;
+        let sources = [
+            Document(schematic.file_id(&schematic.sheets[0])),
+            Document(schematic.file_id(&schematic.sheets[1])),
+            SheetSymbol(schematic.sheets[0].symbols[0].id),
+        ];
+        let representative = rows(&split)[0].source_id;
+        for _ in 0..2 {
+            assert_eq!(rows(&split).len(), 1);
+            assert_eq!(rows(&split)[0].source_id, representative);
+            for source in &sources {
+                let membership = members(&split, source);
+                assert_eq!(
+                    membership.keys().copied().collect::<Vec<_>>(),
+                    [a.physical_id()]
+                );
+            }
+            split.schematic.components.reverse();
+        }
+    }
     // The power unit cannot be duplicated independently of the gates.
     let revision = eng.revision();
     assert!(

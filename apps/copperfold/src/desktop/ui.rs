@@ -1374,7 +1374,7 @@ impl DesktopApp {
                                     self.ratsnest = ratsnest(&state);
                                 }
                             }
-                            self.variants.refresh(&state);
+                            self.variants.refresh(&state, self.revision);
                             // A replacement may arrive between two refreshes. A
                             // single-instance tab must not adopt a new owner.
                             let changed = [
@@ -1836,7 +1836,24 @@ impl DesktopApp {
             self.status = "Edit canceled · target excluded by selection filter".into();
             return false;
         }
+        let population_history = match &command {
+            Command::Undo { transaction_id } | Command::Redo { transaction_id } => {
+                self.variants.owns(*transaction_id)
+            }
+            _ => false,
+        };
+        let population_edit = matches!(
+            command,
+            Command::CreateVariant { .. }
+                | Command::EditVariant { .. }
+                | Command::DeleteVariant { .. }
+                | Command::SetVariantPaste { .. }
+                | Command::EditVariantGroup { .. }
+                | Command::VaryComponents { .. }
+        );
         if self.documents.hierarchy.compiled.is_some()
+            && !population_edit
+            && !population_history
             && !matches!(
                 command,
                 Command::ApplyEco { .. }
@@ -1872,6 +1889,15 @@ impl DesktopApp {
             ) {
                 Ok(response) => {
                     succeeded = response.error_code.is_none();
+                    if succeeded
+                        && population_edit
+                        && let Some(id) = response
+                            .result
+                            .as_ref()
+                            .and_then(|r| r.get("transaction_id")?.as_str()?.parse().ok())
+                    {
+                        self.variants.track_edit(id);
+                    }
                     if let Some(rows) = report
                         && let Some(receipt) = response
                             .result
@@ -5938,6 +5964,7 @@ impl DesktopApp {
                 }
             });
         }
+        self.variant_bar(ui);
         self.tool_bar(ui);
     }
 
@@ -6428,11 +6455,15 @@ impl DesktopApp {
             if self.documents.hierarchy.compiled.is_some() {
                 if let Some(compiled) = channel {
                     state.schematic = compiled;
+                    if self.variation_pointer(ui, &response, &state, &view) {
+                        return;
+                    }
                     if response.secondary_clicked() {
                         self.selection.wire_context = response.interact_pointer_pos();
                     }
                     if !self.simulation.is_placing() && !self.simulation.source_hit(&response) {
                         response.context_menu(|ui| {
+                            self.variation_context(ui, &state, &view);
                             self.hyperlink_context(ui);
                             self.clear_validated(ui);
                             self.hierarchy_context(ui, &state, &view);
@@ -9902,7 +9933,24 @@ impl eframe::App for DesktopApp {
         self.free
             .docks
             .load_layouts(self.preferences.panels.autosave);
-        let menu_input = self.inline_label.is_some()
+        if self.variants.open {
+            if free::exact_key(ui, egui::Key::S, |m| m.ctrl && !m.shift && !m.alt)
+                && let Some(s) = &self.state
+            {
+                self.request(Operation::SaveDocument {
+                    document_id: s.manifest.id,
+                });
+            }
+            if !ui.ctx().text_edit_focused() {
+                for (key, redo) in [(egui::Key::Z, false), (egui::Key::Y, true)] {
+                    if free::exact_key(ui, key, |m| m.ctrl && !m.shift && !m.alt) {
+                        self.change_history(redo);
+                    }
+                }
+            }
+        }
+        let menu_input = self.variants.open
+            || self.inline_label.is_some()
             || self.free.windows.main_editor_input(ui)
                 && !self.free.windows.main_full()
                 && self.menu_keys(ui);

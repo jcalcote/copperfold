@@ -471,6 +471,9 @@ pub enum Command {
     DeleteVariant {
         variant_id: Id,
     },
+    EditVariantGroup {
+        edit: Box<crate::variants::GroupEdit>,
+    },
     VaryComponents {
         variant_id: Id,
         component_ids: Vec<Id>,
@@ -4497,6 +4500,13 @@ fn apply_reporting(
                 None => (Default::default(), false),
             };
             let id = Id::new_v4();
+            if let Some(source) = copy_from {
+                for g in state.manifest.variant_groups.values_mut() {
+                    if let Some(&option) = g.subscribers.get(&source) {
+                        g.subscribers.insert(id, option);
+                    }
+                }
+            }
             state.manifest.variants.insert(
                 id,
                 eda_model::project::AssemblyVariant {
@@ -4551,12 +4561,19 @@ fn apply_reporting(
             if state.output_job.variant_id == Some(variant_id) {
                 return Err(EngineError::InvalidVariant("Select another assembly variant in the Output Job before deleting this variant".into()));
             }
+            for g in state.manifest.variant_groups.values_mut() {
+                g.subscribers.remove(&variant_id);
+            }
             state
                 .manifest
                 .variants
                 .remove(&variant_id)
                 .ok_or(EngineError::UnknownId)?;
             Ok((vec![variant_id], vec![state.manifest.id], vec![]))
+        }
+        Command::EditVariantGroup { edit } => {
+            let id = crate::variants::edit_group(state, *edit)?;
+            Ok((vec![id], vec![state.manifest.id], vec![]))
         }
         Command::VaryComponents {
             variant_id,

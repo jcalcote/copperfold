@@ -26,6 +26,7 @@ pub struct Placement<'a> {
     pub source_id: Id,
 }
 pub fn placements(state: &ProjectState) -> Vec<Placement<'_>> {
+    let absent = crate::variants::absent(state, None);
     let parts: HashMap<_, _> = crate::channels::occurrences(&state.schematic)
         .map(|(c, id, _)| (id, c))
         .collect();
@@ -50,14 +51,7 @@ pub fn placements(state: &ProjectState) -> Vec<Placement<'_>> {
                     .map_or("", |p| p.value.as_str())
             }),
             hardware: c.assembly_flags(),
-            dnp: c.assembly_flags().map_or_else(
-                || {
-                    parts
-                        .get(&c.source_component_id)
-                        .is_some_and(|p| p.part_options.dnp)
-                },
-                |h| h.dnp,
-            ),
+            dnp: absent.contains(&c.source_component_id),
             footprint: footprints.get(&c.footprint_id).copied().unwrap_or(""),
             position: c.position,
             rotation: c.rotation,
@@ -263,7 +257,7 @@ pub fn placement_table(state: &ProjectState) -> PlacementTable {
         if variation {
             let mpn = lines
                 .iter()
-                .find(|l| l.designators.iter().any(|d| d == p.designator))
+                .find(|l| l.occurrences.contains(&p.source_id))
                 .map_or("", |l| crate::active_bom::cells(state, l)[1]);
             row.push(format!(
                 "{} · {value} · {mpn}",
@@ -364,6 +358,12 @@ fn grouped<'a>(
         .map(|f| (f.id, f.name.as_str()))
         .collect();
     let effective = crate::channels::expanded(state);
+    let footprints_by_id: HashMap<_, _> = effective
+        .schematic
+        .components
+        .iter()
+        .map(|c| (c.physical_id(), c.footprint_id))
+        .collect();
     let flags_by_id: HashMap<_, _> = effective
         .schematic
         .components
@@ -384,6 +384,10 @@ fn grouped<'a>(
     for (part, id, designator) in
         crate::channels::occurrences(&state.schematic).filter(|(_, id, _)| seen.insert(*id))
     {
+        let footprint_id = footprints_by_id
+            .get(&id)
+            .copied()
+            .unwrap_or(part.footprint_id);
         let flags = flags_by_id.get(&id).copied().unwrap_or(&part.part_options);
         let (fitted, comment) = fitted_value(
             variant,
@@ -404,7 +408,7 @@ fn grouped<'a>(
             || flags.exclude_from_bom
             || (!flags.linked_hardware
                 && flags.source_footprint.is_none()
-                && part.footprint_id.is_some_and(|id| excluded.contains(&id)))
+                && footprint_id.is_some_and(|id| excluded.contains(&id)))
             || (!fitted && !include_not_fitted)
         {
             continue;
@@ -423,7 +427,7 @@ fn grouped<'a>(
                     .and_then(|s| s.unit)
                     .map_or(part.symbol_id, |u| u.family),
                 comment,
-                part.footprint_id,
+                footprint_id,
                 if part.part_options.schematic_only {
                     part.part_options.source_footprint.as_deref()
                 } else {
@@ -912,7 +916,12 @@ pub fn review(s: &ProjectState, g: G) -> Result<Population, String> {
         }
         if matches!(g, G::Bom | G::Consolidated) {
             for line in bom_for(s, v, false) {
-                if selected(s, &line).is_none() {
+                if selected(s, &line).is_some_and(|c| c.offers.is_empty()) {
+                    warnings.push(format!(
+                        "{}: supplier offer unavailable",
+                        line.designators.join(", ")
+                    ))
+                } else if selected(s, &line).is_none() {
                     let msg = format!("{}: No approved choice", line.designators.join(", "));
                     warnings.push(msg)
                 }

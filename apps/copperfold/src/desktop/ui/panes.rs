@@ -83,7 +83,16 @@ impl DesktopApp {
             state,
             view,
             selection,
-            self.variants.active,
+            self.variants.active.filter(|_| {
+                self.documents.hierarchy.compiled.is_some()
+                    || !self.documents.full_schematic.as_ref().is_some_and(|full| {
+                        state
+                            .schematic
+                            .sheets
+                            .first()
+                            .is_some_and(|p| full.repeated(p.id))
+                    })
+            }),
             (
                 self.preferences.numeric_unit_suffix,
                 &self.preferences.wiring,

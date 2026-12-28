@@ -732,6 +732,7 @@ impl Command {
             | Self::SynchronizeChannelEntries { .. }
             | Self::SynchronizeSheetTerminals { .. }
             | Self::RestoreSchematic { .. }
+            | Self::EditVariantGroup { .. }
             | Self::VaryComponents { .. }
             | Self::MoveJunction { .. }
             | Self::DeleteJunction { .. }

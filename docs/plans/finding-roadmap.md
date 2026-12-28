@@ -340,8 +340,6 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-098 | Enforce release validation | Rules | Fundamental | Required | Large | M25 · Release and variants | - |
 | DC-101 | Maintain independent output jobs | Manufacturing | Advanced | Desirable | Large | M25 · Release and variants | - |
 | DC-102 | Template report output | Manufacturing | Advanced | Desirable | Medium | M25 · Release and variants | - |
-| DC-103 | Generalize variant overrides | Manufacturing | Advanced | Desirable | Large | M25 · Release and variants | - |
-| DC-104 | Vary fit, comments and alternates per channel | Manufacturing | Advanced | Desirable | Large | M25 · Release and variants | - |
 | DC-264 | Set provider preferences | Library | Usability | Desirable | Medium | M26 · BOM and sourcing | - |
 | DC-265 | Map supplier parameters | Library | Advanced | Desirable | Large | M26 · BOM and sourcing | - |
 | DC-266 | Rank manufacturer choices | Library | Advanced | Desirable | Medium | M26 · BOM and sourcing | - |
@@ -455,3 +453,7 @@ For instance DC-071 affects ordinary reverse engineering changes from PCB to sch
 | DC-513 | Match interactive component clearance rules | PCB | Advanced | Desirable | Large | M27 · Board mechanics | - |
 | DC-514 | Filter component columns by values and operators | Library | Advanced | Desirable | Medium | M12 · Part discovery and replacement | - |
 | DC-515 | Refresh managed definition templates and models | Library | Advanced | Desirable | Large | M12 · Part discovery and replacement | - |
+| DC-516 | Extend variant columns, properties and reports | Manufacturing | Advanced | Desirable | Large | M25 · Release and variants | - |
+| DC-517 | Edit compiled fields and customize population markings | Manufacturing | Advanced | Desirable | Large | M25 · Release and variants | - |
+| DC-518 | Review model-changing alternates | Manufacturing | Advanced | Desirable | Large | M25 · Release and variants | - |
+| DC-519 | Define nested variant inheritance | Manufacturing | Specialized | Post-1.0 | Large | M25 · Release and variants | - |

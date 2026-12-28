@@ -567,3 +567,38 @@ pub fn display_channel(state: &ProjectState, instance: Id) -> Option<Schematic> 
     }
     Some(view)
 }
+
+/// Parent-to-child sheet symbols in each physical path, including the
+/// original path through unscoped symbols. Descendants use compiled IDs.
+pub(crate) fn lineages(s: &Schematic) -> std::collections::HashMap<Id, (Vec<Id>, String)> {
+    use std::collections::HashMap;
+    let mut result = HashMap::new();
+    let mut stack = s
+        .sheets
+        .iter()
+        .filter(|page| s.instances(page.id).next().is_none())
+        .map(|page| (page, None, Vec::new(), String::new()))
+        .collect::<Vec<_>>();
+    while let Some((page, scope, chain, parent)) = stack.pop() {
+        for sym in &page.symbols {
+            let Some(child) = s.sheets.iter().find(|p| p.id == sym.child) else {
+                continue;
+            };
+            let id = scope.map_or(sym.id, |p| scoped(p, sym.id));
+            if result.contains_key(&id) || result.len() >= s.sheets.len() + 4096 {
+                continue;
+            }
+            let mut path = chain.clone();
+            path.push(id);
+            let label = format!("{parent}/{}", sym.channel.as_ref().unwrap_or(&child.name));
+            result.insert(id, (path.clone(), label.clone()));
+            stack.push((
+                child,
+                scope.or(sym.channel.as_ref().map(|_| sym.id)).map(|_| id),
+                path,
+                label,
+            ));
+        }
+    }
+    result
+}

@@ -3721,3 +3721,10 @@ CMP-006/007/010 · [Batch editing](https://www.altium.com/documentation/altium-d
 
 - Design result · Two new 0805, 250 mW definitions retained their respective 10k and 22k values. Both reopened projects contained R51 r2, R52–54 r1 and the original PCB. The reversed diode name control requires affirmative function approval. A stale string and absent approval left history unchanged.
 - Interaction · KWin X11 and native Wayland. Components → Component revisions → Shift selection → Edit, filtered multi-cell paste, model drag, invalid cut, Validate, undo, duplicate, cancel and confirmation. Tools → Item Manager scanned the saved directory. Compared affected and locked rows, used Back and rescan, chose one, reviewed and applied. Reversed functions required fresh approval after Back. Advanced filters and managed refresh remain DC-514/515.
+
+### 2026-12-27 · 0.16.0 M5 · Occurrence variants
+
+MFG-003/006 · [Variant Manager](https://www.altium.com/documentation/altium-designer/variant-manager) · [Variants in design](https://www.altium.com/documentation/altium-designer/variants-in-design) · [V1–7](016-m05.md) · [Checks, limitations and review](../verification/016-m05.md)
+
+- Design result · Saved, reopened and generated from both B3 copies. Lite omitted D2 only. Plus chose LED-Amber SKU-1 there and retained LED-Red SKU-0 at D1. Four versus five placements, two Silver versus two Gold overrides. Direct MCP edits kept the PCB unchanged and ECO empty.
+- Interaction · KWin X11 and Wayland. C,V, Project and Projects context, Right group, Shift and Ctrl selection, option copy and rename, subscriber review and cancellation, Ctrl+S, compiled cross-probe, hovered toggle, multi-toggle and Undo, selected PCB scope and compact class/document creation. DC-516–519 record remaining differences.

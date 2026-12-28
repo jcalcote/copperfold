@@ -273,6 +273,8 @@ fn missing_fallback_and_dnp_scope() -> anyhow::Result<()> {
             parts: [(
                 source,
                 eda_model::project::PartVariation {
+                    parameters: Default::default(),
+                    binding: None,
                     refit: false,
                     not_fitted: true,
                     alternate: None,

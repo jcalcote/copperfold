@@ -132,6 +132,8 @@ fn rotation_bottom_and_variant_follow_board() {
             parts: [(
                 c.source_component_id,
                 PartVariation {
+                    parameters: Default::default(),
+                    binding: None,
                     refit: false,
                     alternate: None,
                     not_fitted: true,
@@ -179,6 +181,8 @@ fn model_checks_report_overlaps_and_omit_unfitted_bodies() {
             parts: [(
                 c.source_component_id,
                 PartVariation {
+                    parameters: Default::default(),
+                    binding: None,
                     refit: false,
                     alternate: None,
                     not_fitted: true,
@@ -496,6 +500,8 @@ fn unavailable_alternate_does_not_export_base_geometry() {
             parts: [(
                 c.source_component_id,
                 PartVariation {
+                    parameters: Default::default(),
+                    binding: None,
                     refit: false,
                     alternate: Some(eda_model::project::Alternate {
                         design: Id::new_v4(),
@@ -709,6 +715,8 @@ fn isometric_uses_drawing_variant_face_and_linear_paper_scale() {
             parts: [(
                 part.source_component_id,
                 PartVariation {
+                    parameters: Default::default(),
+                    binding: None,
                     refit: false,
                     alternate: None,
                     not_fitted: true,

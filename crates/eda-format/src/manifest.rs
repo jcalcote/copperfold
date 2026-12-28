@@ -129,6 +129,7 @@ pub fn parse_project(source: &str) -> Result<Manifest, FormatError> {
     let mut constraints = Vec::new();
     let mut extensions = BTreeMap::new();
     let mut variants = BTreeMap::new();
+    let mut variant_groups = BTreeMap::new();
     let mut variant_names = HashSet::new();
     let mut paths = HashSet::new();
     for (section_name, section) in sections {
@@ -250,6 +251,23 @@ pub fn parse_project(source: &str) -> Result<Manifest, FormatError> {
                                 .map_err(|_| FormatError::Invalid("variant alternate".into()))?,
                         )
                     }
+                    "binding" => {
+                        variation.binding = Some(
+                            serde_json::from_str(&get_string(&section, key)?)
+                                .map_err(|_| FormatError::Invalid("variant binding".into()))?,
+                        )
+                    }
+                    "parameters" => {
+                        let entries: Vec<(String, String)> =
+                            serde_json::from_str(&get_string(&section, key)?)
+                                .map_err(|_| FormatError::Invalid("variant parameters".into()))?;
+                        for (name, value) in entries {
+                            if variation.parameters.insert(name, value).is_some() {
+                                return Err(FormatError::Invalid("duplicate parameter".into()));
+                            }
+                        }
+                        variation.validate().map_err(FormatError::Invalid)?;
+                    }
                     "comment" => variation.comment = Some(get_string(&section, key)?),
                     _ => return Err(FormatError::Invalid("invalid component variation".into())),
                 }
@@ -279,6 +297,16 @@ pub fn parse_project(source: &str) -> Result<Manifest, FormatError> {
             {
                 return Err(FormatError::Invalid("duplicate attachment".into()));
             }
+        } else if let Some(key) = section_name.strip_prefix("option_group.") {
+            only_keys(&section, &["definition"])?;
+            let id = key
+                .parse()
+                .map_err(|_| FormatError::Invalid("group ID".into()))?;
+            let group = serde_json::from_str(&get_string(&section, "definition")?)
+                .map_err(|_| FormatError::Invalid("group definition".into()))?;
+            if variant_groups.insert(id, group).is_some() {
+                return Err(FormatError::Invalid("duplicate group ID".into()));
+            }
         } else if section_name == "panel" {
             only_keys(&section, &["order", "added"])?;
             if section.contains_key("added") {
@@ -304,7 +332,7 @@ pub fn parse_project(source: &str) -> Result<Manifest, FormatError> {
     {
         return Err(FormatError::Invalid("multiple PCB documents".into()));
     }
-    let manifest = Manifest {
+    let mut manifest = Manifest {
         id,
         name,
         format_version: 1,
@@ -315,8 +343,12 @@ pub fn parse_project(source: &str) -> Result<Manifest, FormatError> {
         addition_order,
         constraints,
         variants,
+        variant_groups,
         extensions,
     };
+    manifest
+        .project_options(false)
+        .map_err(FormatError::Invalid)?;
     validate_panel(&manifest)?;
     if !manifest.valid_workflow() {
         return Err(FormatError::Invalid("Unknown constraint workflow".into()));
@@ -388,7 +420,18 @@ pub fn write_project(manifest: &Manifest) -> Result<String, FormatError> {
     project.insert("document_revision".into(), manifest.revision.to_string());
     sections.insert("project".into(), project);
     let mut names = HashSet::new();
-    for (id, variant) in &manifest.variants {
+    let mut direct = manifest.clone();
+    direct.project_options(true).map_err(FormatError::Invalid)?;
+    for (id, group) in &manifest.variant_groups {
+        sections.insert(
+            format!("option_group.{id}"),
+            BTreeMap::from([(
+                "definition".into(),
+                q(&serde_json::to_string(group).unwrap()),
+            )]),
+        );
+    }
+    for (id, variant) in &direct.variants {
         if !eda_model::project::AssemblyVariant::valid_name(&variant.name)
             || !names.insert(variant.name.to_lowercase())
         {
@@ -404,6 +447,22 @@ pub fn write_project(manifest: &Manifest) -> Result<String, FormatError> {
             fields.insert("vary_paste".into(), "1".into());
         }
         for (part, variation) in &variant.parts {
+            variation.validate().map_err(FormatError::Invalid)?;
+            if let Some(binding) = &variation.binding {
+                fields.insert(
+                    format!("binding.{part}"),
+                    q(&serde_json::to_string(binding).unwrap()),
+                );
+            }
+            if !variation.parameters.is_empty() {
+                fields.insert(
+                    format!("parameters.{part}"),
+                    q(
+                        &serde_json::to_string(&variation.parameters.iter().collect::<Vec<_>>())
+                            .unwrap(),
+                    ),
+                );
+            }
             if let Some(a) = &variation.alternate {
                 fields.insert(
                     format!("alternate.{part}"),

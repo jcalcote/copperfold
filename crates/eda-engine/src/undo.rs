@@ -72,7 +72,9 @@ impl Command {
             Self::CreateVariant { .. } => "Create assembly variant",
             Self::EditVariant { .. } => "Edit assembly variant",
             Self::DeleteVariant { .. } => "Delete assembly variant",
-            Self::VaryComponents { .. } => "Edit component variations",
+            Self::EditVariantGroup { .. } | Self::VaryComponents { .. } => {
+                "Edit component variations"
+            }
             Self::SetVariantPaste { .. } => "Set variant stencil policy",
             Self::SetOutputVariant { .. } => "Set Output Job variant",
             Self::SetFabricationOutput { .. } => "Set fabrication output",

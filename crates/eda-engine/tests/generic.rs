@@ -3050,6 +3050,8 @@ fn offer_limits_partial_orders_and_production_rows() {
             parts: [(
                 id,
                 PartVariation {
+                    parameters: Default::default(),
+                    binding: None,
                     refit: false,
                     alternate: None,
                     not_fitted: true,

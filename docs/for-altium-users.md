@@ -445,3 +445,12 @@ For scripts upgrading to 0.14.0, compare with `eda.library_compare_revision` bef
 ## Report a difference
 
 Use the [workflow dashboard](https://jcalcote.github.io/copperfold/progress/) to find a task and choose **Report a discrepancy**. Include the Copperfold version, OS, expected interaction, actual result and steps using a disposable example. Please omit credentials, confidential designs and proprietary assets.
+
+### Change one assembly channel
+
+[Assembly variants](specs/assembly-variants.md) · [Reference scope](specs/016-m05.md) · 2026-12-27
+
+1. Open **Project → Variants** and select or add a named variant. Find the physical designator and check its source path. Choose **Not Fitted** from the cell menu. Double-click the designator to inspect the physical schematic tab.
+2. Use **Part Actions → Toggle Fitted/Not Fitted** on the component under the pointer. For a selected set use the **Variant Active Bar**. Review the listed targets before applying. To share settings, open **Groups → Add Group**, choose the source, then **Add Option**. Edit its member cells and assign that option on the group row under **Variants**.
+3. Expand **Parameter** for a comment or descriptive field. **Set** accepts a blank. **Reset to Inherited** removes the edit. An alternate needs ActiveBOM approval for the effective value, exact symbol, footprint and terminal map.
+4. Press Ctrl+S in Variant Management. The inspection choice survives reopening. Check the OutJob selection separately and generate the variant report to inspect individual occurrences alongside grouped BOM quantities.

@@ -282,7 +282,7 @@ fn decode_snapshot<'a>(
     }
     let mut symbols = symbols.unwrap_or_default();
     apply_symbol_supplement(&manifest, &mut symbols)?;
-    let state = ProjectState {
+    let mut state = ProjectState {
         manifest,
         schematic,
         pcb: pcb.unwrap_or_default(),
@@ -292,10 +292,72 @@ fn decode_snapshot<'a>(
         active_bom,
         output_job: output_job.unwrap_or_default(),
     };
+    bind_legacy_variations(&mut state.manifest, &state.schematic)?;
     if !inspection {
         validate_project(&state)?;
     }
     Ok(state)
+}
+
+/// Legacy overrides address the original package by ID. Capture its original
+/// sheet-symbol chain while the snapshot still describes the saved hierarchy.
+/// Never bind a projected option or refresh an existing (possibly stale) path.
+fn bind_legacy_variations(
+    manifest: &mut eda_model::Manifest,
+    sch: &eda_model::Schematic,
+) -> Result<(), FormatError> {
+    if manifest.variants.is_empty() || sch.sheets.len() < 2 {
+        return Ok(());
+    }
+    manifest
+        .project_options(true)
+        .map_err(FormatError::Invalid)?;
+    let mut components = std::collections::HashMap::new();
+    for c in &sch.components {
+        let canonical = components.entry(c.physical_id()).or_insert(c);
+        if c.id < canonical.id {
+            *canonical = c;
+        }
+    }
+    for variant in manifest.variants.values_mut() {
+        for (id, variation) in &mut variant.parts {
+            if variation.binding.is_some() {
+                continue;
+            }
+            let Some(c) = components.get(id) else {
+                continue;
+            };
+            let mut sheet = c.sheet_id;
+            let mut path = vec![];
+            let mut names = vec![];
+            while let Some((parent, symbol)) = sch.sheets.iter().find_map(|p| {
+                p.symbols
+                    .iter()
+                    .find(|sym| sym.child == sheet && sym.channel.is_none())
+                    .map(|sym| (p, sym))
+            }) {
+                if path.len() >= sch.sheets.len() {
+                    return Err(FormatError::Invalid("Cyclic variant path".into()));
+                }
+                path.push(symbol.id);
+                if let Some(child) = sch.sheets.iter().find(|p| p.id == sheet) {
+                    names.push(child.name.as_str());
+                }
+                sheet = parent.id;
+            }
+            if !path.is_empty() {
+                path.reverse();
+                names.reverse();
+                variation.binding = Some(eda_model::project::OccurrenceBinding {
+                    path,
+                    label: format!("/{} / {}", names.join("/"), c.designator),
+                });
+            }
+        }
+    }
+    manifest
+        .project_options(false)
+        .map_err(FormatError::Invalid)
 }
 
 /// Apply only definitions associated with this library generation.
@@ -1896,6 +1958,75 @@ fn save_group(
     result
 }
 
+// A schematic-only save must not change the meaning of an unbound
+// legacy choice on disk, even after an unsaved Reset to Base. Compare
+// just the saved hierarchy and the selected schematic replacements.
+fn check_legacy_paths(
+    path: &Path,
+    state: &ProjectState,
+    includes: impl Fn(Id) -> bool,
+) -> Result<(), FormatError> {
+    if !path.try_exists()? {
+        return Ok(());
+    }
+    let mut before = parse_project(&fs::read_to_string(path)?)?;
+    before.project_options(true).map_err(FormatError::Invalid)?;
+    if !before
+        .variants
+        .values()
+        .any(|v| v.parts.values().any(|p| p.binding.is_none()))
+    {
+        return Ok(());
+    }
+    // Projected fields are already removed. Only direct legacy choices
+    // need the old hierarchy, never grouped or already bound choices.
+    before.variant_groups.clear();
+    let mut after = before.clone();
+    let mut old = eda_model::Schematic::default();
+    let mut new = eda_model::Schematic::default();
+    let root = path
+        .parent()
+        .ok_or_else(|| FormatError::Invalid("project folder".into()))?;
+    for doc in before
+        .documents
+        .iter()
+        .filter(|d| d.kind == DocumentKind::Schematic)
+    {
+        let original = decode_schematic(&cfb::read(&document_path(root, doc, true)?)?)?;
+        if includes(doc.id) {
+            let next = state
+                .schematic
+                .document(doc.id)
+                .ok_or_else(|| FormatError::Invalid("missing schematic document".into()))?;
+            new.sheets.extend(next.sheets);
+            new.components.extend(next.components);
+        } else {
+            new.sheets.extend_from_slice(&original.sheets);
+            new.components.extend_from_slice(&original.components);
+        }
+        old.sheets.extend(original.sheets);
+        old.components.extend(original.components);
+    }
+    bind_legacy_variations(&mut before, &old)?;
+    bind_legacy_variations(&mut after, &new)?;
+    for (variant, v) in &before.variants {
+        for (id, p) in &v.parts {
+            if let Some(binding) = &p.binding
+                && after.variants[variant].parts[id]
+                    .binding
+                    .as_ref()
+                    .is_none_or(|b| b.path != binding.path)
+            {
+                return Err(FormatError::Invalid(format!(
+                    "{} · Save the project manifest together with the schematic to retain the original variant path.",
+                    binding.label
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn replace_group(
     tickets: &mut Vec<crate::recovery::Ticket>,
     manifest_path: &Path,
@@ -1906,6 +2037,15 @@ fn replace_group(
     mut session: Option<&mut SessionSaves>,
 ) -> Result<(), FormatError> {
     let includes = |id| ids.is_none_or(|ids| ids.contains(&id));
+    if !includes(state.manifest.id)
+        && state
+            .manifest
+            .documents
+            .iter()
+            .any(|d| d.kind == DocumentKind::Schematic && includes(d.id))
+    {
+        check_legacy_paths(manifest_path, state, includes)?;
+    }
     let root = manifest_path
         .parent()
         .ok_or_else(|| FormatError::Invalid("project folder".into()))?;
@@ -2200,6 +2340,9 @@ fn replace_one(
             .iter()
             .find(|reference| reference.id == document_id)
             .ok_or_else(|| FormatError::Invalid("unknown document ID".into()))?;
+        if reference.kind == DocumentKind::Schematic {
+            check_legacy_paths(manifest_path, state, |id| id == document_id)?;
+        }
         let (path, _, bytes, _) = render_member(
             root,
             reference,
