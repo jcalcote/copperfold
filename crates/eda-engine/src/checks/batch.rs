@@ -80,6 +80,8 @@ pub struct Batch {
     pub notes: Vec<String>,
     pub incomplete: bool,
     pub truncated: usize,
+    /// Zero-based priority row and bound actually evaluated, including passes.
+    pub forced_rows: std::collections::BTreeMap<usize, std::collections::BTreeSet<&'static str>>,
 }
 pub fn run(s: &ProjectState) -> Batch {
     finish(s, drc(s), &s.pcb.board.routing.checker, None)
@@ -138,6 +140,67 @@ pub fn finish(
 }
 const BOUNDS: [(usize, &str); 2] = [(0, "DRC_TRACK_WIDTH"), (2, "DRC_TRACK_WIDTH_MAX")];
 impl Batch {
+    /// Describe the settings and actual forced bounds of this whole-board
+    /// run without inferring effective rules from violations alone.
+    pub fn board_policy(
+        &self,
+        s: &ProjectState,
+        checker: &Checker,
+        waivers: &crate::reporting::WaiverReview,
+    ) -> serde_json::Value {
+        use crate::reporting as rules;
+        use serde_json::json;
+        use std::collections::BTreeMap;
+        let m = &s.manifest;
+        let routing = &s.pcb.board.routing;
+        let limits = constraints(s);
+        let controls: BTreeMap<_, _> = eda_model::routing::CHECKER_CONTROLS
+            .iter()
+            .map(|&id| {
+                let state = if checker.disabled.contains(id) {
+                    "Disabled"
+                } else if id.ends_with("_USAGE")
+                    && !s.pcb.applied_constraints.iter().any(|c| c.rule_id == id)
+                {
+                    "optional · no minimum"
+                } else {
+                    rules::unavailable(s, &limits, id).unwrap_or("Enabled")
+                };
+                (id, state)
+            })
+            .collect();
+        let mut policy = json!({
+            "scope":"board","controls":controls,"checker":checker,"limits":limits,
+            "rule_sets":routing.sets,"rules":routing.rules,"forced_rows":self.forced_rows,
+            "incomplete":self.incomplete,"truncated":self.truncated,
+            "waivers":waivers.applied,"ambiguous":waivers.ambiguous,"waiver_metadata":rules::waiver_metadata(m),
+            "pcb_health": checker.health.then(||crate::health::report(s))
+        });
+
+        if !self.forced_rows.is_empty() {
+            let mut bounds = Vec::new();
+            for (&i, ids) in &self.forced_rows {
+                let rule = &routing.rules[i];
+                for (k, id) in BOUNDS {
+                    if ids.contains(id)
+                        && let Some(value) = rule.width.and_then(|width| width[k])
+                    {
+                        let group = routing.group(rule.set).map_or("Default", |set| &set.name);
+                        let bound = if k == 0 { "minimum" } else { "maximum" };
+                        bounds.push(format!(
+                            "{group} · Rule #{} · {} · {bound} {} mm",
+                            i + 1,
+                            rule.name,
+                            value.mm()
+                        ));
+                    }
+                }
+            }
+            policy["effective_bounds"] = json!(bounds);
+        }
+        policy
+    }
+
     fn skip(&mut self, text: String) {
         self.incomplete = true;
         self.notes.push(format!("Incomplete · {text}"));
@@ -210,6 +273,7 @@ impl Batch {
                 }) else {
                     continue;
                 };
+                self.forced_rows.entry(i).or_default().insert(id);
                 if !seen {
                     matched += 1;
                     seen = true;

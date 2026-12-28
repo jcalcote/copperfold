@@ -448,3 +448,59 @@ fn duplicate_shelf_labels_disambiguated_by_id_and_position() {
     assert_ne!(issues[0].label, issues[1].label);
     assert!(issues[0].label.contains(" mm"));
 }
+
+#[test]
+fn saved_force_blocks_both_release_routes_without_a_report_link() -> anyhow::Result<()> {
+    use eda_engine::{
+        outputs::Edit,
+        release::{self, Config, DataSet, Kind},
+    };
+    use eda_model::{ProjectRevision, outputs::Generator::Gerber};
+    let root = tempfile::tempdir()?;
+    let path = root.path().join("design.cfproj");
+    let mut e = Engine::new(board());
+    e.execute(
+        e.revision(),
+        Command::EditOutputs {
+            edit: Edit::SetLinks {
+                links: vec![Gerber],
+            },
+        },
+    )?;
+    let mut s = e.snapshot().clone();
+    let config = Config {
+        destination: root.path().join("new"),
+        zip: false,
+        sources: "Sources".into(),
+        sets: vec![DataSet {
+            kind: Kind::Fabrication,
+            variant: None,
+            child: "Fab".into(),
+            jobs: vec![eda_engine::outputs::profile(&s).id],
+        }],
+    };
+    for (suspended, expected) in [(false, "Force Checked MyManufacturer"), (true, "suspended")] {
+        s.pcb.board.routing.sets[0].disabled = suspended;
+        eda_format::project_io::save_all(&path, &s)?;
+        let saved = eda_format::project_io::load_project(&path)?;
+        for bypass in [false, true] {
+            let err = release::prepare(
+                &saved,
+                &path,
+                ProjectRevision::new_session(),
+                config.clone(),
+                bypass,
+                |stage| {
+                    assert!(!stage.starts_with("Generate"));
+                    Ok(())
+                },
+            )
+            .err()
+            .expect("required DRC")
+            .to_string();
+            assert!(err.contains(expected), "{err}");
+            assert!(!config.destination.exists());
+        }
+    }
+    Ok(())
+}

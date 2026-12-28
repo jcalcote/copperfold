@@ -9998,7 +9998,8 @@ impl eframe::App for DesktopApp {
                 }
             }
         }
-        let menu_input = self.variants.open
+        let menu_input = self.releaser.as_ref().is_some_and(|d| !d.hidden)
+            || self.variants.open
             || self.inline_label.is_some()
             || self.free.windows.main_editor_input(ui)
                 && !self.free.windows.main_full()

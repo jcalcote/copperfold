@@ -16,8 +16,10 @@ use std::{
     path::{Path, PathBuf},
 };
 mod paths;
+mod validation;
 pub(crate) use paths::check_copies;
 pub use paths::{available, check_names, child, destination, overlaps};
+pub(crate) use validation::validate;
 type Tree = BTreeMap<String, Vec<u8>>;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -162,6 +164,7 @@ pub struct Report {
     pub inventory: Value,
     pub files: Vec<export::GeneratedFile>,
     pub digest: String,
+    pub payload_sha256: String,
 }
 pub struct Prepared {
     anchor: paths::Anchor,
@@ -176,6 +179,104 @@ fn managed(p: &Profile) -> impl Iterator<Item = &eda_model::outputs::Folder> {
     p.folders
         .iter()
         .filter(|f| f.managed() && !f.links.is_empty())
+}
+/// The manifest stores non-drawing members as UUID-keyed sections. Adding a
+/// job appends it in memory. Compare in file order, preserving drawing order,
+/// display_order, addition_order, primary job and all document contents.
+pub(crate) fn matches_saved(saved: &ProjectState, live: &ProjectState) -> bool {
+    if live.manifest.documents == saved.manifest.documents {
+        return saved == live;
+    }
+    let mut canonical = live.clone();
+    canonical.manifest.documents.sort_by_key(|d| {
+        if d.kind == eda_model::DocumentKind::Drawing {
+            (true, Id::nil())
+        } else {
+            (false, d.id)
+        }
+    });
+    &canonical == saved
+}
+
+fn model_warnings(s: &ProjectState) -> Vec<String> {
+    let symbols =
+        s.symbols.symbols.iter().filter_map(|symbol| {
+            Some((&symbol.name, symbol.import.as_ref()?.step_model.as_ref()?))
+        });
+    let footprints = s
+        .footprints
+        .footprints
+        .iter()
+        .filter_map(|f| Some((&f.name, f.details.step.as_ref()?)));
+    symbols
+        .chain(footprints)
+        .filter_map(|(name, m)| {
+            let missing = (0..m.count())
+                .filter(|i| {
+                    m.asset(m.binding(*i).asset)
+                        .is_none_or(|(_, data)| data.is_none())
+                })
+                .count();
+            (missing > 0).then(|| {
+                format!("{name} · {missing} missing 3D model occurrence(s) · placeholder only")
+            })
+        })
+        .collect()
+}
+
+fn check_drawing_models(
+    s: &ProjectState,
+    p: &Profile,
+    links: &[G],
+    variant: Option<Id>,
+) -> Result<()> {
+    use publishing::{Book, Kind, PrintSettings, print_settings};
+    if !links.contains(&G::Pdf) && !links.contains(&G::Draftsman) {
+        return Ok(());
+    }
+    let book = Book::read(s)?;
+    let settings = links
+        .contains(&G::Draftsman)
+        .then(|| print_settings(p, G::Draftsman))
+        .transpose()?;
+    let mut isometric = false;
+    for d in &book.documents {
+        let pdf = links.contains(&G::Pdf) && book.drawing_pdf && book.drawing_output.includes(d.id);
+        for sheet in &d.sheets {
+            let print = matches!(&settings,Some(PrintSettings::Drawing{document,sheets,..}) if document.is_none_or(|id|id==d.id) && (sheets.is_empty()||sheets.contains(&sheet.id)));
+            if !(pdf || print) {
+                continue;
+            }
+            ensure!(
+                d.variant == variant,
+                "Match drawing {} to the data set variant · different variant selected",
+                d.title
+            );
+            for item in sheet.items.iter().filter(|o| o.kind == Kind::Isometric) {
+                ensure!(
+                    item.iso_variant.or(variant).filter(|id| !id.is_nil()) == variant,
+                    "Match isometric view in {} to the data set variant",
+                    d.title
+                );
+                isometric = true;
+            }
+        }
+    }
+    if isometric {
+        let scene = crate::mechanical::Scene::build(s, variant)?;
+        for part in &scene.parts {
+            ensure!(
+                !part.fitted
+                    || !part
+                        .bodies
+                        .iter()
+                        .any(|b| !b.hidden && (b.missing || b.error.is_some())),
+                "Isometric view · repair missing or invalid 3D model for {}",
+                part.name
+            );
+        }
+    }
+    Ok(())
 }
 fn select(
     s: &ProjectState,
@@ -198,20 +299,7 @@ fn select(
         l.active.publication.separate = false;
     }
     let f = p.folders.iter().find(|f| f.id == folder).unwrap();
-    if f.links.contains(&G::Pdf) {
-        let book = publishing::Book::read(&state)?;
-        if book.drawing_pdf {
-            for d in &book.documents {
-                if book.drawing_output.includes(d.id) {
-                    ensure!(
-                        d.variant == variant,
-                        "Match drawing {} to the data set variant",
-                        d.title
-                    );
-                }
-            }
-        }
-    }
+    check_drawing_models(&state, p, &f.links, variant)?;
     Ok(state)
 }
 fn seal(c: &Config, files: &Tree) -> Result<String> {
@@ -306,11 +394,12 @@ pub fn prepare(
     let pending = crate::eco::propose(s, stable).pending_count()?;
     progress("Prepare · checking saved project and destination")?;
     let dest = destination(s, &config)?;
-    paths::available(&dest)?;
+    paths::available_release(&dest)?;
     let anchor = paths::Anchor::new(&dest)?;
     let source = child(s, &config.sources, None)?;
     let mut dirs = vec![source.clone(), "release.json".into()];
     let mut assignments = vec![];
+    let mut groups = vec![];
     let mut copies = BTreeSet::new();
     ensure!(
         s.unavailable_jobs.is_empty(),
@@ -324,6 +413,11 @@ pub fn prepare(
         );
         let dir = child(s, &set.child, set.variant)?;
         dirs.push(dir.clone());
+        let population = set
+            .variant
+            .map_or("Base", |v| &s.manifest.variants[&v].name);
+        groups
+            .push(json!({"set":dir,"kind":set.kind,"variant":set.variant,"population":population}));
         let mut seen = BTreeSet::new();
         let mut enabled = false;
         for id in &set.jobs {
@@ -343,6 +437,11 @@ pub fn prepare(
                 .find(|d| d.id == job.id)
                 .context("Missing job file")?;
             let name = job.name.as_str();
+            ensure!(
+                managed(p).all(|f| f.links.iter().all(|g| p.rows.contains(g))),
+                "{dir} · {} · {name} · linked generator missing from profile",
+                file.path
+            );
             let output = managed(p).next().is_some();
             enabled |= output;
             ensure!(
@@ -375,7 +474,7 @@ pub fn prepare(
     check_names(&dirs)?;
     let inputs = Inputs::read(s, path, &copies)?;
     ensure!(
-        &eda_format::project_io::load_project(path)? == s,
+        matches_saved(&eda_format::project_io::load_project(path)?, s),
         "Project differs from disk · save or reopen"
     );
     check_source_assets(
@@ -400,31 +499,32 @@ pub fn prepare(
     let mut summaries = Vec::new();
     for (dir, set, p, name, file) in &assignments {
         for g in [G::Erc, G::Drc] {
-            progress(&format!("Validate Project · {dir} · {name} · {g:?}"))?;
+            let label = format!("{dir} · {} · {name}", file.path);
             let mut coverage = Vec::new();
             let mut result = "unchecked";
             let mut findings = vec![];
+            let mut policy = Value::Null;
             if p.rows.contains(&g) {
-                findings = if g == G::Erc {
-                    checks::erc(s)
-                } else {
-                    let batch = checks::batch::run(s);
-                    coverage = batch.notes;
-                    ensure!(
-                        !batch.incomplete,
-                        "Validate Project failed · incomplete DRC · {}",
+                progress(&format!("Validate Project · {label} · {g:?}"))?;
+                let check = validate(s, g);
+                result = check.status();
+                coverage = check.coverage;
+                findings = check.findings;
+                policy = check.policy;
+                if check.incomplete {
+                    result = "incomplete";
+                    failures.push(format!(
+                        "{label} · incomplete DRC · {}",
                         coverage.join(" · ")
-                    );
-                    batch.findings
-                };
-                result = status(&findings);
-                if result == "failed" {
+                    ));
+                }
+                if status(&findings) == "failed" {
                     let count = findings
                         .iter()
                         .filter(|f| f.severity != Severity::Warning)
                         .count();
                     failures.push(format!(
-                        "{dir} · {name} · {} failed · {count} error(s)",
+                        "{label} · {} failed · {count} error(s)",
                         format!("{g:?}").to_uppercase()
                     ));
                     failures.extend(
@@ -435,14 +535,15 @@ pub fn prepare(
                     );
                 }
             }
-            summaries.push(format!("{dir} · {name} · {g:?} · {result}"));
+            summaries.push(format!("{label} · {g:?} · {result}"));
+            summaries.extend(coverage.iter().cloned());
             summaries.extend(
                 findings
                     .iter()
                     .filter(|f| f.severity == Severity::Warning)
                     .map(describe),
             );
-            checks.push(json!({"set":dir,"variant":set.variant,"job":name,"id":p.id,"job_file":file,"check":g,"coverage":coverage,"status":result,"findings":findings}));
+            checks.push(json!({"set":dir,"variant":set.variant,"job":name,"id":p.id,"job_file":file,"check":g,"policy":policy,"coverage":coverage,"status":result,"findings":findings}));
         }
     }
     ensure!(
@@ -460,14 +561,40 @@ pub fn prepare(
     let mut outputs = vec![];
     for (dir, set, p, name, file) in assignments {
         for f in managed(p) {
-            progress(&format!("Generate Data · {dir} · {name} · {}", f.name))?;
-            let state = select(s, file.id, p, set.variant, f.id)?;
+            progress(&format!(
+                "Generate Data · {dir} · {} · {name} · {}",
+                file.path, f.name
+            ))?;
+            let state = select(s, file.id, p, set.variant, f.id)
+                .with_context(|| format!("{dir} · {} · {name} · {}", file.path, f.name))?;
             let tmp = tempfile::tempdir()?;
             // Resolve the system temp alias (e.g. macOS /var) before checking
             // internal staging paths. User-selected destinations remain literal.
             let root = tmp.path().canonicalize()?.join("build");
             let m = export::generate_set(&state, stable, &root, None, Some(&inputs.files))
-                .with_context(|| format!("{dir} · {name} · {}", f.name))?;
+                .with_context(|| format!("{dir} · {} · {name} · {}", file.path, f.name))?;
+            ensure!(
+                m.job_file_id == file.id && m.job_id == p.id,
+                "Unexpected job for {dir} · {}",
+                file.path
+            );
+            for (g, key) in [(G::Erc, "erc"), (G::Drc, "drc")] {
+                if f.links.contains(&g) {
+                    let expected = checks
+                        .iter()
+                        .find(|c| {
+                            c["set"] == dir && c["id"] == p.id.to_string() && c["check"] == key
+                        })
+                        .and_then(|c| c["status"].as_str())
+                        .context("Missing assigned validation")?;
+                    ensure!(
+                        matches!(expected, "passed" | "warnings")
+                            && m.checks.get(key).is_some_and(|v| v == expected),
+                        "{dir} · {} · {name} · missing or inconsistent {key} report",
+                        file.path
+                    );
+                }
+            }
             let mut prefix = dir.clone();
             if let Some(c) = &m.container
                 && !c.directory.as_os_str().is_empty()
@@ -494,12 +621,30 @@ pub fn prepare(
                 insert(&mut files, n.clone(), bytes)?;
                 members.push(n);
             }
-            outputs.push(json!({"set":dir,"variant":set.variant,"job":name,"id":p.id,"job_file":file,"container_id":f.id,"container":f.name,"members":members,"populations":m.populations}));
+            outputs.push(json!({"set":dir,"variant":set.variant,"job":name,"id":p.id,"job_file":file,"container_id":f.id,"container":f.name,"generators":f.links,"members":members,"populations":m.populations}));
         }
     }
     progress("Review Data · verifying files")?;
     recheck()?;
-    let inventory = json!({"project":s.manifest.name,"id":s.manifest.id,"commit":inputs.git.as_ref().map(|g|&g.0),"sources":source,"copies":copies,"sets":config.sets,"outputs":outputs,"checks":checks,"validation":if checks.iter().any(|c|c["status"]!="unchecked"){"see individual checks"}else{"unchecked"},"pending_eco":pending,"files":entries(&files)});
+    let unassigned: Vec<_> = jobs
+        .iter()
+        .filter(|(p, _)| !config.sets.iter().any(|set| set.jobs.contains(&p.id)))
+        .map(|(p, j)| json!({"id":p.id,"job":j.name,"job_file_id":j.id}))
+        .collect();
+    let manifest = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .context("Invalid manifest name")?;
+    let inventory = json!({
+        "generator":{"name":"copperfold","version":env!("CARGO_PKG_VERSION"),"format":2},
+        "project":s.manifest.name,"id":s.manifest.id,"revision":s.manifest.revision,"manifest":manifest,
+        "commit":inputs.git.as_ref().map(|g|&g.0),"branch":inputs.git.as_ref().map(|g|&g.1),
+        "recipe":{"sources":config.sources,"sets":config.sets},
+        "sources":source,"copies":copies,"sets":config.sets,"groups":groups,
+        "warnings":model_warnings(s),"unassigned":unassigned,"outputs":outputs,"checks":checks,
+        "validation":if checks.iter().any(|c|c["status"]!="unchecked"){"see individual checks"}else{"unchecked"},
+        "pending_eco":pending,"files":entries(&files)
+    });
     insert(
         &mut files,
         "release.json".into(),
@@ -523,6 +668,7 @@ pub fn prepare(
         inventory,
         files: entries(&files),
         digest: seal(&config, &files)?,
+        payload_sha256: digest(&serde_json::to_vec(&entries(&files))?),
     };
     Ok(Prepared {
         anchor,
@@ -576,7 +722,7 @@ impl Prepared {
         let dest = &self.report.destination;
         let parent = dest.parent().context("Missing destination parent")?;
         self.anchor.create_parents(dest)?;
-        paths::available(dest)?;
+        paths::available_release(dest)?;
         let temp = tempfile::tempdir_in(parent)?;
         let item = temp.path().join("payload");
         let mut archive = None;

@@ -206,3 +206,4 @@ Each dated ADR records a decision, its reason, consequences, and the specificati
 | [0201](0201-drawing-references.md) | Keep drawing refresh independent and use unresolved geometry only to guide repair. |
 | [0202](0202-output-job-identity.md) | Preserve the default job while editing, moving and generating other job documents independently. |
 | [0203](0203-local-revision-review.md) | Keep historical inspection, object references and recovery independent of the active edit. |
+| [0204](0204-local-release-replay.md) | Separate the portable local delivery recipe from the execution report. |

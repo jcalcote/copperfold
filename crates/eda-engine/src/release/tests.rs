@@ -673,3 +673,152 @@ fn release_checks_nonprimary_job_and_keeps_its_file_identity() -> Result<()> {
     assert!(!config.destination.exists());
     Ok(())
 }
+
+#[test]
+fn recipe_rebuilds_after_move_and_preserves_validation_policy() -> Result<()> {
+    let (root, path, mut s, mut c) = setup();
+    c.sources = "Snapshot/[ProjectName]".into();
+    c.sets[0].child = "Data/[VariantName]".into();
+    s.pcb.board.routing.checker.health = true;
+    save_all(&path, &s)?;
+    let a = stage(&s, &path, &c)?;
+    let rev = a.revision;
+    let first = a.publish(&s, &path, rev)?;
+    let inventory: Value = serde_json::from_slice(&fs::read(c.destination.join("release.json"))?)?;
+    assert_eq!(inventory["manifest"], "design.edaproj");
+    assert_eq!(inventory["revision"], s.manifest.revision);
+    assert_eq!(inventory["recipe"]["sources"], c.sources);
+    let report: Value =
+        serde_json::from_slice(&fs::read(c.destination.join("Data/Base/drc.json"))?)?;
+    assert_eq!(report["policy"], inventory["checks"][1]["policy"]);
+    assert_eq!(report["policy"]["controls"]["DRC_TRACK_WIDTH"], "Enabled");
+    assert_eq!(report["policy"]["pcb_health"]["count"], 0);
+    assert_eq!(inventory["checks"][0]["status"], "unchecked");
+    let moved = tempfile::tempdir()?;
+    fs::rename(
+        c.destination.join(inventory["sources"].as_str().unwrap()),
+        moved.path().join("Recovered"),
+    )?;
+    drop(root);
+    let path = moved
+        .path()
+        .join("Recovered")
+        .join(inventory["manifest"].as_str().unwrap());
+    let mut recipe = inventory["recipe"].clone();
+    recipe["destination"] = json!(moved.path().join("again.zip"));
+    recipe["zip"] = json!(true);
+    let rev = ProjectRevision::new_session();
+    let s = load_project(&path)?;
+    let second = prepare(
+        &s,
+        &path,
+        rev,
+        serde_json::from_value(recipe)?,
+        true,
+        |_| Ok(()),
+    )?
+    .publish(&s, &path, rev)?;
+    assert_eq!(first.inventory, second.inventory);
+    assert_eq!(first.payload_sha256, second.payload_sha256);
+    assert_ne!(first.digest, second.digest);
+    Ok(())
+}
+
+#[test]
+fn appended_members_match_disk_without_ignoring_display_or_content_changes() -> Result<()> {
+    let (_root, path, mut s, c) = setup();
+    s.manifest.documents.reverse();
+    stage(&s, &path, &c)?;
+    s.manifest.display_order = s.manifest.documents.iter().map(|d| d.id).collect();
+    assert!(error(&s, &path, &c).contains("differs from disk"));
+    Ok(())
+}
+
+#[test]
+fn missing_optional_model_is_disclosed_and_required_isometric_model_blocks() -> Result<()> {
+    let (_root, path, mut s, c) = setup();
+    let fp = s.pcb.components[0].footprint_id;
+    let f = s
+        .footprints
+        .footprints
+        .iter_mut()
+        .find(|f| f.id == fp)
+        .unwrap();
+    f.details.step = Some(eda_model::schematic::StepModel {
+        name: "Missing.step".into(),
+        missing: true,
+        placement: "(offset (xyz 0 0 1.6))(scale (xyz 1 1 1))(rotate (xyz 0 0 0))".into(),
+        ..Default::default()
+    });
+    save_all(&path, &s)?;
+    let a = stage(&s, &path, &c)?;
+    assert!(
+        a.report.inventory["warnings"]
+            .to_string()
+            .contains("placeholder only")
+    );
+    let mut b = publishing::Book::read(&s)?;
+    let mut d = publishing::Drawing::new(&s, "Assembly");
+    d.sheets[0].items.push(publishing::Object::new(
+        publishing::Kind::Isometric,
+        [20., 20.],
+    ));
+    b.documents.push(d);
+    b.drawing_pdf = true;
+    publishing::set_book(&mut s, json!(b))?;
+    let failure = check_drawing_models(&s, &outputs::profile(&s), &[Pdf], None)
+        .unwrap_err()
+        .to_string();
+    assert!(failure.contains("repair missing"), "{failure}");
+    s.footprints
+        .footprints
+        .iter_mut()
+        .find(|f| f.id == fp)
+        .unwrap()
+        .details
+        .step
+        .as_mut()
+        .unwrap()
+        .missing = false;
+    assert!(check_source_assets(&s, std::iter::empty()).is_err());
+    Ok(())
+}
+
+#[test]
+fn prior_delivery_remains_immutable_even_if_inventory_appears_during_review() -> Result<()> {
+    let (root, path, s, c) = setup();
+    let first = stage(&s, &path, &c)?;
+    let expected = first.files.clone();
+    let revision = first.revision;
+    first.publish(&s, &path, revision)?;
+    for bypass in [false, true] {
+        for zip in [false, true] {
+            let nested = Config {
+                zip,
+                destination: c.destination.join("Sources/more/replacement.zip"),
+                ..c.clone()
+            };
+            let rev = ProjectRevision::new_session();
+            let err = prepare(&s, &path, rev, nested, bypass, |_| Ok(()))
+                .err()
+                .expect("nested destination")
+                .to_string();
+            assert!(err.contains("existing release"), "{err}");
+            paths::verify_tree(&c.destination, &expected)?;
+
+            let later = root.path().join(format!("later-{bypass}-{zip}"));
+            fs::create_dir_all(later.join("Sources"))?;
+            let config = Config {
+                zip,
+                destination: later.join("Sources/replacement.zip"),
+                ..c.clone()
+            };
+            let staged = prepare(&s, &path, rev, config.clone(), bypass, |_| Ok(()))?;
+            fs::write(later.join("release.json"), "existing")?;
+            assert!(staged.publish(&s, &path, rev).is_err());
+            assert!(!config.destination.exists());
+            assert_eq!(fs::read_to_string(later.join("release.json"))?, "existing");
+        }
+    }
+    Ok(())
+}

@@ -115,6 +115,22 @@ pub fn available(path: &Path) -> Result<()> {
     }
     Ok(())
 }
+/// A release owns the complete tree below its inventory. A new subfolder
+/// would invalidate an earlier receipt, even if the new name is unused.
+pub(super) fn available_release(path: &Path) -> Result<()> {
+    available(path)?;
+    for dir in path.ancestors().skip(1) {
+        match fs::symlink_metadata(dir.join("release.json")) {
+            Ok(_) => anyhow::bail!(
+                "Choose a destination outside the existing release at {}",
+                dir.display()
+            ),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(())
+}
 pub fn destination(s: &ProjectState, c: &Config) -> Result<PathBuf> {
     let text = c.destination.to_str().context("Invalid release path")?;
     if text.contains("[ProjectName]") {
@@ -204,7 +220,7 @@ impl Anchor {
         })
     }
     pub fn verify(&self, dest: &Path) -> Result<()> {
-        available(dest)?;
+        available_release(dest)?;
         let current = Self::new(dest)?;
         ensure!(
             self.directory == current.directory && self.handle == current.handle,

@@ -2108,26 +2108,17 @@ fn stage_set(
                     }
                 }
                 G::Drc | G::Erc => {
-                    let (findings, incomplete, coverage) = if generator == G::Drc {
-                        let batch = crate::checks::batch::run(state);
-                        (batch.findings, batch.incomplete, batch.notes)
-                    } else {
-                        (crate::checks::erc(state), false, Vec::new())
-                    };
-                    let status = if incomplete {
-                        "failed"
-                    } else {
-                        crate::release::status(&findings)
-                    };
+                    let validation = crate::release::validate(state, generator);
+                    let status = validation.status();
                     checks.insert(
                         if generator == G::Drc { "drc" } else { "erc" }.to_owned(),
                         status.to_owned(),
                     );
-                    let mut report = serde_json::json!({ "project_revision": revision, "document_revisions": document_revisions, "findings": findings,"status":status });
+                    let mut report = serde_json::json!({ "project_revision": revision, "document_revisions": document_revisions, "findings": validation.findings,"status":status,"policy":validation.policy });
                     if generator == G::Drc {
-                        report["coverage"] = serde_json::json!(coverage);
+                        report["coverage"] = serde_json::json!(validation.coverage);
                         if state.pcb.board.routing.checker.health {
-                            report["pcb_health"] = crate::health::report(state);
+                            report["pcb_health"] = validation.policy["pcb_health"].clone();
                         }
                     }
                     add(

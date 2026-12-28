@@ -1901,6 +1901,14 @@ let boards=match args.get("boards"){None=>state.active_bom.as_ref().map_or(1,|d|
             "eda.release_prepare"|"eda.release_inspect"|"eda.release_publish"|"eda.release_cancel"=>{
                 use eda_session::ipc::Release;
                 let expected_revision=arg_revision(&mut args)?;
+                let allowed:&[&str]=match name {
+                    "eda.release_prepare"=>&["config"],
+                    "eda.release_inspect"=>&["token","path"],
+                    _=>&["token"],
+                };
+                if let Some(key)=args.keys().find(|k| !allowed.contains(&k.as_str())) {
+                    return Err(format!("Unexpected release argument {key}"));
+                }
                 let token=if name=="eda.release_prepare"{Id::new_v4()}else{arg_id(&args,"token")?};
                 let action=match name{
                     "eda.release_prepare"=>Release::Prepare{config:serde_json::from_value(args.remove("config").ok_or("missing config")?).map_err(|e|e.to_string())?,bypass:false},

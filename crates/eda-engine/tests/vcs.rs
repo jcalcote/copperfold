@@ -1029,3 +1029,41 @@ fn release_after_undo_uses_the_unchanged_saved_revision() {
         saved
     );
 }
+
+#[test]
+fn tagged_release_checks_batch_completeness_even_with_a_flat_job() {
+    let root = tempfile::tempdir().unwrap();
+    let path = setup(root.path());
+    let mut state = load_project(&path).unwrap();
+    assert!(state.output_job.layout.is_none());
+    state
+        .pcb
+        .board
+        .routing
+        .checker
+        .disabled
+        .insert("DRC_TRACK_WIDTH".into());
+    save_all(&path, &state).unwrap();
+    let mut engine = Engine::new(load_project(&path).unwrap());
+    run(&path, &mut engine, Action::Commit("Incomplete".into()));
+    run(&path, &mut engine, Action::Tag("A".into()));
+    let repo = Repo::new(&path);
+    let stamp = repo.status(engine.snapshot()).unwrap().stamp;
+    let dest = root.path().join("delivery");
+    let result = repo.run(
+        Action::Release {
+            tag: "A".into(),
+            destination: dest.clone(),
+        },
+        &mut engine,
+        &stamp,
+        false,
+        Origin::Desktop,
+    );
+    let err = result.err().expect("required DRC").to_string();
+    assert!(
+        err.contains("incomplete DRC") && err.contains("DRC_TRACK_WIDTH"),
+        "{err}"
+    );
+    assert!(!dest.exists());
+}

@@ -255,7 +255,13 @@ def review(root, source, cfg, manifest_name):
             ),
         )
         rpc("notifications/initialized", {}, True)
-        rev = call("project_get")["project_revision"]
+        snapshot = call("project_get")
+        rev = snapshot["project_revision"]
+        library = next(
+            project / doc["path"]
+            for doc in snapshot["result"]["documents"]
+            if doc["kind"] == "footprint_library"
+        )
         stale = dict(rev, sequence=rev["sequence"] + 100)
         config = dict(cfg, destination=str(dest), zip=False)
 
@@ -272,7 +278,11 @@ def review(root, source, cfg, manifest_name):
             call(op, True, expected_revision=stale, token=token)
         call("release_cancel", expected_revision=rev, token=token)
         call("release_publish", True, expected_revision=rev, token=token)
-        for path in [project / "footprints.edapcblib", *project.glob("notes/fab.txt")]:
+        for path in [
+            library,
+            *project.glob("notes/fab.txt"),
+            *project.glob("notes/delivery.txt"),
+        ]:
             token = prepare()
             clean = path.read_bytes()
             path.write_bytes(clean + b"X")

@@ -36,6 +36,11 @@ pub(super) struct Panel {
     confirm: bool,
     preview: String,
     error: String,
+    selected: String,
+    pub(super) hidden: bool,
+    focus: bool,
+    pending: Option<usize>,
+    publishing: bool,
 }
 impl Panel {
     fn new(s: &ProjectState, path: &Path, revision: ProjectRevision) -> Self {
@@ -75,6 +80,11 @@ impl Panel {
             confirm: false,
             preview: String::new(),
             error: String::new(),
+            selected: String::new(),
+            hidden: false,
+            focus: true,
+            pending: eda_engine::eco::propose(s, revision).pending_count().ok(),
+            publishing: false,
         }
     }
     fn config(&self) -> Config {
@@ -90,8 +100,9 @@ impl Panel {
                 .collect(),
         }
     }
-    fn configure(&mut self, ui: &mut egui::Ui, s: &ProjectState, path: &Path) {
+    fn options(&mut self, ui: &mut egui::Ui, path: &Path) {
         ui.horizontal(|ui| {
+            ui.strong("Options");
             let was = self.zip;
             ui.selectable_value(&mut self.zip, false, "Folder");
             ui.selectable_value(&mut self.zip, true, "Zip");
@@ -102,7 +113,10 @@ impl Panel {
                     self.destination = p.into()
                 }
             }
-            ui.add(egui::TextEdit::singleline(&mut self.destination).desired_width(380.));
+            ui.add(
+                egui::TextEdit::singleline(&mut self.destination)
+                    .desired_width((ui.available_width() - 76.).max(70.)),
+            );
             if ui.button("Browse…").clicked() {
                 let p = Path::new(&self.destination);
                 let name = p.file_name().unwrap_or_default();
@@ -123,27 +137,33 @@ impl Panel {
                 }
             }
         });
+    }
+    fn configure(&mut self, ui: &mut egui::Ui, s: &ProjectState, path: &Path) {
         let dest = release::destination(s, &self.config());
-        match &dest {
-            Ok(p) => {
-                ui.label(format!("Destination   {}", p.display()));
-            }
-            Err(e) => {
-                ui.colored_label(Color32::LIGHT_RED, e.to_string());
-            }
-        }
         let preview = |ui: &mut egui::Ui, n: &str, v| match release::child(s, n, v) {
             Ok(dir) => {
                 if let Ok(p) = &dest {
-                    ui.weak(p.join(dir).display().to_string());
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(p.join(dir).display().to_string())
+                                .color(ui.visuals().hyperlink_color),
+                        )
+                        .truncate(),
+                    );
                 }
             }
             Err(e) => {
                 ui.colored_label(Color32::LIGHT_RED, e.to_string());
             }
         };
+        band(ui, |ui| {
+            ui.add_enabled(
+                false,
+                egui::Checkbox::new(&mut true, "Include Source Data · required"),
+            );
+        });
         ui.horizontal(|ui| {
-            ui.strong("Sources · required");
+            ui.label("Target Folder");
             ui.text_edit_singleline(&mut self.sources);
         });
         preview(ui, &self.sources, None);
@@ -188,14 +208,12 @@ impl Panel {
         let mut remove = None;
         for (index, (on, set)) in self.sets.iter_mut().enumerate() {
             ui.push_id(index, |ui| {
-                ui.separator();
-                ui.horizontal(|ui| {
+                band(ui, |ui| {
                     let label = match set.variant.and_then(|id| s.manifest.variants.get(&id)) {
                         Some(v) => format!("Assembly · {}", v.name),
                         None => format!("{:?}", set.kind),
                     };
-                    ui.checkbox(on, label);
-                    ui.text_edit_singleline(&mut set.child);
+                    ui.checkbox(on, format!("Include {label} Data"));
                     if set.kind == Kind::Custom && ui.small_button("Remove").clicked() {
                         remove = Some(index)
                     }
@@ -203,10 +221,14 @@ impl Panel {
                 if !*on {
                     return;
                 }
+                ui.horizontal(|ui| {
+                    ui.label("Target Folder");
+                    ui.text_edit_singleline(&mut set.child);
+                });
                 preview(ui, &set.child, set.variant);
                 let mut linked = false;
-                ui.horizontal_wrapped(|ui| {
-                    ui.label("Output Jobs");
+                ui.vertical(|ui| {
+                    ui.label("Output Jobs · saved project ERC and board DRC");
                     for (p, name) in &jobs {
                         let mut assigned = set.jobs.contains(&p.id);
                         if ui.checkbox(&mut assigned, name.as_str()).changed() {
@@ -226,11 +248,20 @@ impl Panel {
                         .filter(|f| f.managed() && !f.links.is_empty())
                     {
                         linked = true;
-                        containers.push(f.name.as_str());
+                        containers.push(format!("{} · {:?}", f.name, f.links));
                         if f.links.contains(&eda_model::outputs::Generator::CopyFiles) {
                             ui.label(format!("Copy Files · {}", p.copies.join(", ")));
                         }
                     }
+                    use eda_model::outputs::Generator::{Drc, Erc};
+                    let status = |g| {
+                        if p.rows.contains(&g) {
+                            "assigned"
+                        } else {
+                            "unchecked"
+                        }
+                    };
+                    ui.small(format!("ERC {} · DRC {}", status(Erc), status(Drc)));
                     ui.weak(format!(
                         "{name} · {}",
                         if containers.is_empty() {
@@ -262,6 +293,7 @@ impl Panel {
         }
     }
     fn prepare(&mut self, client: Client, revision: ProjectRevision, bypass: bool) {
+        self.focus = true;
         self.error.clear();
         self.revision = revision;
         let token = Id::new_v4();
@@ -284,121 +316,262 @@ impl Panel {
         self.token = Id::nil();
         self.report = None;
         self.worker = None;
+        self.publishing = false;
         self.confirm = false;
         self.preview.clear();
+        self.focus = true;
+        self.selected.clear();
     }
     fn details(&mut self, ui: &mut egui::Ui, client: &Client) {
         let r = self.report.as_ref().unwrap();
+        let inv = &r.inventory;
         ui.label(r.stages.join(" · "));
-        ui.label(format!(
-            "{} · {} files · {}",
-            if self.published {
-                "Published"
-            } else {
-                "Staged for"
-            },
-            r.files.len(),
-            r.destination.display()
-        ));
-        ui.label(format!("Verified SHA-256   {}", r.digest));
-        ui.label(format!(
-            "{} pending ECO rows · validation {}",
-            r.inventory["pending_eco"],
-            r.inventory["validation"].as_str().unwrap_or("unchecked")
-        ));
-        let mut warnings = vec![];
-        if let Some(checks) = r.inventory["checks"].as_array() {
-            for c in checks {
-                let field = |k: &str| c[k].as_str().unwrap_or("");
-                ui.label(format!(
-                    "{} · {} · {}   {}",
-                    field("set"),
-                    field("job"),
-                    field("check").to_uppercase(),
-                    field("status")
-                ));
-                if let Some(items) = c["findings"].as_array() {
-                    for finding in items {
-                        if let Ok(finding) = serde_json::from_value(finding.clone()) {
-                            warnings.push(release::describe(&finding));
-                        }
+        for warning in inv["warnings"].as_array().into_iter().flatten() {
+            ui.colored_label(Color32::ORANGE, warning.as_str().unwrap_or_default());
+        }
+        ui.collapsing("Delivery identity and check policy",|ui|{
+            ui.label(format!("Git commit · {}",inv["commit"].as_str().unwrap_or("No repository")));
+            ui.label(format!("Payload list SHA-256 · {}",r.payload_sha256));
+            ui.label(format!("Operation SHA-256 (includes destination and options) · {}",r.digest));
+            ui.weak("Compare actual files independently. Hashes provide no signature or manufacturing approval.");
+            for j in inv["unassigned"].as_array().into_iter().flatten(){
+                ui.label(format!("Unassigned · {} · {}",j["job"],j["job_file_id"]));
+            }
+        });
+        band(ui, |ui| {
+            ui.strong("Data Reports");
+        });
+        let groups = std::iter::once((
+            inv["sources"].as_str().unwrap_or("Sources"),
+            "Source Data".into(),
+        ))
+        .chain(inv["groups"].as_array().into_iter().flatten().map(|g| {
+            (
+                g["set"].as_str().unwrap_or_default(),
+                format!("{} · {}", field(g, "kind"), field(g, "population")),
+            )
+        }))
+        .chain(std::iter::once(("", "Inventory".into())));
+        for (set, label) in groups {
+            let prefix = format!("{set}/");
+            let files: Vec<_> = r
+                .files
+                .iter()
+                .filter(|f| {
+                    if set.is_empty() {
+                        f.path == "release.json"
+                    } else {
+                        f.path.starts_with(&prefix)
                     }
-                }
-            }
-        }
-        let mut populations = vec![];
-        for out in r.inventory["outputs"].as_array().into_iter().flatten() {
-            let set = out["set"].as_str().unwrap_or_default();
-            for p in out["populations"].as_array().into_iter().flatten() {
-                let name = p["name"].as_str().unwrap_or_default();
-                let generator = p["generator"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .replace('_', " ");
-                populations.push(format!("{set} · {generator} · {name}"));
-                for warning in p["warnings"].as_array().into_iter().flatten() {
-                    warnings.push(format!(
-                        "{set} · {generator} · {}",
-                        warning.as_str().unwrap_or_default()
-                    ));
-                }
-            }
-        }
-        if !warnings.is_empty() {
-            ui.collapsing(format!("{} warnings", warnings.len()), |ui| {
-                for warning in warnings {
-                    ui.label(warning);
-                }
-            });
-        }
-        if !populations.is_empty() {
-            ui.collapsing("Assembly variants", |ui| {
-                for population in populations {
-                    ui.label(population);
-                }
-            });
-        }
-        let mut group = "";
-        for f in &r.files {
-            let (dir, name) = f.path.rsplit_once('/').unwrap_or(("Root", &f.path));
-            if dir != group {
-                ui.separator();
-                ui.strong(dir);
-                group = dir;
-            }
-            ui.push_id(&f.path, |ui| {
-                ui.horizontal(|ui| {
-                    let row = ui.selectable_label(false, name);
-                    ui.label(format!("{} bytes", f.size));
-                    if ui.small_button("Details").clicked() {
-                        self.preview = format!("{}\nSHA-256 {}", f.path, f.sha256);
-                    }
-                    if !self.published
-                        && (ui.small_button("View").clicked() || row.double_clicked())
-                    {
-                        match request(
-                            client,
-                            self.revision,
-                            self.token,
-                            Release::Inspect {
-                                path: Some(f.path.clone()),
-                            },
-                        ) {
-                            Ok(v) => {
-                                self.preview =
-                                    format!("{}\n{}", f.path, v.as_str().unwrap_or_default())
+                })
+                .collect();
+            ui.push_id(set, |ui| {
+                let title = if set.is_empty() {
+                    label
+                } else {
+                    format!("{set} · {label}")
+                };
+                egui::CollapsingHeader::new(format!("{title}  ({} files)", files.len()))
+                    .default_open(true)
+                    .show(ui, |ui| {
+                        for c in inv["checks"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter(|c| c["set"] == set)
+                        {
+                            let status = field(c, "status");
+                            let (mark, color) = match status {
+                                "passed" => ("OK", success_color(ui)),
+                                "unchecked" => ("–", ui.visuals().weak_text_color()),
+                                _ => ("!", Color32::ORANGE),
+                            };
+                            ui.colored_label(
+                                color,
+                                format!(
+                                    "{mark} {} · {} · {}   {status}",
+                                    field(&c["job_file"], "path"),
+                                    field(c, "job"),
+                                    field(c, "check").to_uppercase()
+                                ),
+                            );
+                            if status != "unchecked" {
+                                ui.push_id((field(c, "id"), field(c, "check")), |ui| {
+                                    for note in c["coverage"].as_array().into_iter().flatten() {
+                                        ui.small(note.as_str().unwrap_or_default());
+                                    }
+                                    for finding in c["findings"].as_array().into_iter().flatten() {
+                                        if let Ok(f) = serde_json::from_value(finding.clone()) {
+                                            ui.colored_label(
+                                                Color32::ORANGE,
+                                                release::describe(&f),
+                                            );
+                                        }
+                                    }
+                                    ui.collapsing("Check details", |ui| {
+                                        ui.label(format!("Profile · {}", field(c, "id")));
+                                        ui.monospace(
+                                            serde_json::to_string_pretty(&c["policy"])
+                                                .unwrap_or_default(),
+                                        );
+                                    });
+                                });
                             }
-                            Err(e) => self.error = e,
                         }
-                    }
-                });
-                if self.published {
-                    ui.monospace(&f.sha256);
-                }
+                        for o in inv["outputs"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter(|o| o["set"] == set)
+                        {
+                            ui.label(format!(
+                                "{} · {} → {}",
+                                field(&o["job_file"], "path"),
+                                field(o, "job"),
+                                field(o, "container")
+                            ))
+                            .on_hover_text(format!(
+                                "Profile {} · Container {}",
+                                field(o, "id"),
+                                field(o, "container_id")
+                            ));
+                            for p in o["populations"].as_array().into_iter().flatten() {
+                                ui.small(format!(
+                                    "{} · {}",
+                                    field(p, "generator"),
+                                    field(p, "name")
+                                ));
+                                for w in p["warnings"].as_array().into_iter().flatten() {
+                                    ui.colored_label(
+                                        Color32::ORANGE,
+                                        w.as_str().unwrap_or_default(),
+                                    );
+                                }
+                            }
+                        }
+                        for f in files {
+                            ui.push_id(&f.path, |ui| {
+                                let kind = Path::new(&f.path)
+                                    .extension()
+                                    .and_then(|n| n.to_str())
+                                    .unwrap_or("file")
+                                    .to_uppercase();
+                                let mut view = false;
+                                let mut details = false;
+                                ui.horizontal(|ui| {
+                                    let available = ui.available_width();
+                                    let row = ui
+                                        .add_sized(
+                                            [(available - 290.).max(44.), 20.],
+                                            egui::Button::selectable(
+                                                self.selected == f.path,
+                                                f.path.strip_prefix(&prefix).unwrap_or(&f.path),
+                                            )
+                                            .truncate(),
+                                        )
+                                        .on_hover_text(&f.path);
+                                    if row.clicked() {
+                                        if self.selected != f.path {
+                                            self.preview.clear();
+                                        }
+                                        self.selected = f.path.clone();
+                                    }
+                                    view = !self.published && row.double_clicked();
+                                    row.context_menu(|ui| {
+                                        if !self.published && ui.button("View").clicked() {
+                                            view = true;
+                                            ui.close();
+                                        }
+                                        if ui.button("Details").clicked() {
+                                            details = true;
+                                            ui.close();
+                                        }
+                                    });
+                                    ui.add_sized(
+                                        [131., 20.],
+                                        egui::Label::new(format!("{kind} · {} B", f.size))
+                                            .truncate(),
+                                    );
+                                    let color = success_color(ui);
+                                    let (rect, _) = ui.allocate_exact_size(
+                                        egui::vec2(10., 14.),
+                                        egui::Sense::hover(),
+                                    );
+                                    let mid = rect.center();
+                                    ui.painter().circle_filled(mid, 3.5, color);
+                                    ui.colored_label(
+                                        color,
+                                        if self.published { "Saved" } else { "Ready" },
+                                    );
+                                    details |= ui.small_button("Details").clicked();
+                                    if !self.published {
+                                        view |= ui.small_button("View").clicked();
+                                    }
+                                });
+                                if details || view {
+                                    self.selected = f.path.clone();
+                                    self.preview = format!(
+                                        "{} · {kind} · {} bytes\nSHA-256 {}",
+                                        f.path, f.size, f.sha256
+                                    );
+                                    if view {
+                                        match request(
+                                            client,
+                                            self.revision,
+                                            self.token,
+                                            Release::Inspect {
+                                                path: Some(f.path.clone()),
+                                            },
+                                        ) {
+                                            Ok(v) => {
+                                                self.preview.push('\n');
+                                                self.preview.push_str(
+                                                    v.as_str().unwrap_or("Preview unavailable"),
+                                                );
+                                            }
+                                            Err(e) => {
+                                                self.preview.clear();
+                                                self.error = e;
+                                            }
+                                        }
+                                    }
+                                }
+                            });
+                        }
+                    });
             });
         }
     }
 }
+fn success_color(ui: &egui::Ui) -> Color32 {
+    if ui.visuals().dark_mode {
+        Color32::LIGHT_GREEN
+    } else {
+        Color32::from_rgb(20, 105, 40)
+    }
+}
+fn field<'a>(v: &'a serde_json::Value, key: &str) -> &'a str {
+    v[key].as_str().unwrap_or_default()
+}
+fn band(ui: &mut egui::Ui, contents: impl FnOnce(&mut egui::Ui)) {
+    egui::Frame::new()
+        .fill(ui.visuals().widgets.inactive.bg_fill)
+        .inner_margin(4.)
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            let boundary = ui.visuals().weak_text_color();
+            ui.visuals_mut().widgets.inactive.bg_stroke = egui::Stroke::new(1., boundary);
+            ui.horizontal_wrapped(contents);
+        });
+}
+const STAGES: [&str; 6] = [
+    "Configure Local Release",
+    "Validate Project",
+    "Generate Data",
+    "Review Data",
+    "Pack Data",
+    "Execution Report",
+];
 impl DesktopApp {
     pub(super) fn release_button(&mut self, ui: &mut egui::Ui) {
         if ui.button("Project Releaser").clicked() {
@@ -412,6 +585,10 @@ impl DesktopApp {
                 self.status = e;
                 ui.close();
                 return;
+            }
+            if let Some(panel) = &mut self.releaser {
+                panel.focus = true;
+                panel.hidden = false;
             }
             if self.releaser.is_none()
                 && self.flush_drawing()
@@ -430,10 +607,15 @@ impl DesktopApp {
             d.clear(&self.client);
             return;
         };
+        if d.hidden {
+            self.releaser = Some(d);
+            return;
+        }
         if d.revision != revision && !d.published {
             d.clear(&self.client);
             d.revision = revision;
             if let Some(s) = self.state.as_ref() {
+                d.pending = eda_engine::eco::propose(s, revision).pending_count().ok();
                 let jobs = release::jobs(s);
                 d.sets.retain(|(_, set)| {
                     set.variant
@@ -466,128 +648,355 @@ impl DesktopApp {
         let mut edit = false;
         let mut save = false;
         let mut commit = false;
+        let bounds = (ctx.content_rect().size() - egui::vec2(32., 74.)).max(egui::vec2(420., 300.));
+        let progress = if d.worker.is_some() {
+            request(&self.client, d.revision, d.token, Release::Progress)
+                .ok()
+                .and_then(|v| v.as_str().map(str::to_owned))
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
+        let stage = if d.published {
+            5
+        } else if d.publishing {
+            if d.zip { 4 } else { 3 }
+        } else if d.report.is_some() {
+            3
+        } else if progress.starts_with("Validate") {
+            1
+        } else if progress.starts_with("Generate") || progress.starts_with("Review") {
+            2
+        } else {
+            0
+        };
+        let Some(s) = self.state.as_ref() else {
+            d.clear(&self.client);
+            return;
+        };
+        let escape = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
         surface::tool("Project Releaser")
             .open(&mut open)
-            .default_width(685.)
+            .default_size(egui::vec2(865., 580.).min(bounds))
+            .min_size(egui::vec2(420., 300.))
+            .max_size(bounds)
             .show(ctx, |ui| {
-                if d.worker.is_some() {
-                    ui.heading("Preparing local release");
-                    ui.spinner();
-                    if let Ok(v) = request(&self.client, d.revision, d.token, Release::Progress) {
-                        ui.label(v.as_str().unwrap_or_default());
-                    }
-                    cancel = ui.button("Stop").clicked();
-                    ctx.request_repaint_after(Duration::from_millis(80));
-                } else if d.report.is_some() {
-                    if d.published {
-                        ui.heading("Execution Report");
-                        ui.horizontal(|ui| {
-                            if ui.button("Explore").clicked() {
-                                let dest = &d.report.as_ref().unwrap().destination;
-                                let folder = if d.zip { dest.parent().unwrap() } else { dest };
-                                let command = if cfg!(windows) {
-                                    "explorer.exe"
-                                } else if cfg!(target_os = "macos") {
-                                    "open"
+                if d.focus {
+                    ctx.move_to_top(ui.layer_id());
+                }
+                ui.spacing_mut().item_spacing = egui::vec2(5., 4.);
+                let size = ui.available_size();
+                ui.set_min_size(size);
+                ui.horizontal_top(|ui| {
+                    let rail = if size.x >= 660. { 171. } else { 36. };
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(rail, size.y),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| {
+                            for (i, name) in STAGES.iter().enumerate() {
+                                let text = if rail > 100. {
+                                    format!("{}. {name}", i + 1)
                                 } else {
-                                    "xdg-open"
+                                    (i + 1).to_string()
                                 };
-                                if !folder.is_dir() {
-                                    d.error = "Folder unavailable".into()
-                                } else if let Err(e) =
-                                    std::process::Command::new(command).arg(folder).spawn()
-                                {
-                                    d.error = e.to_string()
-                                }
+                                let text = if stage == i {
+                                    egui::RichText::new(text).strong()
+                                } else {
+                                    egui::RichText::new(text).weak()
+                                };
+                                ui.add_sized(
+                                    [rail, 32.],
+                                    egui::Button::selectable(stage == i, text)
+                                        .sense(egui::Sense::hover()),
+                                )
+                                .on_hover_text(*name);
                             }
-                            done = ui.button("Close").clicked();
-                        });
-                    } else {
-                        ui.heading("Review Data");
-                        if d.confirm {
-                            ui.horizontal(|ui| {
-                                ui.label("Discard staged files?");
-                                cancel = ui.button("Discard").clicked();
-                                if ui.button("Keep reviewing").clicked() {
-                                    d.confirm = false
+                        },
+                    );
+                    ui.separator();
+                    ui.vertical(|ui| {
+                        ui.set_width(ui.available_width());
+                        let width = ui.available_width();
+                        let rev = d
+                            .report
+                            .as_ref()
+                            .and_then(|r| r.inventory["revision"].as_u64())
+                            .unwrap_or(s.manifest.revision);
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(format!(
+                                    "{}   ·   {}   ·   Rev {rev}",
+                                    STAGES[stage], s.manifest.name
+                                ))
+                                .strong(),
+                            )
+                            .truncate(),
+                        );
+                        if d.report.is_none() && d.worker.is_none() && !d.publishing {
+                            d.options(ui, &self.client.record.manifest_path);
+                        }
+                        if let Some(r) = &d.report {
+                            if d.published {
+                                band(ui, |ui| {
+                                    ui.strong("Navigation Links");
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.label(if r.zip {
+                                        "Packed File"
+                                    } else {
+                                        "Output Folder"
+                                    });
+                                    if ui
+                                        .add(
+                                            egui::Label::new(
+                                                egui::RichText::new(
+                                                    r.destination.display().to_string(),
+                                                )
+                                                .underline()
+                                                .color(ui.visuals().hyperlink_color),
+                                            )
+                                            .truncate()
+                                            .sense(egui::Sense::click()),
+                                        )
+                                        .on_hover_text("Explore destination folder")
+                                        .clicked()
+                                    {
+                                        let folder = if r.zip {
+                                            r.destination.parent().unwrap()
+                                        } else {
+                                            &r.destination
+                                        };
+                                        let command = if cfg!(windows) {
+                                            "explorer.exe"
+                                        } else if cfg!(target_os = "macos") {
+                                            "open"
+                                        } else {
+                                            "xdg-open"
+                                        };
+                                        if !folder.is_dir() {
+                                            d.error = "Folder unavailable".into()
+                                        } else if let Err(e) =
+                                            std::process::Command::new(command).arg(folder).spawn()
+                                        {
+                                            d.error = e.to_string();
+                                        }
+                                    }
+                                });
+                            } else {
+                                ui.add(
+                                    egui::Label::new(format!(
+                                        "Staged for {}",
+                                        r.destination.display()
+                                    ))
+                                    .truncate(),
+                                );
+                            }
+                            let status = if d.published {
+                                if r.bypass {
+                                    "Published · review bypassed"
+                                } else {
+                                    "Published · reviewed"
                                 }
+                            } else if d.publishing {
+                                "Publishing"
+                            } else {
+                                "Awaiting release"
+                            };
+                            ui.horizontal_wrapped(|ui| {
+                                ui.strong(format!("{status} · {} files", r.files.len()));
+                                let pending =
+                                    r.inventory["pending_eco"].as_u64().unwrap_or_default();
+                                let checks = r.inventory["checks"].as_array().unwrap();
+                                let unchecked =
+                                    checks.iter().filter(|c| c["status"] == "unchecked").count();
+                                let warnings: usize =
+                                    r.inventory["warnings"].as_array().map_or(0, Vec::len)
+                                        + checks
+                                            .iter()
+                                            .filter_map(|c| c["findings"].as_array())
+                                            .map(Vec::len)
+                                            .sum::<usize>()
+                                        + r.inventory["outputs"]
+                                            .as_array()
+                                            .into_iter()
+                                            .flatten()
+                                            .flat_map(|o| {
+                                                o["populations"].as_array().into_iter().flatten()
+                                            })
+                                            .filter_map(|p| p["warnings"].as_array())
+                                            .map(Vec::len)
+                                            .sum::<usize>();
+                                let text = if checks.is_empty() {
+                                    "validation unchecked".into()
+                                } else {
+                                    format!("{unchecked} unchecked")
+                                };
+                                let color = if pending > 0
+                                    || warnings > 0
+                                    || unchecked > 0
+                                    || checks.is_empty()
+                                {
+                                    Color32::ORANGE
+                                } else {
+                                    ui.visuals().text_color()
+                                };
+                                ui.colored_label(
+                                    color,
+                                    format!("{pending} pending ECO · {warnings} warnings · {text}"),
+                                );
                             });
                         } else {
-                            ui.horizontal(|ui| {
-                                publish = ui
-                                    .button(if d.zip { "Pack Data" } else { "Publish Folder" })
-                                    .clicked();
-                                d.confirm = ui.button("Cancel").clicked()
-                                    || ui.button("Back to Configure").clicked();
+                            match release::destination(s, &d.config()) {
+                                Ok(p) => {
+                                    ui.add(
+                                        egui::Label::new(format!("Destination · {}", p.display()))
+                                            .truncate(),
+                                    );
+                                }
+                                Err(e) => {
+                                    ui.colored_label(Color32::LIGHT_RED, e.to_string());
+                                }
+                            }
+                            ui.horizontal_wrapped(|ui| {
+                                let color = if d.pending == Some(0) {
+                                    ui.visuals().text_color()
+                                } else {
+                                    Color32::ORANGE
+                                };
+                                ui.colored_label(
+                                    color,
+                                    d.pending.map_or_else(
+                                        || "ECO check unavailable".into(),
+                                        |n| format!("{n} pending ECO rows"),
+                                    ),
+                                );
+                                if !self.documents.dirty.is_empty() {
+                                    ui.colored_label(
+                                        Color32::ORANGE,
+                                        "Save changes before preparing",
+                                    );
+                                }
                             });
                         }
-                    }
-                    let preview = if d.preview.is_empty() {
-                        0.
-                    } else {
-                        if ui.button("Close preview").clicked() {
-                            d.preview.clear()
+                        if !d.error.is_empty() {
+                            egui::ScrollArea::vertical()
+                                .id_salt(("error", &d.error))
+                                .max_height((size.y * 0.24).min(150.))
+                                .show(ui, |ui| {
+                                    ui.colored_label(ui.visuals().error_fg_color, &d.error);
+                                });
                         }
-                        egui::ScrollArea::both()
-                            .id_salt("view")
-                            .max_height(140.)
+                        if !d.preview.is_empty() {
+                            if ui.small_button("Close preview").clicked() {
+                                d.preview.clear();
+                            }
+                            egui::ScrollArea::both()
+                                .id_salt(("view", &d.selected))
+                                .max_height((size.y * 0.28).min(165.))
+                                .show(ui, |ui| {
+                                    ui.monospace(&d.preview);
+                                });
+                        }
+                        let preparing = d.worker.is_some();
+                        let reviewing = d.report.is_some();
+                        let h =
+                            (ui.available_height() - if width < 460. { 66. } else { 40. }).max(42.);
+                        egui::ScrollArea::vertical()
+                            .id_salt(("data", stage))
+                            .max_height(h)
+                            .auto_shrink([false, false])
                             .show(ui, |ui| {
-                                ui.monospace(&d.preview);
+                                if preparing || d.publishing {
+                                    ui.spinner();
+                                    ui.label(if d.publishing {
+                                        "Publishing locally…"
+                                    } else {
+                                        &progress
+                                    });
+                                    ctx.request_repaint_after(Duration::from_millis(50));
+                                } else if reviewing {
+                                    d.details(ui, &self.client);
+                                } else {
+                                    d.configure(ui, s, &self.client.record.manifest_path);
+                                    ui.horizontal_wrapped(|ui| {
+                                        edit = ui.button("Output Jobs…").clicked();
+                                        save = ui.button("Save All").clicked();
+                                        commit = ui.button("Commit…").clicked();
+                                    });
+                                }
                             });
-                        170.
-                    };
-                    egui::ScrollArea::vertical()
-                        .id_salt("review")
-                        .max_height((ctx.content_rect().height() * 0.66 - preview).max(120.))
-                        .show(ui, |ui| d.details(ui, &self.client));
-                } else if let Some(s) = &self.state {
-                    ui.heading("Configure Local Release");
-                    ui.horizontal(|ui| {
-                        if ui.button("Prepare").clicked() {
-                            start = Some(false)
-                        }
-                        if ui
-                            .button(if d.zip {
-                                "Prepare & Pack"
-                            } else {
-                                "Prepare & Explore"
-                            })
-                            .on_hover_text("Skip review and publish after all checks")
-                            .clicked()
-                        {
-                            start = Some(true)
-                        }
-                        save = ui.button("Save All").clicked();
-                        commit = ui.button("Commit…").clicked();
-                        edit = ui.button("Output Jobs…").clicked();
-                        done = ui.button("Cancel").clicked();
+                        ui.separator();
+                        ui.with_layout(
+                            egui::Layout::right_to_left(egui::Align::Center).with_main_wrap(true),
+                            |ui| {
+                                let action = if preparing {
+                                    let stop = ui.button("Stop");
+                                    cancel = stop.clicked();
+                                    stop
+                                } else if d.publishing {
+                                    ui.spinner()
+                                } else if d.published {
+                                    let close = ui.button("Close");
+                                    done = close.clicked();
+                                    close
+                                } else if reviewing {
+                                    if d.confirm {
+                                        let keep = ui.button("Keep reviewing");
+                                        if keep.clicked() {
+                                            d.confirm = false;
+                                        }
+                                        cancel = ui.button("Discard").clicked();
+                                        ui.label("Discard staged files?");
+                                        keep
+                                    } else {
+                                        d.confirm = ui.button("Cancel").clicked();
+                                        let release = ui.button(if d.zip {
+                                            "Release · Pack Data"
+                                        } else {
+                                            "Release · Publish Folder"
+                                        });
+                                        publish = release.clicked();
+                                        release
+                                    }
+                                } else {
+                                    done = ui.button("Cancel").clicked();
+                                    if ui
+                                        .button(if d.zip {
+                                            "Prepare & Pack"
+                                        } else {
+                                            "Prepare & Explore"
+                                        })
+                                        .on_hover_text("Skip review and publish after all checks")
+                                        .clicked()
+                                    {
+                                        start = Some(true);
+                                    }
+                                    let prepare = ui.button("Prepare");
+                                    if prepare.clicked() {
+                                        start = Some(false);
+                                    }
+                                    prepare
+                                };
+                                if d.focus {
+                                    action.request_focus();
+                                    d.focus = false;
+                                }
+                            },
+                        );
                     });
-                    egui::ScrollArea::vertical()
-                        .id_salt("setup")
-                        .max_height(
-                            ctx.content_rect().height()
-                                * if d.error.is_empty() { 0.54 } else { 0.40 },
-                        )
-                        .show(ui, |ui| {
-                            d.configure(ui, s, &self.client.record.manifest_path)
-                        });
-                }
-                if !d.error.is_empty() {
-                    egui::ScrollArea::vertical()
-                        .id_salt("error")
-                        .max_height(164.)
-                        .show(ui, |ui| {
-                            ui.colored_label(ui.visuals().error_fg_color, &d.error);
-                        });
-                }
+                });
             });
         if ctx.input(|i| i.viewport().close_requested()) {
             d.clear(&self.client);
             return;
         }
-        if !open {
-            if d.report.is_some() && !d.published {
-                d.confirm = true;
+        if !open || escape {
+            start = None;
+            if d.worker.is_some() || d.publishing {
+                cancel = true;
+            } else if d.report.is_some() && !d.published {
+                d.confirm = !escape || !d.confirm;
+                d.focus = true;
                 publish = false
             } else {
                 done = true
@@ -601,11 +1010,11 @@ impl DesktopApp {
             if let Some(id) = self.state.as_ref().and_then(|s| s.manifest.primary_job()) {
                 self.select_tab(Tab::OutputJob(id));
             }
-            done = true
+            d.hidden = true;
         }
         if commit {
             self.git.show(0);
-            done = true
+            d.hidden = true;
         }
         if done {
             d.clear(&self.client);
@@ -618,7 +1027,9 @@ impl DesktopApp {
             if self.flush_drawing() {
                 d.prepare(self.client.clone(), revision, bypass)
             }
-        } else if d.worker.as_ref().is_some_and(|w| w.is_finished()) {
+        } else if d.worker.as_ref().is_some_and(|w| w.is_finished())
+            && !ctx.input(|i| i.pointer.primary_down())
+        {
             match d
                 .worker
                 .take()
@@ -629,6 +1040,7 @@ impl DesktopApp {
                 Ok(r) => {
                     publish = r.bypass;
                     d.report = Some(r);
+                    d.focus = true;
                 }
                 Err(e) => {
                     d.error = e;
@@ -637,16 +1049,23 @@ impl DesktopApp {
             }
         }
         if !d.error.is_empty() && d.report.is_some() && !d.published {
+            d.publishing = false;
             d.clear(&self.client);
             publish = false;
         }
-        if publish {
+        if publish && d.zip && !d.publishing {
+            d.publishing = true;
+            d.preview.clear();
+            ctx.request_repaint();
+        } else if publish || d.publishing {
+            d.publishing = false;
             match request(&self.client, d.revision, d.token, Release::Publish)
                 .and_then(|v| serde_json::from_value(v).map_err(|e| e.to_string()))
             {
                 Ok(report) => {
                     d.report = Some(report);
                     d.published = true;
+                    d.focus = true;
                     if let Some(r) = &d.report {
                         self.documents.nav.generated = if r.zip {
                             vec![r.destination.clone()]

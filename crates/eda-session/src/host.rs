@@ -964,10 +964,14 @@ fn dispatch(
         let id = request.request_id;
         let fail = |m: String| Response::error(id, revision, "ReleaseFailed", m);
         let mut run = review.lock().unwrap();
+        if token.is_nil() {
+            return fail("Missing release token".into());
+        }
         if matches!(action, Release::Cancel) {
-            if run.token == token {
-                *run = Review::default()
+            if run.token != token {
+                return fail("Review expired · prepare again".into());
             }
+            *run = Review::default();
             return Response::ok(id, revision, true);
         }
         if expected_revision != revision {
@@ -998,6 +1002,9 @@ fn dispatch(
             );
         }
         if let Release::Prepare { config, bypass } = action {
+            if run.token == token {
+                return fail("Use a fresh release token to prepare again".into());
+            }
             *run = Review {
                 token,
                 ..Default::default()

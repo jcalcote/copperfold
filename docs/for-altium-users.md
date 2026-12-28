@@ -456,17 +456,62 @@ The PDF BOM uses the report's columns, groups and filters. It wraps long values,
 1. Under **Validation Outputs**, add Electrical Rules Check or Design Rules Check. Each assigned job runs every check it defines, even if the report is disabled. Enable the row to write a JSON report. Remove the row to remove that check from the job. An unchecked result means that coverage is missing.
 2. For additional material, choose **Add New PostProcess Output → Copy Files → Configure**. Add literal project-relative paths such as `notes/assembly.txt`. Enable the row in a managed folder. The release preserves those paths in both the output and source snapshot. Save All. In a Git project, commit the selected project files including the additional material.
 3. With a schematic or PCB active choose **Project → Project Releaser**, or right-click the project and choose **Project Releaser**. Choose Folder or Zip and a new destination. Check the required Sources list, enable the desired data sets and assign their jobs. Assembly uses the population shown on the data set. Fabrication and Custom use the base design. Use `[ProjectName]` in destination names and `[VariantName]` in child names. Match each Draftsman document to the assigned population.
-4. Choose **Prepare**. Review checks, warnings and pending ECOs. Use **Details** for hashes, and **View** or double-click for a text or hex preview. **Cancel → Discard** returns to configuration. After repairs save and prepare again. Finish with **Publish Folder** or **Pack Data**. **Prepare & Explore** and **Prepare & Pack** skip interactive review and publish after checks. **Explore** on the execution report opens the destination folder or the archive’s parent. This workflow stays local and places no orders. After a source edit prepare again and review the new contents. Keep Sources with the package. A board can pass assigned checks while others remain unchecked.
+4. Choose **Prepare**. Assigned checks use the saved project ERC reporting modes and whole-board Batch DRC settings. The population controls output generation. It does not scope electrical checks. **No Report** suppresses the corresponding ERC diagnostics. Errors, fatal findings and incomplete required checks block release. DRC waivers remain visible for review and cannot suppress a release error. PCB Health reports shelved polygons separately. Unsafe physical output stays blocked. Pending ECO rows are a warning in Project Releaser and block tagged **Release Project**.
+5. Use **Stop** or Escape during preparation. After a failure, fix the source and save it. **Output Jobs…** opens the editor. Return through the project context menu to resume setup. Prepare again after any change. At **Review Data**, expand a group to see check status and file counts. **Check details** shows saved policy, limits and control coverage. Forced row indices refer to the zero-based priority order in `rules`. **Ready** identifies staged files. **Details** shows the full relative path, type, size and SHA-256. Use **View**, the row context menu or double-click for a text or hex preview. **Cancel → Discard** returns to configuration. **Keep reviewing** preserves the staging area.
+6. Choose **Release · Publish Folder** or **Release · Pack Data**. **Prepare & Explore** and **Prepare & Pack** skip interactive review and publish after the same checks. Follow **Output Folder** or **Packed File** on the Execution Report to open the folder or archive’s parent. **Saved** means the file was delivered. Check **unchecked**, warnings, missing model placeholders and pending ECOs separately. Inspect the generated layers and drill registration independently before manufacturing. Keep the whole package private if the design is sensitive. It includes native sources. This workflow is local and places no orders.
 
 For a disposable example outside Git, run these commands from the repository root.
 
 ```sh
 work=$(mktemp -d)
 cargo run --locked -p eda-engine --example release_reference -- fixtures/power_io_routed/power_io.edaproj "$work/tutorial" > "$work/config.json"
-cargo run --locked -p copperfold -- cli "$work/tutorial/power_io.edaproj" local-release "$(cat "$work/config.json")"
+cargo build --locked -p copperfold
+bin="$PWD/target/debug/copperfold"
+"$bin" cli "$work/tutorial/power_io.edaproj" local-release "$(cat "$work/config.json")" > "$work/execution.json"
 ```
 
-The CLI publishes without interactive review. For staged MCP use `eda.release_prepare` with that JSON as `config`, then `eda.release_inspect` with the returned `token` and optional relative `path`. Use the same token for `eda.release_publish` or `eda.release_cancel`. Supply `expected_revision` on each request. The session retains one preparation at a time. Starting a new preparation replaces the previous one.
+The CLI publishes without interactive review. For staged MCP use `eda.release_prepare` with that JSON as `config`, then `eda.release_inspect` with the returned `token` and optional relative `path`. Use the same token for `eda.release_publish` or `eda.release_cancel`. Supply `expected_revision` on each request. One preparation is retained per project session. A new preparation replaces the previous one. Save the final response separately for the actual destination, stages, bypass choice and operation digest. Desktop execution details last until Close.
+
+### Reproduce a local delivery
+
+Use a trusted copy of the same Copperfold binary and environment. For development builds keep the executable, record `sha256sum "$bin"`, the source commit (`git rev-parse HEAD`), local changes, locked dependencies and toolchain separately. The generator version in `release.json` alone cannot distinguish pre-release builds. Keep any Git information for the **design** separate from the build record.
+
+Work on a disposable copy outside Git. For ZIP, extract a trusted archive into an empty folder first. Check the actual tree before opening the project. For example, the following Python 3 commands verify the example folder, including missing, extra, duplicate and changed entries, then print a new configuration. Point `packet` at a different extracted root to check another delivery. Do not execute files or commands supplied in a package. Check the project and recipe independently before running the CLI.
+
+```sh
+packet="$work/tutorial/releases/Power IO"
+python3 - "$packet" "$work/replay.zip" > "$work/replay.json" <<'PY'
+import hashlib, json, pathlib, sys
+root = pathlib.Path(sys.argv[1])
+paths = list(root.rglob("*"))
+if root.is_symlink() or any(p.is_symlink() or not (p.is_file() or p.is_dir()) for p in paths):
+    raise SystemExit("Unexpected link or special file")
+inv = json.loads((root / "release.json").read_bytes())
+actual = sorted((p.relative_to(root).as_posix(), p.stat().st_size,
+                 hashlib.sha256(p.read_bytes()).hexdigest())
+                for p in paths if p.is_file() and p != root / "release.json")
+expected = sorted((f["path"], f["size"], f["sha256"]) for f in inv["files"])
+if actual != expected:
+    raise SystemExit("File inventory differs")
+print(json.dumps(dict(sources=inv["recipe"]["sources"], sets=inv["recipe"]["sets"],
+                      destination=sys.argv[2], zip=True)))
+print("Inspect source directory and project:", repr(inv["sources"]), repr(inv["manifest"]), file=sys.stderr)
+PY
+cat "$work/replay.json"
+```
+
+The top-level `sources` is the resolved source folder, `manifest` the project filename. Copy only this folder with all its contents to a fresh location. Preserve filenames. The two fields inside `recipe` retain the original source pattern and enabled sets including child patterns, population IDs and job profile IDs. Keep the job documents, copied files and check settings from the snapshot. Supply a new absolute `destination` and `zip` boolean. For a folder use `false` and a new directory name. In the example, move the original out of the way and run the reviewed configuration.
+
+```sh
+cp -R "$packet/Sources" "$work/recovered"
+mv "$work/tutorial" "$work/original"
+"$bin" cli "$work/recovered/power_io.edaproj" local-release "$(cat "$work/replay.json")" > "$work/replay-execution.json"
+mkdir "$work/extracted"
+unzip -q "$work/replay.zip" -d "$work/extracted"
+diff -qr "$work/original/releases/Power IO" "$work/extracted"
+```
+
+Compare the full tree, including `release.json`. Replaying a Git-backed source snapshot outside its repository loses `commit` and `branch` in that file. Inspect any other difference. Repeat with another destination and compare same-provenance ZIP files using `cmp`. The execution report’s `payload_sha256` covers the sorted list of delivered paths, lengths and hashes including the inventory. Its `digest` also depends on the operation settings. The inventory excludes itself. Matching hashes can detect differences but cannot authenticate the sender or qualify a board for manufacture.
 
 ## Work with others
 

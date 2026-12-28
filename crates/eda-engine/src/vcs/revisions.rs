@@ -124,11 +124,17 @@ impl Repo<'_> {
         let root = temp.path();
         let state = self.materialize(commit, &root.join("Source"))?;
         ensure!(
-            &state == engine.saved_snapshot(),
+            crate::release::matches_saved(&state, engine.saved_snapshot()),
             "Tagged project differs from the editor. Review and reopen."
         );
         let mut findings = crate::checks::erc(&state);
-        findings.extend(crate::checks::drc(&state));
+        let batch = crate::checks::batch::run(&state);
+        ensure!(
+            !batch.incomplete,
+            "Release blocked · incomplete DRC · {}",
+            batch.notes.join(" · ")
+        );
+        findings.extend(batch.findings);
         let errors = findings
             .iter()
             .filter(|f| f.severity != Severity::Warning)

@@ -3770,3 +3770,10 @@ COL-001–004 · [Storage Manager](https://www.altium.com/documentation/altium-d
 
 - Design result · Checked Git A/B and local revisions with unsaved D, matched track and C1 against native reads, different top films and constant BOM. Identical bytes with missing context gave zero changes. Restored and reopened A, recovered C and D separately. Stale incoming replacement refused, backups checked, each side completed with both parents.
 - Interaction · KWin X11 and native Wayland. Projects file context, Combined/Classic, Ctrl and Shift pairs, context and button, double-click and Open, linked Differences, copy and new-session paste, dirty refusal, Save Copy As, restore cancel/confirm, Ctrl+Z/Y, Save All. Compare Stages, Back, Use ours/theirs, cancel, refresh and external Git finish. Partial local review handoff. Managed discussion and file-scoped VCS remain open.
+
+### 2026-12-27 · 0.16.0 M12 · Checked local delivery
+
+MFG-004, RUL-007/008 · [Local release](https://www.altium.com/documentation/altium-designer/preparing-for-manufacture/design-release/local) · [DRC](https://www.altium.com/documentation/altium-designer/pcb/drc/setting-up-running) · [Contract](016-m12.md) · [Evidence](../verification/016-m12.md)
+
+- Design result · Three jobs, four assignments. Base and Lite population, controlled input, linked validation and independent Gerber and drill checks. Rebuilt 31 files twice from isolated Sources. Forced minimum blocked reviewed and bypass paths. Copy and branch changes invalidate review.
+- Interaction · KWin X11 and native Wayland. Project menu and project context, Configure, Enter, choose groups and jobs, repair collision, Prepare, Escape and Stop, double-click preview, keep or discard, Release and both bypass actions, Execution Report and Close. Report → antenna → stale warning → rerun. Dedicated tool with inline options and explicit local assignments. Partial. Managed publishing, separate job validation settings and broader provisioning remain open.

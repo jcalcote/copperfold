@@ -346,6 +346,7 @@ impl Settings {
 }
 #[derive(Clone, Default)]
 struct Coverage {
+    policy: Option<serde_json::Value>,
     checks: Vec<(&'static str, &'static str)>,
     truncated: usize,
     partial: bool,
@@ -585,15 +586,18 @@ impl DesktopApp {
         let review = reporting::WaiverReview::new(&s.manifest, &findings);
         let batch =
             eda_engine::checks::batch::finish(s, findings, &b.settings.checker(), scope.as_deref());
-        let findings = batch.findings;
         let mut review = review;
         review.applied.extend(
-            reporting::WaiverReview::new(&s.manifest, &findings)
+            reporting::WaiverReview::new(&s.manifest, &batch.findings)
                 .applied
                 .into_iter()
                 .filter(|(k, _)| !review.ambiguous.contains(k)),
         );
+        let policy = (b.settings.file && scope.is_none())
+            .then(|| batch.board_policy(s, &b.settings.checker(), &review));
+        let findings = batch.findings;
         let coverage = Coverage {
+            policy,
             checks: rules()
                 .map(|id| {
                     (
@@ -692,7 +696,7 @@ impl DesktopApp {
             .collect();
         let waived = rows.iter().filter(|r| r["waiver"].is_string()).count();
         let mut data = serde_json::json!({
-            "rule_sets":coverage.notes,
+            "rule_sets":coverage.notes,"policy":coverage.policy,
             "project":root.file_name().unwrap().to_string_lossy(),"revision":report.revision,"coverage":coverage.label(),
             "checks":coverage.checks,"count":rows.len(),"active_count":rows.len()-waived,"waived_count":waived,"findings":rows,"object_labels":labels
         });
@@ -848,6 +852,14 @@ impl DesktopApp {
                 .show(&mut columns[0], |ui| {
                     for note in &file.coverage.notes {
                         ui.small(note);
+                    }
+                    if let Some(policy) = &file.coverage.policy {
+                        for bound in policy["effective_bounds"].as_array().into_iter().flatten() {
+                            ui.small(bound.as_str().unwrap_or_default());
+                        }
+                        ui.collapsing("Batch policy and rules", |ui| {
+                            ui.monospace(serde_json::to_string_pretty(policy).unwrap_or_default());
+                        });
                     }
                     if let Some(issues) = &file.coverage.health {
                         ui.strong(format!("PCB Health Issues ({})", issues.len()));
@@ -2385,6 +2397,67 @@ mod tests {
         p.sets.remove(0);
         b.sync_phase(&p);
         assert_eq!(b.phase, None);
+    }
+    #[test]
+    fn passing_force_evidence_matches_assigned_drc_report() -> anyhow::Result<()> {
+        use eda_engine::release::{self, Config, DataSet};
+        use eda_model::{
+            Microns,
+            routing::{Rule, RuleSet},
+        };
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("design.edaproj");
+        let mut s = eda_format::project_io::load_project(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../fixtures/power_io_routed/power_io.edaproj"),
+        )?;
+        let set = Id::new_v4();
+        let policy = &mut s.pcb.board.routing;
+        policy.checker.file = true;
+        policy.sets.push(RuleSet {
+            id: set,
+            name: "Fab".into(),
+            disabled: false,
+            force: true,
+        });
+        policy.rules = vec![Rule {
+            id: Some(Id::new_v4()),
+            name: "Floor".into(),
+            set: Some(set),
+            width: Some([Some(Microns::whole(100)), None, None]),
+            ..Default::default()
+        }];
+        eda_format::project_io::save_all(&path, &s)?;
+        let host = Host::start(&path, SessionMode::Visible)?;
+        let mut a = DesktopApp::new(Client::attach(&path)?, Some(host));
+        a.diagnostics.board.settings = Settings::load(&s.pcb.board.routing);
+        a.try_batch(None)?;
+        let file = &a.diagnostics.board.files[0];
+        let saved: serde_json::Value = serde_json::from_slice(&file.bytes)?;
+        assert!(saved["rule_sets"].is_array());
+        assert_eq!(saved["policy"]["forced_rows"]["0"][0], "DRC_TRACK_WIDTH");
+        assert!(
+            saved["policy"]["effective_bounds"][0]
+                .as_str()
+                .unwrap()
+                .contains("Floor · minimum 0.1 mm")
+        );
+        let config = Config {
+            destination: dir.path().join("out"),
+            zip: false,
+            sources: "Sources".into(),
+            sets: vec![DataSet {
+                kind: release::Kind::Fabrication,
+                variant: None,
+                child: "Fab".into(),
+                jobs: vec![s.output_job.id],
+            }],
+        };
+        let prepared = release::prepare(&s, &path, a.revision.unwrap(), config, false, |_| Ok(()))?;
+        let check = &prepared.report().inventory["checks"][1];
+        assert_eq!(check["status"], "passed");
+        assert_eq!(check["policy"], saved["policy"]);
+        Ok(())
     }
     #[test]
     fn original_batch_catalog_keeps_all_checks() {
