@@ -291,7 +291,11 @@ impl DesktopApp {
             }
             let defaults = Book::default();
             e.book.drawing_output = Default::default();
-            e.book.board = defaults.board;
+            e.book.board = if mode == Mode::Board {
+                pubdoc::default_board_print(&e.source)
+            } else {
+                defaults.board
+            };
             e.book.schematic = defaults.schematic;
             e.sheets = sheets::Sheets::new(&e.source, &e.book.schematic);
             if mode == Mode::Schematic {
@@ -1512,5 +1516,83 @@ mod zoom_tests {
         for _ in 0..60 {
             assert_eq!(frame(800., None), target);
         }
+    }
+}
+
+#[cfg(test)]
+mod default_board_layers_tests {
+    use super::*;
+    use eda_engine::fixture;
+    use eda_model::{Id, Layer, Net, Point, Track};
+
+    fn mm(x: i64, y: i64) -> Point {
+        Point::new(x * 393701, y * 393701)
+    }
+
+    #[test]
+    fn board_direct_open_uses_stack_copper_while_job_open_keeps_saved_profile() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pcb-direct.edaproj");
+        let mut s = fixture::empty_project("DirectLayers");
+        s.pcb.board.outline = vec![mm(0, 0), mm(30, 0), mm(30, 20), mm(0, 20)];
+        let net_id = Id::new_v4();
+        s.pcb.nets = vec![Net {
+            id: net_id,
+            color: Default::default(),
+            member_pad_ids: vec![],
+            preserve_loops: false,
+            name: "GND".into(),
+        }];
+        s.pcb.tracks = vec![Track {
+            width_nm: None,
+            id: Id::new_v4(),
+            locked: false,
+            net_id,
+            layer: Layer::BottomCopper,
+            width: 393701,
+            vertices: vec![mm(3, 10), mm(25, 10)],
+        }];
+        eda_format::project_io::save_all(&path, &s).unwrap();
+        let host = eda_session::host::Host::start(&path, eda_session::owner::SessionMode::Visible)
+            .unwrap();
+        let client = eda_session::ipc::Client::attach(&path).unwrap();
+        let mut app = DesktopApp::new(client, Some(host));
+
+        let mut job_book = Book::default();
+        job_book.board.layers = vec!["top_copper".into()];
+        job_book.board.mirror = true;
+        job_book.board.margin = 13.;
+        assert!(app.execute_result(Command::SetDocumentation {
+            book: serde_json::json!(job_book),
+        }));
+        let saved = Book::read(app.state.as_ref().unwrap()).unwrap();
+
+        app.select_tab(Tab::Pcb);
+        app.open_target(Mode::Board, false, Tab::Pcb);
+        {
+            let preview = app.publisher.as_ref().unwrap();
+            assert!(!preview.job);
+            let expected = pubdoc::default_board_print(app.state.as_ref().unwrap());
+            assert_eq!(preview.book.board, expected);
+            assert_eq!(preview.book.board.layers[0], "bottom_copper");
+            assert!(preview.book.board.layers.contains(&"top_copper".to_owned()));
+            assert!(!preview.book.board.mirror);
+            assert_eq!(preview.book.board.margin, 8.);
+            assert_eq!(preview.book.board.paper, Some([297., 210.]));
+        }
+        // Direct print left project/job book and dirty state untouched.
+        assert_eq!(Book::read(app.state.as_ref().unwrap()).unwrap(), saved);
+        assert!(app.can_leave_publication());
+
+        app.open_target(Mode::Board, true, Tab::Pcb);
+        {
+            let preview = app.publisher.as_ref().unwrap();
+            assert!(preview.job);
+            assert_eq!(preview.book.board, saved.board);
+            assert_eq!(preview.book.board.layers, vec!["top_copper".to_owned()]);
+            assert!(preview.book.board.mirror);
+            assert_eq!(preview.book.board.margin, 13.);
+        }
+        assert_eq!(Book::read(app.state.as_ref().unwrap()).unwrap(), saved);
     }
 }

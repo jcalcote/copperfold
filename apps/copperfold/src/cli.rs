@@ -122,7 +122,7 @@ pub fn run(arguments: &[String]) -> Result<()> {
         let s = serde_json::from_value(snapshot.result.context("Missing project")?)?;
         let book = eda_engine::publishing::Book::read(&s)?;
         let print = match options {
-            [] if source == "pcb" => book.board,
+            [] if source == "pcb" => book.effective_board_print(&s),
             [] => book.schematic,
             [json] => serde_json::from_str(json)?,
             _ => bail!("Expected one print profile"),

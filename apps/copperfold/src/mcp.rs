@@ -1871,7 +1871,7 @@ let boards=match args.get("boards"){None=>state.active_bom.as_ref().map_or(1,|d|
                     let path=std::path::PathBuf::from(args.get("destination").and_then(Value::as_str).ok_or("Missing path")?);
                     if path.extension().is_none_or(|x| !x.eq_ignore_ascii_case("pdf")){return Err("Choose a new .pdf file".into());}
                     let source=args.get("source").and_then(Value::as_str).ok_or("Missing source")?;
-                    let profile=if let Some(v)=args.get("profile"){serde_json::from_value(v.clone()).map_err(|e|e.to_string())?}else if source=="pcb"{book.board}else{book.schematic};
+                    let profile=if let Some(v)=args.get("profile"){serde_json::from_value(v.clone()).map_err(|e|e.to_string())?}else if source=="pcb"{book.effective_board_print(&s)}else{book.schematic};
                     let pages=docs::pages(&s,source,&profile).map_err(|e|e.to_string())?;
                     docs::save_pdf_checked(&pages,&path,||{
                         anyhow::ensure!(self.client.verify()?.project_revision==expected,"Project changed during publication");
